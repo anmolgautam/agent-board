@@ -1,18 +1,28 @@
 """Reviewer pools and the lead's record of an accepted delta review."""
 
 from collections.abc import Sequence
+import json
+import re
 from typing import TYPE_CHECKING
+from unicodedata import category
 
 from . import store_eligibility as eligibility
-from .errors import InvalidInput, InvalidTransition, NotAllowed, NotInTeam, TooLarge
-from .states import is_closed
-from .store_common import _check_sequence
+from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound, NotInTeam, StaleVerdict, TooLarge
+from .states import is_closed, transition
+from .store_common import _check_sequence, _check_text, _id_number
 from .store_identity import canonical_name
-from .store_records import Event, EventValue
+from .store_records import Event, EventValue, same_commit
 from .store_roles import membership
 
 if TYPE_CHECKING:
+    from sqlite3 import Row
+
     from .store import Store
+
+_COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
+_MAX_REASON = 500
+# Control, format (including bidi overrides) and line or paragraph separators.
+_REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 
 def _members(names: Sequence[str]) -> list[str]:
@@ -52,3 +62,60 @@ def set_pool(store: "Store", actor: str, task_id: str, names: Sequence[str]) -> 
         targets = store._recipients(updated, "review.pool") | set(members)
         return store._append(updated, "review.pool", actor, now, payload,
                              targets=sorted(name for name in targets if name is not None))
+
+
+def _reason(text: str) -> str:
+    reason = text.strip()
+    if len(reason) > _MAX_REASON:
+        raise TooLarge(f"Acceptance reason exceeds {_MAX_REASON} characters", limit=_MAX_REASON)
+    if not reason or any(category(char) in _REFUSED_CATEGORIES for char in reason):
+        raise InvalidInput("Give a one-line reason without control characters")
+    _check_text(reason)
+    return reason
+
+
+def _review_post(store: "Store", task: "Row", request_id: int) -> "Row | None":
+    """Find the newest post after the request by a member who may review this task."""
+    members = eligibility.reviewer_pool(store._db, task) or (task["reviewer"],)
+    rows = store._db.execute(
+        """SELECT author, max(id) AS id FROM events
+           WHERE thread_id=? AND type='post' AND id>? AND author IN (SELECT value FROM json_each(?))
+           GROUP BY author ORDER BY id DESC""",
+        (task["id"], request_id, json.dumps(members)),
+    )
+    return next((row for row in rows if eligibility.reviewer_refusal(store._db, row["author"], task) is None), None)
+
+
+def accept(store: "Store", actor: str, task_id: str, commit: str, reason: str) -> Event:
+    """Record the lead's acceptance of the current request, reviewed only in a pool member's post.
+
+    The acceptance is its own ``review.accept`` event, never a verdict. It settles the request
+    exactly as a passing verdict would, so only one outcome is ever recorded per request.
+    """
+    if _COMMIT.fullmatch(commit) is None:
+        raise InvalidInput("Expected a 7–64 character hexadecimal commit SHA")
+    commit = commit.lower()
+    payload: dict[str, EventValue] = {"commit": commit, "reason": _reason(reason)}
+    with store._thread_write(actor, task_id) as (task, now):
+        eligibility.review_authority(store._db, actor, task)
+        request_id = task["review_request_id"]
+        saved = store._saved_result(actor, "review.accept", request_id) if request_id is not None else None
+        if saved is not None and same_commit(saved.data["commit"], commit):
+            store._check_replay(saved, payload)
+            return saved
+        if task["state"] == "cancelled":
+            raise InvalidTransition("Review is closed for this task")
+        if task["state"] != "in_review" or request_id is None or not same_commit(task["review_commit"], commit):
+            raise StaleVerdict()
+        post = _review_post(store, task, request_id)
+        if post is None:
+            raise NotFound("No review post from an eligible reviewer after the current request")
+        task = store._set_state(task, transition(task["state"], "pass"))
+        store._set_lease(task, now)
+        payload.update(result="pass", review_post=f"e-{post['id']}", reviewer=post["author"])
+        event = store._append(task, "review.accept", actor, now, payload, cause=request_id)
+        store._db.execute(
+            "INSERT INTO verdicts(request_id, event_id, commit_sha, result) VALUES (?, ?, ?, 'pass')",
+            (request_id, _id_number(event.id, "e-"), commit),
+        )
+        return store._record_result(actor, event, request_id)

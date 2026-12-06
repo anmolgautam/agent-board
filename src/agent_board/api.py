@@ -324,6 +324,9 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "reviewer-pool"):
             fields = _Fields(values, required=("members",), arrays=("members",))
             return asdict(store_review.set_pool(store, actor, task, fields.array("members")))
+        case ("POST", "tasks", task, "review", "accept"):
+            fields = _Fields(values, required=("commit", "reason"))
+            return asdict(store_review.accept(store, actor, task, fields.text("commit"), fields.text("reason")))
         case ("POST", "ack"):
             if values.get("all") is True:
                 filters = {k: v for k, v in values.items() if k != "all"}

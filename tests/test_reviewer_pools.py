@@ -279,3 +279,129 @@ def test_six_pool_members_race_in_real_processes_and_one_verdict_counts(review):
     assert [tuple(row) for row in rows] == [(int(request.id[2:]), int(event_id[2:]))]
     verdicts = [event for event in board.store.read_thread(BUILDER, task, limit=50) if event.type == "verdict"]
     assert [(event.id, event.author) for event in verdicts] == [(event_id, winner)]
+
+
+# The lead's acceptance of a delta reviewed only in a post.
+
+def _reviewed_in_post(board, task, claim, author=DESK, members=(REVIEWER, DESK)):
+    _pool(board.store, COORDINATOR, task, *members)
+    request = _request(board, task, claim)
+    post = board.store.post(author, task, f"Delta at {COMMIT} reviewed: no findings")
+    return request, post
+
+
+def test_lead_accepts_a_delta_a_pool_member_reviewed_in_a_post(review):
+    board, task, claim = review
+    request, post = _reviewed_in_post(board, task, claim)
+    accepted = _accept(board.store, COORDINATOR, task)
+    assert (accepted["type"], accepted["author"], accepted["state"]) == ("review.accept", COORDINATOR, "passed_review")
+    assert accepted["cause"] == request.id
+    assert accepted["data"] == {
+        "commit": COMMIT, "reason": "One-line delta, reviewed in the thread", "result": "pass",
+        "review_post": post.id, "reviewer": DESK,
+    }
+    assert BUILDER in accepted["recipients"]
+    assert [event.type for event in board.store.read_thread(BUILDER, task, limit=50)].count("verdict") == 0
+    done = board.store.mark_done(COORDINATOR, task, merged="d4e5f60", cause=accepted["id"])
+    assert done.state == "done"
+
+
+def test_accept_with_a_single_assigned_reviewers_post(review):
+    board, task, claim = review
+    _request(board, task, claim)
+    post = board.store.post(REVIEWER, task, "Reviewed the delta, fine")
+    assert _accept(board.store, COORDINATOR, task)["data"]["review_post"] == post.id
+
+
+def test_accept_refuses_a_commit_that_is_not_the_current_review_request(review):
+    board, task, claim = review
+    _reviewed_in_post(board, task, claim)
+    with pytest.raises(StaleVerdict):
+        _accept(board.store, COORDINATOR, task, commit="d4e5f60")
+
+
+def test_accept_refuses_before_any_review_request(board):
+    board.store.join(DESK, "claude", channels=[CHANNEL], team="claude")
+    task, _ = board.start()
+    board.store.post(REVIEWER, task, "looks fine")
+    with pytest.raises(StaleVerdict):
+        _accept(board.store, COORDINATOR, task)
+
+
+def test_accept_needs_a_post_from_an_eligible_pool_member_after_the_request(review):
+    board, task, claim = review
+    board.store.post(DESK, task, "early look, before the request")
+    _pool(board.store, COORDINATOR, task, REVIEWER, DESK, CODEX_DESK)
+    _request(board, task, claim)
+    board.store.post(CODEX_DESK, task, "same model as the builder")
+    board.store.post(OBSERVER, task, "not in the pool")
+    board.store.post(BUILDER, task, "self review")
+    with pytest.raises(NotFound) as refused:
+        _accept(board.store, COORDINATOR, task)
+    assert "review post" in str(refused.value)
+
+
+def test_only_the_review_authority_may_accept(review):
+    board, task, claim = review
+    _reviewed_in_post(board, task, claim)
+    for actor in (DESK, REVIEWER, BUILDER, GUEST):
+        with pytest.raises(NotAllowed) as refused:
+            _accept(board.store, actor, task)
+        assert refused.value.details["reason"] == "not_lead"
+
+
+def test_acceptance_and_a_verdict_exclude_each_other(review):
+    board, task, claim = review
+    request, _ = _reviewed_in_post(board, task, claim)
+    _accept(board.store, COORDINATOR, task)
+    with pytest.raises(StaleVerdict):
+        board.store.verdict(DESK, task, COMMIT, "findings", "late", cause=request.id)
+    task2, claim2 = board.start()
+    request2, _ = _reviewed_in_post(board, task2, claim2)
+    board.store.verdict(REVIEWER, task2, COMMIT, "pass", "", cause=request2.id)
+    with pytest.raises(StaleVerdict):
+        _accept(board.store, COORDINATOR, task2)
+
+
+def test_accept_replays_and_refuses_a_changed_reason(review):
+    board, task, claim = review
+    _reviewed_in_post(board, task, claim)
+    accepted = _accept(board.store, COORDINATOR, task)
+    assert _accept(board.store, COORDINATOR, task) == accepted
+    with pytest.raises(CauseReused):
+        _accept(board.store, COORDINATOR, task, reason="another reason")
+
+
+def test_accept_reason_is_bounded_and_single_line(review):
+    board, task, claim = review
+    _reviewed_in_post(board, task, claim)
+    with pytest.raises(TooLarge):
+        _accept(board.store, COORDINATOR, task, reason="x" * 501)
+    for reason in ("", "   ", "two\nlines", "bidi \u202e text"):
+        with pytest.raises(InvalidInput):
+            _accept(board.store, COORDINATOR, task, reason=reason)
+    assert _accept(board.store, COORDINATOR, task, reason="y" * 500)["data"]["reason"] == "y" * 500
+
+
+def test_review_authority_is_the_single_gate_for_pools_and_acceptance(review, monkeypatch):
+    """Placeholder for the two-owners work: a guest check added to the helper covers both actions."""
+    board, task, claim = review
+    calls = []
+
+    def refuse(db, actor, row):
+        calls.append(actor)
+        raise NotAllowed(reason="not_lead")
+
+    monkeypatch.setattr(store_eligibility, "review_authority", refuse)
+    with pytest.raises(NotAllowed):
+        _pool(board.store, COORDINATOR, task, REVIEWER, DESK)
+    _request(board, task, claim)
+    board.store.post(REVIEWER, task, "reviewed")
+    with pytest.raises(NotAllowed):
+        _accept(board.store, COORDINATOR, task)
+    assert calls == [COORDINATOR, COORDINATOR]
+
+    monkeypatch.setattr(store_eligibility, "review_authority", lambda db, actor, row: calls.append(actor))
+    assert _pool(board.store, GUEST, task, REVIEWER, GUEST)["type"] == "review.pool"
+    assert _accept(board.store, GUEST, task)["type"] == "review.accept"
+    assert calls[2:] == [GUEST, GUEST]
