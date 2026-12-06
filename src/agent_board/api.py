@@ -507,16 +507,21 @@ def _slots(store: Store, actor: str, method: str, path: str, values: dict[str, o
     if path == "/slots/take":
         ttl = args.pop("ttl", store_slots.DEFAULT_TTL)
         wait = args.pop("wait", store_slots.DEFAULT_WAIT)
-        fields = _Fields(args, required=("name",))
+        fields = _Fields(args, required=("name",), optional=("attempt",))
         if type(ttl) is not int or type(wait) is not int:
             raise InvalidInput()
-        grant = store_slots.take(store, actor, fields.text("name"), ttl=ttl, wait=wait)
-    elif path == "/slots/poll":
+        grant = store_slots.take(store, actor, fields.text("name"), ttl=ttl, wait=wait, attempt=fields.optional("attempt"))
+    elif path in ("/slots/poll", "/slots/renew"):
         ticket = args.pop("ticket", None)
-        fields = _Fields(args, required=("name",))
+        fields = _Fields(args, required=("name",), optional=("attempt",))
         if type(ticket) is not int:
             raise InvalidInput()
-        grant = store_slots.poll(store, actor, fields.text("name"), ticket)
+        op = store_slots.poll if path == "/slots/poll" else store_slots.renew
+        grant = op(store, actor, fields.text("name"), ticket, attempt=fields.optional("attempt"))
+    elif path == "/slots/withdraw":
+        fields = _Fields(args, required=("name", "attempt"))
+        store_slots.withdraw(store, actor, fields.text("name"), attempt=fields.text("attempt"))
+        return {"status": "withdrawn"}
     elif path == "/slots/release":
         fields = _Fields(args, required=("name",))
         store_slots.release(store, actor, fields.text("name"))

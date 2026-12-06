@@ -71,6 +71,9 @@ class Store(IdentityStore):
         busy_timeout: float = 5.0,
         on_claim_end: Callable[[Claim], None] | None = None,
     ) -> None:
+        from .store_slots import SlotLimits
+
+        self.slot_limits = SlotLimits.from_env()
         self._clock = clock if clock is not None else RealClock()
         self._event_fault: Callable[[str], None] | None = None
         self._lock = RLock()
@@ -111,6 +114,10 @@ class Store(IdentityStore):
         if self._on_claim_end is not None:
             for claim in ended:
                 self._on_claim_end(claim)
+
+    @staticmethod
+    def _is_host(actor: str) -> bool:
+        return actor == _OWNER
 
     def _require_role(self, actor: str, *allowed: str | None) -> None:
         if actor not in allowed:

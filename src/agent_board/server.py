@@ -33,7 +33,7 @@ from .errors import (
     NoRoute, NoTeam, NotATask, UseDocCommand,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, InvalidInput,
     CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
-    PickupRuntimeStartFailed,
+    PickupRuntimeStartFailed, SlotFull, SlotExpired, SlotLost,
     SessionReplaced, StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch, error_reason,
 )
 from .paths import LocalFiles, Paths
@@ -87,7 +87,9 @@ _STATUS_BY_CODE: dict[str, HTTPStatus] = {
     NotFound.code: HTTPStatus.NOT_FOUND,
     InvalidInput.code: HTTPStatus.BAD_REQUEST,
     BlankText.code: HTTPStatus.BAD_REQUEST,
-    "slot_full": HTTPStatus.CONFLICT,
+    SlotFull.code: HTTPStatus.CONFLICT,
+    SlotExpired.code: HTTPStatus.CONFLICT,
+    SlotLost.code: HTTPStatus.CONFLICT,
     "doc_conflict": HTTPStatus.CONFLICT,
     "no_change": HTTPStatus.CONFLICT,
     TooLarge.code: HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -341,6 +343,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             elif write and path == "/owner/open":
                 result = self._owner_open(values)
+            elif not write and path == "/slots/who" and self.headers.get("Authorization", "").partition(" ")[0].lower() != "bearer":
+                host = self.board.auth.owner_for_proof(self._owner_token())
+                result = dispatch(self.board.store, host, "GET", path, values)
             elif write and path == "/slots/force-release":
                 host = self.board.auth.owner_for_proof(self._owner_token())
                 result = dispatch(self.board.store, host, "POST", "/slots/release", values)

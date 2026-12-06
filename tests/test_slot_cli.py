@@ -1,21 +1,43 @@
 """Slot commands through the authenticated Unix routes on a disposable board."""
 
+from __future__ import annotations
+
 from contextlib import closing
+from pathlib import Path
+from time import monotonic
+from typing import Any, Protocol
 import json
 import sqlite3
 import sys
+import subprocess
 
 import pytest
+from _pytest.capture import CaptureResult
 
 from agent_board import cli, cli_lifecycle
 from agent_board.paths import Paths
+from agent_board.client import Client
+from agent_board.clock import FakeClock
 from conftest import BUILDER, COORDINATOR, OWNER, REVIEWER
-from helpers_server import http_board  # noqa: F401
+from helpers_server import Response, http_board  # noqa: F401
+
+
+class HttpBoard(Protocol):
+    database: Path
+    clock: FakeClock
+    tokens: dict[str, str]
+
+    def ok(self, method: str, path: str, **kwargs: object) -> dict[str, Any]: ...
+    def call(self, method: str, path: str, **kwargs: object) -> Response: ...
+
+
+class Command(Protocol):
+    def __call__(self, actor: str | None, *args: str) -> tuple[int, CaptureResult[str]]: ...
 
 
 @pytest.fixture
-def run(http_board, monkeypatch, capsys):
-    def command(actor, *args):
+def run(http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Command:
+    def command(actor: str | None, *args: str) -> tuple[int, CaptureResult[str]]:
         identity = ["--as", http_board.tokens[actor].partition(".")[0]] if actor else []
         monkeypatch.setattr(sys, "argv", ["board", *identity, "slot", *args])
         code = cli.main()
@@ -23,7 +45,7 @@ def run(http_board, monkeypatch, capsys):
     return command
 
 
-def test_cli_take_who_release_and_nonblocking_miss(run):
+def test_cli_take_who_release_and_nonblocking_miss(run: Command) -> None:
     code, output = run(BUILDER, "take", "suite", "--ttl", "15", "--json")
     assert code == 0 and json.loads(output.out)["expires_at"] == 115
     code, output = run(REVIEWER, "take", "suite", "--wait", "0", "--json")
@@ -36,10 +58,10 @@ def test_cli_take_who_release_and_nonblocking_miss(run):
     assert json.loads(run(REVIEWER, "who", "--json")[1].out)["slots"] == []
 
 
-def test_cli_wait_returns_only_after_grant(run, http_board, monkeypatch):
+def test_cli_wait_returns_only_after_grant(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent_board import cli_slots
     assert run(BUILDER, "take", "suite")[0] == 0
-    def unlock(_):
+    def unlock(_: float) -> None:
         http_board.ok("POST", "/slots/release", as_agent=BUILDER, body={"name": "suite"})
     monkeypatch.setattr(cli_slots, "sleep", unlock)
     code, output = run(REVIEWER, "take", "suite", "--wait", "10", "--json")
@@ -47,7 +69,7 @@ def test_cli_wait_returns_only_after_grant(run, http_board, monkeypatch):
     assert json.loads(output.out)["status"] == "held"
 
 
-def test_cli_host_force_checks_terminal_then_credential(run, http_board, monkeypatch):
+def test_cli_host_force_checks_terminal_then_credential(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch) -> None:
     assert run(BUILDER, "take", "suite")[0] == 0
     assert run(COORDINATOR, "release", "suite", "--force")[0] == 3
     Paths().save_owner_token(http_board.tokens[OWNER])
@@ -55,7 +77,7 @@ def test_cli_host_force_checks_terminal_then_credential(run, http_board, monkeyp
     assert run(None, "release", "suite", "--force")[0] == 0
 
 
-def test_routes_reject_spoofed_host_and_private_text(http_board, caplog):
+def test_routes_reject_spoofed_host_and_private_text(http_board: HttpBoard, caplog: pytest.LogCaptureFixture) -> None:
     private = "private-request sentinel!"
     for method, path, actor, payload, error in (
         ("POST", "/slots/take", BUILDER, {"name": private}, "invalid_input"),
@@ -73,12 +95,12 @@ def test_routes_reject_spoofed_host_and_private_text(http_board, caplog):
         assert db.execute("SELECT count(*) FROM events WHERE data LIKE ?", (f"%{private}%",)).fetchone() == (0,)
 
 
-def test_short_wait_can_observe_release_before_deadline(run, http_board, monkeypatch):
+def test_short_wait_can_observe_release_before_deadline(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent_board import cli_slots
     assert run(BUILDER, "take", "suite")[0] == 0
     # Patch only the wait loop's monotonic clock. The real HTTP client keeps its own deadlines.
-    tick = [cli_slots.monotonic()]
-    def release_then_wait(seconds):
+    tick = [monotonic()]
+    def release_then_wait(seconds: float) -> None:
         http_board.ok("POST", "/slots/release", as_agent=BUILDER, body={"name": "suite"})
         tick[0] += seconds
     monkeypatch.setattr(cli_slots, "monotonic", lambda: tick[0])
@@ -87,23 +109,172 @@ def test_short_wait_can_observe_release_before_deadline(run, http_board, monkeyp
     assert code == 0 and json.loads(output.out)["status"] == "held"
 
 
-def test_hostile_wait_is_refused_without_arithmetic_overflow(run):
+def test_hostile_wait_is_refused_without_arithmetic_overflow(run: Command) -> None:
     code, output = run(BUILDER, "take", "suite", "--wait", "9" * 400)
     assert code == 3 and "invalid_input" in output.err and "999999" not in output.err
 
 
-def test_malformed_grant_cannot_report_success_or_crash(run, monkeypatch):
-    from agent_board.client import Client
+def test_malformed_grant_cannot_report_success_or_crash(run: Command, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Client, "request", lambda *_args, **_fields: {"status": "held"})
     code, output = run(BUILDER, "take", "suite")
     assert code == 3 and "invalid_response" in output.err
 
 
-def test_full_queue_reports_contention_without_admitting_another_ticket(run, http_board, monkeypatch):
+def test_full_queue_reports_contention_without_admitting_another_ticket(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BOARD_SLOT_QUEUE_LIMIT", "1")
+    run: Command = request.getfixturevalue("run")
+    http_board: HttpBoard = request.getfixturevalue("http_board")
     assert run(BUILDER, "take", "suite")[0] == 0
     queued = http_board.ok("POST", "/slots/take", as_agent=REVIEWER, body={"name": "suite"})
     assert queued["status"] == "waiting"
     code, output = run(COORDINATOR, "take", "suite", "--wait", "1")
     assert code == 3 and "slot_full" in output.err and "slot who" in output.err
     assert len(http_board.ok("GET", "/slots/who", as_agent=REVIEWER)["slots"]) == 2
+
+
+def test_host_terminal_who_sees_other_channel(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_board.store import Store
+    from agent_board import store_slots
+    with closing(Store(http_board.database, clock=http_board.clock)) as store:
+        guest = store.join("guest-probe", "codex", channels=["other-channel"]).name
+        store_slots.take(store, guest, "foreign")
+    Paths().save_owner_token(http_board.tokens[OWNER])
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    assert json.loads(run(BUILDER, "who", "--json")[1].out)["slots"] == []
+    code, out = run(None, "who", "--json")
+    assert code == 0 and json.loads(out.out)["slots"][0]["name"] == "foreign"
+
+
+@pytest.mark.parametrize("interruption", ["deadline", "keyboard", "term"])
+def test_waiter_withdraws_on_every_interruption(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch, interruption: str) -> None:
+    import signal
+    from agent_board import cli_slots
+    assert run(BUILDER, "take", "suite")[0] == 0
+    tick = [monotonic()]
+    def interrupt(_: float) -> None:
+        if interruption == "keyboard":
+            raise KeyboardInterrupt
+        if interruption == "term":
+            # Baseline has no handler. Never deliver a default SIGTERM to the test worker.
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            handler(signal.SIGTERM, None)
+        tick[0] += 60
+    monkeypatch.setattr(cli_slots, "sleep", interrupt)
+    monkeypatch.setattr(cli_slots, "monotonic", lambda: tick[0])
+    assert run(REVIEWER, "take", "suite", "--wait", "10")[0] == {"term": 143, "keyboard": 130, "deadline": 1}[interruption]
+    assert [row["agent"] for row in http_board.ok("GET", "/slots/who", as_agent=BUILDER)["slots"]] == [BUILDER]
+
+
+def test_nonhead_cli_waits_longer(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_board import cli_slots
+    run(BUILDER, "take", "suite")
+    http_board.ok("POST", "/slots/take", as_agent=REVIEWER, body={"name": "suite"})
+    delays: list[float] = []
+    def stop(seconds: float) -> None:
+        delays.append(seconds)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli_slots, "sleep", stop)
+    assert run(COORDINATOR, "take", "suite")[0] == 130
+    assert 1 < delays[0] <= 5
+
+
+@pytest.mark.parametrize(("argv", "expected"), [([sys.executable, "-c", "raise SystemExit(37)"], 37), (["/missing-t138-command"], 127)])
+def test_slot_run_preserves_child_exit_releases_after_spawn_failure(run: Command, http_board: HttpBoard, argv: list[str], expected: int) -> None:
+    assert run(BUILDER, "run", "suite", "--", *argv)[0] == expected
+    assert http_board.ok("GET", "/slots/who", as_agent=BUILDER)["slots"] == []
+
+
+@pytest.mark.parametrize(("sent", "observed"), [("SIGINT", 42), ("SIGTERM", 43)])
+def test_os_signal_reaches_child_and_preserves_its_exit(http_board: HttpBoard, tmp_path: Path, sent: str, observed: int) -> None:
+    import os
+    import selectors
+    import signal
+    caller = http_board.tokens[BUILDER].partition(".")[0]
+    program = """import signal,sys
+signal.signal(signal.SIGINT, lambda *_: sys.exit(42))
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(43))
+print('ready', flush=True)
+signal.pause()
+"""
+    with subprocess.Popen([sys.executable, "-m", "agent_board.cli", "--as", caller, "slot", "run",
+                           "suite", "--", sys.executable, "-c", program], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as parent:
+        try:
+            with selectors.DefaultSelector() as ready:
+                assert parent.stdout is not None
+                ready.register(parent.stdout, selectors.EVENT_READ)
+                assert ready.select(8) and parent.stdout.readline().strip() == b"ready"
+            os.kill(parent.pid, getattr(signal, sent))
+            assert parent.wait(timeout=8) == observed
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+    assert http_board.ok("GET", "/slots/who", as_agent=REVIEWER)["slots"] == []
+
+
+def test_slot_run_waits_then_renews_past_original_ttl_and_preserves_argv(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import os
+    from agent_board import cli_slots
+    fifo = tmp_path / "finish"
+    os.mkfifo(fifo)
+    program = """import os, select, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
+assert select.select([fd], [], [], 8)[0]
+assert os.read(fd, 1) == b'x'
+assert sys.argv[2:] == ['--', '--ttl', 'from child']
+sys.exit(28)
+"""
+    assert run(REVIEWER, "take", "suite")[0] == 0
+    def release_holder(_: float) -> None:
+        http_board.ok("POST", "/slots/release", as_agent=REVIEWER, body={"name": "suite"})
+    monkeypatch.setattr(cli_slots, "sleep", release_holder)
+    real_request = Client.request
+    renewals: list[object] = []
+    def recording(client: Client, method: str, route: str, **kwargs: Any) -> dict[str, object]:
+        if route == "/slots/renew":
+            http_board.clock.advance(0.4)
+            contender = http_board.ok("POST", "/slots/take", as_agent=REVIEWER, body={"name": "suite", "wait": 0})
+            assert contender["status"] == "timeout"
+        reply = real_request(client, method, route, **kwargs)
+        if route == "/slots/renew":
+            renewals.append(reply["expires_at"])
+            if len(renewals) == 5:
+                os.write(writer, b"x")
+        return reply
+    monkeypatch.setattr(Client, "request", recording)
+    writer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        code, _ = run(BUILDER, "run", "suite", "--ttl", "1", "--", sys.executable, "-c", program, str(fifo), "--", "--ttl", "from child")
+    finally:
+        os.close(writer)
+    assert code == 28 and len(renewals) >= 5
+    assert http_board.ok("GET", "/slots/who", as_agent=REVIEWER)["slots"] == []
+
+
+def test_run_lease_loss_stops_child_before_cleanup_and_spares_successor(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
+    from agent_board import cli_slots
+    real_request = Client.request
+    real_spawn = subprocess.Popen
+    children: list[subprocess.Popen[bytes]] = []
+
+    def spawn(argv: list[str], *, start_new_session: bool) -> subprocess.Popen[bytes]:
+        child = real_spawn(argv, start_new_session=start_new_session)
+        children.append(child)
+        return child
+
+    def replace_holder(client: Client, method: str, path: str, **kwargs: Any) -> dict[str, object]:
+        if path == "/slots/renew" and children:
+            http_board.ok("POST", "/slots/release", as_agent=BUILDER, body={"name": "suite"})
+            http_board.ok("POST", "/slots/take", as_agent=BUILDER, body={"name": "suite"})
+        if path == "/slots/withdraw":
+            assert children[0].returncode == -signal.SIGKILL
+        return real_request(client, method, path, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    monkeypatch.setattr(Client, "request", replace_holder)
+    code, output = run(BUILDER, "run", "--ttl", "1", "suite", "--", sys.executable, "-c", "import signal; signal.pause()")
+    assert code == 128 + signal.SIGKILL and "slot_lost" in output.err
+    successor, = http_board.ok("GET", "/slots/who", as_agent=BUILDER)["slots"]
+    assert successor["agent"] == BUILDER and successor["status"] == "held"

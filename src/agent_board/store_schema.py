@@ -385,4 +385,14 @@ V10_SLOTS = (
     "CREATE INDEX slot_fifo ON slot_tickets(name,id)",
     "CREATE INDEX slot_expiry ON slot_tickets(expires_at)",
 )
-SCHEMA = (*SCHEMA_V9, *V10_SLOTS)
+SLOT_REQUEST_SCHEMA = (
+    """CREATE TABLE slot_requests (
+        ticket INTEGER PRIMARY KEY REFERENCES slot_tickets(id) ON DELETE CASCADE,
+        wait_until REAL NOT NULL,
+        attempt TEXT
+    )""",
+    """CREATE INDEX slot_holder_history ON events(json_extract(data,'$.slot'),json_extract(data,'$.holder'),id DESC)
+       WHERE type IN ('slot.take','slot.release','slot.expire')""",
+    "CREATE INDEX slot_agent_tickets ON slot_tickets(agent)",
+)
+SCHEMA = (*SCHEMA_V9, *V10_SLOTS, *SLOT_REQUEST_SCHEMA)

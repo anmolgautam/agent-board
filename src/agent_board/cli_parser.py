@@ -3,15 +3,30 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 import math
 import re
 import sys
-from typing import NoReturn, cast
+from typing import Any, NoReturn, cast
 
 from .install import execute_cli
 
 
 class _Parser(argparse.ArgumentParser):
+    command_tail = False
+
+    def parse_known_args(self, args: Iterable[str] | None = None, namespace: Any = None) -> tuple[Any, list[str]]:
+        if self.command_tail and args is not None:
+            args = list(args)
+            if "--" not in args:
+                return super().parse_known_args(args, namespace)
+            # argparse otherwise consumes literal "--" arguments belonging to the child.
+            split = args.index("--")
+            parsed, unknown = super().parse_known_args(args[:split], namespace)
+            parsed.argv = list(args[split + 1:])
+            return parsed, unknown
+        return super().parse_known_args(args, namespace)
+
     def error(self, message: str) -> NoReturn:
         # argparse may include arbitrary argument values in its diagnostics.
         self.print_usage(sys.stderr)
@@ -219,9 +234,14 @@ def parser() -> argparse.ArgumentParser:
 
     slots = _group(commands, "slot", "take turns running shared jobs")
     take = _command(slots, "take", "wait in order for a named job slot")
-    take.add_argument("name")
-    take.add_argument("--ttl", type=int, help="lease in seconds (default 600, maximum 14400)")
-    take.add_argument("--wait", type=int, help="queue timeout in seconds (default 600, maximum 3600); 0 tries once")
+    run_slot = _command(slots, "run", "hold a renewable slot while running a command")
+    for acquiring in (take, run_slot):
+        acquiring.add_argument("name")
+        acquiring.add_argument("--ttl", type=int, help="lease in seconds (default 600, maximum 14400)")
+        acquiring.add_argument("--wait", type=int, help="queue timeout in seconds (default 600, maximum 3600); 0 tries once")
+    run_slot.command_tail = True
+    run_slot.set_defaults(argv=[])
+    run_slot.usage = "%(prog)s [--ttl SECONDS] [--wait SECONDS] NAME -- COMMAND [ARG ...]"
     release = _command(slots, "release", "release a named slot")
     release.add_argument("name")
     release.add_argument("--force", action="store_true", help="release another agent's slot from the host terminal")
@@ -275,11 +295,11 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Check and normalize parsed command arguments."""
     if args.command == "doc" and args.action in {"create", "update"} and ((args.repo_file is None) != (args.commit is None)):
         parser.error("--repo-file and --commit required together")
-    if args.command == "run":
-        if not 0 < args.max_seconds <= 14400:
+    if args.command == "run" or (args.command == "slot" and args.action == "run"):
+        if args.command == "run" and not 0 < args.max_seconds <= 14400:
             parser.error("invalid runtime limit")
         argv = cast(list[str], args.argv)
-        if argv and argv[0] == "--":
+        if args.command == "run" and argv and argv[0] == "--":
             argv = argv[1:]
         if not argv:
             parser.error("missing command")
