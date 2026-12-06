@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from errno import ECONNREFUSED, ENOENT
-from http.client import HTTPConnection, HTTPException, HTTPResponse
+from http.client import HTTPConnection, HTTPException, HTTPResponse, IncompleteRead
 import json
 from pathlib import Path
 import re
@@ -19,7 +19,7 @@ from urllib.request import HTTPHandler, HTTPRedirectHandler, ProxyHandler, Reque
 from . import BUILD_HEADER, build_id
 from .auth import RotationFailed, RotationPending, Unauthorized
 from .errors import (
-    WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
+    WrongRepo, WrongBranch, BranchRequired, NotGitRoot, TooManyWaiters,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
     NoRoute, NoTeam, NotATask, UseDocCommand, error_reason,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
@@ -28,6 +28,7 @@ from .errors import (
 )
 from .paths import LocalFiles, OwnerFilePermissions, Paths
 from .release import ReleaseStatus, check_release, response_build
+from .store_common import MAX_PAGE_SIZE
 from .store_identity import Session
 
 _RETRY_DELAYS = (0.05, 0.1)
@@ -98,7 +99,7 @@ class _Overloaded(Busy):
 
 _ERRORS = {
     error.code: error for error in (
-        LocalFiles, OwnerFilePermissions, RotationFailed, RotationPending,
+        TooManyWaiters, LocalFiles, OwnerFilePermissions, RotationFailed, RotationPending,
         AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
         InvalidTransition, MethodNotAllowed, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
         NotATask, UseDocCommand, NoRoute, NoTeam, WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
@@ -120,6 +121,10 @@ def _json_object(stream: BinaryIO) -> dict[str, object]:
     data = stream.read(_MAX_RESPONSE_BYTES + 1)
     if len(data) > _MAX_RESPONSE_BYTES:
         raise InvalidResponse()
+    return _decode_object(data)
+
+
+def _decode_object(data: bytes) -> dict[str, object]:
     try:
         value: object = json.loads(data)
     except (ValueError, RecursionError):
@@ -202,7 +207,7 @@ class Client:
                 or (not reclaim and not path.startswith("/docs/") and isinstance(cause, str) and bool(cause))
             )
         )
-        timeout = 40.0 if path == "/wait" else 10.0
+        timeout = 40.0 if path in {"/wait", "/wait/stream"} else 10.0
         for delay in (*_RETRY_DELAYS, None):
             remaining = timeout if deadline is None else deadline - monotonic()
             if remaining <= 0:
@@ -233,11 +238,61 @@ class Client:
                 sleep(delay)
         raise Busy()
 
+    def wait_stream(
+        self, *, after: int | None = None, page_size: int = 16, timeout: float = 30, retry_delay: float = 1,
+    ) -> Iterator[dict[str, object]]:
+        """Follow new inbox deliveries, replaying incomplete reads from the last consumed page."""
+        if ((after is not None and (type(after) is not int or not 0 <= after < 2**63))
+                or type(page_size) is not int or not 1 <= page_size <= MAX_PAGE_SIZE
+                or not 0 < timeout <= 30 or not 0.1 <= retry_delay <= 30):
+            raise InvalidInput()
+        while True:
+            started = monotonic()
+            try:
+                page = self.request("GET", "/wait/stream", after=after, limit=page_size, timeout=timeout)
+            except (Unreachable, Busy):
+                sleep(retry_delay)
+                continue
+            if page == {"timeout": True}:
+                # Shutdown can end a long poll early, before the socket stops accepting.
+                pause = min(timeout, retry_delay) - (monotonic() - started)
+                if pause > 0:
+                    sleep(pause)
+                continue
+            if page == {"replaced": True}:
+                yield page
+                return
+            cursor = page.get("cursor")
+            entries = page.get("entries")
+            if (type(cursor) is not int or not 0 <= cursor < 2**63 or not isinstance(entries, list)
+                    or len(entries) > page_size or (after is None and entries) or (after is not None and cursor <= after)):
+                raise InvalidResponse()
+            previous = after if after is not None else 0
+            for entry in entries:
+                position = entry.get("cursor") if isinstance(entry, dict) else None
+                if type(position) is not int or not previous < position <= cursor:
+                    raise InvalidResponse()
+                previous = position
+            yield from entries
+            after = cursor
+
     def _send(self, request: Request, *, timeout: float) -> dict[str, object]:
         try:
             with self._opener.open(request, timeout=timeout) as reply:
                 if _check_build.get() is not None:
                     _compare_build(reply.headers.get(BUILD_HEADER))
+                if request.selector.partition("?")[0] == "/wait/stream":
+                    if reply.length is None:
+                        # A restart can cut the reply between its status and length header.
+                        if not reply.chunked and not reply.read(1):
+                            raise Unreachable()
+                        raise InvalidResponse()
+                    if reply.length > _MAX_RESPONSE_BYTES:
+                        raise InvalidResponse()
+                    try:
+                        return _decode_object(reply.read())
+                    except IncompleteRead:
+                        raise Unreachable() from None
                 return _json_object(reply)
         except HTTPError as error:
             with error:

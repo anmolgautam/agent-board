@@ -320,3 +320,9 @@ class UseDocCommand(BoardError):
     """The requested change belongs to the document workflow."""
 
     code = "use_doc_command"
+
+
+class TooManyWaiters(BoardError):
+    """All concurrent wait slots are in use."""
+
+    code = "too_many_waiters"
