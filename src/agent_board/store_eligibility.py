@@ -18,21 +18,39 @@ _JOINS = """
     LEFT JOIN agents builder_agent ON builder_agent.name=:actor
     LEFT JOIN agents reviewer_agent ON reviewer_agent.name=t.reviewer
 """
-_REFUSAL = """CASE
+
+
+def _same_model(db: sqlite3.Connection, left: str, right: str) -> str:
+    """Return the SQL predicate for two ``agents`` rows that count as the same model.
+
+    Every cross-model rule (task binding, assignment, verdicts) goes through this one predicate.
+    """
+    same = f"{left}.kind={right}.kind"
+    # Historical stores used to seed upgrades have no generic kinds or tool column.
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
+        same += (
+            f" AND ({left}.kind <> 'other' OR "
+            f"tool_slug({left}.tool_name) = tool_slug({right}.tool_name))"
+        )
+    return same
+
+
+def _refusal(db: sqlite3.Connection) -> str:
+    return f"""CASE
     WHEN m.team IS NULL OR t.team IS NULL OR m.team!=t.team THEN 'not_in_team'
     WHEN ch.lead=:actor THEN 'lead_cannot_build'
-    WHEN reviewer_agent.kind=builder_agent.kind {same_slug} THEN 'not_allowed'
+    WHEN {_same_model(db, "reviewer_agent", "builder_agent")} THEN 'not_allowed'
     WHEN :first AND t.builder IS NOT NULL AND t.builder!=:actor THEN 'not_allowed'
     END"""
 
 
-def _refusal(db: sqlite3.Connection) -> str:
-    # Historical stores used to seed upgrades have no generic kinds or tool column.
-    same_slug = ""
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
-        same_slug = ("AND (builder_agent.kind <> 'other' OR "
-                     "tool_slug(builder_agent.tool_name) = tool_slug(reviewer_agent.tool_name))")
-    return _REFUSAL.format(same_slug=same_slug)
+def same_model(db: sqlite3.Connection, first: str, second: str) -> bool:
+    """Report whether two registered agents count as the same model for review."""
+    row = db.execute(
+        f"SELECT {_same_model(db, 'a', 'b')} FROM agents a JOIN agents b ON b.name=:second WHERE a.name=:first",
+        {"first": first, "second": second},
+    ).fetchone()
+    return bool(row is not None and row[0])
 
 
 def check(
