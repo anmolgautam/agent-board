@@ -4,12 +4,17 @@ from collections.abc import Iterator, Sequence
 import json
 from pathlib import PurePosixPath, PureWindowsPath
 import sqlite3
+from typing import cast
 from unicodedata import category, normalize
 
 from .errors import FilesOverlap, InvalidInput, LeadCannotBuild, NotAllowed, NotInTeam, TooLarge
 from .path_policy import forbidden_path_part
 from .states import closed_states_json
 from .store_common import _check_text
+from .store_roles import lead
+
+# A realistic pool holds two or three review desks.
+MAX_REVIEWER_POOL = 32
 
 # Both the scheduler and each write evaluate this rule against the proposed binding.
 _JOINS = """
@@ -83,6 +88,66 @@ def check(
         raise LeadCannotBuild()
     if row[0] is not None:
         raise NotAllowed()
+
+
+def review_authority(db: sqlite3.Connection, actor: str, task: sqlite3.Row) -> None:
+    """Gate every change to how a task is reviewed: setting its pool and accepting a reviewed delta.
+
+    Today the channel lead holds this power. When tasks record their owning owner, the owner-side
+    check belongs here and nowhere else.
+    """
+    if actor != lead(db, task["channel"]):
+        raise NotAllowed(reason="not_lead")
+
+
+def reviewer_pool(db: sqlite3.Connection, task: sqlite3.Row) -> tuple[str, ...]:
+    """Return the task's current reviewer pool, or nothing once a later assignment replaced it.
+
+    The newest ``review.pool`` event names the pool and its first member is the task's reviewer.
+    Any later assignment or move naming a different reviewer ends the pool.
+    """
+    row = db.execute(
+        "SELECT id, data FROM events WHERE thread_id=? AND type='review.pool' ORDER BY id DESC LIMIT 1", (task["id"],),
+    ).fetchone()
+    if row is None:
+        return ()
+    members = tuple(json.loads(row["data"])["members"])
+    if not members or members[0] != task["reviewer"]:
+        return ()
+    replaced = db.execute(
+        """SELECT 1 FROM events WHERE thread_id=? AND id>? AND type IN ('task.assign','task.move')
+           AND json_extract(data,'$.reviewer') IS NOT ? LIMIT 1""",
+        (task["id"], row["id"], members[0]),
+    ).fetchone()
+    return () if replaced else members
+
+
+def reviewer_refusal(db: sqlite3.Connection, actor: str, task: sqlite3.Row) -> str | None:
+    """Name why this agent may not review the task's work, or return None when it may."""
+    row = db.execute(
+        f"""
+        SELECT CASE
+            WHEN t.builder=:actor OR EXISTS (SELECT 1 FROM claims WHERE agent=:actor AND task_id=t.id)
+                THEN 'same_builder'
+            WHEN {_same_model(db, "reviewer_agent", "builder_agent")} THEN 'reviewer_kind'
+        END FROM tasks t JOIN agents reviewer_agent ON reviewer_agent.name=:actor
+        LEFT JOIN agents builder_agent ON builder_agent.name=t.builder
+        WHERE t.id=:task
+    """,
+        {"actor": actor, "task": task["id"]},
+    ).fetchone()
+    if row is None:
+        return "not_allowed"
+    return cast(str | None, row[0])
+
+
+def require_reviewer(db: sqlite3.Connection, actor: str, task: sqlite3.Row) -> None:
+    """Allow the assigned reviewer or any pool member who may review this task's work."""
+    if actor not in (reviewer_pool(db, task) or (task["reviewer"],)):
+        raise NotAllowed("Identity cannot perform this action")
+    reason = reviewer_refusal(db, actor, task)
+    if reason is not None:
+        raise NotAllowed("Identity cannot perform this action", reason=reason)
 
 
 def ready(db: sqlite3.Connection, actor: str, channel: str | None, limit: int) -> Iterator[sqlite3.Row]:

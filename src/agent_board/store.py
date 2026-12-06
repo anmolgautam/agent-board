@@ -172,6 +172,8 @@ class Store(IdentityStore):
         )} | {task["builder"], task["reviewer"]}
         if kind == "task.create":
             recipients.update(store_roles.task_targets(self._db, task))
+        if kind == "review.request":
+            recipients.update(store_eligibility.reviewer_pool(self._db, task))
         if kind == "verdict" and task["state"] == "passed_review":
             recipients.add(self._coordinator(task["channel"]))
         if kind == "state.stale":

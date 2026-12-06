@@ -5,7 +5,7 @@ from time import monotonic
 from typing import cast
 
 from .errors import InvalidInput, NotFound, WrongRepo
-from . import store_grants, store_repo
+from . import store_grants, store_repo, store_review
 from .store_repo import Repository
 from .store import Agent, Store
 from .store_records import MoveSnapshot
@@ -321,6 +321,9 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "done"):
             fields = _Fields(values, required=("merged", "cause"))
             return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause")))
+        case ("POST", "tasks", task, "reviewer-pool"):
+            fields = _Fields(values, required=("members",), arrays=("members",))
+            return asdict(store_review.set_pool(store, actor, task, fields.array("members")))
         case ("POST", "ack"):
             if values.get("all") is True:
                 filters = {k: v for k, v in values.items() if k != "all"}
