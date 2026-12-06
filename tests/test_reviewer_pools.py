@@ -182,6 +182,31 @@ def test_pool_member_of_the_builders_model_is_refused(review):
     assert board.store.verdict(REVIEWER, task, COMMIT, "pass", "", cause=request.id).author == REVIEWER
 
 
+@pytest.mark.parametrize("settlement", ["verdict", "accept"])
+def test_generic_pool_members_are_checked_by_tool_slug(board, settlement):
+    store = board.store
+    store.join("gemini-builder", "other", channels=[CHANNEL], team="claude", tool="Gemini CLI")
+    store.join("gemini-reviewer", "other", channels=[CHANNEL], team="claude", tool=".GEMINI-pro")
+    store.join("aider-reviewer", "other", channels=[CHANNEL], team="claude", tool="Aider")
+    task = store.create_task(COORDINATOR, CHANNEL, "Generic tools", team="claude",
+                             builder="gemini-builder", reviewer=REVIEWER).task_id
+    _pool(store, COORDINATOR, task, "aider-reviewer", "gemini-reviewer")
+    claim = store.claim("gemini-builder", task, worktree=board.worktree)
+    request = store.review_request("gemini-builder", task, claim.id, COMMIT)
+
+    if settlement == "verdict":
+        with pytest.raises(NotAllowed) as refused:
+            store.verdict("gemini-reviewer", task, COMMIT, "pass", "", cause=request.id)
+        assert refused.value.details["reason"] == "reviewer_kind"
+        assert store.verdict("aider-reviewer", task, COMMIT, "pass", "", cause=request.id).author == "aider-reviewer"
+    else:
+        store.post("gemini-reviewer", task, "Reviewed the delta")
+        with pytest.raises(NotFound, match="review post"):
+            _accept(store, COORDINATOR, task)
+        store.post("aider-reviewer", task, "Reviewed the delta")
+        assert _accept(store, COORDINATOR, task)["data"]["reviewer"] == "aider-reviewer"
+
+
 def test_builder_in_the_pool_never_reviews_its_own_task(review):
     board, task, claim = review
     _pool(board.store, COORDINATOR, task, REVIEWER, BUILDER, DESK)
