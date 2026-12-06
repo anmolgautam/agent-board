@@ -1,18 +1,32 @@
 """Acquire a job slot without holding open a server worker while queued."""
 
 import argparse
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 import os
 import signal
 import subprocess
 import sys
 from types import FrameType
+from typing import BinaryIO
 from uuid import uuid4
 from time import monotonic, sleep
 
+from . import slot_supervisor
 from .client import Client, InvalidResponse
 from .errors import BoardError, InvalidInput, SlotLost
 from .store_slots import DEFAULT_WAIT, MAX_TTL, MAX_WAIT
+
+
+class SlotReapFailed(BoardError):
+    """The supervisor could not confirm that the job group stopped."""
+
+    code = "slot_reap_failed"
+
+
+def _pipe(resources: ExitStack) -> tuple[BinaryIO, BinaryIO]:
+    read_fd, write_fd = os.pipe()
+    return (resources.enter_context(os.fdopen(read_fd, "rb", buffering=0)),
+            resources.enter_context(os.fdopen(write_fd, "wb", buffering=0)))
 
 
 def _line(row: dict[str, object]) -> str:
@@ -46,7 +60,9 @@ class _Invocation:
         self.name = name
         self.client = client
         self.attempt = uuid4().hex
-        self.child: subprocess.Popen[bytes] | None = None
+        self.control: BinaryIO | None = None
+        self.can_withdraw = True
+        self.forwarded = False
         self.received = 0
         self.stop_at = 0.0
         self.sleeping = False
@@ -56,15 +72,16 @@ class _Invocation:
             return
         self.received = number
         self.stop_at = monotonic() + 5
-        if self.child is not None:
-            self.signal_child(number)
+        if self.control is not None:
+            self.forward_signal()
         elif self.sleeping:
             raise KeyboardInterrupt
 
-    def signal_child(self, number: int) -> None:
-        if self.child is not None:
-            with suppress(ProcessLookupError):
-                os.killpg(self.child.pid, number)
+    def forward_signal(self) -> None:
+        if self.control is not None and self.received and not self.forwarded:
+            self.forwarded = True
+            with suppress(BrokenPipeError):
+                self.control.write(bytes([self.received]))
 
     def request(self, action: str, *, deadline: float | None = None, **fields: object) -> dict[str, object]:
         return self.client.request("POST", "/slots/" + action, name=self.name, attempt=self.attempt, deadline=deadline, **fields)
@@ -102,38 +119,51 @@ class _Invocation:
         confirmed = heartbeat(monotonic() + ttl * 2 / 3)
         if self.received:
             return 128 + self.received
-        try:
-            self.child = subprocess.Popen(argv, start_new_session=True)  # noqa: S603 - user-supplied argv, no shell
-        except FileNotFoundError:
-            return 127
-        except OSError:
-            return 126
-        try:
-            if self.received:  # A signal can arrive inside Popen before the child handle is available.
-                self.signal_child(self.received)
-            while True:
-                now = monotonic()
-                if self.received and now >= self.stop_at:
-                    self.signal_child(signal.SIGKILL)
-                delay = confirmed + ttl / 3 - now
-                if delay <= 0:
-                    if now >= confirmed + ttl * 2 / 3:
-                        raise SlotLost()
-                    confirmed = heartbeat(confirmed + ttl * 2 / 3)
-                    continue
+        with ExitStack() as resources:
+            control_in, control_out = _pipe(resources)
+            result_in, result_out = _pipe(resources)
+            os.set_blocking(result_in.fileno(), False)
+            command = [sys.executable, "-I", "-S", slot_supervisor.__file__,
+                       str(control_in.fileno()), str(result_out.fileno()), *argv]
+            supervisor = subprocess.Popen(  # noqa: S603 - fixed interpreter and supervisor, argv passed verbatim
+                command, pass_fds=(control_in.fileno(), result_out.fileno()), start_new_session=True,
+            )
+            # Only this process owns control_out. EOF survives SIGKILL as well as orderly shutdown.
+            self.can_withdraw = False
+            control_in.close()
+            result_out.close()
+            self.control = control_out
+            try:
+                self.forward_signal()  # Includes a signal received during spawn.
+                while True:
+                    now = monotonic()
+                    if self.received and now >= self.stop_at:
+                        break
+                    delay = confirmed + ttl / 3 - now
+                    if delay <= 0:
+                        if now >= confirmed + ttl * 2 / 3:
+                            raise SlotLost()
+                        confirmed = heartbeat(confirmed + ttl * 2 / 3)
+                        continue
+                    try:
+                        supervisor.wait(timeout=min(delay, 1))
+                    except subprocess.TimeoutExpired:
+                        continue
+                    break
+            except BoardError as error:
+                print(f"Slot renewal failed ({error.code}). Stopping the command.", file=sys.stderr)
+            finally:
+                self.control = None
+                control_out.close()
                 try:
-                    self.child.wait(timeout=min(delay, 1))
-                except subprocess.TimeoutExpired:
-                    continue
-                break
-        except BoardError as error:
-            print(f"Slot renewal failed ({error.code}). Stopping the command.", file=sys.stderr)
-        finally:
-            # Reap on renewal failure and clean up descendants before freeing the slot.
-            self.signal_child(signal.SIGKILL)
-            code = self.child.wait(timeout=5)
-            self.child = None
-        return code if code >= 0 else 128 - code
+                    exitcode = supervisor.wait(timeout=slot_supervisor.REAP_SECONDS + 1)
+                    receipt = result_in.read(1)
+                except (OSError, subprocess.TimeoutExpired):
+                    raise SlotReapFailed() from None
+                if exitcode != 0 or not receipt:
+                    raise SlotReapFailed()
+                self.can_withdraw = True
+            return receipt[0]
 
 
 def execute(args: argparse.Namespace, client: Client) -> tuple[dict[str, object], str, int]:
@@ -152,7 +182,7 @@ def execute(args: argparse.Namespace, client: Client) -> tuple[dict[str, object]
     previous = {}
     keep = False
     try:
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
             previous[sig] = signal.signal(sig, invocation.interrupt)
         result = invocation.acquire(args, wait)
         if invocation.received:
@@ -173,7 +203,7 @@ def execute(args: argparse.Namespace, client: Client) -> tuple[dict[str, object]
         return {}, "", 128 + (invocation.received or signal.SIGINT)
     finally:
         try:
-            if not keep:
+            if not keep and invocation.can_withdraw:
                 try:
                     invocation.request("withdraw")
                 except BoardError as error:

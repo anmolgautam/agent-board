@@ -26,7 +26,6 @@ from .store_schema import (
     V7_TABLES,
     V8_INDEXES,
     V10_SLOTS,
-    SLOT_REQUEST_SCHEMA,
     THREAD_TABLE_V7,
     TASK_TABLE,
     THREAD_INDEXES,
@@ -65,9 +64,7 @@ def _counts(db: sqlite3.Connection, version: int) -> dict[str, int]:
     if version >= 7:
         tables += ("docs", "doc_versions", "doc_comments")
     if version >= 10:
-        tables += ("slot_tickets",)
-        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='slot_requests'").fetchone():
-            tables += ("slot_requests",)
+        tables += ("slot_tickets", "slot_requests")
     return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
 
 
@@ -402,29 +399,15 @@ def _v8_to_v9(db: sqlite3.Connection, now: float) -> None:
     db.execute("DROP TABLE temp.saved_agents")
 
 
-def _verify_slot_schema(db: sqlite3.Connection, statements: tuple[str, ...] = (*V10_SLOTS, *SLOT_REQUEST_SCHEMA)) -> None:
+def _verify_slot_schema(db: sqlite3.Connection) -> None:
     # SQLite's authorizer can silently ignore a CREATE, including the single-holder index.
-    for statement in statements:
+    for statement in V10_SLOTS:
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE sql=?", (statement,)).fetchone():
             raise MigrationFailed(stage="v10_slots")
 
 
-def _early_slot_layout(db: sqlite3.Connection, version: int) -> bool:
-    if version != 10 or db.execute("SELECT 1 FROM sqlite_schema WHERE name='slot_requests'").fetchone():
-        return False
-    _verify_slot_schema(db, V10_SLOTS)
-    return True
-
-
-def _repair_early_slots(db: sqlite3.Connection, now: float) -> None:
-    _statements(db, SLOT_REQUEST_SCHEMA)
-    db.execute("INSERT INTO slot_requests(ticket,wait_until) SELECT id,expires_at FROM slot_tickets")
-    db.execute("UPDATE slot_tickets SET expires_at=min(expires_at,?+5) WHERE held=0", (now,))
-    _verify_slot_schema(db)
-
-
 def _v9_to_v10(db: sqlite3.Connection, now: float) -> None:
-    _statements(db, (*V10_SLOTS, *SLOT_REQUEST_SCHEMA))
+    _statements(db, V10_SLOTS)
     _verify_slot_schema(db)
 
 
@@ -439,10 +422,9 @@ def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
         with db:
             db.execute("BEGIN")
             source = _version(db)
-            repair_slots = _early_slot_layout(db, source)
-            if source == SCHEMA_VERSION and not repair_slots:
+            if source == SCHEMA_VERSION:
                 return
-            if source not in _STEPS and not repair_slots:
+            if source not in _STEPS:
                 raise MigrationFailed()
             revision = db.execute("PRAGMA data_version").fetchone()[0]
             counts = _counts(db, source)
@@ -454,7 +436,7 @@ def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
         db.execute("PRAGMA foreign_keys=OFF")
         with db:
             db.execute("BEGIN IMMEDIATE")
-            if _version(db) == SCHEMA_VERSION and not _early_slot_layout(db, SCHEMA_VERSION):
+            if _version(db) == SCHEMA_VERSION:
                 return
             if _version(db) != source or db.execute("PRAGMA data_version").fetchone()[0] != revision:
                 raise MigrationFailed()
@@ -462,9 +444,6 @@ def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
             # A dangling v3 task id could otherwise resolve to a new room id.
             if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise MigrationFailed()
-            if repair_slots:
-                stage = "v10_slot_requests"
-                _repair_early_slots(db, now)
             for version in range(source, SCHEMA_VERSION):
                 stage = f"v{version}_to_v{version + 1}"
                 step = _STEPS.get(version)
@@ -532,7 +511,7 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                 version = SCHEMA_VERSION
     if version > SCHEMA_VERSION:
         raise SchemaNew()
-    if version in _STEPS or _early_slot_layout(db, version):
+    if version in _STEPS:
         _upgrade(db, path.absolute(), now)
     elif version != SCHEMA_VERSION:
         raise SchemaOld()

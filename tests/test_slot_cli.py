@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from time import monotonic
 from typing import Any, Protocol
@@ -185,31 +185,41 @@ def test_slot_run_preserves_child_exit_releases_after_spawn_failure(run: Command
     assert http_board.ok("GET", "/slots/who", as_agent=BUILDER)["slots"] == []
 
 
-@pytest.mark.parametrize(("sent", "observed"), [("SIGINT", 42), ("SIGTERM", 43)])
+@pytest.mark.parametrize(("sent", "observed"), [("SIGINT", 42), ("SIGTERM", 43), ("SIGHUP", 44), ("SIGQUIT", 45)])
 def test_os_signal_reaches_child_and_preserves_its_exit(http_board: HttpBoard, tmp_path: Path, sent: str, observed: int) -> None:
     import os
     import selectors
     import signal
     caller = http_board.tokens[BUILDER].partition(".")[0]
-    program = """import signal,sys
+    program = """import os,signal,sys
+signal.alarm(10)
 signal.signal(signal.SIGINT, lambda *_: sys.exit(42))
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(43))
-print('ready', flush=True)
+signal.signal(signal.SIGHUP, lambda *_: sys.exit(44))
+signal.signal(signal.SIGQUIT, lambda *_: sys.exit(45))
+print(os.getpid(), flush=True)
 signal.pause()
 """
     with subprocess.Popen([sys.executable, "-m", "agent_board.cli", "--as", caller, "slot", "run",
                            "suite", "--", sys.executable, "-c", program], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as parent:
+        child_pid = None
         try:
             with selectors.DefaultSelector() as ready:
                 assert parent.stdout is not None
                 ready.register(parent.stdout, selectors.EVENT_READ)
-                assert ready.select(8) and parent.stdout.readline().strip() == b"ready"
+                assert ready.select(8)
+                child_pid = int(parent.stdout.readline())
             os.kill(parent.pid, getattr(signal, sent))
             assert parent.wait(timeout=8) == observed
+            with pytest.raises(ProcessLookupError):
+                os.kill(child_pid, 0)
         finally:
             if parent.poll() is None:
                 parent.kill()
+            if child_pid is not None:
+                with suppress(ProcessLookupError):
+                    os.kill(child_pid, signal.SIGKILL)
     assert http_board.ok("GET", "/slots/who", as_agent=REVIEWER)["slots"] == []
 
 
@@ -252,29 +262,137 @@ sys.exit(28)
     assert http_board.ok("GET", "/slots/who", as_agent=REVIEWER)["slots"] == []
 
 
-def test_run_lease_loss_stops_child_before_cleanup_and_spares_successor(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_lease_loss_stops_child_before_cleanup_and_spares_successor(
+    run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    import os
     import signal
-    from agent_board import cli_slots
     real_request = Client.request
-    real_spawn = subprocess.Popen
-    children: list[subprocess.Popen[bytes]] = []
-
-    def spawn(argv: list[str], *, start_new_session: bool) -> subprocess.Popen[bytes]:
-        child = real_spawn(argv, start_new_session=start_new_session)
-        children.append(child)
-        return child
+    started = tmp_path / "job-pid"
+    program = """import os,pathlib,signal,sys
+signal.alarm(10)
+target = pathlib.Path(sys.argv[1])
+temp = target.with_suffix(".tmp")
+temp.write_text(str(os.getpid()))
+temp.replace(target)
+signal.pause()
+"""
 
     def replace_holder(client: Client, method: str, path: str, **kwargs: Any) -> dict[str, object]:
-        if path == "/slots/renew" and children:
+        if path == "/slots/renew" and started.exists():
             http_board.ok("POST", "/slots/release", as_agent=BUILDER, body={"name": "suite"})
             http_board.ok("POST", "/slots/take", as_agent=BUILDER, body={"name": "suite"})
         if path == "/slots/withdraw":
-            assert children[0].returncode == -signal.SIGKILL
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(started.read_text()), 0)
         return real_request(client, method, path, **kwargs)
 
-    monkeypatch.setattr(subprocess, "Popen", spawn)
     monkeypatch.setattr(Client, "request", replace_holder)
-    code, output = run(BUILDER, "run", "--ttl", "1", "suite", "--", sys.executable, "-c", "import signal; signal.pause()")
+    code, output = run(BUILDER, "run", "--ttl", "1", "suite", "--", sys.executable, "-c", program, str(started))
     assert code == 128 + signal.SIGKILL and "slot_lost" in output.err
     successor, = http_board.ok("GET", "/slots/who", as_agent=BUILDER)["slots"]
     assert successor["agent"] == BUILDER and successor["status"] == "held"
+
+
+@pytest.mark.parametrize("whole_group", [False, True], ids=["wrapper", "wrapper-group"])
+def test_killed_wrapper_stops_job_tree_before_lease_expiry(http_board: HttpBoard, whole_group: bool) -> None:
+    import os
+    import selectors
+    import signal
+
+    caller = http_board.tokens[BUILDER].partition(".")[0]
+    job = """import os,signal,subprocess,sys
+child = subprocess.Popen([sys.executable, "-c", "import signal; signal.alarm(15); signal.pause()"])
+print(os.getpid(), os.getpgrp(), flush=True)
+signal.alarm(15)
+signal.pause()
+"""
+    with subprocess.Popen([sys.executable, "-m", "agent_board.cli", "--as", caller, "slot", "run",
+                           "suite", "--ttl", "20", "--", sys.executable, "-c", job],
+                          start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as wrapper:
+        pgid = None
+        try:
+            with selectors.DefaultSelector() as ready:
+                assert wrapper.stdout is not None
+                ready.register(wrapper.stdout, selectors.EVENT_READ)
+                assert ready.select(5)
+                pid, pgid = map(int, wrapper.stdout.readline().split())
+                assert pgid != os.getpgrp()
+                (os.killpg if whole_group else os.kill)(wrapper.pid, signal.SIGKILL)
+                assert wrapper.wait(timeout=3) == -signal.SIGKILL
+                # Both the job and its subprocess retain stdout until they terminate.
+                assert ready.select(7), "job tree outlived supervisor cleanup"
+                assert os.read(wrapper.stdout.fileno(), 1) == b""
+                # EOF can precede completion of the supervisor's waitpid.
+                from time import sleep
+                end = monotonic() + 2
+                while monotonic() < end:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    sleep(0.01)
+                else:
+                    pytest.fail("job leader was not reaped")
+            assert http_board.ok("POST", "/slots/take", as_agent=REVIEWER, body={"name": "suite", "wait": 0})["status"] == "timeout"
+        finally:
+            if pgid is not None:
+                with suppress(ProcessLookupError):
+                    os.killpg(pgid, signal.SIGKILL)
+            if wrapper.poll() is None:
+                wrapper.kill()
+
+
+def test_unconfirmed_reap_keeps_ticket(run: Command, http_board: HttpBoard, monkeypatch: pytest.MonkeyPatch) -> None:
+    original_wait = subprocess.Popen.wait
+
+    def timeout_cleanup(proc: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        if timeout is not None and timeout >= 5:
+            raise subprocess.TimeoutExpired("test job", timeout)
+        return original_wait(proc, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", timeout_cleanup)
+    code, output = run(BUILDER, "run", "suite", "--", sys.executable, "-c", "pass")
+    assert code == 3 and "slot_reap_failed" in output.err
+    holder, = http_board.ok("GET", "/slots/who", as_agent=REVIEWER)["slots"]
+    assert holder["agent"] == BUILDER and holder["status"] == "held"
+
+
+def test_supervisor_reap_timeout_sends_no_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import ExitStack
+    import os
+    from agent_board import slot_supervisor
+
+    original_wait = subprocess.Popen.wait
+
+    def unconfirmed(proc: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        code = original_wait(proc, timeout=timeout)
+        if timeout == slot_supervisor.REAP_SECONDS:
+            raise subprocess.TimeoutExpired("test job", timeout)
+        return code
+
+    monkeypatch.setattr(subprocess.Popen, "wait", unconfirmed)
+    with ExitStack() as fds:
+        control, keepalive = os.pipe()
+        receipt, result = os.pipe()
+        for fd in (control, keepalive, receipt, result):
+            fds.callback(os.close, fd)
+        monkeypatch.setattr(sys, "argv", ["supervisor", str(control), str(result), sys.executable, "-c", "pass"])
+        assert slot_supervisor.main() != 0
+        os.set_blocking(receipt, False)
+        with pytest.raises(BlockingIOError):
+            os.read(receipt, 1)
+
+
+def test_supervisor_exit_without_receipt_keeps_ticket(
+    run: Command, http_board: HttpBoard, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent_board import slot_supervisor
+
+    silent_exit = tmp_path / "silent.py"
+    silent_exit.write_text("raise SystemExit(0)")
+    monkeypatch.setattr(slot_supervisor, "__file__", str(silent_exit))
+    code, output = run(BUILDER, "run", "suite", "--", sys.executable, "-c", "pass")
+    assert code == 3 and "slot_reap_failed" in output.err
+    holder, = http_board.ok("GET", "/slots/who", as_agent=REVIEWER)["slots"]
+    assert holder["agent"] == BUILDER and holder["status"] == "held"

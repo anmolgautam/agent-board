@@ -404,3 +404,15 @@ def test_concurrent_resumers_only_one_can_start_work(board: Board) -> None:
     assert sorted(race_results(workers, results)) == [(waiting.ticket, False), (waiting.ticket, True)]
     holder, = slots.who(board.store, REVIEWER).slots
     assert holder.agent == REVIEWER and holder.status == "held"
+
+
+def test_slot_limits_import_does_not_load_store() -> None:
+    import subprocess
+    import sys
+    probe = """import sys
+from agent_board.store_slots import SlotLimits
+assert 'agent_board.store' not in sys.modules
+from agent_board.store import Store
+"""
+    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr

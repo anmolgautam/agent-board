@@ -79,24 +79,12 @@ def test_interrupted_holder_index_creation_leaves_v9_retriable(tmp_path: Path, a
         assert db.execute("SELECT channel FROM channels").fetchall() == [("builder-room",)]
 
 
-def test_earlier_lane_v10_preserves_holder_and_bounds_existing_waiter(tmp_path: Path) -> None:
-    from agent_board.clock import FakeClock
-    from agent_board.store import Store
-    from agent_board import store_slots
-    path = tmp_path / "earlier.sqlite"
-    with closing(sqlite3.connect(path)) as db, db:
-        for statement in (*store_schema.SCHEMA_V9, *store_schema.V10_SLOTS[:4]):
-            db.execute(statement)
-        db.execute("PRAGMA user_version=10")
-        db.execute("INSERT INTO channels(channel) VALUES ('c')")
-        db.execute("INSERT INTO threads(id,channel,kind,name) VALUES (1,'c','room','leads')")
-        for name, held in (("a", 1), ("b", 0)):
-            db.execute("""INSERT INTO agents(name,kind,channels) VALUES (?,'codex','["c"]')""", (name,))
-            db.execute("INSERT INTO slot_tickets(name,agent,room,ttl,held,expires_at) VALUES ('suite',?,1,30,?,700)", (name, held))
-    with closing(Store(path, clock=FakeClock(100))) as reopened:
-        holder, waiter = store_slots.who(reopened, "a").slots
-        assert holder.expires_at == 700 and 100 < waiter.expires_at <= 117
-    backup, = tmp_path.glob("earlier.sqlite.v10-backup-*")
-    with closing(sqlite3.connect(backup)) as old:
-        assert old.execute("SELECT expires_at FROM slot_tickets WHERE held=0").fetchone() == (700,)
-        assert old.execute("SELECT 1 FROM sqlite_schema WHERE name='slot_requests'").fetchone() is None
+def test_current_slot_schema_opens_without_repair_probe(tmp_path: Path) -> None:
+    path = tmp_path / "current.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        store_migrate.initialize(db, path, 100)
+        queries: list[str] = []
+        db.set_trace_callback(queries.append)
+        store_migrate.initialize(db, path, 101)
+        assert not any("sqlite_schema" in sql for sql in queries)
+        assert db.execute("SELECT count(*) FROM slot_requests").fetchone() == (0,)

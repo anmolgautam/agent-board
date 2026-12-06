@@ -105,6 +105,7 @@ _HINTS = {
     "port_in_use": "Choose another port with board serve --port.",
     "sandbox_denied": "Your sandbox blocks the board's socket or state folder; ask the owner to allow it (see docs/guide.md)",
     "stale_verdict": "Read the thread and review the current request.",
+    "slot_reap_failed": "Job cleanup could not be confirmed. The slot is retained until lease expiry.",
     "slot_lost": "This run no longer holds a confirmed slot lease.",
     "slot_expired": "The slot lease expired. Take the slot again before starting work.",
     "invalid_slot_config": "Check the server slot capacity settings.",

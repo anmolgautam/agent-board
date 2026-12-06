@@ -1,14 +1,19 @@
 """Database-backed FIFO tickets for jobs shared across all board channels."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 import json
 import os
 import re
 import sqlite3
 
 from .errors import AlreadyExists, InvalidInput, NotAllowed, NotFound, SlotFull, SlotExpired, SlotLost, InvalidSlotConfig
-from .store import Store
 from .store_common import MAX_PAGE_SIZE
+
+if TYPE_CHECKING:
+    from .store import Store
 
 
 DEFAULT_TTL = 600
@@ -76,7 +81,7 @@ class SlotLimits:
     per_agent: int
 
     @classmethod
-    def from_env(cls) -> "SlotLimits":
+    def from_env(cls) -> SlotLimits:
         """Load validated host settings before opening the database."""
         return cls(_setting("BOARD_SLOT_NAME_LIMIT", 64, 128), _setting("BOARD_SLOT_QUEUE_LIMIT", MAX_PAGE_SIZE, 500),
                    _setting("BOARD_SLOT_CAPACITY", 500, 5000), _setting("BOARD_SLOT_AGENT_LIMIT", 8, 5000))

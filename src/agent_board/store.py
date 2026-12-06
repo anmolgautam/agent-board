@@ -32,6 +32,7 @@ from .store_records import (
     read_events, same_commit, stored_event_type,
 )
 from .store_migrate import initialize
+from .store_slots import SlotLimits
 from . import store_sidebar
 from .store_sidebar import PendingItem
 from .states import closed_states_json, is_closed, lease_runs, transition
@@ -71,8 +72,6 @@ class Store(IdentityStore):
         busy_timeout: float = 5.0,
         on_claim_end: Callable[[Claim], None] | None = None,
     ) -> None:
-        from .store_slots import SlotLimits
-
         self.slot_limits = SlotLimits.from_env()
         self._clock = clock if clock is not None else RealClock()
         self._event_fault: Callable[[str], None] | None = None
