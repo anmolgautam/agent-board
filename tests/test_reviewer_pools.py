@@ -159,3 +159,123 @@ def test_guest_agent_cannot_add_itself_to_a_host_task_pool(review):
             _pool(board.store, actor, task, REVIEWER, actor)
         assert refused.value.details["reason"] == "not_lead"
     assert _pool(board.store, COORDINATOR, task, REVIEWER, DESK)["type"] == "review.pool"
+
+
+# Verdicts from pool members.
+
+def test_any_eligible_pool_member_posts_the_verdict(review):
+    board, task, claim = review
+    _pool(board.store, COORDINATOR, task, REVIEWER, DESK, CURSOR)
+    request = _request(board, task, claim)
+    verdict = board.store.verdict(DESK, task, COMMIT, "pass", "delta reviewed", cause=request.id)
+    assert (verdict.type, verdict.author, verdict.state) == ("verdict", DESK, "passed_review")
+    assert board.store.verdict(DESK, task, COMMIT, "pass", "delta reviewed", cause=request.id) == verdict
+
+
+def test_pool_member_of_the_builders_model_is_refused(review):
+    board, task, claim = review
+    _pool(board.store, COORDINATOR, task, REVIEWER, CODEX_DESK)
+    request = _request(board, task, claim)
+    with pytest.raises(NotAllowed) as refused:
+        board.store.verdict(CODEX_DESK, task, COMMIT, "pass", "", cause=request.id)
+    assert refused.value.details["reason"] == "reviewer_kind"
+    assert board.store.verdict(REVIEWER, task, COMMIT, "pass", "", cause=request.id).author == REVIEWER
+
+
+def test_builder_in_the_pool_never_reviews_its_own_task(review):
+    board, task, claim = review
+    _pool(board.store, COORDINATOR, task, REVIEWER, BUILDER, DESK)
+    with board.store._write():  # DESK once held a claim on this task, as a replaced builder would
+        board.store._db.execute(
+            "INSERT INTO claims(task_id, agent, worktree, superseded) VALUES (?, ?, '/gone', 1)", (int(task[1:]), DESK),
+        )
+    request = _request(board, task, claim)
+    for former in (BUILDER, DESK):
+        with pytest.raises(NotAllowed) as refused:
+            board.store.verdict(former, task, COMMIT, "pass", "", cause=request.id)
+        assert refused.value.details["reason"] == "same_builder"
+
+
+def test_agent_outside_the_pool_is_refused(review):
+    board, task, claim = review
+    _pool(board.store, COORDINATOR, task, REVIEWER, DESK)
+    request = _request(board, task, claim)
+    for outsider in (OBSERVER, GUEST, COORDINATOR):
+        with pytest.raises(NotAllowed):
+            board.store.verdict(outsider, task, COMMIT, "pass", "", cause=request.id)
+
+
+def test_pool_members_lose_review_rights_when_a_single_reviewer_replaces_the_pool(review):
+    board, task, claim = review
+    _pool(board.store, COORDINATOR, task, REVIEWER, DESK)
+    board.store.task_assign(COORDINATOR, task, reviewer=OBSERVER)
+    request = _request(board, task, claim)
+    with pytest.raises(NotAllowed):
+        board.store.verdict(DESK, task, COMMIT, "pass", "", cause=request.id)
+    assert board.store.verdict(OBSERVER, task, COMMIT, "pass", "", cause=request.id).author == OBSERVER
+
+
+def test_second_pool_verdict_on_the_same_request_is_stale(review):
+    board, task, claim = review
+    _pool(board.store, COORDINATOR, task, REVIEWER, DESK, CURSOR)
+    request = _request(board, task, claim)
+    board.store.verdict(CURSOR, task, COMMIT, "findings", "P2 naming", cause=request.id)
+    with pytest.raises(StaleVerdict):
+        board.store.verdict(DESK, task, COMMIT, "pass", "", cause=request.id)
+    assert board.store._db.execute("SELECT count(*) FROM verdicts").fetchone()[0] == 1
+
+
+def _verdict_worker(path, task, actor, commit, cause, barrier, results):
+    from agent_board.clock import FakeClock
+    from agent_board.errors import BoardError
+    from agent_board.store import Store
+
+    store = Store(path, clock=FakeClock(100), busy_timeout=15)
+    try:
+        barrier.wait(timeout=15)
+        try:
+            event = store.verdict(actor, task, commit, "pass", f"{actor} looked", cause=cause)
+        except BoardError as error:
+            results.put((actor, error.code))
+        else:
+            results.put((actor, event.id))
+    finally:
+        store.close()
+
+
+def test_six_pool_members_race_in_real_processes_and_one_verdict_counts(review):
+    board, task, claim = review
+    desks = [f"claude-race-{number}" for number in range(6)]
+    for name in desks:
+        board.store.join(name, "claude", channels=[CHANNEL], team="claude")
+    _pool(board.store, COORDINATOR, task, *desks)
+    request = _request(board, task, claim)
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(len(desks))
+    results = context.Queue()
+    workers = [
+        context.Process(target=_verdict_worker, args=(board.path, task, name, COMMIT, request.id, barrier, results))
+        for name in desks
+    ]
+    try:
+        for process in workers:
+            process.start()
+        deadline = time.monotonic() + 30
+        for process in workers:
+            process.join(timeout=max(0.0, deadline - time.monotonic()))
+            assert process.exitcode == 0
+        outcomes = dict(results.get(timeout=max(0.0, deadline - time.monotonic())) for _ in workers)
+    finally:
+        for process in workers:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=2)
+        results.close()
+    winners = {actor: outcome for actor, outcome in outcomes.items() if outcome.startswith("e-")}
+    assert len(winners) == 1, outcomes
+    assert sorted(outcome for outcome in outcomes.values() if not outcome.startswith("e-")) == ["stale_verdict"] * 5
+    (winner, event_id), = winners.items()
+    rows = board.store._db.execute("SELECT request_id, event_id FROM verdicts").fetchall()
+    assert [tuple(row) for row in rows] == [(int(request.id[2:]), int(event_id[2:]))]
+    verdicts = [event for event in board.store.read_thread(BUILDER, task, limit=50) if event.type == "verdict"]
+    assert [(event.id, event.author) for event in verdicts] == [(event_id, winner)]

@@ -850,9 +850,9 @@ class Store(IdentityStore):
     def verdict(
         self, actor: str, task_id: str, commit: str, result: str, text: str, *, cause: str | None = None,
     ) -> Event:
-        """Record the assigned reviewer's verdict for the named request and SHA."""
+        """Record a verdict from the assigned reviewer or an eligible pool member for the named request and SHA."""
         with self._thread_write(actor, task_id) as (task, now):
-            self._require_role(actor, task["reviewer"])
+            store_eligibility.require_reviewer(self._db, actor, task)
             if cause is None or _COMMIT.fullmatch(commit) is None:
                 raise StaleVerdict()
             commit = commit.lower()
