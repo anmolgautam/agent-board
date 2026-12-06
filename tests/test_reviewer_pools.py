@@ -302,6 +302,7 @@ def test_lead_accepts_a_delta_a_pool_member_reviewed_in_a_post(review):
     }
     assert BUILDER in accepted["recipients"]
     assert [event.type for event in board.store.read_thread(BUILDER, task, limit=50)].count("verdict") == 0
+    assert board.store.handoff(BUILDER, task).state == "passed_review"
     done = board.store.mark_done(COORDINATOR, task, merged="d4e5f60", cause=accepted["id"])
     assert done.state == "done"
 
