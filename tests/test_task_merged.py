@@ -11,7 +11,7 @@ import pytest
 
 from agent_board import cli
 from agent_board.clock import FakeClock
-from agent_board.errors import BoardError, FilesOverlap, InvalidInput, NotAllowed, WrongRepo
+from agent_board.errors import BoardError, BranchRequired, FilesOverlap, InvalidInput, NotAllowed, WrongBranch, WrongRepo
 from agent_board.store import Store
 from agent_board.store_repo import Repository
 from conftest import BUILDER, COORDINATOR, REVIEWER, add_worktree, init_committed_git
@@ -34,6 +34,12 @@ def _commit(repo, message, *parents):
     )
 
 
+def _merge_into_main(repo, head):
+    _git(repo, "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid",
+         "merge", "--no-ff", "--no-gpg-sign", "--no-edit", head)
+    return _git(repo, "rev-parse", "refs/heads/main")
+
+
 def _pass(store, task, claim, head):
     request = store.review_request(BUILDER, task, claim.id, head)
     return store.verdict(REVIEWER, task, head, "pass", "Reviewed", cause=request.id)
@@ -43,6 +49,7 @@ def _pass(store, task, claim, head):
 def reviewed_repo(tmp_path):
     root = tmp_path / "repo"
     init_committed_git(root)
+    _git(root, "branch", "-M", "main")
     repo = Repository.inspect(root)
     path = tmp_path / "board.sqlite"
     checkout = add_worktree(root, tmp_path / "builder")
@@ -65,8 +72,8 @@ def _reserve(store):
 
 
 def test_merge_commit_closes_task_and_releases_files_immediately(reviewed_repo, monkeypatch, tmp_path):
-    store, _, repo, base, head, task, _, passed = reviewed_repo
-    merged = _commit(repo, "merge", base, head)
+    store, _, repo, _, head, task, _, passed = reviewed_repo
+    merged = _merge_into_main(repo, head)
     with pytest.raises(FilesOverlap):
         _reserve(store)
 
@@ -79,6 +86,74 @@ def test_merge_commit_closes_task_and_releases_files_immediately(reviewed_repo, 
     assert store.mark_merged(COORDINATOR, task, merge_sha=merged) == event
     assert store.mark_done(COORDINATOR, task, merged=merged, cause=passed.id) == event
     assert _reserve(store).task_id != task
+
+
+@pytest.mark.parametrize("candidate", ["reviewed_head", "feature_descendant"])
+def test_merge_requires_commit_reachable_from_integration_branch(reviewed_repo, candidate):
+    store, _, repo, _, head, task, _, _ = reviewed_repo
+    supplied = _commit(repo, "feature descendant", head) if candidate == "feature_descendant" else head
+    _git(repo, "update-ref", "refs/heads/topic", supplied)
+
+    with pytest.raises(WrongBranch, match="reachable from the integration branch"):
+        store.mark_merged(COORDINATOR, task, merge_sha=supplied)
+    assert store.handoff(BUILDER, task).state == "passed_review"
+    with pytest.raises(FilesOverlap):
+        _reserve(store)
+
+
+@pytest.mark.parametrize("lookalike_ref", [False, True], ids=["missing", "lookalike"])
+def test_merge_refuses_when_no_integration_branch_resolves(reviewed_repo, lookalike_ref):
+    store, _, repo, _, head, task, _, _ = reviewed_repo
+    merged = _merge_into_main(repo, head)
+    _git(repo, "branch", "-M", "topic")
+    if lookalike_ref:
+        _git(repo, "update-ref", "refs/heads/refs/heads/main", merged)
+
+    with pytest.raises(BranchRequired, match="Cannot resolve an integration branch"):
+        store.mark_merged(COORDINATOR, task, merge_sha=merged)
+    assert store.handoff(BUILDER, task).state == "passed_review"
+
+
+def test_origin_head_takes_precedence_over_local_main(reviewed_repo):
+    store, _, repo, base, head, task, _, _ = reviewed_repo
+    merged = _merge_into_main(repo, head)
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", base)
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+
+    with pytest.raises(WrongBranch, match="reachable from the integration branch"):
+        store.mark_merged(COORDINATOR, task, merge_sha=merged)
+
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", merged)
+    _git(repo, "branch", "-M", "topic")
+    assert store.mark_merged(COORDINATOR, task, merge_sha=merged).state == "done"
+
+
+@pytest.mark.parametrize("fallback", ["main", "master"])
+def test_merge_falls_back_to_local_integration_branch(reviewed_repo, fallback):
+    store, _, repo, _, head, task, _, _ = reviewed_repo
+    merged = _merge_into_main(repo, head)
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/missing")
+    if fallback == "master":
+        _git(repo, "branch", "-M", "master")
+
+    assert store.mark_merged(COORDINATOR, task, merge_sha=merged).state == "done"
+
+
+@pytest.mark.parametrize("manual_first", [True, False], ids=["manual-first", "verified-first"])
+def test_manual_and_verified_merge_repeat_across_spellings(reviewed_repo, manual_first):
+    store, _, repo, _, head, task, _, passed = reviewed_repo
+    merged = _merge_into_main(repo, head)
+    abbreviated = merged[:12].upper()
+    if manual_first:
+        first = store.mark_done(COORDINATOR, task, merged=abbreviated, cause=passed.id)
+        replay = store.mark_merged(COORDINATOR, task, merge_sha=merged)
+    else:
+        first = store.mark_merged(COORDINATOR, task, merge_sha=merged)
+        replay = store.mark_done(COORDINATOR, task, merged=abbreviated, cause=passed.id)
+
+    assert replay == first
+    assert first.data["merged_commit"] == merged
+    assert [event for event in store.read_thread(BUILDER, task) if event.type == "task.done"] == [first]
 
 
 @pytest.mark.parametrize("source", ["sibling", "other_repo", "replace_ref", "hex_ref", "tree", "tag"])
@@ -120,7 +195,7 @@ def test_verified_merge_requires_a_bound_repo_but_legacy_done_still_works(board)
 
 
 def test_only_host_lead_may_record_merge(reviewed_repo, monkeypatch):
-    store, _, _, _, head, task, _, passed = reviewed_repo
+    store, _, repo, _, head, task, _, passed = reviewed_repo
 
     def unexpected_git(*args, **kwargs):
         pytest.fail("a refused merge must not run Git")
@@ -133,11 +208,13 @@ def test_only_host_lead_may_record_merge(reviewed_repo, monkeypatch):
             with pytest.raises(NotAllowed):
                 store.mark_done(actor, task, merged=head, cause=passed.id)
 
-    assert store.mark_merged(COORDINATOR, task, merge_sha=head).state == "done"
+    merged = _merge_into_main(repo, head)
+    assert store.mark_merged(COORDINATOR, task, merge_sha=merged).state == "done"
 
 
 def test_task_merged_cli_uses_bound_repo(http_board, monkeypatch, capsys, tmp_path):
     task, claim = http_board.start()
+    _git(http_board.repo, "branch", "-M", "topic")
     head = _git(http_board.repo, "rev-parse", "HEAD")
     merged = _commit(http_board.repo, "merge", head)
     request = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER, body={"commit": head, "claim_id": claim})
@@ -153,6 +230,11 @@ def test_task_merged_cli_uses_bound_repo(http_board, monkeypatch, capsys, tmp_pa
     assert "invalid_input" in output.err and "private-marker" not in output.err
 
     monkeypatch.setattr(sys, "argv", [*command, merged, "--json"])
+    assert cli.main() == 3
+    output = capsys.readouterr()
+    assert "branch_required" in output.err and "integration branch" in output.err
+
+    _git(http_board.repo, "update-ref", "refs/heads/main", merged)
     assert cli.main() == 0
     event = json.loads(capsys.readouterr().out)
     assert event["type"] == "task.done" and event["state"] == "done"
@@ -173,6 +255,7 @@ def _competing_merge(path, task, sha, barrier, results):
 def test_only_one_distinct_merge_wins_across_processes(reviewed_repo):
     store, path, repo, _, head, task, _, _ = reviewed_repo
     candidates = [_commit(repo, f"candidate {i}", head) for i in range(8)]
+    _git(repo, "update-ref", "refs/heads/main", _commit(repo, "integrate all candidates", *candidates))
     context = multiprocessing.get_context("spawn")
     barrier = context.Barrier(len(candidates))
     results = context.Queue()
@@ -216,6 +299,7 @@ def test_merge_proof_walks_ten_times_a_hundred_commit_history(reviewed_repo):
     )
     _git(repo, "fast-import", "--quiet", input=stream)
     merged = _git(repo, "rev-parse", "refs/heads/load")
+    _git(repo, "update-ref", "refs/heads/main", merged)
     assert _git(repo, "rev-list", "--count", f"{head}..{merged}") == "1000"
     assert store.mark_merged(COORDINATOR, task, merge_sha=merged, deadline=monotonic() + 10).state == "done"
 
@@ -229,7 +313,7 @@ def _paused_merge(path, task, sha, barrier, results):
 
     def pause(*args, **kwargs):
         result = git(*args, **kwargs)
-        if "merge-base" in args:
+        if "merge-base" in args and args[-2] == sha:
             barrier.wait(timeout=5)
             barrier.wait(timeout=5)
         return result
@@ -246,6 +330,7 @@ def _paused_merge(path, task, sha, barrier, results):
 def test_new_pass_between_git_and_write_fences_merge(reviewed_repo):
     store, path, repo, base, head, task, claim, _ = reviewed_repo
     merged = _commit(repo, "merge previous pass", head)
+    _git(repo, "update-ref", "refs/heads/main", merged)
     new_head = _commit(repo, "new pass", base)
     context = multiprocessing.get_context("spawn")
     barrier = context.Barrier(2)

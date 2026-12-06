@@ -321,7 +321,7 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             return asdict(store.task_cancel(actor, task, fields.text("reason"), cause=fields.optional("cause")))
         case ("POST", "tasks", task, "done"):
             fields = _Fields(values, required=("merged", "cause"))
-            return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause")))
+            return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause"), proof=proof))
         case ("POST", "tasks", task, "pr"):
             fields = _Fields(values, required=("url", "head"))
             return asdict(store.record_pr(actor, task, url=fields.text("url"), head=fields.text("head")))

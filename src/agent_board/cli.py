@@ -190,6 +190,11 @@ class _Output:
                 self._print(line + cleanup, sys.stderr)
                 return
         hint = _HINTS.get(error.code, "Check the board and try again.")
+        if args is not None and args.command == "task" and args.action == "merged":
+            if error.code == "branch_required":
+                hint = "Cannot resolve an integration branch from origin/HEAD, main, or master in the attached repository."
+            elif error.code == "wrong_branch":
+                hint = "Cannot verify the merge commit is reachable from the integration branch."
         if error.details.get("join_lost") is True:
             hint = "The join may have succeeded. If the handle is unavailable, join under a new name."
         elif error.code == "not_allowed" and isinstance(channel := error.details.get("control_channel"), str):
