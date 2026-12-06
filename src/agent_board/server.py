@@ -376,7 +376,7 @@ class _Handler(BaseHTTPRequestHandler):
                         session, _timeout(query), event_types=api.inbox_types(query.get("type")), task_id=query.get("task"),
                         observe=self._wait_seen,
                     )
-                elif write and (path == "/claim" or re.fullmatch(r"/tasks/[^/]+/(?:takeover|reclaim)", path)):
+                elif write and (path == "/claim" or re.fullmatch(r"/tasks/[^/]+/(?:takeover|reclaim|merged)", path)):
                     with self.board.store.authenticated(session) as agent:
                         self._seen = self.board.capture_seen(agent.name, session.handle)
                     result = dispatch(self.board.store, agent, self.command, path, values, proof=session)

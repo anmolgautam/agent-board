@@ -1,0 +1,269 @@
+"""Verified task closure against a real, disposable Git checkout."""
+
+from contextlib import closing
+import json
+import multiprocessing
+import subprocess
+import sys
+from time import monotonic
+
+import pytest
+
+from agent_board import cli
+from agent_board.clock import FakeClock
+from agent_board.errors import BoardError, FilesOverlap, InvalidInput, NotAllowed, WrongRepo
+from agent_board.store import Store
+from agent_board.store_repo import Repository
+from conftest import BUILDER, COORDINATOR, REVIEWER, add_worktree, init_committed_git
+from helpers_server import CHANNEL, http_board
+
+
+OWNED = "context/clear.py"
+GUEST = "guest-reviewer"
+
+
+def _git(repo, *args, input=None):
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True, input=input, timeout=10).strip()
+
+
+def _commit(repo, message, *parents):
+    return _git(
+        repo, "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid",
+        "commit-tree", _git(repo, "rev-parse", "HEAD^{tree}"), *[part for parent in parents for part in ("-p", parent)],
+        "-m", message,
+    )
+
+
+def _pass(store, task, claim, head):
+    request = store.review_request(BUILDER, task, claim.id, head)
+    return store.verdict(REVIEWER, task, head, "pass", "Reviewed", cause=request.id)
+
+
+@pytest.fixture
+def reviewed_repo(tmp_path):
+    root = tmp_path / "repo"
+    init_committed_git(root)
+    repo = Repository.inspect(root)
+    path = tmp_path / "board.sqlite"
+    checkout = add_worktree(root, tmp_path / "builder")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, "reviewed", base)
+    with closing(Store(path, clock=FakeClock(100))) as store:
+        store.join(COORDINATOR, "claude", channels=[CHANNEL], repository=repo)
+        store.join(BUILDER, "codex", channels=[CHANNEL], team="claude", repository=repo)
+        store.join(REVIEWER, "claude", channels=[CHANNEL], team="claude", repository=repo)
+        store.join(GUEST, "claude", channels=[CHANNEL], repository=repo)
+        store.lead_take(COORDINATOR, CHANNEL)
+        task = store.create_task(COORDINATOR, CHANNEL, "Ship a change", builder=BUILDER, reviewer=REVIEWER, owned_files=[OWNED]).task_id
+        claim = store.claim(BUILDER, task, worktree=checkout)
+        passed = _pass(store, task, claim, head)
+        yield store, path, root, base, head, task, claim, passed
+
+
+def _reserve(store):
+    return store.create_task(COORDINATOR, CHANNEL, "Use the freed file", owned_files=[OWNED])
+
+
+def test_merge_commit_closes_task_and_releases_files_immediately(reviewed_repo, monkeypatch, tmp_path):
+    store, _, repo, base, head, task, _, passed = reviewed_repo
+    merged = _commit(repo, "merge", base, head)
+    with pytest.raises(FilesOverlap):
+        _reserve(store)
+
+    monkeypatch.chdir(tmp_path)
+    event = store.mark_merged(COORDINATOR, task, merge_sha=merged[:12].upper())
+    assert (event.type, event.state, event.author, event.cause) == ("task.done", "done", COORDINATOR, passed.id)
+    assert event.data["merged_commit"] == merged
+    assert event in store.inbox(BUILDER)
+    assert store.handoff(BUILDER, task).state == "done"
+    assert store.mark_merged(COORDINATOR, task, merge_sha=merged) == event
+    assert store.mark_done(COORDINATOR, task, merged=merged, cause=passed.id) == event
+    assert _reserve(store).task_id != task
+
+
+@pytest.mark.parametrize("source", ["sibling", "other_repo", "replace_ref", "hex_ref", "tree", "tag"])
+def test_merge_fails_without_local_commit_ancestry(reviewed_repo, tmp_path, source):
+    store, _, repo, base, head, task, _, _ = reviewed_repo
+    sibling = _commit(repo, "sibling", base)
+    supplied = sibling
+    if source == "other_repo":
+        other = tmp_path / "other"
+        init_committed_git(other)
+        _git(other, "fetch", str(repo), head)
+        supplied = _commit(other, "other merge", head)
+    elif source == "replace_ref":
+        _git(repo, "replace", sibling, _commit(repo, "replacement", head))
+    elif source == "hex_ref":
+        supplied = "deadbeef"
+        _git(repo, "update-ref", f"refs/heads/{supplied}", head)
+    elif source == "tree":
+        supplied = _git(repo, "rev-parse", "HEAD^{tree}")
+    elif source == "tag":
+        _git(repo, "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid",
+             "tag", "-a", "-m", "review tag", "review-tag", head)
+        supplied = _git(repo, "rev-parse", "review-tag")
+
+    with pytest.raises(InvalidInput, match="Cannot verify merge ancestry") as refusal:
+        store.mark_merged(COORDINATOR, task, merge_sha=supplied)
+    assert supplied not in str(refusal.value)
+    assert store.handoff(BUILDER, task).state == "passed_review"
+    with pytest.raises(FilesOverlap):
+        _reserve(store)
+
+
+def test_verified_merge_requires_a_bound_repo_but_legacy_done_still_works(board):
+    task, claim = board.start()
+    passed = _pass(board.store, task, claim, "abcdef1")
+    with pytest.raises(WrongRepo):
+        board.store.mark_merged(COORDINATOR, task, merge_sha="abcdef2")
+    assert board.store.mark_done(COORDINATOR, task, merged="abcdef2", cause=passed.id).state == "done"
+
+
+def test_only_host_lead_may_record_merge(reviewed_repo, monkeypatch):
+    store, _, _, _, head, task, _, passed = reviewed_repo
+
+    def unexpected_git(*args, **kwargs):
+        pytest.fail("a refused merge must not run Git")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("agent_board.store_repo.git", unexpected_git)
+        for actor in (GUEST, BUILDER, REVIEWER):
+            with pytest.raises(NotAllowed):
+                store.mark_merged(actor, task, merge_sha=head)
+            with pytest.raises(NotAllowed):
+                store.mark_done(actor, task, merged=head, cause=passed.id)
+
+    assert store.mark_merged(COORDINATOR, task, merge_sha=head).state == "done"
+
+
+def test_task_merged_cli_uses_bound_repo(http_board, monkeypatch, capsys, tmp_path):
+    task, claim = http_board.start()
+    head = _git(http_board.repo, "rev-parse", "HEAD")
+    merged = _commit(http_board.repo, "merge", head)
+    request = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER, body={"commit": head, "claim_id": claim})
+    passed = http_board.ok("POST", f"/tasks/{task}/review/verdict", as_agent=REVIEWER,
+                           body={"commit": head, "cause": request["id"], "result": "pass", "text": "Reviewed"})
+
+    monkeypatch.chdir(tmp_path)
+    selector = http_board.tokens[COORDINATOR].partition(".")[0]
+    command = ["board", "--as", selector, "task", "merged", task, "--merge-sha"]
+    monkeypatch.setattr(sys, "argv", [*command, "private-marker"])
+    assert cli.main() == 3
+    output = capsys.readouterr()
+    assert "invalid_input" in output.err and "private-marker" not in output.err
+
+    monkeypatch.setattr(sys, "argv", [*command, merged, "--json"])
+    assert cli.main() == 0
+    event = json.loads(capsys.readouterr().out)
+    assert event["type"] == "task.done" and event["state"] == "done"
+    assert event["cause"] == passed["id"] and event["data"]["merged_commit"] == merged
+
+
+def _competing_merge(path, task, sha, barrier, results):
+    with closing(Store(path, clock=FakeClock(100))) as store:
+        barrier.wait(timeout=15)
+        try:
+            event = store.mark_merged(COORDINATOR, task, merge_sha=sha)
+        except BoardError as error:
+            results.put(error.code)
+        else:
+            results.put(event.data["merged_commit"])
+
+
+def test_only_one_distinct_merge_wins_across_processes(reviewed_repo):
+    store, path, repo, _, head, task, _, _ = reviewed_repo
+    candidates = [_commit(repo, f"candidate {i}", head) for i in range(8)]
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(len(candidates))
+    results = context.Queue()
+    processes = [context.Process(target=_competing_merge, args=(path, task, sha, barrier, results)) for sha in candidates]
+    try:
+        for process in processes:
+            process.start()
+        deadline = monotonic() + 20
+        for process in processes:
+            process.join(timeout=max(0, deadline - monotonic()))
+            assert process.exitcode == 0
+        outcomes = [results.get(timeout=2) for _ in processes]
+        winner, = [value for value in outcomes if value in candidates]
+        assert outcomes.count("cause_reused") == len(candidates) - 1
+        recorded, = [event for event in store.read_thread(BUILDER, task) if event.type == "task.done"]
+        assert recorded.data["merged_commit"] == winner
+        assert _reserve(store).task_id != task
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=2)
+        results.close()
+
+
+def test_merge_preflight_honors_expired_deadline(reviewed_repo):
+    store, _, _, _, head, task, _, _ = reviewed_repo
+    with pytest.raises(InvalidInput, match="Cannot verify merge ancestry"):
+        store.mark_merged(COORDINATOR, task, merge_sha=head, deadline=monotonic() - 1)
+    assert store.handoff(BUILDER, task).state == "passed_review"
+
+
+def test_merge_proof_walks_ten_times_a_hundred_commit_history(reviewed_repo):
+    store, _, repo, _, head, task, _, _ = reviewed_repo
+    stream = "".join(
+        f"commit refs/heads/load\ncommitter Board Test <board-test@example.invalid> {i + 100} +0000\n"
+        "data 5\nload\n\n"
+        + (f"from {head}\n" if i == 0 else "")
+        + "\n"
+        for i in range(1000)
+    )
+    _git(repo, "fast-import", "--quiet", input=stream)
+    merged = _git(repo, "rev-parse", "refs/heads/load")
+    assert _git(repo, "rev-list", "--count", f"{head}..{merged}") == "1000"
+    assert store.mark_merged(COORDINATOR, task, merge_sha=merged, deadline=monotonic() + 10).state == "done"
+
+
+def _paused_merge(path, task, sha, barrier, results):
+    from unittest.mock import patch
+
+    from agent_board import store_repo
+
+    git = store_repo.git
+
+    def pause(*args, **kwargs):
+        result = git(*args, **kwargs)
+        if "merge-base" in args:
+            barrier.wait(timeout=5)
+            barrier.wait(timeout=5)
+        return result
+
+    with closing(Store(path, clock=FakeClock(100))) as store, patch.object(store_repo, "git", side_effect=pause):
+        try:
+            event = store.mark_merged(COORDINATOR, task, merge_sha=sha)
+        except BoardError as error:
+            results.put(error.code)
+        else:
+            results.put(event.id)
+
+
+def test_new_pass_between_git_and_write_fences_merge(reviewed_repo):
+    store, path, repo, base, head, task, claim, _ = reviewed_repo
+    merged = _commit(repo, "merge previous pass", head)
+    new_head = _commit(repo, "new pass", base)
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(2)
+    results = context.Queue()
+    process = context.Process(target=_paused_merge, args=(path, task, merged, barrier, results))
+    try:
+        process.start()
+        barrier.wait(timeout=5)
+        _pass(store, task, claim, new_head)
+        barrier.wait(timeout=5)
+        assert results.get(timeout=5) == "stale_pass"
+        process.join(timeout=5)
+        assert process.exitcode == 0
+        assert store.handoff(BUILDER, task).state == "passed_review"
+        with pytest.raises(FilesOverlap):
+            _reserve(store)
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=2)
+        results.close()

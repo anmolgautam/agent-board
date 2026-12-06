@@ -286,6 +286,8 @@ def _event(event: dict[str, object], *, short: bool = False, helpers: str = "") 
         text = f"builder {data.get('builder') or '-'} | reviewer {data.get('reviewer') or '-'}"
     if kind == "task.done":
         text = f"merged {_text(data, 'merged_commit')}"
+    if kind == "pr.opened":
+        text = f"{_text(data, 'url')} at {_text(data, 'head')}"
     if short and kind == "pickup":
         commit = data.get("commit")
         text = _line(_text(data, "request"))
@@ -798,6 +800,12 @@ def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
             output.show(event, _event(event))
         case "reclaim":
             cli_tasks.reclaim(session, args, output)
+        case "pr":
+            event = session.task_request("POST", args.task, "pr", url=args.url, head=args.head)
+            output.show(event, _event(event))
+        case "merged":
+            event = session.task_request("POST", args.task, "merged", merge_sha=args.merge_sha)
+            output.show(event, _event(event))
         case "done":
             event = session.task_request("POST", args.task, "done", merged=args.merged, cause=args.cause)
             handoff = session.task_request("GET", args.task, "handoff")
