@@ -33,7 +33,7 @@ from .server import serve
 from .store import LEASE_SECONDS, MAX_BRIEF_BYTES, MAX_PAGE_SIZE
 from .store_common import worktree_contains
 from .store_repo import Repository
-from . import cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_tasks, cli_worktrees
+from . import cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_tasks, cli_worktrees
 from .store_identity import Session, canonical_name, window
 from .window import detect_window
 
@@ -787,9 +787,8 @@ def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
             output.show(result, "\n".join(f"{_text(task, 'id')} {_line(_text(task, 'title'))}" for task in tasks)
                         or "nothing ready")
         case "assign":
-            event = session.task_request("POST", args.task, "assign", builder=args.builder, reviewer=args.reviewer,
-                                         team=args.team, claim_id=args.claim)
-            output.show(event, _event(event))
+            event = cli_review.assign(session, args)
+            output.show(event, cli_review.line(event) or _event(event))
         case "move":
             event = cli_tasks.move(session, args)
             output.show(event, _event(event))
@@ -942,7 +941,7 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             output.show(result, f"acked {_field(result, 'acked')}{suffix}")
         case "post" | "review" | "decision" | "ask" | "answer":
             event = _action(args, session)
-            output.show(event, _event(event))
+            output.show(event, cli_review.line(event) or _event(event))
     return 0
 
 
@@ -966,8 +965,7 @@ def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
     if args.action == "request":
         return session.task_request("POST", args.task, "review/request", commit=args.commit, cause=args.cause,
                                     claim_id=session.require_claim_id(args.task))
-    return session.task_request("POST", args.task, "review/verdict", commit=args.commit, result=args.result,
-                                text=args.text, cause=args.cause)
+    return cli_review.review(session, args)
 
 
 def main() -> int:
