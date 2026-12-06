@@ -99,6 +99,9 @@ def _evidence(row: sqlite3.Row, event: sqlite3.Row, target: str | None) -> str |
     if row["kind"] == "decision" and holder:
         if kind == _REVIEW or (kind == _DECISION and event["id"] == row["request_id"]):
             return "picked"
+    # A pool member's verdict or the lead's acceptance settles the request for its assigned reviewer too.
+    if row["kind"] == "review" and kind in {"verdict", "review.accept"} and event["cause"] == row["request_id"]:
+        return "picked" if holder else "answered"
     if not holder or event["cause"] != row["request_id"]:
         return None
     if (kind == "post" and row["kind"] != "assignment") or (kind == "claim" and row["kind"] == "decision"):

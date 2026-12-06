@@ -405,3 +405,26 @@ def test_review_authority_is_the_single_gate_for_pools_and_acceptance(review, mo
     assert _pool(board.store, GUEST, task, REVIEWER, GUEST)["type"] == "review.pool"
     assert _accept(board.store, GUEST, task)["type"] == "review.accept"
     assert calls[2:] == [GUEST, GUEST]
+
+
+# Settling a request by a pool member or by acceptance ends the review pickup for the assigned reviewer.
+
+def _review_pickups(board, request):
+    return [row for row in board.store.open_pickups(COORDINATOR, CHANNEL) if row.request == request.id]
+
+
+def test_pool_member_verdict_closes_the_review_pickup(review):
+    board, task, claim = review
+    _pool(board.store, COORDINATOR, task, REVIEWER, DESK)
+    request = _request(board, task, claim)
+    assert [row.target for row in _review_pickups(board, request)] == [REVIEWER]
+    board.store.verdict(DESK, task, COMMIT, "pass", "", cause=request.id)
+    assert _review_pickups(board, request) == []
+
+
+def test_acceptance_closes_the_review_pickup(review):
+    board, task, claim = review
+    request, _ = _reviewed_in_post(board, task, claim)
+    assert _review_pickups(board, request) != []
+    _accept(board.store, COORDINATOR, task)
+    assert _review_pickups(board, request) == []
