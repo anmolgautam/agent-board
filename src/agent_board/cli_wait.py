@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from .cli_identity import resolve_acting
 from .client import Client
-from .errors import IdentityConflict, TooManyWaiters
+from .errors import IdentityConflict
 from .paths import Paths
 from .store_identity import window
 
@@ -27,13 +27,9 @@ def execute(args: Namespace, paths: Paths, output: "_Output") -> int:
     output.hide(session.secret)
     client = Client(paths.socket, session)
     events = client.wait_stream(after=args.after, page_size=args.page_size or 16, timeout=args.timeout, retry_delay=args.retry_delay or 1)
-    try:
-        for event in events:
-            if event == {"replaced": True}:
-                output.show(event, "replaced")
-                return 1
-            output.show(event, f"{_event(event, short=True)} [cursor {event['cursor']}]")
-    except TooManyWaiters as error:
-        output.error(error, hint="All wait slots are in use. Try again after a waiter stops.")
-        return 3
+    for event in events:
+        if event == {"replaced": True}:
+            output.show(event, "replaced")
+            return 1
+        output.show(event, f"{_event(event, short=True)} [cursor {event['cursor']}]")
     return 0

@@ -7,6 +7,7 @@ from errno import ECONNREFUSED, ENOENT
 from http.client import HTTPConnection, HTTPException, HTTPResponse, IncompleteRead
 import json
 from pathlib import Path
+import random
 import re
 import socket
 import sys
@@ -32,6 +33,7 @@ from .store_common import MAX_PAGE_SIZE
 from .store_identity import Session
 
 _RETRY_DELAYS = (0.05, 0.1)
+_MAX_WAIT_RETRY_SECONDS = 5
 _check_build: ContextVar[bool | None] = ContextVar("check_build", default=None)
 _MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _TAKEOVER = re.compile(r"/tasks/T[1-9][0-9]*/takeover")
@@ -99,12 +101,13 @@ class _Overloaded(Busy):
 
 _ERRORS = {
     error.code: error for error in (
-        TooManyWaiters, LocalFiles, OwnerFilePermissions, RotationFailed, RotationPending,
+        LocalFiles, OwnerFilePermissions, RotationFailed, RotationPending,
         AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
         InvalidTransition, MethodNotAllowed, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
         NotATask, UseDocCommand, NoRoute, NoTeam, WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
         LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
         SessionReplaced, StalePass, StalePickup, StaleVerdict, StorageError, TooLarge, TooManyQuestions, Unauthorized, WorktreeInUse, WorktreeMismatch,
+        TooManyWaiters,
     )
 }
 
@@ -170,6 +173,7 @@ class Client:
     ) -> None:
         if session is not None and owner_token is not None:
             raise InvalidInput()
+        self._wait_retry_at: float | None = None
         self._session = session
         self._owner_token = owner_token
         self._opener = build_opener(ProxyHandler({}), _UnixHandler(path or Paths().socket), _NoRedirect())
@@ -178,6 +182,45 @@ class Client:
         self, method: str, path: str, /, *, deadline: float | None = None, **fields: object,
     ) -> dict[str, object]:
         """Send a request, bounding attempts by the optional monotonic deadline."""
+        if path not in {"/wait", "/wait/stream"}:
+            return self._request(method, path, deadline=deadline, **fields)
+
+        admission_end = deadline
+        if path == "/wait":
+            seconds = fields.get("timeout", 30)
+            try:
+                duration = min(30.0, float(seconds)) if isinstance(seconds, (int, float, str)) else 30.0
+            except (ValueError, OverflowError):
+                duration = 30.0  # Leave input validation to the ordinary request path.
+            poll_end = monotonic() + duration
+            admission_end = poll_end if deadline is None else min(poll_end, deadline)
+        while True:
+            if self._wait_retry_at is not None:
+                # A listen poll can expire during backoff. Its next poll inherits the retry time.
+                wake = self._wait_retry_at if admission_end is None else min(self._wait_retry_at, admission_end)
+                pause = wake - monotonic()
+                if pause > 0:
+                    sleep(pause)
+                if admission_end is not None:
+                    remaining = admission_end - monotonic()
+                    if remaining <= 0:
+                        return {"timeout": True}
+                    fields["timeout"] = remaining
+            try:
+                page = self._request(method, path, deadline=deadline, **fields)
+            except TooManyWaiters as error:
+                if self._wait_retry_at is None:
+                    print("too_many_waiters All wait slots are in use.", file=sys.stderr, flush=True)
+                base = error.details.get("retry_after", 1)
+                pause = min(_MAX_WAIT_RETRY_SECONDS, base + random.uniform(0, 0.5))  # noqa: S311 -- retry jitter
+                self._wait_retry_at = monotonic() + pause
+            else:
+                self._wait_retry_at = None
+                return page
+
+    def _request(
+        self, method: str, path: str, /, *, deadline: float | None, **fields: object,
+    ) -> dict[str, object]:
         fields = {name: value for name, value in fields.items() if value is not None}
         url = "http://localhost" + path
         headers = {}
@@ -303,7 +346,16 @@ class Client:
                     raise _Overloaded() from None
                 if _check_build.get() is not None and error.headers is not None:
                     _compare_build(error.headers.get(BUILD_HEADER), successful=False)
-                raise self._domain_error(payload) from None
+                refusal = self._domain_error(payload)
+                if isinstance(refusal, TooManyWaiters):
+                    if error.code != 503:
+                        raise InvalidResponse() from None
+                    raw = error.headers.get("Retry-After", "") if error.headers is not None else ""
+                    if re.fullmatch(r"[0-9]+", raw):
+                        digits = raw.lstrip("0")
+                        seconds = _MAX_WAIT_RETRY_SECONDS if len(digits) > 1 else int(digits or "0")
+                        refusal.details["retry_after"] = max(0.1, min(seconds, _MAX_WAIT_RETRY_SECONDS))
+                raise refusal from None
 
     def _domain_error(self, payload: dict[str, object]) -> BoardError:
         code = payload.get("error")

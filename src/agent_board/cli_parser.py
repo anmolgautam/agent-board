@@ -236,7 +236,12 @@ def parser() -> argparse.ArgumentParser:
     modes = wait.add_mutually_exclusive_group()
     modes.add_argument("--for-me", action="store_true", help="return raw unacknowledged deliveries")
     modes.add_argument("--needs-me", action="store_true", help="return only pending actions")
-    modes.add_argument("--follow", action="store_true", help="stream new inbox events until interrupted (JSON lines with --json)")
+    modes.add_argument("--follow", action="store_true", help=(
+        "stream new inbox deliveries until interrupted (JSON lines with --json). "
+        "Run board ack e-N yourself after handling a delivery. Events outside your inbox and duties "
+        "without a delivery are omitted. Use board wait --needs-me for pending actions and "
+        "board wait --for-me for routed helper labels. Follow omits action/info labels."
+    ))
     wait.add_argument("--after", type=int, metavar="CURSOR", help="resume --follow after this delivery cursor (0 replays history)")
     wait.add_argument("--page-size", type=int, metavar="N", help="deliver up to N events per --follow request (1–50, default 16)")
     wait.add_argument("--retry-delay", type=float, metavar="SECONDS", help="pause between --follow reconnects (0.1–30, default 1)")

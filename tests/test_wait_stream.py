@@ -1,5 +1,6 @@
 from contextlib import closing
 import json
+from typing import Any
 
 import pytest
 
@@ -240,35 +241,63 @@ def test_hidden_only_deliveries_do_not_wake_wait_or_expose_a_checkpoint(http_boa
     assert board.ok("GET", f"/tasks/{task}/thread", as_agent=BUILDER)["events"]
 
 
-def test_cli_reports_full_wait_pool_without_retrying(single_slot, http_board, monkeypatch):
+def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_board: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     from concurrent.futures import ThreadPoolExecutor
-    import os
+    from select import select
+    import signal
     import subprocess
     import sys
     from threading import Event
 
     from agent_board import server
+    from agent_board.store_identity import Session
 
-    parked = Event()
-    read = server._StreamPage.read
+    first = http_board.create()
+    ready, parked, refused = Event(), Event(), Event()
+    read, send = server._StreamPage.read, server._Handler._send
 
-    def observed_read(self, store, session):
+    def observed_read(self: server._StreamPage, store: Store, session: Session) -> dict[str, object] | None:
         result = read(self, store, session)
-        if session.name == OBSERVER:
+        if session.name == OBSERVER and result is None:
             parked.set()
         return result
 
+    def observed_send(handler: server._Handler, status: int, payload: dict[str, object] | str | None = None, **headers: str) -> None:
+        if isinstance(payload, dict) and payload.get("entries") and handler.path.startswith("/wait/stream") and not ready.is_set():
+            # The ticket was released. Hold the first page here until the rival has it.
+            ready.set()
+            assert parked.wait(5)
+        if payload == {"error": "too_many_waiters"}:
+            refused.set()
+        send(handler, status, payload, **headers)
+
     monkeypatch.setattr(server._StreamPage, "read", observed_read)
+    monkeypatch.setattr(server._Handler, "_send", observed_send)
     selector = http_board.tokens[REVIEWER].partition(".")[0]
-    with ThreadPoolExecutor(1) as executor:
-        pending = executor.submit(http_board.call, "GET", "/wait/stream?after=0&timeout=3", as_agent=OBSERVER)
-        assert parked.wait(2)
-        reply = subprocess.run(
-            [sys.executable, "-m", "agent_board.cli", "--as", selector, "wait", "--follow"],
-            env=os.environ.copy(), capture_output=True, text=True, timeout=2,
-        )
-        assert reply.returncode == 3
-        assert "too_many_waiters" in reply.stderr and "wait slots" in reply.stderr
-        assert not reply.stdout
-        assert page(http_board, OBSERVER)["entries"] == []
-        assert pending.result(timeout=2).data == {"replaced": True}
+    with ThreadPoolExecutor(1) as executor, subprocess.Popen(
+        [sys.executable, "-m", "agent_board.cli", "--as", selector, "--json", "wait", "--follow", "--after", "0", "--page-size", "1"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+    ) as follower:
+        try:
+            assert ready.wait(5)
+            rival = executor.submit(http_board.call, "GET", "/wait/stream?after=0&timeout=4", as_agent=OBSERVER)
+            assert refused.wait(3)
+            events = [first]
+            for message in ("during refusal", "also pending"):
+                events.append(http_board.ok("POST", f"/tasks/{first['task_id']}/post", as_agent=COORDINATOR, body={"text": message}))
+            assert http_board.ok("GET", "/wait/stream?timeout=0", as_agent=OBSERVER)["entries"] == []
+            assert rival.result(timeout=2).data == {"replaced": True}
+            assert follower.stdout is not None
+            for event in events:
+                assert select([follower.stdout], [], [], 5)[0]
+                line = follower.stdout.readline()
+                assert line, "follower exited during admission retry"
+                assert json.loads(line)["id"] == event["id"]
+            follower.send_signal(signal.SIGINT)
+            rest, err = follower.communicate(timeout=5)
+            assert follower.returncode == 130 and not rest
+            assert err.count(b"too_many_waiters") == 1
+        finally:
+            if follower.poll() is None:
+                follower.kill()
+                follower.wait(timeout=5)

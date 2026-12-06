@@ -78,7 +78,6 @@ _OVERLOAD_RESPONSE = (
     + _OVERLOAD_BODY
 )
 _STATUS_BY_CODE: dict[str, HTTPStatus] = {
-    TooManyWaiters.code: HTTPStatus.SERVICE_UNAVAILABLE,
     NoTeam.code: HTTPStatus.NOT_FOUND,
     WrongRepo.code: HTTPStatus.FORBIDDEN,
     WrongBranch.code: HTTPStatus.CONFLICT,
@@ -101,6 +100,7 @@ _STATUS_BY_CODE: dict[str, HTTPStatus] = {
         NoRoute, NotATask, UseDocCommand, LeadTaken, TeamTaken, RoleChanged, HoldsClaim, FilesOverlap, ClaimChanged,
         SessionReplaced, StalePass, StalePickup, StaleVerdict, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
     )},
+    TooManyWaiters.code: HTTPStatus.SERVICE_UNAVAILABLE,
 }
 
 

@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from itertools import pairwise
 import json
 import os
 from select import select
@@ -6,6 +7,7 @@ import signal
 import subprocess
 import sys
 from threading import Event, Thread
+from urllib.request import Request
 
 import pytest
 
@@ -190,3 +192,134 @@ def test_ten_short_timeouts_and_ten_reconnects_keep_cursor_and_retry_pacing(monk
     assert next(client.wait_stream(after=7, retry_delay=2.0)) == event
     assert positions == [7] * 21
     assert delays == [2.0] * 20
+
+
+@pytest.mark.parametrize("argv", [
+    ["wait"], ["wait", "--needs-me"], ["wait", "--for-me"], ["listen"],
+])
+def test_legacy_wait_cli_retries_admission_once_per_streak(argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_board import cli, client
+    from agent_board.clock import FakeClock
+    from agent_board.errors import TooManyWaiters
+    from agent_board.store_identity import Session
+
+    clock = FakeClock()
+    monkeypatch.setattr(client, "monotonic", clock.now)
+    monkeypatch.setattr(cli, "monotonic", clock.now)
+    monkeypatch.setattr(client, "sleep", clock.advance)
+    monkeypatch.setattr(Paths, "read_session", lambda *args: Session("worker", "abc", "unused"))
+    attempts: list[float] = []
+
+    def send(self: Client, request: Request, *, timeout: float) -> dict[str, object]:
+        attempts.append(clock.now())
+        if len(attempts) <= 2:
+            raise TooManyWaiters(retry_after=2)
+        return {"entries": [{"id": "e-1", "task_id": "T1", "type": "post", "author": "worker", "data": {"text": "delivered"}}]}
+
+    monkeypatch.setattr(client.Client, "_send", send)
+    monkeypatch.setattr(sys, "argv", ["board", "--as", "worker@abc", *argv, "--timeout", "15s"])
+    assert cli.main() == 0
+    output = capsys.readouterr()
+    assert "delivered" in output.out and output.err.count("too_many_waiters") == 1
+    assert len(attempts) == 3
+    assert all(2 <= end - start <= 2.5 for start, end in pairwise(attempts))
+
+
+def test_wait_help_explains_ack_and_inbox_only_scope(capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_board.cli_parser import parser
+
+    with pytest.raises(SystemExit) as done:
+        parser().parse_args(["wait", "--help"])
+    assert done.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    for phrase in ("board ack", "board wait --needs-me", "action/info", "routed", "inbox"):
+        assert phrase in help_text
+
+
+@pytest.mark.parametrize(("header", "minimum", "maximum"), [
+    ("2", 2.0, 2.5), ("9" * 1000, 5.0, 5.0), ("invalid", 1.0, 1.5), (None, 1.0, 1.5),
+])
+def test_retry_after_wire_delay_and_new_streak(
+    header: str | None, minimum: float, maximum: float, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from email.message import Message
+    from io import BytesIO
+    import random
+    from urllib.error import HTTPError
+
+    from agent_board import client
+    from agent_board.clock import FakeClock
+
+    clock = FakeClock()
+    monkeypatch.setattr(client, "monotonic", clock.now)
+    monkeypatch.setattr(client, "sleep", clock.advance)
+    monkeypatch.setattr(random, "uniform", lambda low, high: high)
+    window = Client(Paths().socket)
+    headers = Message()
+    if header is not None:
+        headers["Retry-After"] = header
+    times: list[float] = []
+
+    def respond(request: Request, *, timeout: float) -> BytesIO:
+        times.append(clock.now())
+        if len(times) % 3:
+            raise HTTPError(request.full_url, 503, "refused", headers, BytesIO(b'{"error":"too_many_waiters"}'))
+        return BytesIO(b'{"entries":[]}')
+
+    monkeypatch.setattr(window._opener, "open", respond)
+    for _ in range(2):
+        assert window.request("GET", "/wait", timeout=20) == {"entries": []}
+    delays = [times[i + 1] - times[i] for i in (0, 1, 3, 4)]
+    assert all(minimum <= seconds <= maximum for seconds in delays)
+    if header == "2":
+        assert all(seconds > 2 for seconds in delays)
+    assert capsys.readouterr().err.count("too_many_waiters") == 2
+
+
+@pytest.mark.parametrize(("poll_timeout", "deadline", "expected"), [(3, 1.25, 1.25), (1, None, 1.0), (0, None, 0.0), ("0.25", None, 0.25)])
+def test_refusal_respects_remaining_wait_budget(
+    poll_timeout: str | float, deadline: float | None, expected: float, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from agent_board import client
+    from agent_board.clock import FakeClock
+    from agent_board.errors import TooManyWaiters
+
+    clock = FakeClock()
+    monkeypatch.setattr(client, "monotonic", clock.now)
+    monkeypatch.setattr(client, "sleep", clock.advance)
+    window = Client(Paths().socket)
+    attempts: list[float] = []
+
+    def refuse(request: Request, *, timeout: float) -> None:
+        attempts.append(clock.now())
+        assert len(attempts) == 1
+        raise TooManyWaiters(retry_after=5)
+
+    monkeypatch.setattr(window, "_send", refuse)
+    assert window.request("GET", "/wait", timeout=poll_timeout, deadline=deadline) == {"timeout": True}
+    assert clock.now() == expected and attempts == [0]
+    assert capsys.readouterr().err.count("too_many_waiters") == 1
+
+
+def test_listen_carries_retry_after_across_short_poll_boundary(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_board import client
+    from agent_board.clock import FakeClock
+    from agent_board.errors import TooManyWaiters
+
+    clock = FakeClock()
+    monkeypatch.setattr(client, "monotonic", clock.now)
+    monkeypatch.setattr(client, "sleep", clock.advance)
+    window = Client(Paths().socket)
+    attempts: list[float] = []
+
+    def send(request: Request, *, timeout: float) -> dict[str, object]:
+        attempts.append(clock.now())
+        if len(attempts) == 1:
+            raise TooManyWaiters(retry_after=4)
+        return {"entries": []}
+
+    monkeypatch.setattr(window, "_send", send)
+    assert window.request("GET", "/wait", timeout=1, deadline=10) == {"timeout": True}
+    assert window.request("GET", "/wait", timeout=5, deadline=10) == {"entries": []}
+    assert len(attempts) == 2 and 4 <= attempts[1] <= 4.5
+    assert capsys.readouterr().err.count("too_many_waiters") == 1
