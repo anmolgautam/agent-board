@@ -87,6 +87,7 @@ _STATUS_BY_CODE: dict[str, HTTPStatus] = {
     NotFound.code: HTTPStatus.NOT_FOUND,
     InvalidInput.code: HTTPStatus.BAD_REQUEST,
     BlankText.code: HTTPStatus.BAD_REQUEST,
+    "slot_full": HTTPStatus.CONFLICT,
     "doc_conflict": HTTPStatus.CONFLICT,
     "no_change": HTTPStatus.CONFLICT,
     TooLarge.code: HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -340,6 +341,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             elif write and path == "/owner/open":
                 result = self._owner_open(values)
+            elif write and path == "/slots/force-release":
+                host = self.board.auth.owner_for_proof(self._owner_token())
+                result = dispatch(self.board.store, host, "POST", "/slots/release", values)
             elif write and path == "/down":
                 if values:
                     raise InvalidInput()

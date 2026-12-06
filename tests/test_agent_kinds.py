@@ -82,6 +82,7 @@ def _seed(db):
 
 
 def test_upgrade_populated_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr(store_migrate, "SCHEMA_VERSION", 9)
     path = tmp_path / "copy.sqlite"
     with closing(sqlite3.connect(":memory:")) as src, closing(sqlite3.connect(path)) as db:
         _seed(src)
@@ -102,7 +103,8 @@ def test_upgrade_populated_copy(tmp_path, monkeypatch):
             store_migrate.initialize(db, path, 101)
 
 
-def test_interrupted_upgrade_rolls_back(tmp_path):
+def test_interrupted_upgrade_rolls_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(store_migrate, "SCHEMA_VERSION", 9)
     path = tmp_path / "copy.sqlite"
     with closing(sqlite3.connect(path)) as db:
         _seed(db)

@@ -161,6 +161,8 @@ def dispatch(
 ) -> dict[str, object]:
     """Validate and run an authenticated API request, then return its JSON fields."""
     actor = agent.name
+    if path.startswith("/slots/"):
+        return _slots(store, actor, method, path, values)
     if path.startswith("/docs/"):
         return _document(store, actor, method, path.removeprefix("/docs/"), values)
     match (method, *path.split("/")[1:]):
@@ -488,3 +490,37 @@ def action_wait_payload(store: Store, actor: str, proof: Session, mode: str) -> 
     for value, item in zip(cast(list[dict[str, object]], result["entries"]), page, strict=True):
         value["delivery"] = item.delivery
     return result
+
+
+def _slots(store: Store, actor: str, method: str, path: str, values: dict[str, object]) -> dict[str, object]:
+    from . import store_slots
+
+    if (method, path) == ("GET", "/slots/who"):
+        fields = _Fields(values, optional=("limit", "after"))
+        limit = _number(fields.text("limit")) if "limit" in values else MAX_PAGE_SIZE
+        after = _number(fields.text("after")) if "after" in values else 0
+        return asdict(store_slots.who(store, actor, limit=limit, after=after))
+    if method != "POST":
+        raise NotFound()
+    args = values.copy()
+    grant: store_slots.Ticket | None
+    if path == "/slots/take":
+        ttl = args.pop("ttl", store_slots.DEFAULT_TTL)
+        wait = args.pop("wait", store_slots.DEFAULT_WAIT)
+        fields = _Fields(args, required=("name",))
+        if type(ttl) is not int or type(wait) is not int:
+            raise InvalidInput()
+        grant = store_slots.take(store, actor, fields.text("name"), ttl=ttl, wait=wait)
+    elif path == "/slots/poll":
+        ticket = args.pop("ticket", None)
+        fields = _Fields(args, required=("name",))
+        if type(ticket) is not int:
+            raise InvalidInput()
+        grant = store_slots.poll(store, actor, fields.text("name"), ticket)
+    elif path == "/slots/release":
+        fields = _Fields(args, required=("name",))
+        store_slots.release(store, actor, fields.text("name"))
+        return {"name": fields.text("name"), "status": "released"}
+    else:
+        raise NotFound()
+    return asdict(grant) if grant else {"status": "timeout"}

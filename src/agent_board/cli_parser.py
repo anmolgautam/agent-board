@@ -217,6 +217,18 @@ def parser() -> argparse.ArgumentParser:
     who.add_argument("--channel")
     who.add_argument("--before", metavar="NAME")
 
+    slots = _group(commands, "slot", "take turns running shared jobs")
+    take = _command(slots, "take", "wait in order for a named job slot")
+    take.add_argument("name")
+    take.add_argument("--ttl", type=int, help="lease in seconds (default 600, maximum 14400)")
+    take.add_argument("--wait", type=int, help="queue timeout in seconds (default 600, maximum 3600); 0 tries once")
+    release = _command(slots, "release", "release a named slot")
+    release.add_argument("name")
+    release.add_argument("--force", action="store_true", help="release another agent's slot from the host terminal")
+    slot_who = _command(slots, "who", "list visible slot holders and waiters")
+    slot_who.add_argument("--limit", type=int, help="page size (default and maximum 50)")
+    slot_who.add_argument("--after", type=int, help="continue after this ticket")
+
     _task_commands(commands)
     _role_commands(commands)
 

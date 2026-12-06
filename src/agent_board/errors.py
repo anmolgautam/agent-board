@@ -320,3 +320,9 @@ class UseDocCommand(BoardError):
     """The requested change belongs to the document workflow."""
 
     code = "use_doc_command"
+
+
+class SlotFull(BoardError):
+    """The named queue or board has reached its slot ticket capacity."""
+
+    code = "slot_full"

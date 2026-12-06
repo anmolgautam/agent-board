@@ -2,7 +2,7 @@
 
 from .store_identity import IDENTITY_SCHEMA
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -369,4 +369,20 @@ AGENTS_V9 = """CREATE TABLE IF NOT EXISTS agents (
         AND tool_name NOT GLOB '*[^A-Za-z0-9 .-]*'))
 )"""
 SCHEMA_V9 = (AGENTS_V9, *SCHEMA_V8[1:])
-SCHEMA = SCHEMA_V9
+
+V10_SLOTS = (
+    """CREATE TABLE slot_tickets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        agent TEXT NOT NULL REFERENCES agents(name),
+        room INTEGER NOT NULL REFERENCES threads(id),
+        ttl INTEGER NOT NULL CHECK (ttl > 0),
+        held INTEGER NOT NULL CHECK (held IN (0,1)),
+        expires_at REAL NOT NULL,
+        UNIQUE(name,agent)
+    )""",
+    "CREATE UNIQUE INDEX slot_holder ON slot_tickets(name) WHERE held=1",
+    "CREATE INDEX slot_fifo ON slot_tickets(name,id)",
+    "CREATE INDEX slot_expiry ON slot_tickets(expires_at)",
+)
+SCHEMA = (*SCHEMA_V9, *V10_SLOTS)

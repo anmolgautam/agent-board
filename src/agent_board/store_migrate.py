@@ -25,6 +25,7 @@ from .store_schema import (
     V6_TABLES,
     V7_TABLES,
     V8_INDEXES,
+    V10_SLOTS,
     THREAD_TABLE_V7,
     TASK_TABLE,
     THREAD_INDEXES,
@@ -62,6 +63,8 @@ def _counts(db: sqlite3.Connection, version: int) -> dict[str, int]:
         tables += ("event_boards",)
     if version >= 7:
         tables += ("docs", "doc_versions", "doc_comments")
+    if version >= 10:
+        tables += ("slot_tickets",)
     return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
 
 
@@ -396,7 +399,19 @@ def _v8_to_v9(db: sqlite3.Connection, now: float) -> None:
     db.execute("DROP TABLE temp.saved_agents")
 
 
-_STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9}
+def _verify_slot_schema(db: sqlite3.Connection) -> None:
+    # SQLite's authorizer can silently ignore a CREATE, including the single-holder index.
+    for statement in V10_SLOTS:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE sql=?", (statement,)).fetchone():
+            raise MigrationFailed(stage="v10_slots")
+
+
+def _v9_to_v10(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, V10_SLOTS)
+    _verify_slot_schema(db)
+
+
+_STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10}
 
 
 def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
@@ -491,6 +506,7 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                     raise SchemaOld()
                 _statements(db, SCHEMA)
                 _verify_v8_indexes(db)
+                _verify_slot_schema(db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 version = SCHEMA_VERSION
     if version > SCHEMA_VERSION:
