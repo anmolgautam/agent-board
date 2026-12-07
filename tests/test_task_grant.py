@@ -240,3 +240,10 @@ def test_task_grant_is_a_wait_and_ack_type_filter(http_board):
     assert http_board.ok("POST", "/ack", as_agent=BUILDER, body={"all": True, "type": "task.grant"}) == {"acked": 1}
     remaining = http_board.ok("GET", "/wait?timeout=0", as_agent=BUILDER)
     assert event["id"] not in {item["id"] for item in remaining["entries"]}
+
+
+def test_parse_grants_keeps_event_order_and_drops_repeats():
+    from agent_board.store_grants import parse_grants
+
+    assert parse_grants('[[9, "b.py"], [3, "a.py"], [12, "a.py"], [15, null]]') == ("a.py", "b.py")
+    assert parse_grants(None) == ()

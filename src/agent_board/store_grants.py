@@ -1,7 +1,6 @@
 """Owned-path additions: the claim holder's own, and a channel lead's grant."""
 
 import json
-import sqlite3
 from typing import TYPE_CHECKING
 
 from . import store_eligibility
@@ -62,17 +61,23 @@ def agent_side(store: "Store", actor: str) -> str | None:
     return side if isinstance(side, str) else None
 
 
-def recorded_grants(db: sqlite3.Connection, task: int) -> tuple[str, ...]:
-    """Return granted paths in event order, capped at the grant limit."""
-    rows = db.execute(
-        "SELECT data FROM events WHERE thread_id = ? AND type = ? ORDER BY id LIMIT ?",
-        (task, stored_event_type(_GRANT), _MAX_GRANTS),
-    ).fetchall()
+# One scalar subquery, so the handoff read folds grants into a query it already runs.
+# Parameters: the task id, the stored grant type and the grant limit.
+GRANTS_COLUMN = """(SELECT json_group_array(json_array(id, json_extract(data, '$.path'))) FROM (
+    SELECT id, data FROM events WHERE thread_id = ? AND type = ? ORDER BY id LIMIT ?))"""
+
+
+def grants_params(task: int) -> tuple[int, str, int]:
+    """Return the parameters for ``GRANTS_COLUMN``."""
+    return task, stored_event_type(_GRANT), _MAX_GRANTS
+
+
+def parse_grants(value: str | None) -> tuple[str, ...]:
+    """Return granted paths from ``GRANTS_COLUMN`` in event order, without repeats."""
+    rows = json.loads(value) if value else []
     paths: list[str] = []
     seen: set[str] = set()
-    for row in rows:
-        data = json.loads(row["data"])
-        path = data.get("path") if isinstance(data, dict) else None
+    for _id, path in sorted(rows, key=lambda row: row[0]):
         if isinstance(path, str) and path not in seen:
             seen.add(path)
             paths.append(path)
