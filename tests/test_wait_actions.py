@@ -464,3 +464,41 @@ def test_task_colon_is_punctuation_in_existing_tokenizer(board):
     assert event.id in ids(s, COORDINATOR)
     s._db.execute("UPDATE events SET data=json_remove(data,'$.mentions') WHERE type='post'")
     assert event.id in ids(s, COORDINATOR)
+
+
+def test_shown_actions_are_left_out_and_the_page_still_fills_past_them(board):
+    s = board.store
+    task = board.create()
+    s.ack_all(REVIEWER)
+    asks = [s.ask(COORDINATOR, task, "@" + REVIEWER, f"Question {n}?") for n in range(3)]
+    assert page(s, REVIEWER, needs_me=True) == [("action", ask.id) for ask in asks]
+    assert page(s, REVIEWER, needs_me=True, shown=[asks[0].id], limit=2) == [("action", a.id) for a in asks[1:]]
+    assert page(s, REVIEWER, shown=[a.id for a in asks]) == []
+    assert ids(s, REVIEWER) == [a.id for a in asks]
+
+
+def test_shown_notice_is_not_delivered_as_info_and_stays_unacked(board):
+    s = board.store
+    task, _ = board.start()
+    s.ack_all(REVIEWER)
+    mention = s.post(BUILDER, task, "@" + REVIEWER + " please look")
+    note = s.post(BUILDER, task, "progress")
+    assert page(s, REVIEWER, shown=[mention.id]) == [("info", note.id)]
+    assert s.inbox(REVIEWER) == [mention]
+    assert ids(s, REVIEWER) == [mention.id]
+    assert page(s, REVIEWER) == [("action", mention.id)]
+
+
+def test_shown_rejects_malformed_ids_before_any_write(board):
+    import pytest
+    from agent_board.errors import InvalidInput
+
+    s = board.store
+    task, _ = board.start()
+    s.ack_all(REVIEWER)
+    note = s.post(BUILDER, task, "progress")
+    with pytest.raises(InvalidInput):
+        s.wait_page(REVIEWER, shown=["T1"])
+    with pytest.raises(InvalidInput):
+        s.wait_page(REVIEWER, shown=[f"e-{n}" for n in range(1, 52)])
+    assert s.inbox(REVIEWER) == [note]
