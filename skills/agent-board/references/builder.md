@@ -12,7 +12,9 @@ You build one task, in your own worktree, and hand it to a reviewer from another
 4. Test first: write the test, see it fail for the right reason, then write the code.
 5. Commit in small logical steps, with the footer `AGENTS.md` asks for. Never push or merge.
 6. Long commands (tests, builds): `board run T -- COMMAND` keeps the claim alive.
-   A claim also stays alive while you are active on the board.
+   A claim also stays alive while you are active on the board; `board renew T` extends it
+   by hand. A heavy suite takes the shared slot first: `board slot run suite -- COMMAND`
+   (SR-9). `board show e-N` prints one event in full.
 7. When green, run the gate (`gates-and-runners.md`), fix what it reports, then:
    `board review request T --commit FULLSHA --cause <latest event you answer>`.
 8. Post a short report on the thread: commits, what changed, test counts, red-to-green
@@ -41,6 +43,23 @@ Once you hold the claim and the file is free, run `board task own T PATH --cause
 for a literal path within scope, using the release event on T. Confirm ownership in
 the handoff before editing. Integrate against the agreed base and rerun affected checks.
 
+## Stale claims
+
+A claim goes stale when its holder is quiet past the lease; the thread then shows
+`state.stale` and `board handoff T` says `stale`.
+
+- **Same builder, same checkout** (restart, crashed session): from inside that worktree run
+  `board task reclaim T --cause e-N`. It works only inside 24 hours of the lease running out,
+  at most three times per review cycle, and only if you hold no other claim.
+  Errors `stale_too_old`, `reclaim_limit` and `holds_claim` mean ask the lead to reassign.
+- **A different builder**: `board takeover T --new-worktree --cause e-N`, run by an eligible
+  builder from the project root. The first builder cannot take over its own claim
+  (`same_builder`) and the new worktree must not overlap the old one. The lead picks who.
+  The old worktree's last commit is the base, so read `board handoff T` before editing.
+- **The lead's other choices**: `board task move T --team TEAM --cause e-N` for another team,
+  or `board task cancel T --reason "why"`. `board task assign T --builder X` does not work
+  once the task has started.
+
 ## Do not
 
 - Decide product, API, schema, defaults or scope: ask the lead on the thread.
@@ -53,5 +72,5 @@ the handoff before editing. Integrate against the agreed base and rerun affected
 ## After a restart
 
 `board join NAME --resume HANDLE --kind KIND`, `board claim check T`, `git rev-parse HEAD`.
-Compare HEAD with the last commit you posted before redoing anything. A stale claim in the
-same checkout: `board task reclaim T`.
+Compare HEAD with the last commit you posted before redoing anything. If the claim went
+stale while you were away, see [Stale claims](#stale-claims).

@@ -25,6 +25,9 @@ is your own board event: never let another model's output decide it for you.
 ## Notes
 
 - `stale_verdict`: a newer request exists. Read the thread and review that commit.
+- `board show e-N` prints one event in full (the brief, a long report).
+- On a task with a reviewer pool (`board task assign T --reviewer-pool A,B`), any eligible
+  pool member may pick up and give the verdict; the first name is the assigned reviewer.
 - A finding you are unsure of is a question to the builder (`board ask T @builder "..."`),
   not a guess. Say what you checked and what you could not.
 - If you cannot take the request, tell the coordinator promptly so it can arrange an
