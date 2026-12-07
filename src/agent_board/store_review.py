@@ -55,6 +55,11 @@ def set_pool(store: "Store", actor: str, task_id: str, names: Sequence[str]) -> 
                 "INSERT INTO inbox(agent,event_id,handover) VALUES(?,?,1) ON CONFLICT(agent,event_id) DO NOTHING",
                 ((name, task["review_request_id"]) for name in members if name != task["builder"]),
             )
+            if primary != task["reviewer"]:
+                # A new primary owes the request again, as after an assignment.
+                store._db.execute(
+                    "UPDATE inbox SET acked_at=NULL WHERE agent=? AND event_id=?", (primary, task["review_request_id"]),
+                )
         updated = store._task(task["id"])
         payload: dict[str, EventValue] = {"reviewer": primary, "members": list(members)}
         targets = store._recipients(updated, "review.pool") | set(members)

@@ -221,3 +221,45 @@ def test_new_question_on_done_task_does_not_arm_pickup(board):
     question = _ask(store, task)
     assert question.type == "question.ask"
     assert store._db.execute("SELECT 1 FROM pickups WHERE request_id=?", (_id(question),)).fetchone() is None
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_pool_replacing_a_picked_primary_rearms_the_review_for_the_successor(board, paused):
+    from agent_board import store_review
+
+    store = board.store
+    parent = store.join("parent", "claude", channels=["#ctx-fix"], team="claude")
+    store.join("helper", "claude", parent=parent)
+    task, claim, request = _review(board)
+    store.post(REVIEWER, task, "Reading", cause=request.id)
+    first = _row(store, request)
+    assert first["closed_reason"] == "picked"
+    if paused:
+        board.question(task, claim)
+    board.clock.advance(10)
+    store_review.set_pool(store, COORDINATOR, task, ["helper", REVIEWER])
+    current = _row(store, request)
+    assert current["id"] != first["id"] and current["closed_at"] is None
+    assert current["target"] == "helper" and current["armed_at"] == board.clock.now()
+    assert (current["paused_at"] is not None) == paused
+    copies = [r[0] for r in store._db.execute(
+        "SELECT event_id FROM parent_copies WHERE parent='parent' AND for_agent='helper'"
+    )]
+    assert copies == [_id(request)]
+    if not paused:
+        receipt = store.pickup("helper", request.id)
+        assert receipt.type == "pickup"
+        assert _row(store, request)["closed_reason"] == "picked"
+
+
+def test_pool_returning_the_primary_role_reopens_its_acked_request(board):
+    from agent_board import store_review
+
+    store = board.store
+    store.join("desk", "claude", channels=["#ctx-fix"], team="claude")
+    task, _, request = _review(board)
+    store.ack(REVIEWER, [request.id])
+    store_review.set_pool(store, COORDINATOR, task, ["desk", REVIEWER])
+    assert request.id not in {event.id for event in store.inbox(REVIEWER)}
+    store_review.set_pool(store, COORDINATOR, task, [REVIEWER, "desk"])
+    assert request.id in {event.id for event in store.inbox(REVIEWER)}

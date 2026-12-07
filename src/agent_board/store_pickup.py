@@ -13,6 +13,7 @@ Written = tuple[int, int] | tuple[int, int, bool]
 _REVIEW = "review.request"
 _QUESTION = "question.ask"
 _DECISION = "decision.answer"
+_RETARGET_REVIEW = frozenset({"task.assign", "review.pool"})
 
 
 def _close(db: sqlite3.Connection, row: sqlite3.Row, now: float, reason: str, receipt: int | None = None) -> None:
@@ -52,7 +53,8 @@ def _review(
                 prior = row
             _close(db, row, now, "superseded")
         _arm(db, thread, request, "review", thread["review_commit"], now, policy, prior)
-    elif event["type"] == "task.assign" and (
+    # A reviewer pool that names a new primary retargets the request exactly like an assignment.
+    elif event["type"] in _RETARGET_REVIEW and (
         thread["state"] == "in_review" or (thread["state"] == "blocked_owner" and thread["resume_state"] == "in_review")
     ):
         row = db.execute(
@@ -170,7 +172,7 @@ def _thread(db: sqlite3.Connection, tid: int, events: list[sqlite3.Row], now: fl
                 """UPDATE pickups SET closed_at=?,closed_reason='superseded',next_due=NULL,wake_due=NULL
                    WHERE thread_id=? AND kind='review' AND closed_at IS NULL""", (now, tid),
             )
-        elif event["type"] in {_REVIEW, "task.assign"}:
+        elif event["type"] == _REVIEW or event["type"] in _RETARGET_REVIEW:
             _review(db, thread, event, now, policy)
         if event["type"] in {_DECISION, "task.create", "task.move"} or event["assignment_changed"]:
             _replace(db, thread, event, now, policy)
