@@ -22,7 +22,7 @@ from .auth import RotationFailed, RotationPending, Unauthorized
 from .errors import (
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot, TooManyWaiters,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
-    NoRoute, NoTeam, NotATask, UseDocCommand, error_reason, error_why,
+    NoRoute, NoTeam, NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, error_reason, error_why,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
     InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound, SandboxDenied, SessionReplaced,
     StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
@@ -104,7 +104,7 @@ _ERRORS = {
         LocalFiles, OwnerFilePermissions, RotationFailed, RotationPending,
         AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
         InvalidTransition, MethodNotAllowed, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
-        NotATask, UseDocCommand, NoRoute, NoTeam, WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
+        NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, NoRoute, NoTeam, WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
         LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
         SessionReplaced, StalePass, StalePickup, StaleVerdict, StorageError, TooLarge, TooManyQuestions, Unauthorized, WorktreeInUse, WorktreeMismatch,
         TooManyWaiters,
@@ -228,7 +228,7 @@ class Client:
             window = self._session
             headers["Authorization"] = f"Bearer {window.name}@{window.handle}.{window.secret}"
         elif self._owner_token is not None:
-            if method != "POST" or path not in {"/owner/open", "/down"}:
+            if (method, path) != ("GET", "/slots/who") and (method != "POST" or path not in {"/owner/open", "/down", "/slots/force-release"}):
                 raise InvalidInput()
             headers["Authorization"] = f"Owner {self._owner_token}"
         data = None

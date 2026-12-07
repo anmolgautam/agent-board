@@ -30,6 +30,7 @@ from .store_records import (
     read_events, same_commit, stored_event_type,
 )
 from .store_migrate import initialize
+from .store_slots import SlotLimits
 from . import store_sidebar
 from .store_sidebar import PendingItem
 from .states import closed_states_json, is_closed, lease_runs, transition
@@ -68,6 +69,7 @@ class Store(IdentityStore):
         busy_timeout: float = 5.0,
         on_claim_end: Callable[[Claim], None] | None = None,
     ) -> None:
+        self.slot_limits = SlotLimits.from_env()
         self._clock = clock if clock is not None else RealClock()
         self._event_fault: Callable[[str], None] | None = None
         self._lock = RLock()
@@ -108,6 +110,10 @@ class Store(IdentityStore):
         if self._on_claim_end is not None:
             for claim in ended:
                 self._on_claim_end(claim)
+
+    @staticmethod
+    def _is_host(actor: str) -> bool:
+        return actor == _OWNER
 
     def _require_role(self, actor: str, *allowed: str | None) -> None:
         if actor not in allowed:

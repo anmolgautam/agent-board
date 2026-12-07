@@ -105,6 +105,11 @@ _HINTS = {
     "port_in_use": "Choose another port with board serve --port.",
     "sandbox_denied": "Your sandbox blocks the board's socket or state folder; ask the owner to allow it (see docs/guide.md)",
     "stale_verdict": "Read the thread and review the current request.",
+    "slot_reap_failed": "Job cleanup could not be confirmed. The slot is retained until lease expiry.",
+    "slot_lost": "This run no longer holds a confirmed slot lease.",
+    "slot_expired": "The slot lease expired. Take the slot again before starting work.",
+    "invalid_slot_config": "Check the server slot capacity settings.",
+    "slot_full": "Check board slot who and retry when capacity is available.",
     "too_large": "Shorten the input or provide fewer items.",
     "unauthorized": "Run board join to start a window.",
     "unreachable": "Check that the board is running in this state directory.",
@@ -843,6 +848,16 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     if len(set(selectors)) > 1:
         raise IdentityConflict()
     selected = selectors[0] if selectors else None
+    if command == "slot" and args.action == "who" and selected is None and cli_lifecycle.owner_terminal():
+        from . import cli_slots
+
+        page = cli_owner.owner_operation(paths, selected, lambda client: cli_slots.who(args, client))
+        output.show(page, cli_slots.render_page(page))
+        return 0
+    if command == "slot" and args.action == "release" and args.force:
+        result = cli_owner.owner_operation(paths, selected, lambda client: client.request("POST", "/slots/force-release", name=args.name))
+        output.show(result, f"Released {args.name}.")
+        return 0
     if command in {"up", "down", "serve", "join"}:
         return _startup_command(args, paths, selected, output)
     if command == "task" and args.action == "reclaim" and selected is None:
@@ -860,6 +875,13 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     output.hide(proof.secret)
     client = Client(paths.socket, proof)
     session = _Session(client, paths)
+    if command == "slot":
+        from . import cli_slots
+
+        result, line, code = cli_slots.execute(args, client)
+        if line:
+            output.show(result, line)
+        return code
     if command == "doc":
         from . import cli_docs
         document = cli_docs.execute(args, client)

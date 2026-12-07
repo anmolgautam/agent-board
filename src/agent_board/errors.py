@@ -383,3 +383,27 @@ class TooManyWaiters(BoardError):
     """All concurrent wait slots are in use."""
 
     code = "too_many_waiters"
+
+
+class SlotFull(BoardError):
+    """The named queue or board has reached its slot ticket capacity."""
+
+    code = "slot_full"
+
+
+class SlotExpired(BoardError):
+    """The holder's slot lease reached its deadline."""
+
+    code = "slot_expired"
+
+
+class InvalidSlotConfig(BoardError):
+    """A server-side slot setting is outside its supported range."""
+
+    code = "invalid_slot_config"
+
+
+class SlotLost(BoardError):
+    """The wrapper can no longer confirm ownership of its exact ticket."""
+
+    code = "slot_lost"
