@@ -418,7 +418,7 @@ def _reply(owned: object, task: str = "T7") -> bytes:
     pytest.param(_reply(["a"] * 51), id="too-many"),
     pytest.param(_reply(["a", "ø" * 513]), id="long-path"),
     pytest.param(_reply(["a", "b/" * 64 + "c"]), id="deep-path"),
-    pytest.param(_reply(["a"] + ["b" * 1024] * 16), id="large-list"),
+    pytest.param(_reply(["a"] + [f"{i:02d}" + "b" * 1022 for i in range(16)]), id="large-list"),
 ])
 def test_invalid_handoff_refuses_entire_ownership_list(repo: Repo, response: bytes) -> None:
     sha = repo.commit({"a": "content"})
@@ -540,6 +540,28 @@ def test_owned_files_plus_grants_over_fifty_unique_paths_are_refused(repo: Repo)
     sha = repo.commit({"a": "content"})
     reply = _grant_reply([f"o/{i}.py" for i in range(40)], [f"g/{i}.py" for i in range(20)])
     done = _handoff_gate(repo, sha, reply)
+    assert done.returncode == 1 and "FAIL ownership" in done.stdout
+    assert "changed outside" not in done.stdout
+
+
+def _long_path(index: int) -> str:
+    # About 1 KiB per path; the gate checks only the reply, so no such file is created.
+    return f"g{index}/" + "/".join(["x" * 250] * 3 + ["y" * 240])
+
+
+def test_grants_repeated_in_the_owned_list_count_once_toward_the_byte_cap(repo: Repo) -> None:
+    paths = [_long_path(i) for i in range(9)]
+    assert 8 * 1024 < sum(len(path.encode()) for path in paths) < 16 * 1024 < 2 * sum(len(path.encode()) for path in paths)
+    sha = repo.commit({"a": "content"})
+    done = _handoff_gate(repo, sha, _grant_reply(["a", *paths], paths))
+    assert done.returncode == 0, done.stdout
+
+
+def test_unique_paths_over_the_byte_cap_are_still_refused(repo: Repo) -> None:
+    paths = [_long_path(i) for i in range(17)]
+    assert sum(len(path.encode()) for path in paths) > 16 * 1024
+    sha = repo.commit({"a": "content"})
+    done = _handoff_gate(repo, sha, _grant_reply(["a", *paths[:9]], paths[9:]))
     assert done.returncode == 1 and "FAIL ownership" in done.stdout
     assert "changed outside" not in done.stdout
 

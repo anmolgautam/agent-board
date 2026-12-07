@@ -369,9 +369,10 @@ def parse():
     total = 0
     for path in [*paths, *grants]:
         literal = one_path(path)
-        total += len(literal)
         if literal in seen:
             continue
+        # The board repeats each grant in owned_files, so charge the cap once per path.
+        total += len(literal)
         seen.add(literal)
         encoded.append(literal)
     if len(encoded) > 50 or total > 16 * 1024:
