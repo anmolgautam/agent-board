@@ -96,7 +96,7 @@ def reclaim(
         try:
             store_eligibility.check(db, actor, task["channel"], task["team"], task["reviewer"])
         except NotInTeam:
-            raise store_roles.membership_refusal(task, actor, "builder") from None
+            raise store_roles.membership_refusal(db, task, actor, "builder") from None
         store_eligibility.check_files(
             db, task["channel"], json.loads(task["owned_files"]), exclude=task["id"], reservations_only=True,
         )

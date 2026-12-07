@@ -146,7 +146,7 @@ def takeover(
             try:
                 store_eligibility.check(store._db, actor, task["channel"], task["team"], task["reviewer"])
             except NotInTeam:
-                raise store_roles.membership_refusal(task, actor, "builder") from None
+                raise store_roles.membership_refusal(store._db, task, actor, "builder") from None
         store_eligibility.check_files(store._db, task["channel"], json.loads(task["owned_files"]),
                                       exclude=task["id"], reservations_only=True)
         store_repo.validate_acquisition(

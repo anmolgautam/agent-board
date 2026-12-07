@@ -36,6 +36,12 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Pass one task id, or --channel for the oldest ready task.",
         ),
     },
+    "not_allowed": {
+        "builds_elsewhere": (
+            "The agent still builds an open task on its current team.",
+            "Finish, move or reassign that task first, then assign the agent here.",
+        ),
+    },
     "not_found": {
         "unknown_cause": (
             "The cause event does not exist or is not visible to you.", "Pick an event id from board read T.",

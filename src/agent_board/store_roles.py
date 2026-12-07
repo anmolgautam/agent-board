@@ -175,10 +175,17 @@ _TASK_ID = re.compile(r"T[1-9][0-9]{0,18}")
 _AGENT_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 _TEAM_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
 _ASSIGN_ROLES = frozenset({"builder", "reviewer"})
+_RECOVERIES = frozenset({"move"})
 
 
-def refusal_text(task_id: str, team: str | None, agent: str, role: str) -> str:
-    """Return the refusal, naming the task team and the assignment command that fixes it."""
+def refusal_text(
+    task_id: str, team: str | None, agent: str, role: str, recovery: str | None = None, to_team: str | None = None,
+) -> str:
+    """Return the refusal, naming the task team and the command that fixes it in the task's state."""
+    if team and recovery == "move":
+        # Only a move may change the builder of a task that is no longer ready.
+        destination = to_team or "<team>"
+        return f"Task {task_id} is on team {team}. Fix: board task move {task_id} --team {destination} --builder {agent} --cause <event>"
     if team:
         return f"Task {task_id} is on team {team}. Fix: board task assign {task_id} --{role} {agent}"
     return f"Task {task_id} is not on a team. Fix: board task assign {task_id} --team <team>"
@@ -189,27 +196,46 @@ def public_refusal(details: object) -> dict[str, str]:
     if not isinstance(details, dict):
         return {}
     task, agent, role, team = (details.get(key) for key in ("task", "agent", "role", "team"))
+    recovery, to_team = details.get("recovery"), details.get("to_team")
     if not isinstance(task, str) or not _TASK_ID.fullmatch(task):
         return {}
     if not isinstance(agent, str) or not _AGENT_NAME.fullmatch(agent):
         return {}
-    if role not in _ASSIGN_ROLES:
+    if not isinstance(role, str) or role not in _ASSIGN_ROLES:
         return {}
-    if team is not None and (not isinstance(team, str) or len(team) > 32 or not _TEAM_NAME.fullmatch(team)):
+    if not all(value is None or _team_name(value) for value in (team, to_team)):
+        return {}
+    if recovery is not None and (not isinstance(recovery, str) or recovery not in _RECOVERIES):
         return {}
     fields = {"task": task, "agent": agent, "role": role}
-    if isinstance(team, str):
-        fields["team"] = team
+    for key, value in (("team", team), ("recovery", recovery), ("to_team", to_team)):
+        if isinstance(value, str):
+            fields[key] = value
     return fields
 
 
-def membership_refusal(task: sqlite3.Row, agent: str, role: str) -> NotInTeam:
-    """Refuse a bind and name the task team plus the lead command that fixes it."""
+def public_refusal_text(fields: dict[str, str]) -> str:
+    """Return the refusal text for fields already checked by ``public_refusal``."""
+    return refusal_text(
+        fields["task"], fields.get("team"), fields["agent"], fields["role"], fields.get("recovery"), fields.get("to_team"),
+    )
+
+
+def _team_name(value: object) -> bool:
+    return isinstance(value, str) and len(value) <= 32 and _TEAM_NAME.fullmatch(value) is not None
+
+
+def membership_refusal(db: sqlite3.Connection, task: sqlite3.Row, agent: str, role: str) -> NotInTeam:
+    """Refuse a bind and name the task team plus the lead command that fixes it in the task's state."""
     team = task["team"]
     fields = {"task": f"T{task['id']}", "agent": agent, "role": role}
     if isinstance(team, str):
         fields["team"] = team
-    return NotInTeam(refusal_text(fields["task"], fields.get("team"), agent, role), **fields)
+        if role == "builder" and task["state"] != "ready":
+            fields["recovery"] = "move"
+            if (current := membership(db, task["channel"], agent)) is not None:
+                fields["to_team"] = current
+    return NotInTeam(public_refusal_text(fields), **fields)
 
 
 def _remember_channel(db: sqlite3.Connection, agent: str, channel: str) -> None:
@@ -220,9 +246,21 @@ def _remember_channel(db: sqlite3.Connection, agent: str, channel: str) -> None:
         db.execute("UPDATE agents SET channels=? WHERE name=?", (json.dumps(channels), agent))
 
 
-def enroll(db: sqlite3.Connection, channel: str, agent: str, team: str, role: str) -> dict[str, str]:
-    """Move or add an agent's membership onto a team, releasing a slot they leave behind."""
+def enroll(db: sqlite3.Connection, channel: str, agent: str, team: str, role: str, *, task: int) -> dict[str, str]:
+    """Move or add an agent's membership onto a team, releasing a slot they leave behind.
+
+    A move is refused while the agent still builds another open task on its current team,
+    because that task would be left bound to a builder its team can no longer reach.
+    """
     current = membership(db, channel, agent)
+    if current is not None and db.execute(
+        """SELECT 1 FROM tasks t WHERE t.channel=? AND t.team=? AND t.id<>?
+           AND t.state NOT IN (SELECT value FROM json_each(?))
+           AND (t.builder=? OR EXISTS (SELECT 1 FROM claims c WHERE c.task_id=t.id AND c.agent=? AND c.superseded=0))
+           LIMIT 1""",
+        (channel, current, task, closed_states_json(), agent, agent),
+    ).fetchone():
+        raise NotAllowed("The agent still builds an open task on its current team", why="builds_elsewhere")
     if current is None:
         db.execute("INSERT INTO team_members(channel,agent,team) VALUES(?,?,?)", (channel, agent, team))
         _remember_channel(db, agent, channel)

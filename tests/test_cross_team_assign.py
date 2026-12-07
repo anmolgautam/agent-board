@@ -9,6 +9,7 @@ from agent_board.cli import _Output
 from agent_board.client import Client
 from agent_board.clock import FakeClock
 from agent_board.errors import BoardError, NotInTeam
+from agent_board import store_roles
 from agent_board.store import Store
 
 
@@ -132,3 +133,51 @@ def test_cli_and_client_repeat_the_fix_command(tmp_path, capsys):
     assert str(restored) == "Task T1 is on team claude. Fix: board task assign T1 --builder nia"
     assert restored.details == details
     assert client._domain_error({"error": "not_in_team", "team": "Claude", "task": "T1", "agent": "nia", "role": "builder"}).details == {}
+
+
+@pytest.mark.parametrize("role", ["builder", "reviewer"])
+def test_lead_cannot_move_an_agent_away_from_an_open_build_on_its_team(teams, role):
+    source = teams.create_task("ada", "general", "source", team="cursor", builder="nia").task_id
+    target = teams.create_task("ada", "general", "target", team="claude").task_id
+    refused = denied("not_allowed", teams.task_assign, "ada", target, **{role: "nia"})
+    assert refused.details["why"] == "builds_elsewhere"
+    assert membership(teams, "nia") == "cursor"
+    assert coordinator(teams, "cursor") == "nia"
+    assert teams.handoff("ada", source).builder == "nia"
+    assert [item for item in teams.read_thread("ada", target) if item.type == "team.member"] == []
+
+
+def test_a_task_moving_with_its_builder_does_not_block_the_move(teams):
+    task = teams.create_task("ada", "general", "both", team="cursor", builder="nia").task_id
+    teams.task_assign("ada", task, team="claude", builder="nia")
+    assert membership(teams, "nia") == "claude"
+    assert teams.handoff("ada", task).builder == "nia"
+
+
+def test_stale_refusal_points_to_a_move_and_round_trips(teams, tmp_path):
+    task = teams.create_task("ada", "general", "stale", team="claude").task_id
+    teams._db.execute("UPDATE tasks SET state='stale' WHERE id=?", (int(task[1:]),))
+    row = teams._db.execute("SELECT * FROM tasks WHERE id=?", (int(task[1:]),)).fetchone()
+    refused = store_roles.membership_refusal(teams._db, row, "nia", "builder")
+    command = f"board task move {task} --team cursor --builder nia --cause <event>"
+    assert str(refused) == f"Task {task} is on team claude. Fix: {command}"
+    assert refused.details == {
+        "task": task, "team": "claude", "agent": "nia", "role": "builder", "recovery": "move", "to_team": "cursor",
+    }
+    restored = Client(path=tmp_path / "missing.sock")._domain_error({"error": "not_in_team", **refused.details})
+    assert str(restored) == str(refused) and restored.details == refused.details
+
+
+def test_lead_assigns_a_channel_member_as_reviewer_on_an_unrouted_task(teams):
+    task = teams.create_task("ada", "general", "legacy", team="claude").task_id
+    teams._db.execute("UPDATE tasks SET team=NULL WHERE id=?", (int(task[1:]),))
+    teams.task_assign("ada", task, reviewer="pix")
+    assert teams.handoff("ada", task).reviewer == "pix"
+    assert membership(teams, "pix") == "cursor"
+
+
+@pytest.mark.parametrize("role", [["builder"], {"builder": 1}, 3])
+def test_malformed_refusal_role_keeps_the_generic_error(tmp_path, role):
+    client = Client(path=tmp_path / "missing.sock")
+    restored = client._domain_error({"error": "not_in_team", "task": "T1", "agent": "nia", "role": role})
+    assert isinstance(restored, NotInTeam) and restored.details == {}

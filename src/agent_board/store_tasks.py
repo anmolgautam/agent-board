@@ -54,11 +54,12 @@ def _place(
     if team is not None and current == team:
         return agent, None
     # A reviewer already in the channel can stay on another team unless the channel lead assigns them.
-    if role == "reviewer" and current is not None and store._coordinator(channel) != actor:
+    # An unrouted task has no team to move them onto, so any channel member may review it.
+    if role == "reviewer" and current is not None and (store._coordinator(channel) != actor or team is None):
         return agent, None
     if store._coordinator(channel) != actor or team is None:
-        raise roles.membership_refusal(task, agent, role)
-    change = roles.enroll(store._db, channel, agent, team, role)
+        raise roles.membership_refusal(store._db, task, agent, role)
+    change = roles.enroll(store._db, channel, agent, team, role, task=task["id"])
     if "released" in change:
         roles.handover(store._db, actor, channel, change["released"])
     return agent, change

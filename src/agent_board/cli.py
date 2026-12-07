@@ -171,11 +171,11 @@ class _Output:
                 self._print(line + cleanup, sys.stderr)
                 return
         if error.code == "not_in_team":
-            from .store_roles import public_refusal, refusal_text
+            from .store_roles import public_refusal, public_refusal_text
 
             fields = public_refusal(error.details)
             if fields:
-                text = refusal_text(fields["task"], fields.get("team"), fields["agent"], fields["role"])
+                text = public_refusal_text(fields)
                 self._print(f"not_in_team: {text}", sys.stderr)
                 return
         hint = cli_tasks.merge_error_hint(error, args) or _HINTS.get(error.code, "Check the board and try again.")

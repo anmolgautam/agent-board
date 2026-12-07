@@ -647,7 +647,7 @@ class Store(IdentityStore):
                 store_eligibility.check(self._db, actor, task["channel"], task["team"], task["reviewer"],
                                         named=task["builder"], first=True)
             except NotInTeam:
-                raise store_roles.membership_refusal(task, actor, "builder") from None
+                raise store_roles.membership_refusal(self._db, task, actor, "builder") from None
             store_eligibility.check_files(self._db, task["channel"], json.loads(task["owned_files"]),
                                           exclude=task["id"], reservations_only=True)
             state = transition(task["state"], "claim")
