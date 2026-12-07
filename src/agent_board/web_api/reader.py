@@ -49,18 +49,19 @@ def _snapshot[T](
 
 
 class ReadPool:
-    """Four workers own SQLite connections. A single web loop manages admission."""
+    """Each worker owns a SQLite connection. A single web loop manages admission."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, workers: int = _WORKERS) -> None:
+        self._workers = workers
         self._path = path
         self._lock = Lock()
         self._closed = False
         self._ready = False
-        self._slots = asyncio.Semaphore(_WORKERS)
+        self._slots = asyncio.Semaphore(workers)
         self._waiting = 0
         self._threads: list[Thread] = []
         # One outstanding job and one stop marker per worker at most.
-        self._queue: Queue[_Job | None] = Queue(maxsize=2 * _WORKERS)
+        self._queue: Queue[_Job | None] = Queue(maxsize=2 * workers)
 
     def _worker(self, ready: Future[None]) -> None:
         try:
@@ -81,7 +82,7 @@ class ReadPool:
             with self._lock:
                 if self._closed or self._threads:
                     raise ApiError("unavailable")
-                for i in range(_WORKERS):
+                for i in range(self._workers):
                     ready: Future[None] = Future()
                     pending.append(ready)
                     thread = Thread(target=self._worker, args=(ready,), name=f"board-read-{i}", daemon=True)

@@ -244,6 +244,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/events/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live
+         * @description Replay scoped changes and continue from the same dispatch fence.
+         */
+        get: operations["streamEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/overview": {
         parameters: {
             query?: never;
@@ -825,8 +845,44 @@ export interface components {
              */
             kind: "id";
         };
+        /**
+         * Invalidate
+         * @description Public resource keys affected by a committed board event.
+         */
+        Invalidate: {
+            /** Board */
+            board: string;
+            /** Kinds */
+            kinds: ("overview" | "tasks" | "task" | "thread" | "activity" | "presence" | "agents")[];
+            /** Task */
+            task: string | null;
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
         /** @enum {string} */
         Kind: "heading" | "paragraph" | "quote" | "code" | "list" | "table";
+        /**
+         * Limit
+         * @description Fall back to visible polling before another admission attempt.
+         */
+        Limit: {
+            /**
+             * Retry After S
+             * @default 30
+             * @constant
+             */
+            retry_after_s: 30;
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
         /**
          * ListItem
          * @description One ordered or bulleted item at a one-based depth.
@@ -1131,6 +1187,24 @@ export interface components {
             source: components["schemas"]["Source"];
         };
         /**
+         * Reset
+         * @description Discard the cursor and bootstrap a fresh snapshot.
+         */
+        Reset: {
+            /**
+             * Reason
+             * @default cursor
+             * @constant
+             */
+            reason: "cursor";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
          * ReviewRequestEvent
          * @description A task review request.
          */
@@ -1181,6 +1255,11 @@ export interface components {
             /** Start */
             start: number;
         };
+        /**
+         * StreamPayload
+         * @description JSON data of an invalidate, reset or limit SSE frame.
+         */
+        StreamPayload: components["schemas"]["Invalidate"] | components["schemas"]["Reset"] | components["schemas"]["Limit"];
         /**
          * SystemEvent
          * @description Other event types carry an empty public payload.
@@ -2735,6 +2814,122 @@ export interface operations {
             };
             /** @description Method Not Allowed */
             405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    streamEvents: {
+        parameters: {
+            query?: {
+                generation?: string | null;
+                after?: string | null;
+                bootstrap?: string | null;
+            };
+            header?: {
+                "Last-Event-ID"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SSE events with JSON data from StreamPayload. Control frames omit the event ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Method Not Allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Acceptable */
+            406: {
                 headers: {
                     [name: string]: unknown;
                 };

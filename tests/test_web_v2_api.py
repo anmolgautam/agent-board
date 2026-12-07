@@ -28,6 +28,7 @@ def test_read_contract_complete():
         "/api/v1/" + path
         for path in (
             "session",
+            "events/live",
             "boards",
             "overview",
             "tasks",
