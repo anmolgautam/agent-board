@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING
 
 from .agent_kinds import KINDS, JoinName, canonical_kind, tool_slug, validate_tool
 from .clock import Clock
-from .errors import AlreadyExists, Busy, InvalidInput, NameTaken, NoSession, NotAllowed, NotFound, SessionReplaced
+from .errors import (
+    AlreadyExists, Busy, IdentityConflict, InvalidInput, NameTaken, NoSession, NotAllowed, NotFound, SessionReplaced,
+)
 from . import store_roles, store_wake
 from .store_repo import Repository
 from .errors import WrongRepo
@@ -28,6 +30,9 @@ _KINDS = KINDS
 _NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 _HANDLE = re.compile(r"[a-z0-9]{1,32}")
 _SECRET = re.compile(r"[0-9a-f]{64}")
+# Recovery without a handle refuses an identity seen within two minutes. The durable seen time
+# lags live requests by up to the server's 30 s flush interval, so that lag is added on top.
+RECOVER_QUIET_SECONDS = 120.0 + 30.0
 
 IDENTITY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS agents (
@@ -336,6 +341,31 @@ class IdentityStore(ABC):
         """Replace a live window without changing its agent or claims."""
         window(f"{session.name}@{session.handle}")
         with self._write() as now:
+            return self._replace_session(session, kind, now, cwd)
+
+    def recover(
+        self, session: Session, kind: str, *, cwd: str | Path | None = None, observed: float | None = None,
+    ) -> Session:
+        """Replace a window found by its host key rather than a handle the agent named.
+
+        On top of ``resume``, it refuses a helper identity (``helper``) and an identity seen within
+        ``RECOVER_QUIET_SECONDS`` (``active_elsewhere``), using the newer of the durable seen time and
+        ``observed``, a seen time the caller holds in memory. An unknown or future seen time refuses.
+        """
+        window(f"{session.name}@{session.handle}")
+        with self._write() as now:
+            agent = self.authenticate(session)
+            if agent.joined_by is not None:
+                raise NotAllowed(reason="helper")
+            row = self._db.execute(
+                "SELECT last_seen FROM sessions WHERE name=? AND handle=? AND ended_at IS NULL",
+                (agent.name, session.handle),
+            ).fetchone()
+            seen = row[0] if row is not None else None
+            if seen is not None and observed is not None and not observed <= seen:
+                seen = observed
+            if seen is None or not now - seen >= RECOVER_QUIET_SECONDS:  # NaN and future times refuse too.
+                raise IdentityConflict(reason="active_elsewhere")
             return self._replace_session(session, kind, now, cwd)
 
     def _replace_session(self, session: Session, kind: str, now: float, cwd: str | Path | None) -> Session:
