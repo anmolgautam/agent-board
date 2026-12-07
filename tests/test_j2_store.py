@@ -55,8 +55,11 @@ def test_coordinator_name_reserved(collab, name):
 def test_coordinator_alias_routes_to_successor(collab):
     task = create(collab, builder="worker", reviewer="reviewer").task_id
     collab.coordinator_take("successor", "general", replace=True, expect="captain:1")
+    lead = collab.post("worker", task, "@LeAd look at this")
+    assert "successor" in lead.recipients
+    assert lead.data["mentions"] == ["successor"]
     result = collab.post("worker", task, "@CoOrDiNaToR look at this")
-    assert "successor" in result.recipients
+    assert "captain" in result.recipients and result.data["mentions"] == ["captain"]
     assert "coordinator" not in result.recipients
     assert collab.handoff("worker", task).coordinator == "successor"
 
