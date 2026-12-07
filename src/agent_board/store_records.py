@@ -115,6 +115,7 @@ class Handoff:
     reclaimed_from: str | None = None
     findings_rounds: int = 0
     last_move: MoveInfo | None = None
+    grants: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

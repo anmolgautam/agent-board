@@ -339,6 +339,17 @@ def unique_object(pairs):
         reject()
     return result
 
+def one_path(path):
+    if not isinstance(path, str) or not path or "\0" in path:
+        reject()
+    rel = PurePosixPath(path)
+    if rel.is_absolute() or ".." in rel.parts or len(rel.parts) > 64:
+        reject()
+    literal = path.encode("utf-8")
+    if len(literal) > 1024:
+        reject()
+    return literal
+
 def parse():
     limit = 32 * 1024 * 1024
     data = sys.stdin.buffer.read(limit + 1)
@@ -348,20 +359,22 @@ def parse():
     if not isinstance(reply, dict) or reply.get("task_id") != sys.argv[1]:
         reject()
     paths = reply.get("owned_files")
+    grants = reply.get("grants", [])
     if not isinstance(paths, list) or len(paths) > 50:
         reject()
+    if not isinstance(grants, list) or len(grants) > 50:
+        reject()
     encoded = []
-    for path in paths:
-        if not isinstance(path, str) or not path or "\0" in path:
-            reject()
-        rel = PurePosixPath(path)
-        if rel.is_absolute() or ".." in rel.parts or len(rel.parts) > 64:
-            reject()
-        literal = path.encode("utf-8")
-        if len(literal) > 1024:
-            reject()
+    seen = set()
+    total = 0
+    for path in [*paths, *grants]:
+        literal = one_path(path)
+        total += len(literal)
+        if literal in seen:
+            continue
+        seen.add(literal)
         encoded.append(literal)
-    if sum(map(len, encoded)) > 16 * 1024:
+    if len(encoded) > 50 or total > 16 * 1024:
         reject()
     return encoded
 

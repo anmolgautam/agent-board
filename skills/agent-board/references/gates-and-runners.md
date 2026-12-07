@@ -33,7 +33,7 @@ The gate merges the pinned base into a temporary checkout of the candidate. Rule
 
 A summary reports both commit IDs, the mode, result and duration of each check, and bounded diagnostic lines for a failed step. `--post` records the summary on the task and returns failure if delivery fails. Inspect the output locally first if a step may emit private data. Use only tools whose output is safe to share. The gate removes its temporary worktree on exit.
 
-`--rules-only` checks rules, protection and any requested ownership. `--skip STEP` is a diagnostic run with a partial result and a nonzero exit. For local ownership use `--task T`. The matching handoff must contain a valid, nonempty array of literal paths. A directory entry includes descendants. The manual `--owned PATTERN` option accepts globs for experiments without a task. It cannot override the board. The default integration branch is `main` or `GATE_BASE`.
+`--rules-only` checks rules, protection and any requested ownership. `--skip STEP` is a diagnostic run with a partial result and a nonzero exit. For local ownership use `--task T`. The matching handoff must contain a valid, nonempty array of literal paths. Paths in `grants` are the same kind of literal path and count toward that owned set. A directory entry includes descendants. The manual `--owned PATTERN` option accepts globs for experiments without a task. It cannot override the board. The default integration branch is `main` or `GATE_BASE`.
 
 ## Write policy
 

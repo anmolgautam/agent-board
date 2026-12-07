@@ -42,6 +42,11 @@ def own(session: _Session, args: argparse.Namespace) -> dict[str, object]:
     return session.task_request("POST", args.task, "own", claim_id=session.require_claim_id(args.task), path=args.path, cause=args.cause)
 
 
+def grant(session: _Session, args: argparse.Namespace) -> dict[str, object]:
+    """Record a channel-lead grant. The claim holder is not the actor."""
+    return session.task_request("POST", args.task, "grant", path=args.path, cause=args.cause)
+
+
 def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> None:
     """Recover the observed stale claim once and install its replacement window."""
     from .cli import _Session, _claim_line, _record, _text

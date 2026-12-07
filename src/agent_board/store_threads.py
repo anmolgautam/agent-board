@@ -201,7 +201,14 @@ def _handoff(
         data.get("base"), data.get("from_claim"), bool(data.get("generated")), data.get("reclaimed_from"),
         findings_rounds=recorded["findings_rounds"],
         last_move=MoveInfo(f"e-{move['id']}", json.loads(move["data"])) if move else None,
+        grants=_recorded_grants(db, task["id"]),
     )
+
+
+def _recorded_grants(db: sqlite3.Connection, task: int) -> tuple[str, ...]:
+    from .store_grants import recorded_grants
+
+    return recorded_grants(db, task)
 
 
 def task_recipients(db: sqlite3.Connection, channel: str, candidates: set[str | None]) -> set[str]:

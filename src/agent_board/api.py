@@ -274,6 +274,9 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "own"):
             fields = _Fields(values, required=("path", "claim_id", "cause"))
             return asdict(store_grants.own(store, actor, task, fields.text("claim_id"), fields.text("path"), cause=fields.text("cause")))
+        case ("POST", "tasks", task, "grant"):
+            fields = _Fields(values, required=("path", "cause"))
+            return asdict(store_grants.grant(store, actor, task, fields.text("path"), cause=fields.text("cause")))
         case ("POST", "tasks", task, "review", "request"):
             fields = _Fields(values, required=("claim_id", "commit"), optional=("cause",))
             return asdict(store.review_request(actor, task, fields.text("claim_id"), fields.text("commit"),
