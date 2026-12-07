@@ -418,7 +418,7 @@ def _reply(owned: object, task: str = "T7") -> bytes:
     pytest.param(_reply(["a"] * 51), id="too-many"),
     pytest.param(_reply(["a", "ø" * 513]), id="long-path"),
     pytest.param(_reply(["a", "b/" * 64 + "c"]), id="deep-path"),
-    pytest.param(_reply(["a"] + ["b" * 1024] * 16), id="large-list"),
+    pytest.param(_reply(["a"] + [f"{i:02d}" + "b" * 1022 for i in range(16)]), id="large-list"),
 ])
 def test_invalid_handoff_refuses_entire_ownership_list(repo: Repo, response: bytes) -> None:
     sha = repo.commit({"a": "content"})
@@ -502,6 +502,68 @@ def test_an_empty_owned_list_fails_closed(repo: Repo, tmp_path: Path) -> None:
     sha = repo.commit({"a": "1\n"})
     done = run_gate(repo, sha, "--task", "T7", env={"BOARD_BIN": str(_fake_board(tmp_path, []))})
     assert done.returncode == 1 and "no owned files" in done.stdout
+
+
+def _grant_reply(owned: list[str], grants: object, task: str = "T7") -> bytes:
+    return json.dumps({"task_id": task, "owned_files": owned, "grants": grants}).encode()
+
+
+def test_a_grant_path_is_accepted_when_the_owned_list_does_not_name_it(repo: Repo) -> None:
+    sha = repo.commit({"src/extra.py": "1\n"})
+    done = _handoff_gate(repo, sha, _grant_reply(["src/mine.py"], ["src/extra.py"]))
+    assert done.returncode == 0, done.stdout
+
+
+def test_grant_paths_are_literal(repo: Repo) -> None:
+    exact = "src/[ab]*?"
+    reply = _grant_reply(["src/mine.py"], [exact])
+    assert _handoff_gate(repo, repo.commit({exact: "content"}), reply).returncode == 0
+    refused = _handoff_gate(repo, repo.commit({"src/abc": "content"}), reply)
+    assert refused.returncode == 1 and "FAIL ownership" in refused.stdout
+
+
+def test_invalid_grants_refuse_the_whole_ownership_check(repo: Repo) -> None:
+    sha = repo.commit({"a": "content"})
+    done = _handoff_gate(repo, sha, _grant_reply(["a"], "/etc/passwd"))
+    assert done.returncode == 1 and "FAIL ownership" in done.stdout
+    assert "changed outside" not in done.stdout
+
+
+def test_fifty_one_grant_paths_are_refused(repo: Repo) -> None:
+    sha = repo.commit({"a": "content"})
+    done = _handoff_gate(repo, sha, _grant_reply(["a"], [f"g/{i}.py" for i in range(51)]))
+    assert done.returncode == 1 and "FAIL ownership" in done.stdout
+    assert "changed outside" not in done.stdout
+
+
+def test_owned_files_plus_grants_over_fifty_unique_paths_are_refused(repo: Repo) -> None:
+    sha = repo.commit({"a": "content"})
+    reply = _grant_reply([f"o/{i}.py" for i in range(40)], [f"g/{i}.py" for i in range(20)])
+    done = _handoff_gate(repo, sha, reply)
+    assert done.returncode == 1 and "FAIL ownership" in done.stdout
+    assert "changed outside" not in done.stdout
+
+
+def _long_path(index: int) -> str:
+    # About 1 KiB per path; the gate checks only the reply, so no such file is created.
+    return f"g{index}/" + "/".join(["x" * 250] * 3 + ["y" * 240])
+
+
+def test_grants_repeated_in_the_owned_list_count_once_toward_the_byte_cap(repo: Repo) -> None:
+    paths = [_long_path(i) for i in range(9)]
+    assert 8 * 1024 < sum(len(path.encode()) for path in paths) < 16 * 1024 < 2 * sum(len(path.encode()) for path in paths)
+    sha = repo.commit({"a": "content"})
+    done = _handoff_gate(repo, sha, _grant_reply(["a", *paths], paths))
+    assert done.returncode == 0, done.stdout
+
+
+def test_unique_paths_over_the_byte_cap_are_still_refused(repo: Repo) -> None:
+    paths = [_long_path(i) for i in range(17)]
+    assert sum(len(path.encode()) for path in paths) > 16 * 1024
+    sha = repo.commit({"a": "content"})
+    done = _handoff_gate(repo, sha, _grant_reply(["a", *paths[:9]], paths[9:]))
+    assert done.returncode == 1 and "FAIL ownership" in done.stdout
+    assert "changed outside" not in done.stdout
 
 
 def test_a_rename_out_of_an_unowned_file_counts_as_touching_the_source(repo: Repo) -> None:

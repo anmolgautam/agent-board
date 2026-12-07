@@ -3,6 +3,7 @@
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+import re
 import sqlite3
 
 from .errors import BlankText, Busy, InvalidInput, TooLarge
@@ -12,6 +13,7 @@ MAX_MESSAGE_BYTES = 16 * 1024
 MAX_BRIEF_BYTES = 64 * 1024
 MAX_PAGE_SIZE = 50
 MAX_QUESTION_BYTES = 4 * 1024
+REVIEW_COMMIT_SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 
 _MAX_ID = 2**63 - 1
 
@@ -23,7 +25,7 @@ def _id_number(value: str, prefix: str) -> int:
         or not digits.isascii() or not digits.isdecimal() or digits.startswith("0")
         or int(digits) > _MAX_ID
     ):
-        raise InvalidInput("Invalid identifier", prefix=prefix)
+        raise InvalidInput("Invalid identifier", prefix=prefix, why="bad_id")
     return int(digits)
 
 

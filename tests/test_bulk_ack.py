@@ -122,7 +122,9 @@ def test_cli_ack_requires_ids_or_exclusive_bulk_mode(cli, args):
 def test_invalid_bulk_ack_never_becomes_an_unfiltered_update(http_board, body):
     event = http_board.create()
     response = http_board.call("POST", "/ack", as_agent=BUILDER, body=body)
-    assert (response.status, response.data) == (400, {"error": "invalid_input"})
+    # Only a malformed task id carries a why key; every other refusal is bare.
+    expected = {"error": "invalid_input", "why": "bad_id"} if body.get("task") in {"T0", ""} else {"error": "invalid_input"}
+    assert (response.status, response.data) == (400, expected)
     assert http_board.ack(BUILDER, event["id"]) == 1
 
 

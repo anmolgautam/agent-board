@@ -106,6 +106,46 @@ class CancellationPayload(PublicPayload):
     reason: str
 
 
+class PullRequestPayload(PublicPayload):
+    """Pull request URL and the reviewed head SHA."""
+
+    url: str
+    head: str
+
+
+class ReviewPoolPayload(PublicPayload):
+    """The primary reviewer and every member of the task's reviewer pool."""
+
+    reviewer: str
+    members: list[str]
+
+
+class ReviewAcceptPayload(CommitPayload):
+    """The lead's acceptance of a review given in a pool member's post."""
+
+    reason: str
+    result: Literal["pass"]
+    review_post: str
+    reviewer: str
+
+
+class GrantPayload(PublicPayload):
+    """One extra owned path granted by the channel lead."""
+
+    path: str
+
+
+class TeamMemberPayload(PublicPayload):
+    """An agent added to or moved onto the task's team for a role."""
+
+    agent: str
+    action: Literal["added", "moved"]
+    team: str
+    role: Literal["builder", "reviewer"]
+    from_team: str | None
+    released: str | None
+
+
 class TaskDonePayload(PublicPayload):
     """Reviewed task's merge commit."""
 
@@ -186,6 +226,41 @@ class TaskCancelEvent(EventFields):
     payload: CancellationPayload
 
 
+class PullRequestOpenedEvent(EventFields):
+    """A pull request recorded for a passing review."""
+
+    type: Literal["pr.opened"]
+    payload: PullRequestPayload
+
+
+class ReviewPoolEvent(EventFields):
+    """A reviewer pool named for the task."""
+
+    type: Literal["review.pool"]
+    payload: ReviewPoolPayload
+
+
+class ReviewAcceptEvent(EventFields):
+    """A review request settled by the lead's acceptance."""
+
+    type: Literal["review.accept"]
+    payload: ReviewAcceptPayload
+
+
+class TaskGrantEvent(EventFields):
+    """An owned path granted by the channel lead."""
+
+    type: Literal["task.grant"]
+    payload: GrantPayload
+
+
+class TeamMemberEvent(EventFields):
+    """A team membership change made by an assignment."""
+
+    type: Literal["team.member"]
+    payload: TeamMemberPayload
+
+
 class TaskDoneEvent(EventFields):
     """A completed task."""
 
@@ -208,8 +283,8 @@ class SystemEvent(EventFields):
 
 type EventItem = Annotated[
     TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent
-    | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | TaskDoneEvent
-    | SystemEvent,
+    | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | PullRequestOpenedEvent | TaskDoneEvent
+    | ReviewPoolEvent | ReviewAcceptEvent | TaskGrantEvent | TeamMemberEvent | SystemEvent,
     Field(discriminator="type"),
 ]
 
@@ -319,7 +394,12 @@ _EVENT_MODELS: dict[str, type[EventItem]] = {
     "decision.answer": DecisionAnswerEvent,
     "task.assign": TaskAssignEvent,
     "task.cancel": TaskCancelEvent,
+    "pr.opened": PullRequestOpenedEvent,
     "task.done": TaskDoneEvent,
+    "review.pool": ReviewPoolEvent,
+    "review.accept": ReviewAcceptEvent,
+    "task.grant": TaskGrantEvent,
+    "team.member": TeamMemberEvent,
 }
 _PUBLIC_EVENT_TYPES = {stored_event_type(name): name for name in ("state.stale", "takeover")}
 _SqlValue = str | int | float
@@ -416,7 +496,7 @@ def _event_fields(row: sqlite3.Row, *, board: str, task: bool) -> EventItem:
         _check_public_text(payload.answer, limit=MAX_QUESTION_BYTES)
     elif isinstance(payload, VerdictPayload):
         _check_public_text(payload.text)
-    elif isinstance(payload, CancellationPayload) and len(payload.reason) > 500:
+    elif isinstance(payload, (CancellationPayload, ReviewAcceptPayload)) and len(payload.reason) > 500:
         raise ApiError("response_too_large")
     return item
 

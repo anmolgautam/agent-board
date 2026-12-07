@@ -9,38 +9,31 @@ from errno import EADDRINUSE
 from io import TextIOWrapper
 import json
 import logging
-import math
 import os
 from pathlib import Path
 import re
-import signal
 import sqlite3
-import subprocess
 import sys
-from time import monotonic, sleep, time
-from typing import TextIO, cast
+from time import monotonic, sleep
+from typing import Any, TextIO, cast
 from urllib.error import URLError
 from urllib.parse import quote
 
 from .cli_parser import parser as _parser, validate as _validate
 from .client import Client, InvalidResponse, StorageError, Unreachable, check_server_build
 from .errors import (
-    BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, NotAllowed, NotFound, SandboxDenied,
-    SessionReplaced, TooLarge, WorktreeMismatch,
+    BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, NotFound, TooLarge, WorktreeMismatch,
 )
 from .paths import LocalFiles, Paths, SavedClaim
 from .server import serve
-from .store import LEASE_SECONDS, MAX_BRIEF_BYTES, MAX_PAGE_SIZE
+from .store import MAX_BRIEF_BYTES, MAX_PAGE_SIZE
 from .store_common import worktree_contains
 from .store_repo import Repository
-from . import cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_tasks, cli_worktrees
+from . import cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks, cli_worktrees
 from .store_identity import Session, canonical_name, window
 from .window import detect_window
 
 _MAX_THREAD_PAGES = 20
-_RUN_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-_CHILD_GRACE_SECONDS = 5.0
-_RENEW_RETRY_SECONDS = 0.1
 _LISTEN_REPLY_GRACE_SECONDS = 2.0
 
 _JOIN_LOG = logging.getLogger(f"{__name__}.join")
@@ -105,6 +98,11 @@ _HINTS = {
     "port_in_use": "Choose another port with board serve --port.",
     "sandbox_denied": "Your sandbox blocks the board's socket or state folder; ask the owner to allow it (see docs/guide.md)",
     "stale_verdict": "Read the thread and review the current request.",
+    "slot_reap_failed": "Job cleanup could not be confirmed. The slot is retained until lease expiry.",
+    "slot_lost": "This run no longer holds a confirmed slot lease.",
+    "slot_expired": "The slot lease expired. Take the slot again before starting work.",
+    "invalid_slot_config": "Check the server slot capacity settings.",
+    "slot_full": "Check board slot who and retry when capacity is available.",
     "too_large": "Shorten the input or provide fewer items.",
     "unauthorized": "Run board join to start a window.",
     "unreachable": "Check that the board is running in this state directory.",
@@ -112,25 +110,8 @@ _HINTS = {
 }
 
 
-class _CommandFailed(BoardError):
-    code = "command_failed"
-
-
 class _PortInUse(BoardError):
     code = "port_in_use"
-
-
-class _LeaseExpired(ClaimLost):
-    pass
-
-
-class _RunTimeout(BoardError):
-    code = "run_timeout"
-
-
-class _RunSignal(Exception):
-    def __init__(self, sig: signal.Signals) -> None:
-        self.sig = sig
 
 
 class _Output:
@@ -189,7 +170,15 @@ class _Output:
             if (line := cli_errors.fix_line(error, args)) is not None:
                 self._print(line + cleanup, sys.stderr)
                 return
-        hint = _HINTS.get(error.code, "Check the board and try again.")
+        if error.code == "not_in_team":
+            from .store_roles import public_refusal, public_refusal_text
+
+            fields = public_refusal(error.details)
+            if fields:
+                text = public_refusal_text(fields)
+                self._print(f"not_in_team: {text}", sys.stderr)
+                return
+        hint = cli_tasks.merge_error_hint(error, args) or _HINTS.get(error.code, "Check the board and try again.")
         if error.details.get("join_lost") is True:
             hint = "The join may have succeeded. If the handle is unavailable, join under a new name."
         elif error.code == "not_allowed" and isinstance(channel := error.details.get("control_channel"), str):
@@ -199,7 +188,7 @@ class _Output:
             hint = f"Current holder and generation {holder}:{error.details['generation']}."
             if self.actor is not None and holder == self.actor:
                 hint = f"You already hold this role. {hint}"
-        elif isinstance(error, _LeaseExpired):
+        elif isinstance(error, cli_run.LeaseExpired):
             hint = "The last confirmed lease expired before renewal. Stop editing."
         elif isinstance(error, Busy) and error.details.get("ambiguous_write") is True:
             hint = "Read the thread before retrying."
@@ -271,8 +260,8 @@ def _event(event: dict[str, object], *, short: bool = False, helpers: str = "") 
         summary = f"v{_field(data, 'version')} {detail}"
     if kind == "task.move":
         summary = cli_tasks.move_line(data)
-    if kind in {"task.cancel", "task.own"}:
-        summary = _text(data, "path" if kind == "task.own" else "reason")
+    if kind in {"task.cancel", "task.own", "task.grant"}:
+        summary = _text(data, "reason" if kind == "task.cancel" else "path")
     text = _line(summary)
     if short and len(text) > 120:
         text = text[:117] + "..."
@@ -284,8 +273,14 @@ def _event(event: dict[str, object], *, short: bool = False, helpers: str = "") 
         text = f"{_text(data, identifier)} {text}"
     if kind == "task.assign":
         text = f"builder {data.get('builder') or '-'} | reviewer {data.get('reviewer') or '-'}"
-    if kind == "task.done":
-        text = f"merged {_text(data, 'merged_commit')}"
+    if kind == "team.member":
+        origin = data.get("from_team")
+        moved = f"from {origin} " if isinstance(origin, str) and origin else ""
+        text = f"{_text(data, 'action')} {_text(data, 'agent')} {moved}to {_text(data, 'team')}"
+        if isinstance(data.get("released"), str):
+            text += f" | released {_text(data, 'released')}"
+    if kind in {"task.done", "pr.opened"}:
+        text = cli_tasks.merge_line(kind, data)
     if short and kind == "pickup":
         commit = data.get("commit")
         text = _line(_text(data, "request"))
@@ -568,120 +563,6 @@ def _read_thread(session: _Session, task: str, read_all: bool) -> dict[str, obje
     return result
 
 
-def _exit_status(returncode: int) -> int:
-    return returncode if returncode >= 0 else 128 - returncode
-
-
-def _stop_child(child: subprocess.Popen[bytes], sig: signal.Signals) -> None:
-    deadline = monotonic() + _CHILD_GRACE_SECONDS
-    try:
-        os.killpg(child.pid, sig)
-        child.wait(timeout=_CHILD_GRACE_SECONDS)
-        # The leader may exit before the rest of its process group.
-        while (remaining := deadline - monotonic()) > 0:
-            os.killpg(child.pid, 0)
-            sleep(min(0.05, remaining))
-    except (ProcessLookupError, subprocess.TimeoutExpired):
-        pass
-    finally:
-        # A descendant may have ignored the initial signal after the leader exited.
-        with suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
-        with suppress(subprocess.TimeoutExpired):
-            child.wait(timeout=1)
-
-
-def _lease_deadline(reply: dict[str, object]) -> float:
-    deadline = _field(reply, "lease_until")
-    if deadline is None:
-        return monotonic() + LEASE_SECONDS
-    if isinstance(deadline, bool) or not isinstance(deadline, (float, int)) or not math.isfinite(deadline):
-        raise InvalidResponse()
-    return monotonic() + max(0.0, deadline - time())
-
-
-def _wait_with_renewals(
-    child: subprocess.Popen[bytes], session: _Session, task: str, claim: str, deadline: float,
-    *, runtime_deadline: float = math.inf,
-) -> int:
-    retrying = False
-    while True:
-        bound = min(deadline, runtime_deadline)
-        now = monotonic()
-        if now >= bound:
-            raise _RunTimeout() if runtime_deadline <= deadline else _LeaseExpired()
-        interval = _RENEW_RETRY_SECONDS if retrying else (deadline - now) / 3
-        try:
-            return _exit_status(child.wait(timeout=min(interval, bound - now)))
-        except subprocess.TimeoutExpired:
-            pass
-        if monotonic() >= bound:
-            raise _RunTimeout() if runtime_deadline <= deadline else _LeaseExpired()
-        try:
-            reply = session.task_request("POST", task, "renew", claim_id=claim, deadline=bound)
-            deadline = _lease_deadline(reply)
-        except (ClaimLost, NotAllowed, SandboxDenied, SessionReplaced):
-            raise
-        except BoardError:
-            retrying = True
-        else:
-            retrying = False
-
-
-def _run(session: _Session, task: str, argv: list[str], output: _Output, *, max_seconds: float) -> int:
-    try:
-        live = session.check_claim(task, action="renew")
-        claim = _text(live, "id")
-        deadline = _lease_deadline(live)
-    except ClaimLost as error:
-        output.error(error)
-        return 1
-
-    child: subprocess.Popen[bytes] | None = None
-    received: signal.Signals | None = None
-    stop_with: signal.Signals | None = None
-    previous = {}
-
-    def interrupted(number: int, frame: object) -> None:
-        nonlocal received
-        if received is None:
-            received = signal.Signals(number)
-            # During Popen, defer raising until the child handle is available.
-            if child is not None:
-                raise _RunSignal(received)
-
-    try:
-        for sig in _RUN_SIGNALS:
-            previous[sig] = signal.signal(sig, interrupted)
-        try:
-            runtime_deadline = monotonic() + max_seconds
-            child = subprocess.Popen(argv, start_new_session=True)
-        except (OSError, ValueError):
-            raise _CommandFailed() from None
-        if received is not None:
-            raise _RunSignal(received)
-        return _wait_with_renewals(child, session, task, claim, deadline, runtime_deadline=runtime_deadline)
-    except _RunSignal as error:
-        stop_with = error.sig
-        return 128 + error.sig
-    except _RunTimeout as error:
-        stop_with = signal.SIGTERM
-        output.error(error)
-        return 124
-    except ClaimLost as error:
-        stop_with = signal.SIGTERM
-        output.error(error)
-        return 1
-    finally:
-        active, child = child, None
-        try:
-            if active is not None and (stop_with is not None or active.returncode is None):
-                _stop_child(active, stop_with or signal.SIGTERM)
-        finally:
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
-
-
 def _brief(file: str) -> str:
     with Path(file).open("rb") as stream:
         data = stream.read(MAX_BRIEF_BYTES + 1)
@@ -787,23 +668,21 @@ def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
             output.show(result, "\n".join(f"{_text(task, 'id')} {_line(_text(task, 'title'))}" for task in tasks)
                         or "nothing ready")
         case "assign":
-            event = session.task_request("POST", args.task, "assign", builder=args.builder, reviewer=args.reviewer,
-                                         team=args.team, claim_id=args.claim)
-            output.show(event, _event(event))
+            event = cli_review.assign(session, args)
+            output.show(event, cli_review.line(event) or _event(event))
         case "move":
             event = cli_tasks.move(session, args)
             output.show(event, _event(event))
         case "cancel" | "own":
             event = cli_tasks.own(session, args) if args.action == "own" else cli_tasks.cancel(session, args)
             output.show(event, _event(event))
+        case "grant":
+            event = cli_tasks.grant(session, args)
+            output.show(event, _event(event))
         case "reclaim":
             cli_tasks.reclaim(session, args, output)
-        case "done":
-            event = session.task_request("POST", args.task, "done", merged=args.merged, cause=args.cause)
-            handoff = session.task_request("GET", args.task, "handoff")
-            hint = cli_worktrees.cleanup_hint(handoff)
-            output.show(event if not hint else {**event, "cleanup": hint},
-                        _event(event) + ("\n" + hint if hint else ""))
+        case "pr" | "merged" | "done":
+            cli_tasks.merge(session, args, output)
     return 0
 
 
@@ -847,13 +726,21 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     if len(set(selectors)) > 1:
         raise IdentityConflict()
     selected = selectors[0] if selectors else None
+    if command == "slot" and args.action == "who" and selected is None and cli_lifecycle.owner_terminal():
+        from . import cli_slots
+
+        page = cli_owner.owner_operation(paths, selected, lambda client: cli_slots.who(args, client))
+        output.show(page, cli_slots.render_page(page))
+        return 0
+    if command == "slot" and args.action == "release" and args.force:
+        result = cli_owner.owner_operation(paths, selected, lambda client: client.request("POST", "/slots/force-release", name=args.name))
+        output.show(result, f"Released {args.name}.")
+        return 0
     if command in {"up", "down", "serve", "join"}:
         return _startup_command(args, paths, selected, output)
     if command == "task" and args.action == "reclaim" and selected is None:
         raise cli_identity.ExplicitIdentity(reason="reclaim_requires_selector")
-    selected = cli_identity.resolve_acting(
-        os.environ, paths, selected, board=getattr(args, "board" if command == "doc" else "channel", None),
-    )
+    selected = cli_identity.resolve_acting(os.environ, paths, selected, board=getattr(args, "board" if command == "doc" else "channel", None))
     if selected is None:
         raise NoSession()
     if command == "task" and args.action in {"create", "assign"}:
@@ -866,6 +753,13 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     output.hide(proof.secret)
     client = Client(paths.socket, proof)
     session = _Session(client, paths)
+    if command == "slot":
+        from . import cli_slots
+
+        result, line, code = cli_slots.execute(args, client)
+        if line:
+            output.show(result, line)
+        return code
     if command == "doc":
         from . import cli_docs
         document = cli_docs.execute(args, client)
@@ -889,7 +783,8 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         case "who":
             from .cli_presence import project_who, render_who
 
-            filters = {name: value for name, value in (("channel", args.channel), ("before", args.before)) if value is not None}
+            chosen = (("channel", args.channel), ("before", args.before), ("all", "1" if args.all else None))
+            filters: dict[str, Any] = {name: value for name, value in chosen if value is not None}
             page = project_who(client.request("GET", "/who", **filters))
             output.show(page, render_who(page, clean=_line))
         case "handoff":
@@ -901,6 +796,8 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             if thread.get("truncated") is True:
                 lines.insert(0, f"Earlier events omitted (showing the newest {len(lines)}).")
             output.show(thread, "\n".join(lines))
+        case "show":
+            output.show(*cli_show.fetch(client, args.event))
         case "tasks":
             result = client.request("GET", "/tasks", channel=args.channel, all="1" if args.all else None,
                                     unrouted="1" if args.unrouted else None, before=args.before)
@@ -917,7 +814,7 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             )
             output.show(claim, _claim_line(claim))
         case "run":
-            return _run(session, args.task, args.argv, output, max_seconds=args.max_seconds)
+            return cli_run.run(session, args.task, args.argv, output, max_seconds=args.max_seconds)
         case "wait":
             filters = {k: v for k, v in (("type", args.type), ("task", args.task)) if v is not None}
             if args.for_me:
@@ -942,7 +839,7 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             output.show(result, f"acked {_field(result, 'acked')}{suffix}")
         case "post" | "review" | "decision" | "ask" | "answer":
             event = _action(args, session)
-            output.show(event, _event(event))
+            output.show(event, cli_review.line(event) or _event(event))
     return 0
 
 
@@ -966,8 +863,7 @@ def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
     if args.action == "request":
         return session.task_request("POST", args.task, "review/request", commit=args.commit, cause=args.cause,
                                     claim_id=session.require_claim_id(args.task))
-    return session.task_request("POST", args.task, "review/verdict", commit=args.commit, result=args.result,
-                                text=args.text, cause=args.cause)
+    return cli_review.review(session, args)
 
 
 def main() -> int:

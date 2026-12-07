@@ -10,7 +10,6 @@ from ipaddress import ip_address
 from itertools import count
 import json
 import logging
-import math
 from pathlib import Path
 import re
 import signal
@@ -23,18 +22,13 @@ from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
 from urllib.parse import parse_qs
 
-from . import BUILD_HEADER, api, api_pickup, build_id, lease_presence, server_presence, web
+from . import BUILD_HEADER, api, api_pickup, build_id, lease_presence, server_errors, server_presence, server_wait, web
 from .api import dispatch, join
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
 from .errors import (
-    WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
-    LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
-    NoRoute, NoTeam, NotATask, UseDocCommand,
-    AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, InvalidInput,
-    CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
-    PickupRuntimeStartFailed,
-    SessionReplaced, StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch, error_reason,
+    BoardError, Busy, ClaimLost, InvalidInput, InvalidTransition, NotAllowed, NotFound, PickupRuntimeStartFailed,
+    TooLarge, TooManyWaiters,
 )
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
@@ -60,7 +54,6 @@ _MAX_TASK_BODY_BYTES = 160 * 1024
 _MAX_CONNECTIONS = 64
 _REQUEST_READ_SECONDS = 5.0
 _RESPONSE_WRITE_SECONDS = 5.0
-_MAX_WAIT_SECONDS = 30.0
 _WAIT_RECHECK_SECONDS = 1.0
 _SEEN_FLUSH_SECONDS = 30.0
 _WAIT_EVENT_TYPES = api.INBOX_EVENT_TYPES
@@ -73,30 +66,6 @@ _OVERLOAD_RESPONSE = (
     + f"Content-Length: {len(_OVERLOAD_BODY)}\r\n\r\n".encode("ascii")
     + _OVERLOAD_BODY
 )
-_STATUS_BY_CODE: dict[str, HTTPStatus] = {
-    NoTeam.code: HTTPStatus.NOT_FOUND,
-    WrongRepo.code: HTTPStatus.FORBIDDEN,
-    WrongBranch.code: HTTPStatus.CONFLICT,
-    BranchRequired.code: HTTPStatus.BAD_REQUEST,
-    NotGitRoot.code: HTTPStatus.BAD_REQUEST,
-    NotInTeam.code: HTTPStatus.FORBIDDEN,
-    LeadCannotBuild.code: HTTPStatus.FORBIDDEN,
-    NoSession.code: HTTPStatus.UNAUTHORIZED,
-    Unauthorized.code: HTTPStatus.UNAUTHORIZED,
-    NotAllowed.code: HTTPStatus.FORBIDDEN,
-    NotFound.code: HTTPStatus.NOT_FOUND,
-    InvalidInput.code: HTTPStatus.BAD_REQUEST,
-    BlankText.code: HTTPStatus.BAD_REQUEST,
-    "doc_conflict": HTTPStatus.CONFLICT,
-    "no_change": HTTPStatus.CONFLICT,
-    TooLarge.code: HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-    Busy.code: HTTPStatus.SERVICE_UNAVAILABLE,
-    **{error.code: HTTPStatus.CONFLICT for error in (
-        AlreadyClaimed, AlreadyExists, CauseReused, ClaimLost, CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer,
-        NoRoute, NotATask, UseDocCommand, LeadTaken, TeamTaken, RoleChanged, HoldsClaim, FilesOverlap, ClaimChanged,
-        SessionReplaced, StalePass, StalePickup, StaleVerdict, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
-    )},
-}
 
 
 def _query(raw: str) -> dict[str, str]:
@@ -108,18 +77,6 @@ def _query(raw: str) -> dict[str, str]:
     if any(len(items) != 1 for items in values.values()):
         raise InvalidInput()
     return {key: items[0] for key, items in values.items()}
-
-
-def _timeout(query: dict[str, str]) -> float:
-    if query.keys() - {"timeout", "type", "task"}:
-        raise InvalidInput()
-    try:
-        seconds = float(query.get("timeout", str(_MAX_WAIT_SECONDS)))
-    except ValueError as error:
-        raise InvalidInput() from error
-    if not math.isfinite(seconds) or seconds < 0:
-        raise InvalidInput()
-    return min(seconds, _MAX_WAIT_SECONDS)
 
 
 # The deadline is per connection, which equals per request while the server speaks HTTP/1.0.
@@ -340,6 +297,12 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             elif write and path == "/owner/open":
                 result = self._owner_open(values)
+            elif not write and path == "/slots/who" and self.headers.get("Authorization", "").partition(" ")[0].lower() != "bearer":
+                host = self.board.auth.owner_for_proof(self._owner_token())
+                result = dispatch(self.board.store, host, "GET", path, values)
+            elif write and path == "/slots/force-release":
+                host = self.board.auth.owner_for_proof(self._owner_token())
+                result = dispatch(self.board.store, host, "POST", "/slots/release", values)
             elif write and path == "/down":
                 if values:
                     raise InvalidInput()
@@ -368,15 +331,17 @@ class _Handler(BaseHTTPRequestHandler):
                             wake_available=self.board.pickup_runtime.wake_available,
                         )
                     result = api_wake.complete(self.board.store, reply, self.board.pickup_runtime.enqueue_handshake)
+                elif not write and path == "/wait/stream":
+                    result = server_wait.wait_stream(self.board, session, query, self.connection, self._wait_seen)
                 elif write and path == "/wait":
                     mode, timeout = api.wait_options(values)
                     result = self.board.wait(session, timeout, mode=mode, observe=self._wait_seen)
                 elif not write and path == "/wait":
                     result = self.board.wait(
-                        session, _timeout(query), event_types=api.inbox_types(query.get("type")), task_id=query.get("task"),
+                        session, server_wait.wait_timeout(query), event_types=api.inbox_types(query.get("type")), task_id=query.get("task"),
                         observe=self._wait_seen,
                     )
-                elif write and (path == "/claim" or re.fullmatch(r"/tasks/[^/]+/(?:takeover|reclaim)", path)):
+                elif write and (path == "/claim" or re.fullmatch(r"/tasks/[^/]+/(?:takeover|reclaim|done|merged)", path)):
                     with self.board.store.authenticated(session) as agent:
                         self._seen = self.board.capture_seen(agent.name, session.handle)
                     result = dispatch(self.board.store, agent, self.command, path, values, proof=session)
@@ -396,28 +361,7 @@ class _Handler(BaseHTTPRequestHandler):
                 and error.details.get("state") == "stale"
             ):
                 self.board.notify_waiters()
-            status = _STATUS_BY_CODE.get(error.code, HTTPStatus.INTERNAL_SERVER_ERROR)
-            details: dict[str, object] = {"error": error.code}
-            if error.code == "doc_conflict":
-                details["details"] = {key: error.details[key] for key in ("base", "current_version", "diff")}
-            reason = error_reason(error.code, error.details.get("reason"))
-            if reason is not None:
-                details["reason"] = reason
-            if reason == "vague_name":
-                from .agent_kinds import safe_suggestion
-                if suggestion := safe_suggestion(error.details.get("suggestion")):
-                    details["suggestion"] = suggestion
-            if isinstance(error, ClaimLost):
-                details.update({key: error.details[key] for key in ("agent", "worktree") if key in error.details})
-            if isinstance(error, FilesOverlap) and path.endswith("/own"):
-                task_id = error.details.get("task_id")
-                if isinstance(task_id, str) and re.fullmatch(r"T[1-9][0-9]{0,18}", task_id):
-                    details["task_id"] = task_id
-            if isinstance(error, NotAllowed) and "control_channel" in error.details:
-                details["control_channel"] = error.details["control_channel"]
-            if isinstance(error, RoleChanged):
-                details.update(holder=error.details["holder"], generation=error.details["generation"])
-            headers = {"WWW-Authenticate": "Bearer"} if status == HTTPStatus.UNAUTHORIZED else {}
+            status, details, headers = server_errors.refusal(error, path)
             self._send(status, details, **headers)
             sent = True
         except sqlite3.Error:
@@ -519,6 +463,7 @@ class BoardService:
         self._started_at = store._clock.now()
         self._changed = Condition()
         self.build_id = build_id()
+        self._max_waiters = server_wait.waiter_limit(_MAX_CONNECTIONS)
         self._waits: dict[str, WaitTicket] = {}
         self._last_wait: dict[str, WaitEpisode] = {}
         self._episode_clock = clock.now if clock is not None else monotonic
@@ -688,7 +633,8 @@ class BoardService:
 
     def wait(
         self, session: Session, timeout: float, *, event_types: list[str] | None = None, task_id: str | None = None,
-        observe: Callable[[SeenObservation], None] | None = None, mode: str | None = None,
+        observe: Callable[[SeenObservation], None] | None = None, mode: str | None = None, stream: server_wait.StreamPage | None = None,
+        disconnected: Callable[[], bool] | None = None,
     ) -> dict[str, object]:
         """Return a raw or classified page, or a terminal wait marker."""
         if task_id is not None:
@@ -703,6 +649,8 @@ class BoardService:
                 actor = agent.name
                 observation = self.capture_seen(actor, session.handle) if observe is not None else None
             previous = self._waits.get(actor)
+            if previous is None and len(self._waits) >= self._max_waiters:
+                raise TooManyWaiters()
             if previous is not None:
                 if previous.handle == ticket.handle and previous.blocked_since is not None:
                     inherited_since = previous.blocked_since
@@ -714,12 +662,18 @@ class BoardService:
                 observe(observation)
             with self._changed:
                 while not self._closing:
+                    if disconnected is not None and disconnected():
+                        break
                     # Keep the inbox read and entry into the wait under the condition,
                     # and check the window while ordered with competing resumes.
                     with self.store.authenticated(session):
                         if self._waits.get(actor) is not ticket:
                             return {"replaced": True}
-                        if mode is None:
+                        if stream is not None:
+                            page = stream.read(self.store, session)
+                            if page is not None:
+                                return page
+                        elif mode is None:
                             entries = self.store.inbox(actor, event_types=event_types, task_id=task_id)
                             if entries:
                                 return api_pickup.wait_payload(self.store, actor, entries)

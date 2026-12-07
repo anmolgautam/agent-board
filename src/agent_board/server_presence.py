@@ -26,7 +26,7 @@ def snapshot_activity(board: "BoardService") -> PresenceActivity:
 
 def who(board: "BoardService", proof: Session, query: dict[str, str]) -> dict[str, object]:
     """Read an agent's authorized presence page with a memory-only observation."""
-    if query.keys() - {"channel", "before"} or "" in query.values():
+    if query.keys() - {"channel", "before", "all"} or "" in query.values() or query.get("all", "1") != "1":
         raise InvalidInput()
     with board.store.authenticated(proof) as agent:
         observation = board.capture_seen(agent.name, proof.handle)
@@ -38,7 +38,8 @@ def who(board: "BoardService", proof: Session, query: dict[str, str]) -> dict[st
             if len(agent.channels) != 1:
                 raise InvalidInput("Choose the channel with --channel")
             channel = agent.channels[0]
-        page = board.store.who(agent.name, channel, before=query.get("before"), activity=activity)
+        page = board.store.who(agent.name, channel, before=query.get("before"), activity=activity,
+                                 include_archived="all" in query)
     return {**asdict(page), "server_started_at": board._started_at}
 
 

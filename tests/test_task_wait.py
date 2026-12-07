@@ -59,7 +59,9 @@ def test_cli_wait_selects_task_with_or_without_types_and_preserves_delivery(cli,
 @pytest.mark.parametrize("value", ["", "T0", "T01", "R1", "T9223372036854775808", "T1&task=T2"])
 def test_http_wait_rejects_bad_task_filter(http_board, value):
     result = http_board.call("GET", f"/wait?timeout=0&task={value}", as_agent=BUILDER)
-    assert (result.status, result.data) == (400, {"error": "invalid_input"})
+    # A malformed id says why; a repeated filter is refused without one.
+    expected = {"error": "invalid_input"} if "&" in value else {"error": "invalid_input", "why": "bad_id"}
+    assert (result.status, result.data) == (400, expected)
 
 
 def test_invalid_task_filter_does_not_replace_existing_wait(http_board, monkeypatch):

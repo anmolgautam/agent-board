@@ -14,7 +14,8 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from . import web, web_static
 from .auth import Unauthorized
 from .errors import BoardError, Busy, InvalidInput, NotAllowed, NotATask, NotFound, error_reason
-from .server import BoardService, _query, _STATUS_BY_CODE
+from .server import BoardService, _query
+from .server_errors import STATUS_BY_CODE
 from .web_policy import busy_response, canonical_request_path
 
 _LOG = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ def _owner_page(service: BoardService, headers: Message, path: str, query: dict[
             raise InvalidInput()
         return _html(web.thread(service.store, item, service.task_lists, full=bool(query), before=query.get("before")))
     except (InvalidInput, NotFound, NotATask) as error:
-        return _html(web.task_error(missing=isinstance(error, NotFound)), _STATUS_BY_CODE[error.code])
+        return _html(web.task_error(missing=isinstance(error, NotFound)), STATUS_BY_CODE[error.code])
 
 
 def render_owner_page(service: BoardService, headers: Message, path: str, raw_query: str) -> Response:
@@ -173,7 +174,7 @@ def create_legacy_app(
                 headers["Cookie"] = cookie
             return _browser_page(service, headers, path, raw_query, build)
         except BoardError as error:
-            status = _STATUS_BY_CODE.get(error.code, HTTPStatus.INTERNAL_SERVER_ERROR)
+            status = STATUS_BY_CODE.get(error.code, HTTPStatus.INTERNAL_SERVER_ERROR)
             return _error(error.code, status, reason=error_reason(error.code, error.details.get("reason")))
         except sqlite3.Error:
             _LOG.error("storage_error")

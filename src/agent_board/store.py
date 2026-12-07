@@ -4,26 +4,24 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 import json
 from pathlib import Path
-import re
 import sqlite3
 from threading import RLock
 from time import monotonic
 from typing import cast
 
-from . import store_reclaim, store_repo, store_transfer
+from . import store_pr, store_reclaim, store_repo, store_transfer
 from .store_repo import Repository
 from . import store_actions
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
 from .errors import (
     AlreadyClaimed, BoardError, CauseReused, ClaimLost, InvalidInput, InvalidTransition,
-    NoClaim, NoReviewer, NotAllowed, NotFound, StaleVerdict,
-    StalePass, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
+    NoClaim, NoReviewer, NotAllowed, NotFound, NotInTeam, StaleVerdict, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
 )
 from .store_common import (
     MAX_BRIEF_BYTES as MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES as MAX_MESSAGE_BYTES,
     MAX_PAGE_SIZE as MAX_PAGE_SIZE, _canonical, _check_message, _check_sequence, _check_text,
-    thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
+    REVIEW_COMMIT_SHA, thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
 )
 from .store_identity import Agent as Agent, IdentityStore, Session
 from .store_records import (
@@ -32,6 +30,7 @@ from .store_records import (
     read_events, same_commit, stored_event_type,
 )
 from .store_migrate import initialize
+from .store_slots import SlotLimits
 from . import store_sidebar
 from .store_sidebar import PendingItem
 from .states import closed_states_json, is_closed, lease_runs, transition
@@ -41,7 +40,6 @@ FINDINGS_GRACE_SECONDS = 1800
 _OWNER = "owner"
 _COORDINATOR = "coordinator"
 _MENTION = store_actions.TASK_MENTION
-_COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
 
 
 def open_read_connection(path: str | Path, *, busy_timeout: float = 5.0) -> sqlite3.Connection:
@@ -71,6 +69,7 @@ class Store(IdentityStore):
         busy_timeout: float = 5.0,
         on_claim_end: Callable[[Claim], None] | None = None,
     ) -> None:
+        self.slot_limits = SlotLimits.from_env()
         self._clock = clock if clock is not None else RealClock()
         self._event_fault: Callable[[str], None] | None = None
         self._lock = RLock()
@@ -112,6 +111,10 @@ class Store(IdentityStore):
             for claim in ended:
                 self._on_claim_end(claim)
 
+    @staticmethod
+    def _is_host(actor: str) -> bool:
+        return actor == _OWNER
+
     def _require_role(self, actor: str, *allowed: str | None) -> None:
         if actor not in allowed:
             raise NotAllowed("Identity cannot perform this action")
@@ -120,7 +123,7 @@ class Store(IdentityStore):
     def _task(self, number: int) -> sqlite3.Row:
         row: sqlite3.Row | None = self._db.execute("SELECT tasks.*, 'task' AS kind FROM tasks WHERE id = ?", (number,)).fetchone()
         if row is None:
-            raise NotFound("Unknown task")
+            raise NotFound("Unknown task", why="unknown_task")
         return row
 
     def _event(self, number: int) -> Event:
@@ -172,7 +175,11 @@ class Store(IdentityStore):
         )} | {task["builder"], task["reviewer"]}
         if kind == "task.create":
             recipients.update(store_roles.task_targets(self._db, task))
+        if kind == "review.request":
+            recipients.update(store_eligibility.reviewer_pool(self._db, task))
         if kind == "verdict" and task["state"] == "passed_review":
+            recipients.add(self._coordinator(task["channel"]))
+        if kind == "pr.opened":
             recipients.add(self._coordinator(task["channel"]))
         if kind == "state.stale":
             team = task["team"]
@@ -205,11 +212,17 @@ class Store(IdentityStore):
         if cause is None:
             return None, None
         number = _id_number(cause, "e-")
-        source = self._db.execute("SELECT thread_id FROM events WHERE id = ?", (number,)).fetchone()
-        if source is None:
-            raise NotFound("Unknown cause event")
+        source = self._db.execute(
+            "SELECT e.thread_id, t.channel FROM events e JOIN threads t ON t.id = e.thread_id WHERE e.id = ?",
+            (number,),
+        ).fetchone()
+        # An event in a channel the actor is not in looks the same as a missing one.
+        if source is None or (
+            source["thread_id"] != task["id"] and store_roles.membership(self._db, source["channel"], actor) is None
+        ):
+            raise NotFound("Unknown cause event", why="unknown_cause")
         if source["thread_id"] != task["id"]:
-            raise InvalidInput("Cause belongs to a different task")
+            raise InvalidInput("Cause belongs to a different task", why="cause_other_task")
         saved = self._saved_result(actor, action, number)
         if saved is not None:
             self._check_replay(saved, payload)
@@ -227,9 +240,9 @@ class Store(IdentityStore):
                     (_id_number(saved.task_id, "T"),),
                 ).fetchone()[0]
             else:
-                raise CauseReused()
+                raise CauseReused(why="cause_payload_differs")
             if previous != value:
-                raise CauseReused()
+                raise CauseReused(why="cause_payload_differs")
 
     def _saved_result(self, actor: str, action: str, cause: int) -> Event | None:
         existing = self._db.execute(
@@ -611,9 +624,9 @@ class Store(IdentityStore):
     ) -> Claim:
         """Claim a named task or the oldest ready task assigned to this builder in a channel."""
         if (task_id is None) == (ready_channel is None):
-            raise InvalidInput("Specify a task or a ready channel")
+            raise InvalidInput("Specify a task or a ready channel", why="task_or_channel")
         if cause is not None and task_id is None:
-            raise InvalidInput("A caused claim must name its task")
+            raise InvalidInput("A caused claim must name its task", why="cause_needs_task")
         path = _canonical(worktree)
         prepared = store_repo.checkout_preflight(self, actor, task_id, ready_channel, path, public=public)
         continuation = store_transfer.prepare_continuation(self, actor, task_id, ready_channel, path)
@@ -630,8 +643,11 @@ class Store(IdentityStore):
                                             public=public, generated=generated)
             if task["state"] not in {"ready", "stale"} and not is_closed(task["state"]) and self._current_claim(task) is not None:
                 raise AlreadyClaimed()
-            store_eligibility.check(self._db, actor, task["channel"], task["team"], task["reviewer"],
-                                    named=task["builder"], first=True)
+            try:
+                store_eligibility.check(self._db, actor, task["channel"], task["team"], task["reviewer"],
+                                        named=task["builder"], first=True)
+            except NotInTeam:
+                raise store_roles.membership_refusal(self._db, task, actor, "builder") from None
             store_eligibility.check_files(self._db, task["channel"], json.loads(task["owned_files"]),
                                           exclude=task["id"], reservations_only=True)
             state = transition(task["state"], "claim")
@@ -724,6 +740,24 @@ class Store(IdentityStore):
         """Read the latest page in ascending order, optionally before an exclusive cursor."""
         with self._task_view(actor, task_id, claim_id, snapshot, discussion=True) as (task, _):
             return store_threads._thread_events(self._db, task["id"], limit=limit, before=before)
+
+    def show_event(self, actor: str, event_id: str) -> Event:
+        """Read one event in full when the caller could read its thread; otherwise it does not exist."""
+        number = _id_number(event_id, "e-")
+        with self._read():
+            self._agent(actor)
+            row = self._db.execute(
+                "SELECT e.thread_id, t.kind FROM events e JOIN threads t ON t.id = e.thread_id WHERE e.id = ?",
+                (number,),
+            ).fetchone()
+            try:
+                if row is None:
+                    raise NotFound("Unknown event", why="unknown_event")
+                store_threads.lookup(self, actor, thread_subject(row["kind"], row["thread_id"]),
+                                     discussion=True, reading=True)
+            except NotAllowed as error:
+                raise NotFound("Unknown event", why="unknown_event") from error
+            return self._event(number)
 
     def expire_due(self, limit: int = MAX_PAGE_SIZE) -> int:
         """Expire up to 50 due editing claims in one transaction and return the count."""
@@ -824,8 +858,8 @@ class Store(IdentityStore):
             if task["state"] == "cancelled":
                 raise InvalidTransition("Review is closed for this task")
             self._require_claim(task, actor=actor, claim_id=claim_id)
-            if _COMMIT.fullmatch(commit) is None:
-                raise InvalidInput("Expected a 7–64 character hexadecimal commit SHA")
+            if REVIEW_COMMIT_SHA.fullmatch(commit) is None:
+                raise InvalidInput("Expected a 7–64 character hexadecimal commit SHA", why="bad_commit")
             commit = commit.lower()
             payload: dict[str, EventValue] = {"commit": commit}
             cause_number, saved = self._cause(task, actor, "review.request", cause, payload)
@@ -835,7 +869,7 @@ class Store(IdentityStore):
                 raise NoReviewer()
             state = transition(task["state"], "review_request")
             if task["state"] in {"in_review", "fixing"} and same_commit(task["review_commit"], commit):
-                raise InvalidInput("The new review request needs a different commit")
+                raise InvalidInput("The new review request needs a different commit", why="same_commit")
             task = self._set_state(task, state)
             self._set_lease(task, now)
             event = self._append(task, "review.request", actor, now, payload, cause=cause_number)
@@ -848,10 +882,10 @@ class Store(IdentityStore):
     def verdict(
         self, actor: str, task_id: str, commit: str, result: str, text: str, *, cause: str | None = None,
     ) -> Event:
-        """Record the assigned reviewer's verdict for the named request and SHA."""
+        """Record a verdict from the assigned reviewer or an eligible pool member for the named request and SHA."""
         with self._thread_write(actor, task_id) as (task, now):
-            self._require_role(actor, task["reviewer"])
-            if cause is None or _COMMIT.fullmatch(commit) is None:
+            store_eligibility.require_reviewer(self._db, actor, task)
+            if cause is None or REVIEW_COMMIT_SHA.fullmatch(commit) is None:
                 raise StaleVerdict()
             commit = commit.lower()
             try:
@@ -871,7 +905,7 @@ class Store(IdentityStore):
             ):
                 raise StaleVerdict()
             if result not in {"pass", "findings"}:
-                raise InvalidInput("Verdict must be pass or findings")
+                raise InvalidInput("Verdict must be pass or findings", why="bad_verdict")
             _check_text(text)
             task = self._set_state(task, transition(task["state"], result))
             self._set_lease(task, now, seconds=FINDINGS_GRACE_SECONDS if result == "findings" else LEASE_SECONDS)
@@ -935,33 +969,19 @@ class Store(IdentityStore):
         return store_transfer.takeover(self, actor, task_id, worktree, cause=cause, from_claim=from_claim,
                                        base=base, target_head=target_head, public=public, generated=generated, proof=proof)
 
-    def mark_done(self, actor: str, task_id: str, *, merged: str, cause: str) -> Event:
-        """Record a coordinator's merge confirmation against the current passing verdict."""
-        with self._thread_write(actor, task_id) as (task, now):
-            self._require_coordinator(actor, task["channel"])
-            verdict = self._db.execute(
-                "SELECT event_id FROM verdicts WHERE request_id = ? AND result = 'pass'",
-                (task["review_request_id"],),
-            ).fetchone()
-            if verdict is None or cause != f"e-{verdict['event_id']}":
-                raise StalePass()
-            if _COMMIT.fullmatch(merged) is None:
-                raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA")
-            payload: dict[str, EventValue] = {"text": "merged", "merged_commit": merged.lower()}
-            cause_number, saved = self._cause(task, actor, "task.done", cause, payload)
-            if saved is not None:
-                return saved
-            state = transition(task["state"], "mark_done")
-            self._db.execute("UPDATE tasks SET state = ?, merged_commit = ? WHERE id = ?",
-                             (state, payload["merged_commit"], task["id"]))
-            event = self._append(
-                self._task(task["id"]), "task.done", actor, now, payload,
-                cause=cause_number,
-            )
-            claim = self._current_claim(task)
-            if claim is not None:
-                self._ended_claims.append(self._claim_record(claim))
-            return self._record_result(actor, event, cause_number)
+    def record_pr(self, actor: str, task_id: str, *, url: str, head: str) -> Event:
+        """Record a GitHub pull request for the task's current passing review."""
+        return store_pr.record_pr(self, actor, task_id, url=url, head=head)
+
+    def mark_merged(
+        self, actor: str, task_id: str, *, merge_sha: str, proof: Session | None = None, deadline: float | None = None,
+    ) -> Event:
+        """Close the task after verifying that the reviewed change reached the integration branch."""
+        return store_pr.mark_merged(self, actor, task_id, merge_sha=merge_sha, proof=proof, deadline=deadline)
+
+    def mark_done(self, actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None) -> Event:
+        """Record the lead's merge confirmation, resolving its SHA locally when available."""
+        return store_pr.mark_done(self, actor, task_id, merged=merged, cause=cause, proof=proof)
 
     def handoff(self, actor: str, task_id: str, *, claim_id: str | None = None, snapshot: bool = False) -> Handoff:
         """Read the task handoff, including this caller's unread count."""

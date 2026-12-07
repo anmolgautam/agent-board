@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from .store_archive import DEFAULT_AFTER_SECONDS, clamp_after_seconds
+
 
 @dataclass(frozen=True, slots=True)
 class BoardPolicy:
@@ -15,6 +17,10 @@ class BoardPolicy:
     escalation_seconds: tuple[int, int, int] = (600, 1800, 3600)
     wake_after_seconds: int = 120
     parent_copy_default: bool = True
+    helper_archive_after_seconds: int = DEFAULT_AFTER_SECONDS
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "helper_archive_after_seconds", clamp_after_seconds(self.helper_archive_after_seconds))
 
     @property
     def wake_retry_after_seconds(self) -> int:

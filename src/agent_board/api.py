@@ -5,7 +5,7 @@ from time import monotonic
 from typing import cast
 
 from .errors import InvalidInput, NotFound, WrongRepo
-from . import store_grants, store_repo
+from . import store_grants, store_repo, store_review
 from .store_repo import Repository
 from .store import Agent, Store
 from .store_records import MoveSnapshot
@@ -16,10 +16,12 @@ from .agent_kinds import JoinName, canonical_kind
 
 # Public Event.type values, including the coordinator event retained by v3 migration.
 INBOX_EVENT_TYPES = frozenset({
+    "pr.opened",
     "doc.create", "doc.update", "doc.restore", "doc.comment", "doc.resolve", "doc.review.request", "doc.review.verdict",
     "claim", "claim.lost", "coordinator.replaced", "decision.answer", "decision.ask",
     "lead.replaced", "pickup", "pickup.nudge", "post", "question.answer", "question.ask", "review.request",
     "claim.reclaimed", "state.stale", "takeover", "task.assign", "task.cancel", "task.create", "task.done", "task.move", "team.replaced", "verdict",
+    "review.pool", "review.accept", "team.member", "task.grant",
 })
 
 
@@ -161,6 +163,8 @@ def dispatch(
 ) -> dict[str, object]:
     """Validate and run an authenticated API request, then return its JSON fields."""
     actor = agent.name
+    if path.startswith("/slots/"):
+        return _slots(store, actor, method, path, values)
     if path.startswith("/docs/"):
         return _document(store, actor, method, path.removeprefix("/docs/"), values)
     match (method, *path.split("/")[1:]):
@@ -168,6 +172,9 @@ def dispatch(
             from . import api_pickup
 
             return api_pickup.pickup(store, actor, request, values)
+        case ("GET", "events", event_id):
+            _Fields(values)
+            return asdict(store.show_event(actor, event_id))
         case ("GET", "whoami"):
             _Fields(values)
             return asdict(agent)
@@ -274,6 +281,9 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "own"):
             fields = _Fields(values, required=("path", "claim_id", "cause"))
             return asdict(store_grants.own(store, actor, task, fields.text("claim_id"), fields.text("path"), cause=fields.text("cause")))
+        case ("POST", "tasks", task, "grant"):
+            fields = _Fields(values, required=("path", "cause"))
+            return asdict(store_grants.grant(store, actor, task, fields.text("path"), cause=fields.text("cause")))
         case ("POST", "tasks", task, "review", "request"):
             fields = _Fields(values, required=("claim_id", "commit"), optional=("cause",))
             return asdict(store.review_request(actor, task, fields.text("claim_id"), fields.text("commit"),
@@ -320,7 +330,21 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             return asdict(store.task_cancel(actor, task, fields.text("reason"), cause=fields.optional("cause")))
         case ("POST", "tasks", task, "done"):
             fields = _Fields(values, required=("merged", "cause"))
-            return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause")))
+            return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause"), proof=proof))
+        case ("POST", "tasks", task, "pr"):
+            fields = _Fields(values, required=("url", "head"))
+            return asdict(store.record_pr(actor, task, url=fields.text("url"), head=fields.text("head")))
+        case ("POST", "tasks", task, "merged"):
+            fields = _Fields(values, required=("merge_sha",))
+            if proof is None:
+                raise InvalidInput()
+            return asdict(store.mark_merged(actor, task, merge_sha=fields.text("merge_sha"), proof=proof))
+        case ("POST", "tasks", task, "reviewer-pool"):
+            fields = _Fields(values, required=("members",), arrays=("members",))
+            return asdict(store_review.set_pool(store, actor, task, fields.array("members")))
+        case ("POST", "tasks", task, "review", "accept"):
+            fields = _Fields(values, required=("commit", "reason"))
+            return asdict(store_review.accept(store, actor, task, fields.text("commit"), fields.text("reason")))
         case ("POST", "ack"):
             if values.get("all") is True:
                 filters = {k: v for k, v in values.items() if k != "all"}
@@ -488,3 +512,42 @@ def action_wait_payload(store: Store, actor: str, proof: Session, mode: str) -> 
     for value, item in zip(cast(list[dict[str, object]], result["entries"]), page, strict=True):
         value["delivery"] = item.delivery
     return result
+
+
+def _slots(store: Store, actor: str, method: str, path: str, values: dict[str, object]) -> dict[str, object]:
+    from . import store_slots
+
+    if (method, path) == ("GET", "/slots/who"):
+        fields = _Fields(values, optional=("limit", "after"))
+        limit = _number(fields.text("limit")) if "limit" in values else MAX_PAGE_SIZE
+        after = _number(fields.text("after")) if "after" in values else 0
+        return asdict(store_slots.who(store, actor, limit=limit, after=after))
+    if method != "POST":
+        raise NotFound()
+    args = values.copy()
+    grant: store_slots.Ticket | None
+    if path == "/slots/take":
+        ttl = args.pop("ttl", store_slots.DEFAULT_TTL)
+        wait = args.pop("wait", store_slots.DEFAULT_WAIT)
+        fields = _Fields(args, required=("name",), optional=("attempt",))
+        if type(ttl) is not int or type(wait) is not int:
+            raise InvalidInput()
+        grant = store_slots.take(store, actor, fields.text("name"), ttl=ttl, wait=wait, attempt=fields.optional("attempt"))
+    elif path in ("/slots/poll", "/slots/renew"):
+        ticket = args.pop("ticket", None)
+        fields = _Fields(args, required=("name",), optional=("attempt",))
+        if type(ticket) is not int:
+            raise InvalidInput()
+        op = store_slots.poll if path == "/slots/poll" else store_slots.renew
+        grant = op(store, actor, fields.text("name"), ticket, attempt=fields.optional("attempt"))
+    elif path == "/slots/withdraw":
+        fields = _Fields(args, required=("name", "attempt"))
+        store_slots.withdraw(store, actor, fields.text("name"), attempt=fields.text("attempt"))
+        return {"status": "withdrawn"}
+    elif path == "/slots/release":
+        fields = _Fields(args, required=("name",))
+        store_slots.release(store, actor, fields.text("name"))
+        return {"name": fields.text("name"), "status": "released"}
+    else:
+        raise NotFound()
+    return asdict(grant) if grant else {"status": "timeout"}

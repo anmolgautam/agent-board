@@ -10,6 +10,7 @@ from .errors import InvalidInput, NoRoute, NotAllowed, NotATask, UseDocCommand, 
 from .store_actions import ROOM_MENTION as _MENTION
 from . import store_discussion
 from .states import is_closed, lease_runs
+from .store_grants import GRANTS_COLUMN, grants_params, parse_grants
 from .store_common import parse_subject, MAX_PAGE_SIZE, _id_number, _limit, _optional_event_id
 from .store_records import Decision, Event, Handoff, MoveInfo, read_events
 from .store_roles import membership, team_slot
@@ -151,8 +152,9 @@ def _handoff(
     recorded = db.execute(
         f"""WITH newest(id) AS (VALUES (?)), {FINDINGS_ROUNDS_CTE}
             SELECT (SELECT event_id FROM verdicts WHERE request_id = ?) AS event_id,
-                   coalesce((SELECT total FROM rounds), 0) AS findings_rounds""",
-        (task["id"], task["review_request_id"]),
+                   coalesce((SELECT total FROM rounds), 0) AS findings_rounds,
+                   {GRANTS_COLUMN} AS grants""",
+        (task["id"], task["review_request_id"], *grants_params(task["id"])),
     ).fetchone()
     verdict = read_events(db, [recorded["event_id"]])[0] if recorded["event_id"] is not None else None
     findings = (verdict,) if not is_closed(state) and verdict is not None and verdict.data["result"] == "findings" else ()
@@ -201,6 +203,7 @@ def _handoff(
         data.get("base"), data.get("from_claim"), bool(data.get("generated")), data.get("reclaimed_from"),
         findings_rounds=recorded["findings_rounds"],
         last_move=MoveInfo(f"e-{move['id']}", json.loads(move["data"])) if move else None,
+        grants=parse_grants(recorded["grants"]),
     )
 
 

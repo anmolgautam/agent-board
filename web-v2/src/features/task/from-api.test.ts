@@ -34,6 +34,30 @@ it("treats a decision ask as the owner's and a system event as folded chatter", 
   expect(events.find((e) => e.id === "e-9")).toMatchObject({ type: "status", label: "pickup" });
 });
 
+it("shows a pull request milestone at the reviewed head", () => {
+  const url = "https://github.com/example/project/pull/3";
+  const pr = {
+    ...base, id: "e-11", type: "pr.opened", author: "builder", cause_id: "e-8", created_at: at(8),
+    payload: { url, head: "bbb2222" },
+  } satisfies PublicEvent;
+
+  const events = eventsFromApi([pr]);
+  expect(events[0]).toMatchObject({ type: "pr", sha: "bbb2222", cause: "e-8", text: url });
+  expect(buildStory(events).groups.map((group) => group.stage)).toEqual(["pr"]);
+});
+
+it("folds reviewer pools, accepts, grants and team moves into labelled status lines", () => {
+  const typed: PublicEvent[] = [
+    { ...base, id: "e-12", type: "review.pool", author: "lead", cause_id: null, created_at: at(8), payload: { reviewer: "rev", members: ["rev", "desk"] } },
+    { ...base, id: "e-13", type: "review.accept", author: "lead", cause_id: "e-7", created_at: at(8), payload: { commit: "bbb2222", reason: "Reviewed in a post", result: "pass", review_post: "e-11", reviewer: "desk" } },
+    { ...base, id: "e-14", type: "task.grant", author: "lead", cause_id: "e-1", created_at: at(8), payload: { path: "docs/extra.md" } },
+    { ...base, id: "e-15", type: "team.member", author: "lead", cause_id: null, created_at: at(8), payload: { agent: "desk", action: "moved", team: "claude", role: "reviewer", from_team: "cursor", released: null } },
+  ];
+  expect(eventsFromApi(typed).map((e) => e.type === "status" && e.label)).toEqual([
+    "reviewer pool", "review accepted", "path granted", "team change",
+  ]);
+});
+
 it("builds the header summary from task detail", () => {
   const detail = { id: "T71", title: "t", builder: "a", reviewer: null, coordinator: null, state: "in_review", board: "web", brief: "", latest_event_at: null, latest_event_id: null, next_to_act: null, current_verdict: null, open_decisions: [], open_findings: [], review_request_id: null } satisfies TaskDetail;
   expect(summaryFromDetail(detail)).toEqual({ id: "T71", title: "t" });

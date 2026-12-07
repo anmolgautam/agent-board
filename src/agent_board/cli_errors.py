@@ -3,7 +3,7 @@
 from argparse import Namespace
 import re
 
-from .errors import BoardError, error_reason
+from .errors import BoardError, error_reason, why_line
 
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
 _CLAIM = re.compile(r"c-[1-9][0-9]{0,18}")
@@ -33,7 +33,9 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):
             return f"invalid_input (vague_name). Try {suggestion} with matching role and focus. Reserved tool prefixes and slugs over 27 characters use other."
-    if error.code == "files_overlap" and args is not None and args.command == "task" and args.action == "own":
+    if (line := why_line(error.code, error.details.get("why"))) is not None:
+        return line
+    if error.code == "files_overlap" and args is not None and args.command == "task" and args.action in {"own", "grant"}:
         task = _validated_id(error.details.get("task_id"), _TASK, "")
         if task:
             return f"files_overlap: The path overlaps one owned by {task}."

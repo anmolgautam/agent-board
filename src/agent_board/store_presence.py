@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 import json
 import sqlite3
 
-from . import store_pickup
+from . import store_archive, store_pickup
 from .board_policy import BoardPolicyContext, resolve_board_policy
 from .errors import NotAllowed
 from .presence import SeenObservation, WaitEpisode, WaitTicket, status, waiting_since
@@ -86,6 +86,7 @@ class AgentPresence:
     unread: UnreadPresence
     pickup: PickupPresence = PickupPresence()
     tool_name: str | None = None
+    archived: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +118,7 @@ class WhoPage:
     coordinators: tuple[CoordinatorPresence, ...]
     agents: tuple[AgentPresence, ...]
     next_before: str | None
+    archived_hidden: int = 0
 
 
 _MembersKey = tuple[str, str]
@@ -155,9 +157,18 @@ def _status(
     return "open", word, since, seen, None
 
 
-def _members(db: sqlite3.Connection, channels: Sequence[str], before: str, size: int) -> sqlite3.Cursor:
+def _members(
+    db: sqlite3.Connection, channels: Sequence[str], before: str, size: int,
+    archived: Mapping[str, object], *, hidden: bool,
+) -> sqlite3.Cursor:
+    hide = "AND NOT " + store_archive.archived_sql("team_members.agent") if hidden else ""
+    archived_total = (
+        "(SELECT count(*) FROM team_members WHERE channel=ch.channel AND "
+        + store_archive.archived_sql("team_members.agent") + ")" if hidden else "0"
+    )
+    member_archived = store_archive.archived_sql("m.agent")
     return db.execute(
-        """
+        f"""
         WITH channel_info AS MATERIALIZED (
             SELECT ch.channel, lead.agent AS lead, ch.generation AS lead_generation,
                    live_lead.handle AS lead_handle, live_lead.last_seen AS lead_seen,
@@ -172,13 +183,13 @@ def _members(db: sqlite3.Connection, channels: Sequence[str], before: str, size:
                              ON holder.channel=t.channel AND holder.agent=t.coordinator
                            WHERE t.channel=ch.channel ORDER BY t.name LIMIT :coordinator_limit
                        )
-                   ) AS coordinators
+                   ) AS coordinators, {archived_total} AS archived_total
             FROM json_each(:channels) selected JOIN channels ch ON ch.channel=selected.value
             LEFT JOIN team_members lead ON lead.channel=ch.channel AND lead.agent=ch.lead
             LEFT JOIN sessions live_lead ON live_lead.name=lead.agent AND live_lead.ended_at IS NULL
         )
         SELECT ch.*, a.name, a.kind, a.tool_name, m.team, t.coordinator, a.joined_by IS NOT NULL AS helper,
-               parent.agent AS helper_of, live.handle AS live_handle, live.last_seen,
+               parent.agent AS helper_of, {member_archived} AS archived, live.handle AS live_handle, live.last_seen,
                CASE WHEN live.name IS NULL THEN (
                    SELECT max(ended_at) FROM sessions WHERE name=m.agent
                ) END AS ended_at
@@ -186,7 +197,7 @@ def _members(db: sqlite3.Connection, channels: Sequence[str], before: str, size:
         LEFT JOIN json_each((
             SELECT json_group_array(agent)
             FROM (
-                SELECT agent FROM team_members WHERE channel=ch.channel AND agent < :before
+                SELECT agent FROM team_members WHERE channel=ch.channel AND agent < :before {hide}
                 ORDER BY agent DESC LIMIT :page_limit
             )
         )) page ON 1
@@ -198,7 +209,7 @@ def _members(db: sqlite3.Connection, channels: Sequence[str], before: str, size:
         ORDER BY ch.channel, a.name DESC
         """,
         {
-            "channels": json.dumps(channels), "before": before, "page_limit": size + 1,
+            **archived, "channels": json.dumps(channels), "before": before, "page_limit": size + 1,
             "coordinator_limit": MAX_PAGE_SIZE,
         },
     )
@@ -316,10 +327,14 @@ def _pickup_presence(
 
 def _pages(
     db: sqlite3.Connection, channels: Sequence[str], before: str, size: int, now: float, quiet_after_seconds: int,
-    activity: PresenceActivity | None,
+    activity: PresenceActivity | None, archive_after: int | None = None, include_archived: bool = False,
 ) -> dict[str, WhoPage]:
+    after = store_archive.clamp_after_seconds(archive_after if archive_after is not None else
+            resolve_board_policy(BoardPolicyContext()).helper_archive_after_seconds)
     grouped: dict[str, list[sqlite3.Row]] = defaultdict(list)
-    for row in _members(db, channels, before, size):
+    for row in _members(
+        db, channels, before, size, store_archive.archived_params(now, after), hidden=not include_archived,
+    ):
         grouped[row["channel"]].append(row)
 
     members = json.dumps([
@@ -363,11 +378,12 @@ def _pages(
             agents.append(AgentPresence(
                 name, row["kind"], row["team"], roles, row["helper_of"], session, ended, seen,
                 word, since, waiting, tuple(current[:_CLAIM_LIMIT]), len(current) > _CLAIM_LIMIT,
-                owed, unread[key], pickup, row["tool_name"],
+                owed, unread[key], pickup, tool_name=row["tool_name"], archived=bool(row["archived"]),
             ))
+        cursor = agents[0].name if len(rows) > size and agents else None
+        hidden = first["archived_total"]
         result[channel] = WhoPage(
-            channel, now, quiet_after_seconds, lead, coordinators, tuple(agents),
-            agents[0].name if len(rows) > size else None,
+            channel, now, quiet_after_seconds, lead, coordinators, tuple(agents), cursor, hidden,
         )
     return result
 
@@ -375,6 +391,7 @@ def _pages(
 def who(
     db: sqlite3.Connection, actor: str, channel: str, *, before: str | None = None,
     now: float, limit: int = MAX_PAGE_SIZE, activity: PresenceActivity | None = None,
+    include_archived: bool = False, archive_after_seconds: int | None = None,
 ) -> WhoPage:
     """Read one member page inside the caller's read transaction."""
     if membership(db, channel, actor) is None:
@@ -382,7 +399,9 @@ def who(
     size = _limit(limit)
     cursor = canonical_name(before) if before is not None else "\uffff"
     quiet = resolve_board_policy(BoardPolicyContext()).quiet_after_seconds
-    return _pages(db, [channel], cursor, size, now, quiet, activity)[channel]
+    return _pages(
+        db, [channel], cursor, size, now, quiet, activity, archive_after_seconds, include_archived,
+    )[channel]
 
 
 def who_owner(

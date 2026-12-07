@@ -1,0 +1,79 @@
+"""HTTP status codes for board errors and the fixed public fields a refusal may carry."""
+
+from http import HTTPStatus
+import re
+
+from .auth import Unauthorized
+from .errors import (
+    WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
+    LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
+    NoRoute, NoTeam, NotATask, UseDocCommand,
+    AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, InvalidInput,
+    CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
+    SlotFull, SlotExpired, SlotLost, TooManyWaiters,
+    SessionReplaced, StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch, error_reason, error_why,
+)
+
+STATUS_BY_CODE: dict[str, HTTPStatus] = {
+    NoTeam.code: HTTPStatus.NOT_FOUND,
+    WrongRepo.code: HTTPStatus.FORBIDDEN,
+    WrongBranch.code: HTTPStatus.CONFLICT,
+    BranchRequired.code: HTTPStatus.BAD_REQUEST,
+    NotGitRoot.code: HTTPStatus.BAD_REQUEST,
+    NotInTeam.code: HTTPStatus.FORBIDDEN,
+    LeadCannotBuild.code: HTTPStatus.FORBIDDEN,
+    NoSession.code: HTTPStatus.UNAUTHORIZED,
+    Unauthorized.code: HTTPStatus.UNAUTHORIZED,
+    NotAllowed.code: HTTPStatus.FORBIDDEN,
+    NotFound.code: HTTPStatus.NOT_FOUND,
+    InvalidInput.code: HTTPStatus.BAD_REQUEST,
+    BlankText.code: HTTPStatus.BAD_REQUEST,
+    SlotFull.code: HTTPStatus.CONFLICT,
+    SlotExpired.code: HTTPStatus.CONFLICT,
+    SlotLost.code: HTTPStatus.CONFLICT,
+    "doc_conflict": HTTPStatus.CONFLICT,
+    "no_change": HTTPStatus.CONFLICT,
+    TooLarge.code: HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+    Busy.code: HTTPStatus.SERVICE_UNAVAILABLE,
+    **{error.code: HTTPStatus.CONFLICT for error in (
+        AlreadyClaimed, AlreadyExists, CauseReused, ClaimLost, CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer,
+        NoRoute, NotATask, UseDocCommand, LeadTaken, TeamTaken, RoleChanged, HoldsClaim, FilesOverlap, ClaimChanged,
+        SessionReplaced, StalePass, StalePickup, StaleVerdict, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
+    )},
+    TooManyWaiters.code: HTTPStatus.SERVICE_UNAVAILABLE,
+}
+
+
+def refusal(error: BoardError, path: str) -> tuple[HTTPStatus, dict[str, object], dict[str, str]]:
+    """Return the status, the public body and any extra headers for a refused request."""
+    status = STATUS_BY_CODE.get(error.code, HTTPStatus.INTERNAL_SERVER_ERROR)
+    details: dict[str, object] = {"error": error.code}
+    if error.code == "doc_conflict":
+        details["details"] = {key: error.details[key] for key in ("base", "current_version", "diff")}
+    reason = error_reason(error.code, error.details.get("reason"))
+    if reason is not None:
+        details["reason"] = reason
+    if reason == "vague_name":
+        from .agent_kinds import safe_suggestion
+        if suggestion := safe_suggestion(error.details.get("suggestion")):
+            details["suggestion"] = suggestion
+    if (why := error_why(error.code, error.details.get("why"))) is not None:
+        details["why"] = why
+    if isinstance(error, ClaimLost):
+        details.update({key: error.details[key] for key in ("agent", "worktree") if key in error.details})
+    if isinstance(error, FilesOverlap) and path.endswith(("/own", "/grant")):
+        task_id = error.details.get("task_id")
+        if isinstance(task_id, str) and re.fullmatch(r"T[1-9][0-9]{0,18}", task_id):
+            details["task_id"] = task_id
+    if isinstance(error, NotInTeam):
+        from .store_roles import public_refusal
+
+        details.update(public_refusal(error.details))
+    if isinstance(error, NotAllowed) and "control_channel" in error.details:
+        details["control_channel"] = error.details["control_channel"]
+    if isinstance(error, RoleChanged):
+        details.update(holder=error.details["holder"], generation=error.details["generation"])
+    headers = {"WWW-Authenticate": "Bearer"} if status == HTTPStatus.UNAUTHORIZED else {}
+    if isinstance(error, TooManyWaiters):
+        headers["Retry-After"] = "1"
+    return status, details, headers

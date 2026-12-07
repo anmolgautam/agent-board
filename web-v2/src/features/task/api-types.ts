@@ -1,3 +1,5 @@
+import type { components } from "../../api/schema";
+
 /**
  * The slice of the T81 contract (4ef660f web-v2/src/api/schema.d.ts) that the task screen reads.
  * Copied here so this folder stands alone until the generated file is in the base branch; swap for
@@ -37,6 +39,11 @@ export type PublicEvent =
   | (Base & { type: "decision.answer"; payload: { answer: string; decision_id: string } })
   | (Base & { type: "task.assign"; payload: { builder: string | null; reviewer: string | null } })
   | (Base & { type: "task.cancel"; payload: { reason: string } })
+  | components["schemas"]["PullRequestOpenedEvent"]
+  | components["schemas"]["ReviewPoolEvent"]
+  | components["schemas"]["ReviewAcceptEvent"]
+  | components["schemas"]["TaskGrantEvent"]
+  | components["schemas"]["TeamMemberEvent"]
   | (Base & { type: "task.done"; payload: { merged_commit: string } })
   | (Base & { type: SystemEventType; payload: Record<string, never> });
 

@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from agent_board import cli
+from agent_board import cli, cli_run
 from agent_board.client import Client
 from agent_board.errors import BoardError
 from agent_board.paths import Paths
@@ -115,10 +115,10 @@ def test_run_propagates_sandbox_denial_during_renewal(monkeypatch):
 
     paths = Paths()
     monkeypatch.setattr(socket.socket, "connect", fail_connect)
-    monkeypatch.setattr(cli, "monotonic", count().__next__)
+    monkeypatch.setattr(cli_run, "monotonic", count().__next__)
     monkeypatch.setattr("agent_board.client.monotonic", lambda: 0.0)
     with pytest.raises(BoardError) as failure:
-        cli._wait_with_renewals(RunningChild(), cli._Session(Client(paths.socket), paths), "T1", "c-1", 3.0)
+        cli_run.wait_with_renewals(RunningChild(), cli._Session(Client(paths.socket), paths), "T1", "c-1", 3.0)
     assert failure.value.code == "sandbox_denied"
     assert str(failure.value) == "sandbox_denied"
     assert calls == [str(paths.socket)]

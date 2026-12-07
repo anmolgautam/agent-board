@@ -20,12 +20,12 @@ _AGENT: dict[str, _Field] = {
     "ended_at": _OptionalTime, "last_seen_at": _OptionalTime, "status": str, "status_since": _OptionalTime,
     "waiting_since": _OptionalTime, "claims": [_CLAIM], "claims_more": bool, "reviews_owed": [_REVIEW],
     "unread": {"count": int, "capped": bool, "oldest_event": _OptionalText, "oldest_at": _OptionalTime},
-    "pickup": {"source": str},
+    "pickup": {"source": str}, "archived": bool,
 }
 _PAGE: dict[str, _Field] = {
     "channel": str, "now": _Time, "quiet_after_seconds": int, "server_started_at": _Time,
     "lead": {**_Position, "status": _OptionalText}, "coordinators": [{**_Position, "team": str}],
-    "agents": [_AGENT], "next_before": _OptionalText,
+    "agents": [_AGENT], "next_before": _OptionalText, "archived_hidden": int,
 }
 _COLUMNS = ("NAME", "KIND", "TEAM / ROLE", "STATUS", "CLAIM / REVIEW", "UNREAD", "PICKUP")
 
@@ -68,6 +68,8 @@ def _duration(seconds: float) -> str:
 
 def _status(row: _Object, now: float) -> str:
     status = str(row["status"])
+    if row["archived"]:
+        return f"archived, {_duration(now - row['last_seen_at'])} idle" if row["last_seen_at"] is not None else "archived"
     if status == "active" and row["last_seen_at"] is not None:
         return f"active, seen {_duration(now - row['last_seen_at'])} ago"
     since = row["waiting_since"] if status == "waiting" else row["status_since"]
@@ -118,6 +120,9 @@ def render_who(page: dict[str, object], *, clean: Callable[[str], str]) -> str:
     quiet = data["quiet_after_seconds"]
     threshold = f"{quiet // 60} min" if quiet % 60 == 0 else f"{quiet} s"
     output.append(f"Quiet means no board request for over {threshold}. Presence does not change authority.")
+    hidden = data["archived_hidden"]
+    if hidden:
+        output.append(f"{hidden} archived {'helper' if hidden == 1 else 'helpers'} hidden. Use --all to show them.")
     if data["next_before"] is not None:
         output.append(clean(f"More agents. Continue with --before {data['next_before']}."))
     return "\n".join(output)
