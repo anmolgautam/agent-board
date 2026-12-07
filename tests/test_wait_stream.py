@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from agent_board.server_wait import StreamPage
 from agent_board.store import Store
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
 from helpers_server import http_board  # noqa: F401
@@ -148,7 +149,7 @@ def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slot
             http_board.tokens[name] = f"{name}@{proof.handle}.{proof.secret}"
 
     checked = Queue()
-    read = server._StreamPage.read
+    read = StreamPage.read
 
     def observe(self, store, session):
         result = read(self, store, session)
@@ -156,7 +157,7 @@ def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slot
             checked.put(session.name)
         return result
 
-    monkeypatch.setattr(server._StreamPage, "read", observe)
+    monkeypatch.setattr(StreamPage, "read", observe)
     monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 10)
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         futures = []
@@ -179,7 +180,7 @@ def test_stopped_follower_releases_capacity_while_idle(single_slot, http_board, 
 
     parked = Event()
     released = Event()
-    read = server._StreamPage.read
+    read = StreamPage.read
     wait = server.BoardService.wait
 
     def observed_read(self, store, session):
@@ -195,7 +196,7 @@ def test_stopped_follower_releases_capacity_while_idle(single_slot, http_board, 
             if session.name == OBSERVER:
                 released.set()
 
-    monkeypatch.setattr(server._StreamPage, "read", observed_read)
+    monkeypatch.setattr(StreamPage, "read", observed_read)
     monkeypatch.setattr(server.BoardService, "wait", observed_wait)
     monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 0.05)
     with closing(UnixConnection(Paths().socket, timeout=5)) as client:
@@ -209,18 +210,17 @@ def test_replaced_session_cannot_receive_next_page_after_parking(http_board, mon
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    from agent_board import server
     from agent_board.paths import Paths
 
     parked = Event()
-    read = server._StreamPage.read
+    read = StreamPage.read
 
     def observed_read(self, store, session):
         result = read(self, store, session)
         parked.set()
         return result
 
-    monkeypatch.setattr(server._StreamPage, "read", observed_read)
+    monkeypatch.setattr(StreamPage, "read", observed_read)
     with ThreadPoolExecutor(1) as executor:
         pending = executor.submit(http_board.call, "GET", "/wait/stream?after=0&timeout=3", as_agent=OBSERVER)
         assert parked.wait(2)
@@ -254,9 +254,9 @@ def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_
 
     first = http_board.create()
     ready, parked, refused = Event(), Event(), Event()
-    read, send = server._StreamPage.read, server._Handler._send
+    read, send = StreamPage.read, server._Handler._send
 
-    def observed_read(self: server._StreamPage, store: Store, session: Session) -> dict[str, object] | None:
+    def observed_read(self: StreamPage, store: Store, session: Session) -> dict[str, object] | None:
         result = read(self, store, session)
         if session.name == OBSERVER and result is None:
             parked.set()
@@ -271,7 +271,7 @@ def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_
             refused.set()
         send(handler, status, payload, **headers)
 
-    monkeypatch.setattr(server._StreamPage, "read", observed_read)
+    monkeypatch.setattr(StreamPage, "read", observed_read)
     monkeypatch.setattr(server._Handler, "_send", observed_send)
     selector = http_board.tokens[REVIEWER].partition(".")[0]
     with ThreadPoolExecutor(1) as executor, subprocess.Popen(

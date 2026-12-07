@@ -7,14 +7,11 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BufferedReader, RawIOBase
 from ipaddress import ip_address
-from itertools import batched, count
+from itertools import count
 import json
 import logging
-import math
-import os
 from pathlib import Path
 import re
-import select
 import signal
 import socket
 from socketserver import TCPServer, ThreadingMixIn, UnixStreamServer
@@ -25,7 +22,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
 from urllib.parse import parse_qs
 
-from . import BUILD_HEADER, api, api_pickup, build_id, lease_presence, server_presence, web
+from . import BUILD_HEADER, api, api_pickup, build_id, lease_presence, server_presence, server_wait, web
 from .api import dispatch, join
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
@@ -42,9 +39,7 @@ from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
 from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
 from .store import Claim, Store
-from . import store_threads
-from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
-from .store_records import _PUBLIC_TYPES
+from .store_common import _id_number
 from .store_identity import Session
 from .web_workers import LegacyWorkers
 
@@ -64,7 +59,6 @@ _MAX_TASK_BODY_BYTES = 160 * 1024
 _MAX_CONNECTIONS = 64
 _REQUEST_READ_SECONDS = 5.0
 _RESPONSE_WRITE_SECONDS = 5.0
-_MAX_WAIT_SECONDS = 30.0
 _WAIT_RECHECK_SECONDS = 1.0
 _SEEN_FLUSH_SECONDS = 30.0
 _WAIT_EVENT_TYPES = api.INBOX_EVENT_TYPES
@@ -113,87 +107,6 @@ def _query(raw: str) -> dict[str, str]:
     if any(len(items) != 1 for items in values.values()):
         raise InvalidInput()
     return {key: items[0] for key, items in values.items()}
-
-
-def _timeout(query: dict[str, str]) -> float:
-    if query.keys() - {"timeout", "type", "task"}:
-        raise InvalidInput()
-    try:
-        seconds = float(query.get("timeout", str(_MAX_WAIT_SECONDS)))
-    except ValueError as error:
-        raise InvalidInput() from error
-    if not math.isfinite(seconds) or seconds < 0:
-        raise InvalidInput()
-    return min(seconds, _MAX_WAIT_SECONDS)
-
-
-@dataclass(slots=True)
-class _StreamPage:
-    after: int | None
-    limit: int
-
-    @classmethod
-    def parse(cls, query: dict[str, str]) -> "_StreamPage":
-        after = query.pop("after", None)
-        cursor = None if after is None else _bounded_integer(after, 0, 2**63 - 1)
-        return cls(cursor, _bounded_integer(query.pop("limit", "16"), 1, MAX_PAGE_SIZE))
-
-    def read(self, store: Store, session: Session) -> dict[str, object] | None:
-        store.expire_due()
-        with store._read():
-            actor = store.authenticate(session).name
-            db = store._db
-            if self.after is None:
-                rows = db.execute(
-                    """SELECT i.rowid AS cursor,e.thread_id,t.kind FROM inbox i NOT INDEXED
-                       CROSS JOIN events e ON e.id=i.event_id CROSS JOIN threads t ON t.id=e.thread_id
-                       WHERE i.rowid <= (SELECT max(rowid) FROM inbox WHERE agent=?) AND i.agent=?
-                       ORDER BY i.rowid DESC""", (actor, actor),
-                )
-            else:
-                # A handover can add a delivery for an older event. Seek by insertion order.
-                rows = db.execute(
-                    """SELECT i.rowid AS cursor,e.*,t.kind FROM inbox i NOT INDEXED
-                       CROSS JOIN events e ON e.id=i.event_id CROSS JOIN threads t ON t.id=e.thread_id
-                       WHERE i.rowid>? AND i.agent=? ORDER BY i.rowid""", (self.after, actor),
-                )
-            # The SQLite cursor seeks in rowid order without sorting or buffering the backlog.
-            for batch in batched(rows, 1 if self.after is None else self.limit):
-                entries = []
-                visible: dict[str, bool] = {}
-                for row in batch:
-                    subject = thread_subject(row["kind"], row["thread_id"])
-                    if subject not in visible:
-                        try:
-                            store_threads.lookup(store, actor, subject, discussion=True, reading=True)
-                        except (NotAllowed, NotFound):
-                            visible[subject] = False
-                        else:
-                            visible[subject] = True
-                    if not visible[subject]:
-                        continue
-                    if self.after is None:
-                        return {"cursor": row["cursor"], "entries": []}
-                    entries.append({
-                        "cursor": row["cursor"], "id": f"e-{row['id']}", "subject": subject,
-                        "type": _PUBLIC_TYPES.get(row["type"], row["type"]), "author": row["author"],
-                        "state": row["state"], "cause": _optional_event_id(row["cause"]),
-                        "created_at": row["created_at"], "data": json.loads(row["data"]),
-                    })
-                if entries:
-                    return {"cursor": entries[-1]["cursor"], "entries": entries}
-            if self.after is None:
-                return {"cursor": 0, "entries": []}
-            # Rechecks in this parked request can skip traffic already examined in this snapshot.
-            # This internal position never goes on the wire, including for a hidden-only page.
-            self.after = max(self.after, db.execute("SELECT coalesce(max(rowid),0) FROM inbox").fetchone()[0])
-            return None
-
-
-def _bounded_integer(raw: str, low: int, high: int) -> int:
-    if not re.fullmatch(r"[0-9]{1,19}", raw) or not low <= int(raw) <= high:
-        raise InvalidInput()
-    return int(raw)
 
 
 # The deadline is per connection, which equals per request while the server speaks HTTP/1.0.
@@ -443,20 +356,13 @@ class _Handler(BaseHTTPRequestHandler):
                         )
                     result = api_wake.complete(self.board.store, reply, self.board.pickup_runtime.enqueue_handshake)
                 elif not write and path == "/wait/stream":
-                    stream = _StreamPage.parse(query)
-                    if query.keys() - {"timeout"}:
-                        raise InvalidInput()
-                    peer = select.poll()
-                    peer.register(self.connection, select.POLLHUP | select.POLLERR)
-                    result = self.board.wait(
-                        session, _timeout(query), stream=stream, observe=self._wait_seen, disconnected=lambda: bool(peer.poll(0)),
-                    )
+                    result = server_wait.wait_stream(self.board, session, query, self.connection, self._wait_seen)
                 elif write and path == "/wait":
                     mode, timeout = api.wait_options(values)
                     result = self.board.wait(session, timeout, mode=mode, observe=self._wait_seen)
                 elif not write and path == "/wait":
                     result = self.board.wait(
-                        session, _timeout(query), event_types=api.inbox_types(query.get("type")), task_id=query.get("task"),
+                        session, server_wait.wait_timeout(query), event_types=api.inbox_types(query.get("type")), task_id=query.get("task"),
                         observe=self._wait_seen,
                     )
                 elif write and (path == "/claim" or re.fullmatch(r"/tasks/[^/]+/(?:takeover|reclaim)", path)):
@@ -604,8 +510,7 @@ class BoardService:
         self._started_at = store._clock.now()
         self._changed = Condition()
         self.build_id = build_id()
-        default_waiters = min(32, _MAX_CONNECTIONS - 1)
-        self._max_waiters = _bounded_integer(os.environ.get("BOARD_MAX_WAITERS", str(default_waiters)), 1, _MAX_CONNECTIONS - 1)
+        self._max_waiters = server_wait.waiter_limit(_MAX_CONNECTIONS)
         self._waits: dict[str, WaitTicket] = {}
         self._last_wait: dict[str, WaitEpisode] = {}
         self._episode_clock = clock.now if clock is not None else monotonic
@@ -775,7 +680,7 @@ class BoardService:
 
     def wait(
         self, session: Session, timeout: float, *, event_types: list[str] | None = None, task_id: str | None = None,
-        observe: Callable[[SeenObservation], None] | None = None, mode: str | None = None, stream: _StreamPage | None = None,
+        observe: Callable[[SeenObservation], None] | None = None, mode: str | None = None, stream: server_wait.StreamPage | None = None,
         disconnected: Callable[[], bool] | None = None,
     ) -> dict[str, object]:
         """Return a raw or classified page, or a terminal wait marker."""
