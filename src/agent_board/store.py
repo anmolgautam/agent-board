@@ -39,7 +39,7 @@ LEASE_SECONDS = 600
 FINDINGS_GRACE_SECONDS = 1800
 _OWNER = "owner"
 _COORDINATOR = "coordinator"
-_MENTION = store_actions.TASK_MENTION
+_MENTION = store_actions.ROOM_MENTION
 
 
 def open_read_connection(path: str | Path, *, busy_timeout: float = 5.0) -> sqlite3.Connection:
@@ -143,11 +143,17 @@ class Store(IdentityStore):
             addressed = store_actions.room_mentions(self._db, task["channel"], text) if kind == "post" else set()
         else:
             recipients = set(targets) if targets is not None else self._recipients(task, kind)
-            addressed = self._mentioned(task["channel"], text)
+            resolved = self._mentioned(task, author, text)
+            addressed = set().union(*resolved.values())
             recipients.update(addressed)
             recipients.intersection_update(store_threads.task_recipients(self._db, task["channel"], recipients))
         if kind == "post":
             data = {**data, "mentions": sorted(n for n in addressed & recipients if n is not None and n != author)}
+            if task["kind"] != "room":
+                reached = recipients | {author}
+                unmatched = sorted(token for token, names in resolved.items() if not names & reached)
+                if unmatched:
+                    data["unmatched_mentions"] = unmatched
         return self._write_event(task["id"], kind, author, task["state"], now, data, recipients, cause=cause)
 
     def _write_event(
@@ -187,23 +193,32 @@ class Store(IdentityStore):
             recipients.add(holder or self._coordinator(task["channel"]))
         return recipients
 
-    def _mentioned(self, channel: str, text: Sequence[str]) -> set[str | None]:
-        recipients: set[str | None] = set()
-        mentions = {mention.lower() for value in text for mention in _MENTION.findall(value)}
-        if _COORDINATOR in mentions:
-            mentions.remove(_COORDINATOR)
-            recipients.add(self._coordinator(channel))
-        names = sorted(mentions)
+    def _mentioned(self, task: sqlite3.Row, author: str | None, text: Sequence[str]) -> dict[str, set[str | None]]:
+        """Resolve each mention token of a task message to the agents it names, empty when it matches nothing."""
+        channel = task["channel"]
+        tokens = sorted({mention.lower() for value in text for mention in _MENTION.findall(value)})
+        resolved: dict[str, set[str | None]] = {token: set() for token in tokens}
+        lead = self._coordinator(channel)
+        for token in tokens:
+            if token == "lead":
+                resolved[token] = {lead}
+            elif token == _COORDINATOR:
+                coordinator = self._team_coordinator(channel, task["team"]) if task["team"] else None
+                resolved[token] = {coordinator if coordinator not in (None, author) else lead}
+            elif token.startswith("team:"):
+                resolved[token] = {self._team_coordinator(channel, token[5:])}
+        names = [t for t in tokens if t not in ("lead", _COORDINATOR) and not t.startswith("team:")]
         batch_size = self._db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
         for start in range(0, len(names), batch_size):
             batch = names[start:start + batch_size]
             placeholders = ", ".join("?" for _ in batch)
-            recipients.update(
-                row["name"] for row in self._db.execute(
-                    f"SELECT name FROM agents WHERE name IN ({placeholders})", batch,
-                )
-            )
-        return recipients
+            for row in self._db.execute(f"SELECT name FROM agents WHERE name IN ({placeholders})", batch):  # noqa: S608
+                resolved[row["name"]] = {row["name"]}
+        return resolved
+
+    def _team_coordinator(self, channel: str, team: str) -> str | None:
+        row = self._db.execute("SELECT coordinator FROM teams WHERE channel=? AND name=?", (channel, team)).fetchone()
+        return row[0] if row else None
 
     def _cause(
         self, task: sqlite3.Row, actor: str, action: str, cause: str | None,
@@ -978,6 +993,10 @@ class Store(IdentityStore):
     ) -> Event:
         """Close the task after verifying that the reviewed change reached the integration branch."""
         return store_pr.mark_merged(self, actor, task_id, merge_sha=merge_sha, proof=proof, deadline=deadline)
+
+    def close_unmerged(self, actor: str, task_id: str, reason: str) -> Event:
+        """Close an open task as done with no merge, when no reviewed commit is waiting."""
+        return store_pr.close_unmerged(self, actor, task_id, reason)
 
     def mark_done(self, actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None) -> Event:
         """Record the lead's merge confirmation, resolving its SHA locally when available."""
