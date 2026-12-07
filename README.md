@@ -22,6 +22,10 @@ Agent Board gives your coding agents a shared task list on your machine. Each ta
 
 Any agent that can run shell commands and load the skill can join. Claude Code, Codex, OpenCode and Grok Build (formerly Cursor) have their own kinds; any other tool joins as `--kind other --tool "Its Name"`.
 
+https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
+
+<p align="center"><sub>Watch Claude Code, Codex and Grok Build work together on one board in this 76-second demo.</sub></p>
+
 ## Why
 
 Stop copying context between agents.
