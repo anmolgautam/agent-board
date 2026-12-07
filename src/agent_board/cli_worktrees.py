@@ -32,11 +32,57 @@ def _text(values: dict[str, object], field: str) -> str:
     return value
 
 
-def _generated_path(root: Path, task: str, actor: str) -> tuple[Path, str]:
-    if not _TASK.fullmatch(task) or not _ACTOR.fullmatch(actor):
+_MAX_SUFFIX = 9
+
+
+def _generated_path(root: Path, task: str, actor: str, index: int = 1) -> tuple[Path, str]:
+    if not _TASK.fullmatch(task) or not _ACTOR.fullmatch(actor) or not 1 <= index <= _MAX_SUFFIX:
         raise InvalidResponse()
-    name = f"{task}-{actor}"
+    name = f"{task}-{actor}" if index == 1 else f"{task}-{actor}-{index}"
     return root / ".board" / "worktrees" / name, f"board/{name}"
+
+
+def _branch_exists(root: str, branch: str) -> bool:
+    try:
+        git(Path(root), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+    except NotGitRoot:
+        return False
+    return True
+
+
+def _candidates(root: str, task: str, actor: str) -> list[tuple[Path, str]]:
+    return [_generated_path(Path(root), task, actor, index) for index in range(1, _MAX_SUFFIX + 1)]
+
+
+def _replay(
+    args: Namespace, session: "_Session", handoff: dict[str, object], actor: str,
+    repo: Repository, candidates: list[tuple[Path, str]],
+) -> dict[str, object] | None:
+    """Return this caller's own earlier generated checkout claim for the same cause, if any."""
+    for path, _ in candidates:
+        if handoff.get("worktree") != str(path) or not path.exists():
+            continue
+        if path.is_symlink() or path.resolve() != path:
+            continue
+        claim = _recover(args, session, handoff, actor, path)
+        if claim is not None:
+            if Repository.inspect(path).git_dir != repo.git_dir:
+                raise WrongRepo()
+            return claim
+    return None
+
+
+def _free_candidate(
+    handoff: dict[str, object], repo: Repository, candidates: list[tuple[Path, str]],
+) -> tuple[Path, str]:
+    """Pick the first candidate whose path and branch are unused and that is not the retired checkout."""
+    for path, branch in candidates:
+        if path.is_symlink() or path.exists() or str(path) == handoff.get("worktree"):
+            continue
+        if _branch_exists(repo.root, branch):
+            continue
+        return path, branch
+    raise WorktreeInUse()
 
 
 def _repo(values: dict[str, object]) -> Repository:
@@ -163,19 +209,13 @@ def _generated(
     cause = getattr(args, "cause", None)
     if not isinstance(cause, str):
         raise InvalidInput("A generated worktree requires a cause")
-    path, branch = _generated_path(Path(repo.root), args.task, actor)
+    candidates = _candidates(repo.root, args.task, actor)
+    path = candidates[0][0]
     try:
-        if path.is_symlink() or path.resolve() != path:
-            raise WorktreeInUse()
-        if path.exists():
-            claim = _recover(args, session, handoff, actor, path)
-            if claim is None:
-                raise WorktreeInUse()
-            if Repository.inspect(path).git_dir != repo.git_dir:
-                raise WrongRepo()
-            return claim
-        if handoff.get("worktree") == str(path) and handoff.get("claim_id") is not None:
-            raise ClaimChanged()
+        replayed = _replay(args, session, handoff, actor, repo, candidates)
+        if replayed is not None:
+            return replayed
+        path, branch = _free_candidate(handoff, repo, candidates)
         from_claim, base = (
             _takeover_source(args, handoff, repo.git_dir) if args.command == "takeover" else (None, None)
         )
@@ -249,8 +289,9 @@ def cleanup_hint(handoff: dict[str, object]) -> str | None:
         remove = shlex.join(("git", "-C", repo.root, "worktree", "remove", str(path)))
         if not handoff.get("claim_generated"):
             return remove
-        generated, branch = _generated_path(Path(repo.root), _text(handoff, "task_id"), _text(handoff, "builder"))
-        if path != generated or current.branch != branch:
+        names = _candidates(repo.root, _text(handoff, "task_id"), _text(handoff, "builder"))
+        branch = next((name for candidate, name in names if candidate == path), None)
+        if branch is None or current.branch != branch:
             return remove
         delete = shlex.join(("git", "-C", repo.root, "branch", "-d", branch))
         return f"{remove}\n{delete}"
