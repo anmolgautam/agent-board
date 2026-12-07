@@ -13,6 +13,63 @@ _ERROR_REASONS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Approved "why" keys per error code: (what was wrong, how to fix it). Fixed text only, so a
+# reason can never carry a secret, a token, private text or another owner's data.
+_ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
+    "invalid_input": {
+        "cause_other_task": (
+            "The cause event belongs to a different task.",
+            "Use an event from this task as --cause (board read T).",
+        ),
+        "cause_needs_task": ("A cause needs a named task.", "Pass the task id together with --cause."),
+        "bad_id": ("An identifier is malformed.", "Use ids like T12 or e-34."),
+        "bad_commit": (
+            "The commit is not a 7 to 64 character hex SHA.", "Pass the commit SHA from git rev-parse HEAD.",
+        ),
+        "same_commit": (
+            "The new review request uses the commit already under review.",
+            "Commit your fix, then request review of the new commit.",
+        ),
+        "bad_verdict": ("The verdict must be pass or findings.", "Use result pass or result findings."),
+        "task_or_channel": (
+            "Name either a task or a ready channel, not both and not neither.",
+            "Pass one task id, or --channel for the oldest ready task.",
+        ),
+    },
+    "not_found": {
+        "unknown_cause": (
+            "The cause event does not exist or is not visible to you.", "Pick an event id from board read T.",
+        ),
+        "unknown_event": (
+            "No such event, or it is not visible to you.", "Check the event id in board read T or your inbox.",
+        ),
+        "unknown_task": ("No such task.", "Check the task id with board tasks."),
+    },
+    "cause_reused": {
+        "cause_payload_differs": (
+            "This cause already produced a result with different content.",
+            "Retry with the original arguments, or use a new cause event.",
+        ),
+    },
+}
+
+
+def error_why(code: str, value: object) -> str | None:
+    """Return only a why key approved for this error code."""
+    if isinstance(value, str) and value in _ERROR_WHY.get(code, {}):
+        return value
+    return None
+
+
+def why_line(code: str, value: object) -> str | None:
+    """Format the fixed reason and fix for an approved why key."""
+    why = error_why(code, value)
+    if why is None:
+        return None
+    reason, fix = _ERROR_WHY[code][why]
+    return f"{code}: {reason} Fix: {fix}"
+
+
 def error_reason(code: str, value: object) -> str | None:
     """Return only a reason approved for this error code."""
     if isinstance(value, str) and value in _ERROR_REASONS.get(code, ()):

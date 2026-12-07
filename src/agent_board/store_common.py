@@ -25,7 +25,7 @@ def _id_number(value: str, prefix: str) -> int:
         or not digits.isascii() or not digits.isdecimal() or digits.startswith("0")
         or int(digits) > _MAX_ID
     ):
-        raise InvalidInput("Invalid identifier", prefix=prefix)
+        raise InvalidInput("Invalid identifier", prefix=prefix, why="bad_id")
     return int(digits)
 
 

@@ -70,7 +70,7 @@ def record_pr(store: "Store", actor: str, task_id: str, *, url: str, head: str) 
         if _PULL_URL.fullmatch(url) is None:
             raise InvalidInput("Expected an HTTPS GitHub pull request URL")
         if REVIEW_COMMIT_SHA.fullmatch(head) is None:
-            raise InvalidInput("Expected a 7–64 character hexadecimal head SHA")
+            raise InvalidInput("Expected a 7–64 character hexadecimal head SHA", why="bad_commit")
         head = head.lower()
         if not same_commit(task["review_commit"], head):
             raise StalePass()
@@ -121,7 +121,7 @@ def mark_merged(
         if task["state"] != "done":
             transition(task["state"], "mark_done")
         if REVIEW_COMMIT_SHA.fullmatch(merge_sha) is None:
-            raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA")
+            raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA", why="bad_commit")
         basis = _merge_basis(store, task)
     if deadline is None:
         deadline = monotonic() + store_repo.PREFLIGHT_SECONDS
@@ -145,7 +145,7 @@ def mark_done(store: "Store", actor: str, task_id: str, *, merged: str, cause: s
         if cause != f"e-{_passing_verdict(store, task)}":
             raise StalePass()
         if REVIEW_COMMIT_SHA.fullmatch(merged) is None:
-            raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA")
+            raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA", why="bad_commit")
         git_dir = store_repo.bound_git_dir(store._db, task["channel"])
     commit = merged.lower()
     # Manual confirmation also supports repos where the attested SHA is unavailable locally.
