@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 
-from . import store_eligibility, store_repo
-from .errors import CauseReused, ClaimChanged, InvalidInput, NotAllowed, NotGitRoot, explain_not_allowed
+from . import store_eligibility, store_repo, store_roles
+from .errors import CauseReused, ClaimChanged, InvalidInput, NotAllowed, NotGitRoot, NotInTeam, explain_not_allowed
 from .states import transition
 from .store_common import _canonical
 from .store_identity import Session
@@ -143,7 +143,10 @@ def takeover(
             reason = "same_builder" if actor == old["agent"] else "other_worktree"
             raise NotAllowed("Takeover requires a different builder and worktree", reason=reason)
         with explain_not_allowed("reviewer_kind"):
-            store_eligibility.check(store._db, actor, task["channel"], task["team"], task["reviewer"])
+            try:
+                store_eligibility.check(store._db, actor, task["channel"], task["team"], task["reviewer"])
+            except NotInTeam:
+                raise store_roles.membership_refusal(task, actor, "builder") from None
         store_eligibility.check_files(store._db, task["channel"], json.loads(task["owned_files"]),
                                       exclude=task["id"], reservations_only=True)
         store_repo.validate_acquisition(

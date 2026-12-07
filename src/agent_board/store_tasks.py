@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 import json
+import sqlite3
 from typing import TYPE_CHECKING
 from unicodedata import category
 
@@ -43,6 +44,36 @@ def _checked_builder(store: "Store", name: str, channel: str, team: str | None, 
     with explain_not_allowed("reviewer_kind"):
         eligibility.check(store._db, builder, channel, team, reviewer)
     return builder
+
+
+def _place(
+    store: "Store", actor: str, channel: str, task: sqlite3.Row, team: str | None, name: str, role: str,
+) -> tuple[str, dict[str, str] | None]:
+    agent = store._agent(canonical_name(name)).name
+    current = roles.membership(store._db, channel, agent)
+    if team is not None and current == team:
+        return agent, None
+    # A reviewer already in the channel can stay on another team unless the channel lead assigns them.
+    if role == "reviewer" and current is not None and store._coordinator(channel) != actor:
+        return agent, None
+    if store._coordinator(channel) != actor or team is None:
+        raise roles.membership_refusal(task, agent, role)
+    change = roles.enroll(store._db, channel, agent, team, role)
+    if "released" in change:
+        roles.handover(store._db, actor, channel, change["released"])
+    return agent, change
+
+
+def _record_membership(store: "Store", task: sqlite3.Row, actor: str, now: float, change: dict[str, str]) -> None:
+    targets = [change["agent"]]
+    for key in ("from_team", "team"):
+        if key not in change:
+            continue
+        holder = roles.team_slot(store._db, task["channel"], change[key])["holder"]
+        if holder:
+            targets.append(holder)
+    payload: dict[str, EventValue] = dict(change)
+    store._append(task, "team.member", actor, now, payload, targets=targets)
 
 
 def create(
@@ -146,10 +177,16 @@ def assign(
             elif bound and roles.membership(store._db, channel, bound) != team:
                 bound = None
             target = team
+        changes: list[dict[str, str]] = []
         if reviewer is not None:
-            assigned = _reviewer(store, channel, reviewer)
+            assigned, change = _place(store, actor, channel, task, target, reviewer, "reviewer")
+            if change is not None:
+                changes.append(change)
         if builder is not None:
-            bound = _checked_builder(store, builder, channel, target, assigned)
+            bound, change = _place(store, actor, channel, task, target, builder, "builder")
+            if change is not None:
+                changes.append(change)
+            bound = _checked_builder(store, bound, channel, target, assigned)
         elif bound and team is not None and claim_id is None:
             bound = _checked_builder(store, bound, channel, target, assigned)
         elif bound and assigned and eligibility.same_model(store._db, bound, assigned):
@@ -184,6 +221,8 @@ def assign(
             if not store._written or store._written[-1] != written:
                 raise RuntimeError("Missing assignment event in the current write")
             store._written[-1] = (*written, True)
+        for change in changes:
+            _record_membership(store, updated, actor, now, change)
         return event
 
 

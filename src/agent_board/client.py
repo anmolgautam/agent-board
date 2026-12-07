@@ -401,6 +401,13 @@ class Client:
             })
         if code == FilesOverlap.code and isinstance(task_id := payload.get("task_id"), str) and re.fullmatch(r"T[1-9][0-9]{0,18}", task_id):
             return FilesOverlap(task_id=task_id)
+        if code == NotInTeam.code:
+            from .store_roles import public_refusal, refusal_text
+
+            fields = public_refusal(payload)
+            if not fields:
+                return NotInTeam()
+            return NotInTeam(refusal_text(fields["task"], fields.get("team"), fields["agent"], fields["role"]), **fields)
         if not isinstance(code, str):
             return InvalidResponse()
         error = _ERRORS.get(code, InvalidResponse)()

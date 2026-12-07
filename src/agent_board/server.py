@@ -413,6 +413,10 @@ class _Handler(BaseHTTPRequestHandler):
                 task_id = error.details.get("task_id")
                 if isinstance(task_id, str) and re.fullmatch(r"T[1-9][0-9]{0,18}", task_id):
                     details["task_id"] = task_id
+            if isinstance(error, NotInTeam):
+                from .store_roles import public_refusal
+
+                details.update(public_refusal(error.details))
             if isinstance(error, NotAllowed) and "control_channel" in error.details:
                 details["control_channel"] = error.details["control_channel"]
             if isinstance(error, RoleChanged):
