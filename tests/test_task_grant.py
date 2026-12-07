@@ -228,3 +228,15 @@ def test_task_grant_cli_records_the_lead_and_shows_a_conflict(cli, http_board):
     rejected = cli.call(COORDINATOR, "task", "grant", task, blocked_path, "--cause", event["id"])
     assert rejected.returncode == 3 and "files_overlap" in rejected.stderr and other["task_id"] in rejected.stderr
     assert blocked_path not in rejected.stderr
+
+
+def test_task_grant_is_a_wait_and_ack_type_filter(http_board):
+    made = http_board.create()
+    task, cause = made["task_id"], made["id"]
+    event = http_board.ok("POST", f"/tasks/{task}/grant", as_agent=COORDINATOR, body={"path": "src/extra.py", "cause": cause})
+    http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": f"@{BUILDER} other news"})
+    filtered = http_board.ok("GET", "/wait?timeout=0&type=task.grant", as_agent=BUILDER)
+    assert [item["id"] for item in filtered["entries"]] == [event["id"]]
+    assert http_board.ok("POST", "/ack", as_agent=BUILDER, body={"all": True, "type": "task.grant"}) == {"acked": 1}
+    remaining = http_board.ok("GET", "/wait?timeout=0", as_agent=BUILDER)
+    assert event["id"] not in {item["id"] for item in remaining["entries"]}

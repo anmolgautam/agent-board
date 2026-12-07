@@ -21,7 +21,7 @@ INBOX_EVENT_TYPES = frozenset({
     "claim", "claim.lost", "coordinator.replaced", "decision.answer", "decision.ask",
     "lead.replaced", "pickup", "pickup.nudge", "post", "question.answer", "question.ask", "review.request",
     "claim.reclaimed", "state.stale", "takeover", "task.assign", "task.cancel", "task.create", "task.done", "task.move", "team.replaced", "verdict",
-    "review.pool", "review.accept", "team.member",
+    "review.pool", "review.accept", "team.member", "task.grant",
 })
 
 
