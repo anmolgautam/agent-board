@@ -775,7 +775,7 @@ export interface components {
         ErrorResponse: {
             error: components["schemas"]["ErrorMessage"];
         };
-        EventItem: components["schemas"]["TextEvent"] | components["schemas"]["ReviewRequestEvent"] | components["schemas"]["VerdictEvent"] | components["schemas"]["QuestionAskEvent"] | components["schemas"]["QuestionAnswerEvent"] | components["schemas"]["DecisionAskEvent"] | components["schemas"]["DecisionAnswerEvent"] | components["schemas"]["TaskAssignEvent"] | components["schemas"]["TaskCancelEvent"] | components["schemas"]["PullRequestOpenedEvent"] | components["schemas"]["TaskDoneEvent"] | components["schemas"]["SystemEvent"];
+        EventItem: components["schemas"]["TextEvent"] | components["schemas"]["ReviewRequestEvent"] | components["schemas"]["VerdictEvent"] | components["schemas"]["QuestionAskEvent"] | components["schemas"]["QuestionAnswerEvent"] | components["schemas"]["DecisionAskEvent"] | components["schemas"]["DecisionAnswerEvent"] | components["schemas"]["TaskAssignEvent"] | components["schemas"]["TaskCancelEvent"] | components["schemas"]["PullRequestOpenedEvent"] | components["schemas"]["TaskDoneEvent"] | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["SystemEvent"];
         /**
          * EventPage
          * @description A full-item page of visible public events.
@@ -785,6 +785,14 @@ export interface components {
             items: components["schemas"]["EventItem"][];
             /** Next Cursor */
             next_cursor: string | null;
+        };
+        /**
+         * GrantPayload
+         * @description One extra owned path granted by the channel lead.
+         */
+        GrantPayload: {
+            /** Path */
+            path: string;
         };
         /**
          * Heading
@@ -1168,6 +1176,89 @@ export interface components {
             source: components["schemas"]["Source"];
         };
         /**
+         * ReviewAcceptEvent
+         * @description A review request settled by the lead's acceptance.
+         */
+        ReviewAcceptEvent: {
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            payload: components["schemas"]["ReviewAcceptPayload"];
+            /** Task Id */
+            task_id: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "review.accept";
+        };
+        /**
+         * ReviewAcceptPayload
+         * @description The lead's acceptance of a review given in a pool member's post.
+         */
+        ReviewAcceptPayload: {
+            /** Commit */
+            commit: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Result
+             * @constant
+             */
+            result: "pass";
+            /** Review Post */
+            review_post: string;
+            /** Reviewer */
+            reviewer: string;
+        };
+        /**
+         * ReviewPoolEvent
+         * @description A reviewer pool named for the task.
+         */
+        ReviewPoolEvent: {
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            payload: components["schemas"]["ReviewPoolPayload"];
+            /** Task Id */
+            task_id: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "review.pool";
+        };
+        /**
+         * ReviewPoolPayload
+         * @description The primary reviewer and every member of the task's reviewer pool.
+         */
+        ReviewPoolPayload: {
+            /** Members */
+            members: string[];
+            /** Reviewer */
+            reviewer: string;
+        };
+        /**
          * ReviewRequestEvent
          * @description A task review request.
          */
@@ -1408,6 +1499,33 @@ export interface components {
             merged_commit: string;
         };
         /**
+         * TaskGrantEvent
+         * @description An owned path granted by the channel lead.
+         */
+        TaskGrantEvent: {
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            payload: components["schemas"]["GrantPayload"];
+            /** Task Id */
+            task_id: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "task.grant";
+        };
+        /**
          * TaskPage
          * @description A descending page of visible tasks.
          */
@@ -1441,6 +1559,57 @@ export interface components {
             state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
             /** Title */
             title: string;
+        };
+        /**
+         * TeamMemberEvent
+         * @description A team membership change made by an assignment.
+         */
+        TeamMemberEvent: {
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            payload: components["schemas"]["TeamMemberPayload"];
+            /** Task Id */
+            task_id: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "team.member";
+        };
+        /**
+         * TeamMemberPayload
+         * @description An agent added to or moved onto the task's team for a role.
+         */
+        TeamMemberPayload: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "added" | "moved";
+            /** Agent */
+            agent: string;
+            /** From Team */
+            from_team: string | null;
+            /** Released */
+            released: string | null;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "builder" | "reviewer";
+            /** Team */
+            team: string;
         };
         /**
          * TextEvent

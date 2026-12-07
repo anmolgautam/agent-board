@@ -8,8 +8,12 @@ const STATUS_LABEL: Record<string, string> = {
   "lead.replaced": "lead replaced",
   "pickup": "pickup",
   "pickup.nudge": "pickup nudge",
+  "review.accept": "review accepted",
+  "review.pool": "reviewer pool",
   "state.stale": "went stale",
   "takeover": "takeover",
+  "task.grant": "path granted",
+  "team.member": "team change",
   "team.replaced": "team replaced",
   "unknown": "board event",
 };

@@ -40,6 +40,10 @@ export type PublicEvent =
   | (Base & { type: "task.assign"; payload: { builder: string | null; reviewer: string | null } })
   | (Base & { type: "task.cancel"; payload: { reason: string } })
   | components["schemas"]["PullRequestOpenedEvent"]
+  | components["schemas"]["ReviewPoolEvent"]
+  | components["schemas"]["ReviewAcceptEvent"]
+  | components["schemas"]["TaskGrantEvent"]
+  | components["schemas"]["TeamMemberEvent"]
   | (Base & { type: "task.done"; payload: { merged_commit: string } })
   | (Base & { type: SystemEventType; payload: Record<string, never> });
 

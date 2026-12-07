@@ -1033,6 +1033,8 @@
             "pr.opened": "#/components/schemas/PullRequestOpenedEvent",
             "question.answer": "#/components/schemas/QuestionAnswerEvent",
             "question.ask": "#/components/schemas/QuestionAskEvent",
+            "review.accept": "#/components/schemas/ReviewAcceptEvent",
+            "review.pool": "#/components/schemas/ReviewPoolEvent",
             "review.request": "#/components/schemas/ReviewRequestEvent",
             "state.stale": "#/components/schemas/SystemEvent",
             "takeover": "#/components/schemas/SystemEvent",
@@ -1040,6 +1042,8 @@
             "task.cancel": "#/components/schemas/TaskCancelEvent",
             "task.create": "#/components/schemas/TextEvent",
             "task.done": "#/components/schemas/TaskDoneEvent",
+            "task.grant": "#/components/schemas/TaskGrantEvent",
+            "team.member": "#/components/schemas/TeamMemberEvent",
             "team.replaced": "#/components/schemas/SystemEvent",
             "unknown": "#/components/schemas/SystemEvent",
             "verdict": "#/components/schemas/VerdictEvent"
@@ -1081,6 +1085,18 @@
             "$ref": "#/components/schemas/TaskDoneEvent"
           },
           {
+            "$ref": "#/components/schemas/ReviewPoolEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ReviewAcceptEvent"
+          },
+          {
+            "$ref": "#/components/schemas/TaskGrantEvent"
+          },
+          {
+            "$ref": "#/components/schemas/TeamMemberEvent"
+          },
+          {
             "$ref": "#/components/schemas/SystemEvent"
           }
         ]
@@ -1112,6 +1128,21 @@
           "next_cursor"
         ],
         "title": "EventPage",
+        "type": "object"
+      },
+      "GrantPayload": {
+        "additionalProperties": false,
+        "description": "One extra owned path granted by the channel lead.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "GrantPayload",
         "type": "object"
       },
       "Heading": {
@@ -2053,6 +2084,207 @@
         "title": "RawCard",
         "type": "object"
       },
+      "ReviewAcceptEvent": {
+        "description": "A review request settled by the lead's acceptance.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ReviewAcceptPayload"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "type": {
+            "const": "review.accept",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "ReviewAcceptEvent",
+        "type": "object"
+      },
+      "ReviewAcceptPayload": {
+        "additionalProperties": false,
+        "description": "The lead's acceptance of a review given in a pool member's post.",
+        "properties": {
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "result": {
+            "const": "pass",
+            "title": "Result",
+            "type": "string"
+          },
+          "review_post": {
+            "title": "Review Post",
+            "type": "string"
+          },
+          "reviewer": {
+            "title": "Reviewer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "commit",
+          "reason",
+          "result",
+          "review_post",
+          "reviewer"
+        ],
+        "title": "ReviewAcceptPayload",
+        "type": "object"
+      },
+      "ReviewPoolEvent": {
+        "description": "A reviewer pool named for the task.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ReviewPoolPayload"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "type": {
+            "const": "review.pool",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "ReviewPoolEvent",
+        "type": "object"
+      },
+      "ReviewPoolPayload": {
+        "additionalProperties": false,
+        "description": "The primary reviewer and every member of the task's reviewer pool.",
+        "properties": {
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "reviewer": {
+            "title": "Reviewer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reviewer",
+          "members"
+        ],
+        "title": "ReviewPoolPayload",
+        "type": "object"
+      },
       "ReviewRequestEvent": {
         "description": "A task review request.",
         "properties": {
@@ -2739,6 +2971,77 @@
         "title": "TaskDonePayload",
         "type": "object"
       },
+      "TaskGrantEvent": {
+        "description": "An owned path granted by the channel lead.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/GrantPayload"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "type": {
+            "const": "task.grant",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "TaskGrantEvent",
+        "type": "object"
+      },
       "TaskPage": {
         "description": "A descending page of visible tasks.",
         "properties": {
@@ -2855,6 +3158,139 @@
           "latest_event_at"
         ],
         "title": "TaskSummary",
+        "type": "object"
+      },
+      "TeamMemberEvent": {
+        "description": "A team membership change made by an assignment.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/TeamMemberPayload"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "type": {
+            "const": "team.member",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "TeamMemberEvent",
+        "type": "object"
+      },
+      "TeamMemberPayload": {
+        "additionalProperties": false,
+        "description": "An agent added to or moved onto the task's team for a role.",
+        "properties": {
+          "action": {
+            "enum": [
+              "added",
+              "moved"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "from_team": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Team"
+          },
+          "released": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released"
+          },
+          "role": {
+            "enum": [
+              "builder",
+              "reviewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "team": {
+            "title": "Team",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "action",
+          "team",
+          "role",
+          "from_team",
+          "released"
+        ],
+        "title": "TeamMemberPayload",
         "type": "object"
       },
       "TextEvent": {

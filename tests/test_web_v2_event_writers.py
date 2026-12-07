@@ -1,8 +1,13 @@
 """Exercise typed public event projections using the real Store writers."""
 
+from contextlib import closing
+
+from agent_board.store import Store
 from agent_board.web_api import create_api_app
-from conftest import BUILDER, COORDINATOR, REVIEWER
-from helpers_server import http_board
+from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER
+from helpers_server import CHANNEL, http_board
+
+DESK = "cursor-desk"
 
 
 def test_store_writes_preserve_every_typed_event_payload(http_board):
@@ -73,7 +78,8 @@ def test_store_writes_preserve_every_typed_event_payload(http_board):
         cancelled_create["id"]: ("task.create", {"text": cancelled_create["data"]["text"]}),
         cancelled["id"]: ("task.cancel", {"reason": reason}),
     }
-    all_events = completed_events | cancelled_events
+    pooled, pooled_events = _pool_accept_grant_and_team_events(http_board, post)
+    all_events = completed_events | cancelled_events | pooled_events
     event_schema = create_api_app().openapi()["components"]["schemas"]["EventItem"]
     typed_kinds = {
         kind for kind, model in event_schema["discriminator"]["mapping"].items()
@@ -85,6 +91,7 @@ def test_store_writes_preserve_every_typed_event_payload(http_board):
     for resource, expected in (
         (f"{path}/events", completed_events),
         (f"/tasks/{cancelled_task}/events", cancelled_events),
+        (f"/tasks/{pooled}/events", pooled_events),
         ("/activity", all_events),
     ):
         page = http_board.ok("GET", f"/api/v1{resource}?limit=50", headers=headers)
@@ -95,3 +102,38 @@ def test_store_writes_preserve_every_typed_event_payload(http_board):
             (opened,) = (item for item in page["items"] if item["id"] == pr["id"])
             assert opened["cause_id"] == passed["id"]
         assert all(kind != "unknown" for kind, _ in items.values()), resource
+
+
+def _pool_accept_grant_and_team_events(http_board, post):
+    """Write a reviewer pool, an accepted review, a grant and a team move on one more task."""
+    with closing(Store(http_board.database, clock=http_board.clock)) as store:
+        store.join(DESK, "cursor", channels=[CHANNEL])  # joins and founds the cursor team
+    body = http_board.task_body() | {"builder": REPLACEMENT, "team": "claude"}
+    created = post("/tasks", COORDINATOR, **body)
+    task = created["task_id"]
+    path = f"/tasks/{task}"
+    moved = post(f"{path}/assign", COORDINATOR, reviewer=DESK)
+    member = next(event for event in http_board.ok("GET", f"{path}/thread?limit=50", as_agent=COORDINATOR)["events"]
+                  if event["type"] == "team.member")
+    granted = http_board.ok("POST", f"{path}/grant", as_agent=COORDINATOR,
+                            body={"path": "docs/extra.md", "cause": created["id"]})
+    claim = post("/claim", REPLACEMENT, **http_board.claim_body(task))
+    pool = post(f"{path}/reviewer-pool", COORDINATOR, members=[REVIEWER, OBSERVER])
+    commit = "abc1233"
+    post(f"{path}/review/request", REPLACEMENT, commit=commit, claim_id=claim["id"])
+    post(f"{path}/post", OBSERVER, text=f"Delta at {commit} reviewed: no findings")
+    reason = "One-line delta, reviewed in the thread"
+    accepted = post(f"{path}/review/accept", COORDINATOR, commit=commit, reason=reason)
+    assert moved["type"] == "task.assign"
+    return task, {
+        member["id"]: ("team.member", {
+            "agent": DESK, "action": "moved", "from_team": "cursor", "team": "claude", "role": "reviewer",
+            "released": "cursor",
+        }),
+        granted["id"]: ("task.grant", {"path": "docs/extra.md"}),
+        pool["id"]: ("review.pool", {"reviewer": REVIEWER, "members": [REVIEWER, OBSERVER]}),
+        accepted["id"]: ("review.accept", {
+            "commit": commit, "reason": reason, "result": "pass",
+            "review_post": accepted["data"]["review_post"], "reviewer": OBSERVER,
+        }),
+    }
