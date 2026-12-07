@@ -243,6 +243,7 @@ def parser() -> argparse.ArgumentParser:
     who = _command(commands, "who", "show who is present and what each member holds")
     who.add_argument("--channel")
     who.add_argument("--before", metavar="NAME")
+    who.add_argument("--all", action="store_true", help="include archived (long idle) helpers")
 
     slots = _group(commands, "slot", "take turns running shared jobs")
     take = _command(slots, "take", "wait in order for a named job slot")

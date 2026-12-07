@@ -18,7 +18,7 @@ import sqlite3
 import subprocess
 import sys
 from time import monotonic, sleep, time
-from typing import TextIO, cast
+from typing import Any, TextIO, cast
 from urllib.error import URLError
 from urllib.parse import quote
 
@@ -905,7 +905,8 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         case "who":
             from .cli_presence import project_who, render_who
 
-            filters = {name: value for name, value in (("channel", args.channel), ("before", args.before)) if value is not None}
+            chosen = (("channel", args.channel), ("before", args.before), ("all", "1" if args.all else None))
+            filters: dict[str, Any] = {name: value for name, value in chosen if value is not None}
             page = project_who(client.request("GET", "/who", **filters))
             output.show(page, render_who(page, clean=_line))
         case "handoff":
