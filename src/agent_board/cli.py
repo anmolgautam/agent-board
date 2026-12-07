@@ -189,6 +189,14 @@ class _Output:
             if (line := cli_errors.fix_line(error, args)) is not None:
                 self._print(line + cleanup, sys.stderr)
                 return
+        if error.code == "not_in_team":
+            from .store_roles import public_refusal, refusal_text
+
+            fields = public_refusal(error.details)
+            if fields:
+                text = refusal_text(fields["task"], fields.get("team"), fields["agent"], fields["role"])
+                self._print(f"not_in_team: {text}", sys.stderr)
+                return
         hint = _HINTS.get(error.code, "Check the board and try again.")
         if error.details.get("join_lost") is True:
             hint = "The join may have succeeded. If the handle is unavailable, join under a new name."
@@ -284,6 +292,12 @@ def _event(event: dict[str, object], *, short: bool = False, helpers: str = "") 
         text = f"{_text(data, identifier)} {text}"
     if kind == "task.assign":
         text = f"builder {data.get('builder') or '-'} | reviewer {data.get('reviewer') or '-'}"
+    if kind == "team.member":
+        origin = data.get("from_team")
+        moved = f"from {origin} " if isinstance(origin, str) and origin else ""
+        text = f"{_text(data, 'action')} {_text(data, 'agent')} {moved}to {_text(data, 'team')}"
+        if isinstance(data.get("released"), str):
+            text += f" | released {_text(data, 'released')}"
     if kind == "task.done":
         text = f"merged {_text(data, 'merged_commit')}"
     if short and kind == "pickup":

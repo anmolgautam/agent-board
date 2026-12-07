@@ -6,8 +6,8 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from . import store_eligibility, store_repo
-from .errors import ClaimChanged, NotAllowed
+from . import store_eligibility, store_repo, store_roles
+from .errors import ClaimChanged, NotAllowed, NotInTeam
 from .states import transition
 from .store_common import _canonical
 from .store_identity import Session
@@ -93,7 +93,10 @@ def reclaim(
         acquisition = _acquisition(db, task["id"], from_claim)
         _limits(db, task, acquisition["id"], from_claim, now)
         _check_other_claim(db, task["id"], actor, now)
-        store_eligibility.check(db, actor, task["channel"], task["team"], task["reviewer"])
+        try:
+            store_eligibility.check(db, actor, task["channel"], task["team"], task["reviewer"])
+        except NotInTeam:
+            raise store_roles.membership_refusal(task, actor, "builder") from None
         store_eligibility.check_files(
             db, task["channel"], json.loads(task["owned_files"]), exclude=task["id"], reservations_only=True,
         )

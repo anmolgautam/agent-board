@@ -17,7 +17,7 @@ from . import store_discussion, store_eligibility, store_pickup, store_pickup_ac
 from .clock import Clock, RealClock
 from .errors import (
     AlreadyClaimed, BoardError, CauseReused, ClaimLost, InvalidInput, InvalidTransition,
-    NoClaim, NoReviewer, NotAllowed, NotFound, StaleVerdict,
+    NoClaim, NoReviewer, NotAllowed, NotFound, NotInTeam, StaleVerdict,
     StalePass, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
 )
 from .store_common import (
@@ -630,8 +630,11 @@ class Store(IdentityStore):
                                             public=public, generated=generated)
             if task["state"] not in {"ready", "stale"} and not is_closed(task["state"]) and self._current_claim(task) is not None:
                 raise AlreadyClaimed()
-            store_eligibility.check(self._db, actor, task["channel"], task["team"], task["reviewer"],
-                                    named=task["builder"], first=True)
+            try:
+                store_eligibility.check(self._db, actor, task["channel"], task["team"], task["reviewer"],
+                                        named=task["builder"], first=True)
+            except NotInTeam:
+                raise store_roles.membership_refusal(task, actor, "builder") from None
             store_eligibility.check_files(self._db, task["channel"], json.loads(task["owned_files"]),
                                           exclude=task["id"], reservations_only=True)
             state = transition(task["state"], "claim")

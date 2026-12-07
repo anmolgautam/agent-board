@@ -1,6 +1,7 @@
 """Transactional team membership, lead slots and role handovers."""
 
 from dataclasses import dataclass
+import json
 import re
 import sqlite3
 from typing import TYPE_CHECKING
@@ -168,6 +169,83 @@ def take_locked(
             {holder, lead(db, channel)},
         )
     return Role(actor, generation + 1, False)
+
+
+_TASK_ID = re.compile(r"T[1-9][0-9]{0,18}")
+_AGENT_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
+_TEAM_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
+_ASSIGN_ROLES = frozenset({"builder", "reviewer"})
+
+
+def refusal_text(task_id: str, team: str | None, agent: str, role: str) -> str:
+    """Return the refusal, naming the task team and the assignment command that fixes it."""
+    if team:
+        return f"Task {task_id} is on team {team}. Fix: board task assign {task_id} --{role} {agent}"
+    return f"Task {task_id} is not on a team. Fix: board task assign {task_id} --team <team>"
+
+
+def public_refusal(details: object) -> dict[str, str]:
+    """Return the validated task, team, agent and role carried by a not_in_team error."""
+    if not isinstance(details, dict):
+        return {}
+    task, agent, role, team = (details.get(key) for key in ("task", "agent", "role", "team"))
+    if not isinstance(task, str) or not _TASK_ID.fullmatch(task):
+        return {}
+    if not isinstance(agent, str) or not _AGENT_NAME.fullmatch(agent):
+        return {}
+    if role not in _ASSIGN_ROLES:
+        return {}
+    if team is not None and (not isinstance(team, str) or len(team) > 32 or not _TEAM_NAME.fullmatch(team)):
+        return {}
+    fields = {"task": task, "agent": agent, "role": role}
+    if isinstance(team, str):
+        fields["team"] = team
+    return fields
+
+
+def membership_refusal(task: sqlite3.Row, agent: str, role: str) -> NotInTeam:
+    """Refuse a bind and name the task team plus the lead command that fixes it."""
+    team = task["team"]
+    fields = {"task": f"T{task['id']}", "agent": agent, "role": role}
+    if isinstance(team, str):
+        fields["team"] = team
+    return NotInTeam(refusal_text(fields["task"], fields.get("team"), agent, role), **fields)
+
+
+def _remember_channel(db: sqlite3.Connection, agent: str, channel: str) -> None:
+    row = db.execute("SELECT channels FROM agents WHERE name=?", (agent,)).fetchone()
+    channels = json.loads(row[0])
+    if channel not in channels:
+        channels.append(channel)
+        db.execute("UPDATE agents SET channels=? WHERE name=?", (json.dumps(channels), agent))
+
+
+def enroll(db: sqlite3.Connection, channel: str, agent: str, team: str, role: str) -> dict[str, str]:
+    """Move or add an agent's membership onto a team, releasing a slot they leave behind."""
+    current = membership(db, channel, agent)
+    if current is None:
+        db.execute("INSERT INTO team_members(channel,agent,team) VALUES(?,?,?)", (channel, agent, team))
+        _remember_channel(db, agent, channel)
+        change = {"agent": agent, "action": "added", "team": team, "role": role}
+    else:
+        db.execute(
+            "UPDATE team_members SET team=? WHERE channel=? AND agent=?", (team, channel, agent),
+        )
+        change = {"agent": agent, "action": "moved", "from_team": current, "team": team, "role": role}
+    held = db.execute(
+        "SELECT name FROM teams WHERE channel=? AND coordinator=? AND name!=? ORDER BY name",
+        (channel, agent, team),
+    ).fetchall()
+    for row in held:
+        db.execute(
+            "UPDATE teams SET coordinator=NULL,generation=generation+1 WHERE channel=? AND name=? AND coordinator=?",
+            (channel, row[0], agent),
+        )
+    if len(held) == 1:
+        change["released"] = held[0][0]
+    elif held:
+        change["released"] = ",".join(row[0] for row in held)
+    return change
 
 
 def task_targets(db: sqlite3.Connection, task: sqlite3.Row) -> list[str]:
