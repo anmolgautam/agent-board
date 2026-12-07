@@ -42,6 +42,45 @@ def own(session: _Session, args: argparse.Namespace) -> dict[str, object]:
     return session.task_request("POST", args.task, "own", claim_id=session.require_claim_id(args.task), path=args.path, cause=args.cause)
 
 
+def merge(session: _Session, args: argparse.Namespace, output: _Output) -> None:
+    """Record a pull request, verify its merge, or confirm a merge manually."""
+    from .cli import _event
+    from .cli_worktrees import cleanup_hint
+
+    match args.action:
+        case "pr":
+            event = session.task_request("POST", args.task, "pr", url=args.url, head=args.head)
+            output.show(event, _event(event))
+        case "merged":
+            event = session.task_request("POST", args.task, "merged", merge_sha=args.merge_sha)
+            output.show(event, _event(event))
+        case "done":
+            event = session.task_request("POST", args.task, "done", merged=args.merged, cause=args.cause)
+            handoff = session.task_request("GET", args.task, "handoff")
+            hint = cleanup_hint(handoff)
+            output.show(event if not hint else {**event, "cleanup": hint},
+                        _event(event) + ("\n" + hint if hint else ""))
+
+
+def merge_error_hint(error: BoardError, args: argparse.Namespace | None) -> str | None:
+    """Explain integration branch errors on the verified merge command."""
+    if args is not None and args.command == "task" and args.action == "merged":
+        if error.code == "branch_required":
+            return "Cannot resolve an integration branch from origin/HEAD, main, or master in the attached repository."
+        if error.code == "wrong_branch":
+            return "Cannot verify the merge commit is reachable from the integration branch."
+    return None
+
+
+def merge_line(kind: str, data: dict[str, object]) -> str:
+    """Format the link and head or the merge SHA on the event line."""
+    from .cli import _text
+
+    if kind == "task.done":
+        return f"merged {_text(data, 'merged_commit')}"
+    return f"{_text(data, 'url')} at {_text(data, 'head')}"
+
+
 def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> None:
     """Recover the observed stale claim once and install its replacement window."""
     from .cli import _Session, _claim_line, _record, _text

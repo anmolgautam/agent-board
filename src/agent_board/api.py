@@ -16,6 +16,7 @@ from .agent_kinds import JoinName, canonical_kind
 
 # Public Event.type values, including the coordinator event retained by v3 migration.
 INBOX_EVENT_TYPES = frozenset({
+    "pr.opened",
     "doc.create", "doc.update", "doc.restore", "doc.comment", "doc.resolve", "doc.review.request", "doc.review.verdict",
     "claim", "claim.lost", "coordinator.replaced", "decision.answer", "decision.ask",
     "lead.replaced", "pickup", "pickup.nudge", "post", "question.answer", "question.ask", "review.request",
@@ -320,7 +321,15 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             return asdict(store.task_cancel(actor, task, fields.text("reason"), cause=fields.optional("cause")))
         case ("POST", "tasks", task, "done"):
             fields = _Fields(values, required=("merged", "cause"))
-            return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause")))
+            return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause"), proof=proof))
+        case ("POST", "tasks", task, "pr"):
+            fields = _Fields(values, required=("url", "head"))
+            return asdict(store.record_pr(actor, task, url=fields.text("url"), head=fields.text("head")))
+        case ("POST", "tasks", task, "merged"):
+            fields = _Fields(values, required=("merge_sha",))
+            if proof is None:
+                raise InvalidInput()
+            return asdict(store.mark_merged(actor, task, merge_sha=fields.text("merge_sha"), proof=proof))
         case ("POST", "ack"):
             if values.get("all") is True:
                 filters = {k: v for k, v in values.items() if k != "all"}

@@ -1030,6 +1030,7 @@
             "pickup": "#/components/schemas/SystemEvent",
             "pickup.nudge": "#/components/schemas/SystemEvent",
             "post": "#/components/schemas/TextEvent",
+            "pr.opened": "#/components/schemas/PullRequestOpenedEvent",
             "question.answer": "#/components/schemas/QuestionAnswerEvent",
             "question.ask": "#/components/schemas/QuestionAskEvent",
             "review.request": "#/components/schemas/ReviewRequestEvent",
@@ -1072,6 +1073,9 @@
           },
           {
             "$ref": "#/components/schemas/TaskCancelEvent"
+          },
+          {
+            "$ref": "#/components/schemas/PullRequestOpenedEvent"
           },
           {
             "$ref": "#/components/schemas/TaskDoneEvent"
@@ -1722,6 +1726,97 @@
         "description": "Only fields declared by the public event payload are accepted.",
         "properties": {},
         "title": "PublicPayload",
+        "type": "object"
+      },
+      "PullRequestOpenedEvent": {
+        "description": "A pull request recorded for a passing review.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/PullRequestPayload"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "type": {
+            "const": "pr.opened",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "PullRequestOpenedEvent",
+        "type": "object"
+      },
+      "PullRequestPayload": {
+        "additionalProperties": false,
+        "description": "Pull request URL and the reviewed head SHA.",
+        "properties": {
+          "head": {
+            "title": "Head",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "head"
+        ],
+        "title": "PullRequestPayload",
         "type": "object"
       },
       "QuestionAnswerEvent": {

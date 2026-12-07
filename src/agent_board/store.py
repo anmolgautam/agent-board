@@ -4,26 +4,24 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 import json
 from pathlib import Path
-import re
 import sqlite3
 from threading import RLock
 from time import monotonic
 from typing import cast
 
-from . import store_reclaim, store_repo, store_transfer
+from . import store_pr, store_reclaim, store_repo, store_transfer
 from .store_repo import Repository
 from . import store_actions
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
 from .errors import (
     AlreadyClaimed, BoardError, CauseReused, ClaimLost, InvalidInput, InvalidTransition,
-    NoClaim, NoReviewer, NotAllowed, NotFound, StaleVerdict,
-    StalePass, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
+    NoClaim, NoReviewer, NotAllowed, NotFound, StaleVerdict, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
 )
 from .store_common import (
     MAX_BRIEF_BYTES as MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES as MAX_MESSAGE_BYTES,
     MAX_PAGE_SIZE as MAX_PAGE_SIZE, _canonical, _check_message, _check_sequence, _check_text,
-    thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
+    REVIEW_COMMIT_SHA, thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
 )
 from .store_identity import Agent as Agent, IdentityStore, Session
 from .store_records import (
@@ -41,7 +39,6 @@ FINDINGS_GRACE_SECONDS = 1800
 _OWNER = "owner"
 _COORDINATOR = "coordinator"
 _MENTION = store_actions.TASK_MENTION
-_COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
 
 
 def open_read_connection(path: str | Path, *, busy_timeout: float = 5.0) -> sqlite3.Connection:
@@ -173,6 +170,8 @@ class Store(IdentityStore):
         if kind == "task.create":
             recipients.update(store_roles.task_targets(self._db, task))
         if kind == "verdict" and task["state"] == "passed_review":
+            recipients.add(self._coordinator(task["channel"]))
+        if kind == "pr.opened":
             recipients.add(self._coordinator(task["channel"]))
         if kind == "state.stale":
             team = task["team"]
@@ -824,7 +823,7 @@ class Store(IdentityStore):
             if task["state"] == "cancelled":
                 raise InvalidTransition("Review is closed for this task")
             self._require_claim(task, actor=actor, claim_id=claim_id)
-            if _COMMIT.fullmatch(commit) is None:
+            if REVIEW_COMMIT_SHA.fullmatch(commit) is None:
                 raise InvalidInput("Expected a 7–64 character hexadecimal commit SHA")
             commit = commit.lower()
             payload: dict[str, EventValue] = {"commit": commit}
@@ -851,7 +850,7 @@ class Store(IdentityStore):
         """Record the assigned reviewer's verdict for the named request and SHA."""
         with self._thread_write(actor, task_id) as (task, now):
             self._require_role(actor, task["reviewer"])
-            if cause is None or _COMMIT.fullmatch(commit) is None:
+            if cause is None or REVIEW_COMMIT_SHA.fullmatch(commit) is None:
                 raise StaleVerdict()
             commit = commit.lower()
             try:
@@ -935,33 +934,19 @@ class Store(IdentityStore):
         return store_transfer.takeover(self, actor, task_id, worktree, cause=cause, from_claim=from_claim,
                                        base=base, target_head=target_head, public=public, generated=generated, proof=proof)
 
-    def mark_done(self, actor: str, task_id: str, *, merged: str, cause: str) -> Event:
-        """Record a coordinator's merge confirmation against the current passing verdict."""
-        with self._thread_write(actor, task_id) as (task, now):
-            self._require_coordinator(actor, task["channel"])
-            verdict = self._db.execute(
-                "SELECT event_id FROM verdicts WHERE request_id = ? AND result = 'pass'",
-                (task["review_request_id"],),
-            ).fetchone()
-            if verdict is None or cause != f"e-{verdict['event_id']}":
-                raise StalePass()
-            if _COMMIT.fullmatch(merged) is None:
-                raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA")
-            payload: dict[str, EventValue] = {"text": "merged", "merged_commit": merged.lower()}
-            cause_number, saved = self._cause(task, actor, "task.done", cause, payload)
-            if saved is not None:
-                return saved
-            state = transition(task["state"], "mark_done")
-            self._db.execute("UPDATE tasks SET state = ?, merged_commit = ? WHERE id = ?",
-                             (state, payload["merged_commit"], task["id"]))
-            event = self._append(
-                self._task(task["id"]), "task.done", actor, now, payload,
-                cause=cause_number,
-            )
-            claim = self._current_claim(task)
-            if claim is not None:
-                self._ended_claims.append(self._claim_record(claim))
-            return self._record_result(actor, event, cause_number)
+    def record_pr(self, actor: str, task_id: str, *, url: str, head: str) -> Event:
+        """Record a GitHub pull request for the task's current passing review."""
+        return store_pr.record_pr(self, actor, task_id, url=url, head=head)
+
+    def mark_merged(
+        self, actor: str, task_id: str, *, merge_sha: str, proof: Session | None = None, deadline: float | None = None,
+    ) -> Event:
+        """Close the task after verifying that the reviewed change reached the integration branch."""
+        return store_pr.mark_merged(self, actor, task_id, merge_sha=merge_sha, proof=proof, deadline=deadline)
+
+    def mark_done(self, actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None) -> Event:
+        """Record the lead's merge confirmation, resolving its SHA locally when available."""
+        return store_pr.mark_done(self, actor, task_id, merged=merged, cause=cause, proof=proof)
 
     def handoff(self, actor: str, task_id: str, *, claim_id: str | None = None, snapshot: bool = False) -> Handoff:
         """Read the task handoff, including this caller's unread count."""

@@ -93,6 +93,15 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     done.add_argument("--merged", required=True)
     done.add_argument("--cause", required=True)
 
+    pr = _command(task, "pr", "record the GitHub pull request for the passing review")
+    pr.add_argument("task")
+    pr.add_argument("--url", required=True)
+    pr.add_argument("--head", required=True)
+
+    merged = _command(task, "merged", "verify the reviewed commit is an ancestor and close the task")
+    merged.add_argument("task")
+    merged.add_argument("--merge-sha", required=True)
+
 
 def _role_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     for role in ("lead", "coordinator", "team"):

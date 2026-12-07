@@ -775,7 +775,7 @@ export interface components {
         ErrorResponse: {
             error: components["schemas"]["ErrorMessage"];
         };
-        EventItem: components["schemas"]["TextEvent"] | components["schemas"]["ReviewRequestEvent"] | components["schemas"]["VerdictEvent"] | components["schemas"]["QuestionAskEvent"] | components["schemas"]["QuestionAnswerEvent"] | components["schemas"]["DecisionAskEvent"] | components["schemas"]["DecisionAnswerEvent"] | components["schemas"]["TaskAssignEvent"] | components["schemas"]["TaskCancelEvent"] | components["schemas"]["TaskDoneEvent"] | components["schemas"]["SystemEvent"];
+        EventItem: components["schemas"]["TextEvent"] | components["schemas"]["ReviewRequestEvent"] | components["schemas"]["VerdictEvent"] | components["schemas"]["QuestionAskEvent"] | components["schemas"]["QuestionAnswerEvent"] | components["schemas"]["DecisionAskEvent"] | components["schemas"]["DecisionAnswerEvent"] | components["schemas"]["TaskAssignEvent"] | components["schemas"]["TaskCancelEvent"] | components["schemas"]["PullRequestOpenedEvent"] | components["schemas"]["TaskDoneEvent"] | components["schemas"]["SystemEvent"];
         /**
          * EventPage
          * @description A full-item page of visible public events.
@@ -1037,6 +1037,43 @@ export interface components {
          * @description Only fields declared by the public event payload are accepted.
          */
         PublicPayload: Record<string, never>;
+        /**
+         * PullRequestOpenedEvent
+         * @description A pull request recorded for a passing review.
+         */
+        PullRequestOpenedEvent: {
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            payload: components["schemas"]["PullRequestPayload"];
+            /** Task Id */
+            task_id: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "pr.opened";
+        };
+        /**
+         * PullRequestPayload
+         * @description Pull request URL and the reviewed head SHA.
+         */
+        PullRequestPayload: {
+            /** Head */
+            head: string;
+            /** Url */
+            url: string;
+        };
         /**
          * QuestionAnswerEvent
          * @description An answer in a task or board room.

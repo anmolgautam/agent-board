@@ -302,6 +302,7 @@ def test_event_union_is_narrowable_and_tasks_have_latest_time(http_board):
     system = set(models["SystemEvent"]["properties"]["type"]["enum"])
     assert system.isdisjoint(_EVENT_MODELS)
     assert _WAIT_EVENT_TYPES - (system | set(_EVENT_MODELS)) == DEFERRED_DOC_WAIT_KINDS | DEFERRED_TASK_WAIT_KINDS
+    assert models["EventItem"]["discriminator"]["mapping"]["pr.opened"] == "#/components/schemas/PullRequestOpenedEvent"
     for resource in schema["paths"].values():
         for parameter in resource["get"].get("parameters", []):
             if parameter["name"] == "before":
