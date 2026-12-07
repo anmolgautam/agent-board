@@ -308,6 +308,7 @@ class WebRuntime:
 
     async def _dispatch(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
+            scope["board.closing"] = self.closing
             await self._dispatch_lifespan(scope, receive, send)
             return
         if not self._admitting or self._stop_requested:

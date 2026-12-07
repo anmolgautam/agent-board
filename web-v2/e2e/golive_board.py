@@ -3,24 +3,28 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from threading import Thread
 
+from agent_board.paths import Paths
 from agent_board.server import create_server
 from agent_board.store import Store
+from agent_board.store_repo import Repository
 
 
 def main() -> None:
     root = Path.cwd()
     if any(Path(os.environ[name]).resolve().parent != root for name in ("HOME", "BOARD_HOME", "BOARD_STATE")):
         raise RuntimeError("isolated_paths_required")
+    subprocess.run(["git", "init", "-q"], check=True, timeout=5)  # noqa: S607 - Private temporary test repository.
     db = root / "board.sqlite"
     channel = "studio"
     lead, builder, reviewer = "studio-lead", "codex-builder", "claude-reviewer"
     store = Store(db)
     try:
+        lead_session = store.join(lead, "claude", channels=[channel], repository=Repository.inspect(root))
         owner = store.bootstrap_owner(channels=[channel])
-        lead_session = store.join(lead, "claude", channels=[channel])
         builder_session = store.join(builder, "codex", channels=[channel], team="claude")
         reviewer_session = store.join(reviewer, "claude", channels=[channel], team="claude")
         store.coordinator_take(lead, channel)
@@ -51,11 +55,25 @@ def main() -> None:
             sys.stdout.flush()
 
         def finish() -> None:
-            if sys.stdin.readline() == "create\n":
-                service.store.create_task(lead, channel, "Prepare a preview", builder=builder, reviewer=reviewer, owned_files=["preview.md"])
-                sys.stdout.write("created\n")
-                sys.stdout.flush()
-                sys.stdin.read(1)
+            Paths().save_session(lead_session)
+            actor = ["--as", f"{lead}@{lead_session.handle}"]
+            (root / "preview.txt").write_text("Prepare a preview")
+            commands = {
+                "create": [*actor, "task", "create", channel, "--brief", "preview.txt", "--builder", builder,
+                           "--reviewer", reviewer, "--owned-file", "preview.md"],
+                "join": ["join", "--kind", "codex", "--role", "builder", "--focus", "visitor", "--channel", channel],
+                "post": [*actor, "post", task.task_id, "Live discussion update."],
+            }
+            for line in sys.stdin:
+                command = line.strip()
+                if command not in commands:
+                    break
+                # The test pipe only carries status, never CLI identities or owner credentials.
+                result = subprocess.run(  # noqa: S603 - Fixed test commands with generated local IDs.
+                    [sys.executable, "-m", "agent_board.cli", *commands[command]],
+                    capture_output=True, timeout=5, check=False,
+                )
+                print("ok" if result.returncode == 0 else "command_failed", flush=True)
             service.shutdown()
 
         Thread(target=finish, daemon=True).start()

@@ -18,6 +18,7 @@ for (const phone of [false, true])
     test(
       name + " owner opens a packaged workspace, task, dashboard and agents",
       async ({ page }, testInfo) => {
+        test.setTimeout(75_000);
         const root = await mkdtemp(join(tmpdir(), "golive-"));
         await mkdir(join(root, "home"));
         const child = spawn(
@@ -44,7 +45,9 @@ for (const phone of [false, true])
         );
         const pipe = createInterface({ input: child.stdout });
         const errors: string[] = [];
+        let openedStreams = 0;
         page.on("response", (r) => {
+          if (new URL(r.url()).pathname === "/api/v1/events/live" && r.status() === 200) openedStreams++;
           if (
             r.status() >= 400 &&
             new URL(r.url()).pathname.startsWith("/api/")
@@ -112,13 +115,12 @@ for (const phone of [false, true])
           await page.goto(origin + "/gallery");
           const done = page.getByRole("button", { name: /^Done 61(?![0-9+])/ });
           await expect(done).toBeVisible();
-          const created = new Promise<string>((resolve) =>
-            pipe.once("line", resolve),
-          );
-          child.stdin.write("create\n");
-          expect(await created).toBe("created");
-          await page.waitForLoadState("networkidle");
-          await page.reload();
+          const write = async (command: string) => {
+            const result = new Promise<string>((resolve) => pipe.once("line", resolve));
+            child.stdin.write(command + "\n");
+            expect(await result).toBe("ok");
+          };
+          await write("create");
           await expect(
             page.getByRole("button", { name: /^Ready 3/ }),
           ).toBeVisible();
@@ -128,8 +130,7 @@ for (const phone of [false, true])
             .first()
             .click();
           await expect(page).toHaveURL(/\/tasks\/T[0-9]+/);
-          await page.waitForLoadState("networkidle");
-          await page.reload();
+          if (theme === "dark") await page.reload();
           await expect(
             page
               .getByRole("heading", { name: "Publish the workspace" })
@@ -140,6 +141,8 @@ for (const phone of [false, true])
               exact: true,
             }),
           ).toBeVisible();
+          await write("post");
+          await expect(page.getByText("Live discussion update.", { exact: true })).toBeVisible({ timeout: 12_000 });
           await checkWidth();
           const card = page.getByRole("region", { name: "What happens next" });
           await expect(card).toContainText("60f39e4" + "ab12cd34ef5".repeat(3));
@@ -148,7 +151,6 @@ for (const phone of [false, true])
               .locator("p")
               .evaluate((el) => el.scrollWidth - el.clientWidth),
           ).toBeLessThanOrEqual(0);
-          await page.waitForLoadState("networkidle");
           const roster = page.locator("li[title='codex-builder']");
           if (!phone) await expect(roster).toBeVisible();
           await expect(page.getByRole("alert")).toHaveCount(0);
@@ -184,6 +186,11 @@ for (const phone of [false, true])
             page.getByRole("main").getByText("codex-builder").first(),
           ).toBeVisible();
           await checkWidth();
+          if (!phone && theme === "light") {
+            await write("join");
+            await expect(page.getByRole("main").getByText("codex-builder-visitor").first()).toBeVisible({ timeout: 25_000 });
+          }
+          expect(openedStreams).toBeGreaterThan(0);
           expect(errors).toEqual([]);
         } finally {
           pipe.close();

@@ -13,10 +13,10 @@ describe("entry point", () => {
     document.body.innerHTML = '<div id="root"></div>';
   });
 
-  it("does not join a live stream the server does not have yet", async () => {
+  it("enables the live stream on the packaged workspace", async () => {
     await import("./main");
     expect(render).toHaveBeenCalledTimes(1);
     const tree = render.mock.calls[0]?.[0] as { props: { children: { props: { live?: boolean } } } };
-    expect(tree.props.children.props.live ?? false).toBe(false);
+    expect(tree.props.children.props.live).toBe(true);
   });
 });
