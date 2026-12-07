@@ -552,7 +552,7 @@ def test_browser_reads_show_expiry_without_writing_events(http_board):
     task, _ = http_board.start()
     http_board.clock.advance(601)
     owner = http_board.owner_headers()
-    with sqlite3.connect(http_board.database) as db:
+    with closing(sqlite3.connect(http_board.database)) as db:
         before = db.execute("SELECT count(*) FROM events").fetchone()
         assert legacy_request(http_board, "/", headers=owner)[0] == 200
         status, _, html = legacy_request(http_board, f"/tasks/{task}", headers=owner)

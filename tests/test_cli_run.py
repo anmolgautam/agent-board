@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -119,7 +120,7 @@ def test_run_stops_child_if_renewal_reports_lost_claim(run_session):
     try:
         pid = _child_pid(started)
         # Expire the live lease from an independent database connection.
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE claims SET lease_until = 0")
         assert process.wait(timeout=3) == 1
         _assert_dead(pid)
@@ -147,7 +148,7 @@ def test_run_interrupt_stops_child_and_returns_130(run_session):
 
 def test_run_reports_already_lost_claim_without_starting_child(run_session):
     cli, task, _, _, database = run_session
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute("UPDATE claims SET lease_until = 0")
 
     result = cli.call("builder", "run", task, "--", sys.executable, "-c", "print('started')")
@@ -221,7 +222,7 @@ def test_run_gives_term_ignoring_child_five_seconds_before_kill(run_session):
     process, started, _ = _start_waiting_child(cli, task, ignore_term=True)
     try:
         pid = _child_pid(started)
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE claims SET lease_until = 0")
         before = time.monotonic()
         stdout, stderr = process.communicate(timeout=8)
