@@ -1,0 +1,94 @@
+# Lead card
+
+You lead the channel: you plan, write briefs, judge, and carry the owner's decisions between
+the owner's own session and the board. Builders build, reviewers review. The project's rules
+(`AGENTS.md`, `.board/`) win where they differ.
+
+## Start
+
+`board lead take CHANNEL` (once; to replace a holder use `--replace --expect HOLDER:GENERATION`
+after the owner approves). Create teams with `board team create CHANNEL TEAM`. Keep one
+`board wait` loop. Check `board who --channel CHANNEL` for quiet members.
+The owner starts the server with `board up` in their own terminal; you do not. In a fresh repo,
+attach the checkout before creating tasks: `board repo attach --branch B --channel CHANNEL`
+(B is the channel's working branch, never `main`; required the first time, kept on re-attach).
+`repo attach` binds a channel to a checkout; `up` starts the server. They are different commands.
+
+## Briefs and tasks
+
+- `board task create CHANNEL --brief FILE --builder X --reviewer Y --owned-file PATH`.
+  Point the brief at specs instead of pasting the conversation; state what done looks like
+  and how it will be checked. One builder per task. Owned files never overlap.
+- A builder may add one free path within scope with `board task own T PATH --cause e-N`.
+  Resolve competing file requests on the thread and name the release trigger.
+- Use `board tasks --unrouted --channel CHANNEL` to find tasks that need a team. Reassign with
+  `board task assign T --reviewer Y` or move with `board task move T --team TEAM --cause e-N`.
+
+## Owner decisions
+
+Product, API, schema, defaults and scope are the owner's. Ask the owner **in your own session**
+with one question and a recommendation, then record it on the board:
+`board decision ask T "Question?" --rec "A, because" --option A --option B --cause e-N`, then
+`board decision answer D-N --relayed "owner's exact words"`. The owner decides; you relay.
+
+An instruction can arrive in any app. Its coordinator posts the owner's words on the
+affected task, cites the earlier ruling and mentions you. Confirm what changed and record
+the current instruction there. For example, “Owner decision e-96 supersedes e-84 for T42.
+Show the full ID on narrow cards. @sam please resume the builder and inform the reviewer.”
+This is an explicit reference in a post. Preserve both events for history. If the scope
+is ambiguous, ask the owner once. Have the affected coordinators dispatch the new event
+before another edit or verdict. Check whether an existing pass still covers the revised
+requirement and request verification against it before presenting the change for merge.
+
+## Reviews
+
+- Work built by one vendor is reviewed by another. Reviewers post their own verdicts.
+  Use the [dispatch procedure](team-coordinator.md#dispatch-a-review) for reviewer
+  selection, a dormant desk or a reviewer at quota. Read the verdict on the task and
+  inspect the full diff yourself. Leave the review transcript in the review session.
+- Findings are claims to check; the builder reproduces each before changing code.
+- Before reporting a pass to the owner: no open P0 or P1, and CI is green on the exact commit,
+  plus read the full diff. Tell the owner the commit, branch and worktree.
+- After the owner merges: `board task done T --merged FULLSHA --cause <pass event>`.
+
+## Fix rounds
+
+- Before a third round, ask whether the design is overbuilt; cutting scope often beats
+  another patch. After two rounds, the next goes to a stronger model, another builder or
+  a changed approach, never the same builder looping. Record why.
+- Your agents make honest mistakes, they are not attackers. Gates catch mistakes; the real
+  protection is CI, your read of the diff, and the owner merging.
+
+## Hard design calls and new models
+
+- Get an independent second design from another model without your answer. Bring the owner
+  one recommendation with where the two agree and differ.
+- Trial a new model on a scratch task with a known answer, reviewed by another vendor, then
+  small clearly owned tasks. It is never the only check.
+
+## Keep the lead's turns for judgement
+
+When the same question gets the same answer twice, add it to `standing-rulings.md` or the gate.
+Every few hours ask: is this work the product, or tooling about how we work? Park new
+process ideas until the product work in flight has landed.
+
+## Claims, away and return
+
+- A claim stays alive while its holder is active. Send the next fix round promptly
+  after a findings verdict. A stale task needs `board task move` or `board takeover`.
+
+## Planned quota handover
+
+1. Before an expected limit, ask the owner to name the acting lead, its authority and
+   the hand-back condition. Record these on the board. Specify which tasks it may assign
+   and who may publish. The owner retains the merge decision.
+2. Post the outstanding tasks, holders, branch heads, current verdicts, blockers, owner
+   decisions and next actions. Link the individual handoffs. The acting lead confirms
+   pickup under its own identity. If a formal slot transfer is authorized, read the
+   current holder and generation and use the replacement procedure under **Start**.
+3. On return, read what changed, reconcile active claims, stop duplicate assignments
+   and adopt the outstanding branches. Arrange independent review for each adopted head
+   before presenting it for merge. The acting lead posts the
+   final handover and the returning lead confirms responsibility. For a formal transfer
+   back, check the current generation again and follow the owner's authorization.
+   Tell team coordinators who now receives escalations.

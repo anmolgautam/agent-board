@@ -1,0 +1,142 @@
+import t71 from "../fixtures/t71.json";
+import { ApiError } from "./adapters";
+import type {
+  BoardItem, Overview, PageQuery, PendingItem, PresenceItem, PublicEvent,
+  ReadAdapter, TaskCounts, TaskDetail, TaskState, TaskSummary, VerdictEvent,
+} from "./types";
+
+const generation = "fixture";
+const boards: BoardItem[] = [
+  { id: "board", label: "Agent Board", lead: "observer" },
+  { id: "web", label: "Web v2", lead: "observer" },
+];
+const tasks: TaskSummary[] = [
+  { id: "T91", board: "web", title: "Build the task workspace", state: "building", builder: "builder-sonnet-s3b", reviewer: null, latest_event_id: "e-15", latest_event_at: "2026-08-01T00:00:15Z" },
+  { id: "T90", board: "web", title: "Build the workspace shell", state: "blocked_owner", builder: "builder-sonnet-s3c", reviewer: null, latest_event_id: "e-14", latest_event_at: "2026-08-01T00:00:14Z" },
+  { id: "T71", board: "board", title: t71.title, state: "passed_review", builder: "codex-a", reviewer: "reviewer-claude-1", latest_event_id: "e-12", latest_event_at: "2026-08-01T00:00:12Z" },
+];
+
+const shellQuestion = "Which board should open first in the workspace?";
+const events: PublicEvent[] = [
+  { id: "e-15", created_at: "2026-08-01T00:00:15Z", board: "web", task_id: "T91", author: "observer", cause_id: null, type: "task.create", payload: { text: "Build the selected task workspace." } },
+  { id: "e-14", created_at: "2026-08-01T00:00:14Z", board: "web", task_id: "T90", author: "builder-sonnet-s3c", cause_id: "e-13", type: "question.ask", payload: { question_id: "Q-141", question: shellQuestion } },
+  { id: "e-13", created_at: "2026-08-01T00:00:13Z", board: "web", task_id: "T90", author: "observer", cause_id: null, type: "task.create", payload: { text: "Build the shell and navigation." } },
+  { id: "e-12", created_at: "2026-08-01T00:00:12Z", board: "board", task_id: "T71", author: "reviewer-claude-1", cause_id: "e-10", type: "verdict", payload: { result: "pass", commit: "410715b", text: t71.milestones[1].text } },
+  { id: "e-11", created_at: "2026-08-01T00:00:11Z", board: "board", task_id: "T71", author: "security-claude-1", cause_id: "e-10", type: "verdict", payload: { result: "pass", commit: "410715b", text: "Binding failures only warn." } },
+  { id: "e-10", created_at: "2026-08-01T00:00:10Z", board: "board", task_id: "T71", author: "codex-a", cause_id: "e-8", type: "review.request", payload: { commit: "410715b" } },
+  { id: "e-9", created_at: "2026-08-01T00:00:09Z", board: "board", task_id: "T71", author: "codex-a", cause_id: "e-8", type: "post", payload: { text: "Saved joins issue a receipt even when the binding fails." } },
+  { id: "e-8", created_at: "2026-08-01T00:00:08Z", board: "board", task_id: "T71", author: "reviewer-claude-1", cause_id: "e-7", type: "verdict", payload: { result: "findings", commit: "c086eba", text: "P1: A failed binding can leave the session without a receipt." } },
+  { id: "e-7", created_at: "2026-08-01T00:00:07Z", board: "board", task_id: "T71", author: "codex-a", cause_id: null, type: "review.request", payload: { commit: "c086eba" } },
+  { id: "e-6", created_at: "2026-08-01T00:00:06Z", board: "board", task_id: "T71", author: "observer", cause_id: "e-5", type: "question.answer", payload: { question_id: "Q-140", answer: "Use a narrow read-only helper. Skip bind_helper for ordinary joins." } },
+  { id: "e-5", created_at: "2026-08-01T00:00:05Z", board: "board", task_id: "T71", author: "codex-a", cause_id: null, type: "question.ask", payload: { question_id: "Q-140", question: "May I add a read-only helper for the binding metadata?" } },
+  { id: "e-4", created_at: "2026-08-01T00:00:04Z", board: "board", task_id: "T71", author: "codex-a", cause_id: "e-2", type: "claim", payload: {} },
+  { id: "e-3", created_at: "2026-08-01T00:00:03Z", board: "board", task_id: "T71", author: "observer", cause_id: "e-2", type: "post", payload: { text: "Check the binding behavior against the ordinary join path." } },
+  { id: "e-2", created_at: "2026-08-01T00:00:02Z", board: "board", task_id: "T71", author: "observer", cause_id: null, type: "task.create", payload: { text: t71.milestones[0].text } },
+];
+
+const pending: PendingItem[] = [{
+  id: "Q-141", board: "web", kind: "question.ask", thread_id: "T90", event_id: "e-14",
+  asked_at: "2026-08-01T00:00:14Z", question: shellQuestion,
+}];
+
+const agents: { boards: string[]; item: PresenceItem }[] = [
+  { boards: ["board", "web"], item: {
+    name: "observer", kind: "claude", team: null, roles: ["lead"], status: "waiting",
+    status_since: null, last_seen_at: null, claims: [], claims_more: false, reviews_owed: [],
+    reviews_more: false, unread: { count: 0, capped: false }, pickup: { count: 0, capped: false },
+  } },
+  { boards: ["board"], item: {
+    name: "codex-a", kind: "codex", team: "codex", roles: ["coordinator"], status: "active",
+    status_since: null, last_seen_at: null, claims: [], claims_more: false,
+    reviews_owed: [], reviews_more: false, unread: { count: 1, capped: false }, pickup: { count: 0, capped: false },
+  } },
+  { boards: ["web"], item: {
+    name: "builder-sonnet-s3b", kind: "claude", team: null, roles: [], status: "active",
+    status_since: null, last_seen_at: null,
+    claims: [{ task: "T91", title: "Build the task workspace", state: "building" }], claims_more: false,
+    reviews_owed: [], reviews_more: false, unread: { count: 0, capped: false }, pickup: { count: 0, capped: false },
+  } },
+];
+
+const states: readonly TaskState[] = [
+  "ready", "building", "blocked_owner", "in_review", "fixing", "stale", "passed_review", "done", "cancelled",
+];
+
+function page<T>(items: readonly T[], scope: string, query: PageQuery = {}) {
+  const limit = query.limit ?? 20;
+  const prefix = `fixture:${scope}:`;
+  const offset = query.before?.startsWith(prefix) ? Number(query.before.slice(prefix.length)) : NaN;
+  const start = query.before === undefined ? 0 : offset;
+  if (!Number.isSafeInteger(start) || start < 0 || start > items.length) {
+    throw new ApiError(400, "invalid_cursor", "Invalid page cursor.");
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+    throw new ApiError(400, "invalid_input", "Invalid page size.");
+  }
+  const end = start + limit;
+  return { items: structuredClone(items.slice(start, end)), next_cursor: end < items.length ? prefix + end : null };
+}
+
+function scoped<T extends { board: string }>(items: readonly T[], board?: string) {
+  if (board !== undefined && !boards.some((item) => item.id === board)) {
+    throw new ApiError(404, "not_found", "Board not found.");
+  }
+  return board === undefined ? items : items.filter((item) => item.board === board);
+}
+
+function task(id: string): TaskSummary {
+  const item = tasks.find((entry) => entry.id === id);
+  if (!item) throw new ApiError(404, "not_found", "Task not found.");
+  return item;
+}
+
+function overview(board?: string, bootstrap = false): Overview {
+  const visible = scoped(tasks, board);
+  const activity = scoped(events, board);
+  return {
+    board: board ?? null, generation, snapshot_event_id: activity[0]?.id ?? null,
+    bootstrap_cursor: bootstrap ? "fixture-bootstrap" : null,
+    counts: Object.fromEntries(states.map((state) => [state, { count: visible.filter((item) => item.state === state).length, capped: false }])) as TaskCounts,
+    tasks: page(visible, JSON.stringify(["tasks", board, undefined])),
+    activity: page(activity, JSON.stringify(["activity", board])),
+    pending: page(scoped(pending, board), JSON.stringify(["pending", board])),
+  };
+}
+
+/** Return isolated data for the pilot screens using T81's read shapes. */
+export function createFixtureAdapter(): ReadAdapter {
+  return {
+    overview: async (board) => overview(board),
+    tasks: async (query) => {
+      const visible = scoped(tasks, query?.board);
+      const filtered = query?.state === undefined ? visible : visible.filter((item) => item.state === query.state);
+      return page(filtered, JSON.stringify(["tasks", query?.board, query?.state]), query);
+    },
+    taskDetail: async (id) => {
+      const item = task(id);
+      const verdict = events.find((event): event is VerdictEvent => event.task_id === id && event.type === "verdict");
+      const detail: TaskDetail = {
+        ...item, brief: id === "T71" ? t71.milestones[0].text : item.title,
+        coordinator: "observer", next_to_act: id === "T71" || id === "T90" ? "owner" : item.builder,
+        review_request_id: id === "T71" ? "e-10" : null, current_verdict: verdict ?? null,
+        open_findings: [], open_decisions: [],
+      };
+      return structuredClone(detail);
+    },
+    thread: async (id, query) => {
+      task(id);
+      const result = page(events.filter((event) => event.task_id === id), id, query);
+      return { ...result, items: result.items.reverse() };
+    },
+    activity: async (query) => page(scoped(events, query?.board), JSON.stringify(["activity", query?.board]), query),
+    boards: async (query) => page(boards, "boards", query),
+    pending: async (query) => page(scoped(pending, query?.board), JSON.stringify(["pending", query?.board]), query),
+    presence: async (query) => {
+      scoped(tasks, query?.board);
+      const visible = agents.filter((agent) => query?.board === undefined || agent.boards.includes(query.board));
+      return page(visible.map((agent) => agent.item), JSON.stringify(["presence", query?.board]), query);
+    },
+    session: async () => ({ authenticated: true, generation }),
+    bootstrap: async () => overview(undefined, true),
+  };
+}

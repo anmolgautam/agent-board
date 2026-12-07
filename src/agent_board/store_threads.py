@@ -1,0 +1,276 @@
+"""Typed thread lookup, membership and delivery inside store transactions."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+import json
+import sqlite3
+from typing import TYPE_CHECKING
+
+from .errors import InvalidInput, NoRoute, NotAllowed, NotATask, UseDocCommand, NotFound
+from .store_actions import ROOM_MENTION as _MENTION
+from . import store_discussion
+from .states import is_closed, lease_runs
+from .store_common import parse_subject, MAX_PAGE_SIZE, _id_number, _limit, _optional_event_id
+from .store_records import Decision, Event, Handoff, MoveInfo, read_events
+from .store_roles import membership, team_slot
+
+if TYPE_CHECKING:
+    from .store import Store
+
+
+
+
+@dataclass(frozen=True, slots=True)
+class AllBoards:
+    """Visibility granted by a caller that authenticated an owner."""
+
+
+@dataclass(frozen=True, slots=True)
+class Boards:
+    """Visibility restricted to the given literal board keys."""
+
+    channels: frozenset[str]
+
+
+BoardScope = AllBoards | Boards
+
+
+def scoped_channels(scope: BoardScope, channels: Sequence[str]) -> tuple[str, ...]:
+    """Intersect a bounded explicitly requested batch with its authorized scope."""
+    return tuple(
+        channel for channel in dict.fromkeys(channels[:MAX_PAGE_SIZE])
+        if isinstance(scope, AllBoards) or channel in scope.channels
+    )
+
+
+def _lookup_row(db: sqlite3.Connection, scope: BoardScope, subject: str) -> sqlite3.Row:
+    kind, number = parse_subject(subject)
+    query = {
+        "task": "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=?",
+        "room": "SELECT threads.*, '' AS state FROM threads WHERE id=? AND kind='room'",
+        "doc": "SELECT threads.*, '' AS state FROM threads WHERE id=? AND kind='doc'",
+    }[kind]
+    row: sqlite3.Row | None
+    if isinstance(scope, AllBoards):
+        row = db.execute(query, (number,)).fetchone()
+    else:
+        row = db.execute(
+            query + " AND channel IN (SELECT value FROM json_each(?))",
+            (number, json.dumps(sorted(scope.channels))),
+        ).fetchone()
+    if row is None:
+        raise NotFound(f"Unknown {kind}")
+    return row
+
+
+def lookup(
+    store: "Store", actor: str, subject: str, *, discussion: bool, reading: bool = False
+) -> sqlite3.Row:
+    """Resolve the typed id and enforce channel membership before returning its row."""
+    row = _lookup_row(store._db, AllBoards(), subject)
+    room = row["kind"] == "room"
+    if room and not discussion:
+        raise NotATask()
+    if actor == "owner":
+        if room and not reading:
+            raise NotAllowed()
+    elif membership(store._db, row["channel"], actor) is None:
+        raise NotAllowed()
+    if row["kind"] == "doc" and not (reading and discussion):
+        raise UseDocCommand()
+    return row
+
+
+def _thread_events(db: sqlite3.Connection, thread_id: int, *, limit: int, before: str | None) -> list[Event]:
+    query = "SELECT id FROM events WHERE thread_id = ?"
+    params: tuple[int, ...] = (thread_id,)
+    if before is not None:
+        query += " AND id < ?"
+        params += (_id_number(before, "e-"),)
+    numbers = db.execute(query + " ORDER BY id DESC LIMIT ?", (*params, _limit(limit))).fetchall()
+    return read_events(db, [row["id"] for row in reversed(numbers)])
+
+
+def thread(
+    db: sqlite3.Connection, scope: BoardScope, subject: str, *, limit: int = 20, before: str | None = None,
+) -> list[Event]:
+    """Read a legacy event page within the caller's authorized read snapshot."""
+    row = _lookup_row(db, scope, subject)
+    return _thread_events(db, row["id"], limit=limit, before=before)
+
+
+def handoff(db: sqlite3.Connection, scope: BoardScope, task_id: str, *, now: float) -> Handoff:
+    """Read a handoff within the caller's authorized snapshot without expiring a claim."""
+    task = _lookup_row(db, scope, task_id)
+    if task["kind"] != "task":
+        raise NotATask()
+    return _handoff(db, task, task_id, "owner", now)
+
+
+# Start from the bounded, authorized selection and probe events_by_thread.
+FINDINGS_ROUNDS_CTE = """
+    rounds AS (
+        SELECT e.thread_id, count(*) AS total
+        FROM newest CROSS JOIN events e ON e.thread_id = newest.id
+        JOIN verdicts v ON v.event_id = e.id
+        WHERE v.result = 'findings' GROUP BY e.thread_id
+    )
+"""
+
+
+def visible_state(state: str, lease: float | None, now: float | None) -> str:
+    """Project lease expiry in a read snapshot without writing a stale event."""
+    if now is not None and lease is not None and now >= lease and lease_runs(state):
+        return "stale"
+    return state
+
+
+def last_move_id(db: sqlite3.Connection, task: int) -> str | None:
+    """Read the most recent move of this task within the caller's snapshot."""
+    row = db.execute(
+        "SELECT id FROM events WHERE thread_id=? AND type='task.move' ORDER BY id DESC LIMIT 1", (task,),
+    ).fetchone()
+    return f"e-{row['id']}" if row else None
+
+
+def _handoff(
+    db: sqlite3.Connection, task: sqlite3.Row, task_id: str, actor: str, now: float | None,
+) -> Handoff:
+    current = db.execute(
+        "SELECT * FROM claims WHERE task_id = ? AND superseded = 0", (task["id"],),
+    ).fetchone()
+    state = visible_state(task["state"], current["lease_until"] if current else None, now)
+    binding = db.execute(
+        "SELECT lead, git_dir, repo, branch FROM channels WHERE channel = ?", (task["channel"],),
+    ).fetchone()
+    coordinator = binding["lead"]
+    next_to_act = {
+        "ready": task["builder"], "building": task["builder"], "fixing": task["builder"],
+        "blocked_owner": coordinator, "in_review": task["reviewer"], "passed_review": coordinator,
+    }.get(state)
+    recorded = db.execute(
+        f"""WITH newest(id) AS (VALUES (?)), {FINDINGS_ROUNDS_CTE}
+            SELECT (SELECT event_id FROM verdicts WHERE request_id = ?) AS event_id,
+                   coalesce((SELECT total FROM rounds), 0) AS findings_rounds""",
+        (task["id"], task["review_request_id"]),
+    ).fetchone()
+    verdict = read_events(db, [recorded["event_id"]])[0] if recorded["event_id"] is not None else None
+    findings = (verdict,) if not is_closed(state) and verdict is not None and verdict.data["result"] == "findings" else ()
+    decisions = () if state == "cancelled" else db.execute(
+        """SELECT * FROM decisions WHERE task_id = ? AND answer_event_id IS NULL""", (task["id"],),
+    )
+    open_decisions = tuple(
+        Decision(
+            f"D-{row['id']}", f"e-{row['ask_event_id']}", row["question"],
+            row["recommendation"], tuple(json.loads(row["options"])),
+        )
+        for row in decisions
+    )
+    questions = () if state == "cancelled" else db.execute(
+        """SELECT * FROM questions WHERE thread_id = ? AND answer_event_id IS NULL
+           ORDER BY id LIMIT ?""", (task["id"], store_discussion.MAX_OPEN_QUESTIONS),
+    )
+    open_questions = tuple(store_discussion.question_record(row) for row in questions)
+    unread = db.execute(
+        """SELECT COUNT(*) FROM inbox JOIN events ON inbox.event_id = events.id
+           WHERE inbox.agent = ? AND inbox.acked_at IS NULL AND events.thread_id = ?""",
+        (actor, task["id"]),
+    ).fetchone()[0]
+    refs = {row["type"]: row for row in db.execute(
+        """SELECT type,id,data FROM events WHERE id IN (
+           (SELECT id FROM events WHERE thread_id=:task AND type='claim.released' ORDER BY id DESC LIMIT 1),
+           (SELECT id FROM events WHERE thread_id=:task AND type='task.move' ORDER BY id DESC LIMIT 1))""",
+        {"task": task["id"]},
+    )}
+    release, move = refs.get("claim.released"), refs.get("task.move")
+    acquisition = db.execute(
+        """SELECT cause,data FROM events WHERE thread_id=? AND type IN ('claim','claim.taken_over','claim.reclaimed')
+           ORDER BY id DESC LIMIT 1""", (task["id"],),
+    ).fetchone() if current else None
+    data = json.loads(acquisition["data"]) if acquisition else {}
+    return Handoff(
+        task_id, task["channel"], state, task["builder"], task["reviewer"], task["worktree"],
+        coordinator, next_to_act, task["review_commit"], task["merged_commit"],
+        _optional_event_id(task["review_request_id"]), verdict, findings, open_decisions,
+        open_questions, tuple(json.loads(task["owned_files"])), unread,
+        f"c-{current['id']}" if current else None, task["team"], task["task_group"],
+        binding["git_dir"], binding["repo"], binding["branch"],
+        json.loads(release["data"]).get("head") if release else None,
+        f"e-{release['id']}" if release else None,
+        _optional_event_id(acquisition["cause"]) if acquisition else None,
+        data.get("base"), data.get("from_claim"), bool(data.get("generated")), data.get("reclaimed_from"),
+        findings_rounds=recorded["findings_rounds"],
+        last_move=MoveInfo(f"e-{move['id']}", json.loads(move["data"])) if move else None,
+    )
+
+
+def task_recipients(db: sqlite3.Connection, channel: str, candidates: set[str | None]) -> set[str]:
+    """Return current channel members among candidates, plus the owner exemption."""
+    return {row[0] for row in db.execute(
+        """
+        SELECT agent FROM team_members
+        WHERE channel = ? AND agent IN (SELECT value FROM json_each(?))
+        UNION ALL SELECT 'owner'
+        """,
+        (channel, json.dumps(list(candidates))),
+    )}
+
+
+def room_recipients(db: sqlite3.Connection, channel: str, text: Sequence[str]) -> set[str | None]:
+    """Select current room officers and explicitly mentioned channel members."""
+    mentions = {m.lower() for part in text for m in _MENTION.findall(part)}
+    mentions.difference_update(("lead", "coordinator"))
+    # Role mentions are already included among the current room officers.
+    rows = db.execute("""
+        SELECT lead FROM channels WHERE channel=?
+        UNION SELECT coordinator FROM teams WHERE channel=?
+        UNION SELECT tm.agent FROM json_each(?) m JOIN team_members tm ON tm.agent=m.value WHERE tm.channel=?
+    """, (channel, channel, json.dumps(sorted(mentions)), channel))
+    return {row[0] for row in rows}
+
+
+def question_route(store: "Store", channel: str, actor: str, target: str) -> tuple[str, str | None, str]:
+    """Resolve a question once and retain its logical destination across handovers."""
+    lead = store._coordinator(channel)
+    if target in {"lead", "coordinator"} and (lead is None or actor == lead):
+        raise NoRoute()
+    if target == "coordinator":
+        team = store._db.execute(
+            """
+            SELECT t.name, t.coordinator FROM team_members m JOIN teams t
+              ON t.channel=m.channel AND t.name=m.team WHERE m.channel=? AND m.agent=?
+        """,
+            (channel, actor),
+        ).fetchone()
+        if team and team["coordinator"] and team["coordinator"] != actor:
+            return "team", team["name"], team["coordinator"]
+    elif target.startswith(("team:", "coordinator:")):
+        role, _, name = target.partition(":")
+        if not name:
+            raise InvalidInput()
+        holder = team_slot(store._db, channel, name)["holder"]
+        if role == "coordinator" and (holder is None or holder == actor):
+            raise NoRoute()
+        if holder:
+            return "team", name, holder
+    elif target != "lead":
+        agent = store._agent(target)
+        if membership(store._db, channel, agent.name) is None:
+            raise NotAllowed()
+        return "agent", agent.name, agent.name
+    if lead is None:
+        raise NoRoute()
+    return "lead", None, lead
+
+
+def route_holder(store: "Store", channel: str, question: sqlite3.Row) -> str | None:
+    """Read the current recipient of a saved logical question route."""
+    if question["route"] == "lead":
+        return store._coordinator(channel)
+    if question["route"] == "agent":
+        name: str = question["route_name"]
+        return name
+    row = store._db.execute(
+        "SELECT coordinator FROM teams WHERE channel=? AND name=?", (channel, question["route_name"])
+    ).fetchone()
+    return row[0] if row else None

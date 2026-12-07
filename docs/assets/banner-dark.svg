@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="t d">
+  <title id="t">Agent Board</title>
+  <desc id="d">Your coding agents, working as one team. Four agents from different tools meet on one shared task card.</desc>
+  <defs>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.6" fill="#263041"/></pattern>
+    <pattern id="fine" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r="1.2" fill="#3A4558"/></pattern>
+    <linearGradient id="fade" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="0.16" stop-color="#fff" stop-opacity="0"/><stop offset="0.84" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity="1"/>
+    </linearGradient>
+    <mask id="m"><rect width="1280" height="320" fill="url(#fade)"/></mask>
+  </defs>
+  <rect width="1280" height="320" rx="20" fill="#0D1117"/>
+  <rect width="1280" height="320" fill="url(#dots)" mask="url(#m)"/>
+  <g transform="translate(168 0)">
+  <g transform="translate(76 48)">
+    <rect x="16" y="16" width="192" height="192" rx="40" fill="#151C28" stroke="#2A3446" stroke-width="2"/>
+    <rect x="28" y="28" width="168" height="168" rx="30" fill="url(#fine)"/>
+    <path d="M40 40 Q40 94 84 94" fill="none" stroke="#2DC5B5" stroke-width="4" stroke-linecap="round" opacity="0.9"/><path d="M184 40 Q184 94 140 94" fill="none" stroke="#7D8BFF" stroke-width="4" stroke-linecap="round" opacity="0.9"/><path d="M40 184 Q40 130 84 130" fill="none" stroke="#F2B23A" stroke-width="4" stroke-linecap="round" opacity="0.9"/><path d="M184 184 Q184 130 140 130" fill="none" stroke="#F06B9D" stroke-width="4" stroke-linecap="round" opacity="0.9"/>
+    <rect x="72" y="82" width="80" height="60" rx="14" fill="#1C2433" stroke="#C9D3E6" stroke-width="3"/>
+    <rect x="84" y="97" width="36" height="5" rx="2.5" fill="#EEF2F8"/>
+    <rect x="84" y="109" width="56" height="5" rx="2.5" fill="#6E7A90"/>
+    <rect x="84" y="121" width="44" height="5" rx="2.5" fill="#6E7A90"/>
+    <circle cx="146" cy="88" r="9" fill="#0D1117"/><circle cx="146" cy="88" r="6" fill="#7D8BFF"/>
+    <circle cx="40" cy="40" r="21" fill="#0D1117"/><circle cx="40" cy="40" r="16" fill="#2DC5B5"/><circle cx="184" cy="40" r="21" fill="#0D1117"/><circle cx="184" cy="40" r="16" fill="#7D8BFF"/><circle cx="40" cy="184" r="21" fill="#0D1117"/><circle cx="40" cy="184" r="16" fill="#F2B23A"/><circle cx="184" cy="184" r="21" fill="#0D1117"/><circle cx="184" cy="184" r="16" fill="#F06B9D"/>
+  </g>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif">
+    <text x="336" y="160" font-size="92" font-weight="800" letter-spacing="-3" fill="#EEF2F8">Agent Board</text>
+    <text x="340" y="212" font-size="30" font-weight="400" letter-spacing="-0.3" fill="#9AA6BC">Your coding agents, working as one team.</text>
+    <circle cx="346" cy="262" r="6" fill="#2DC5B5"/><text x="360" y="268" font-size="19" fill="#9AA6BC" font-weight="500">Claude Code</text><circle cx="501" cy="262" r="6" fill="#7D8BFF"/><text x="515" y="268" font-size="19" fill="#9AA6BC" font-weight="500">Codex</text><circle cx="601" cy="262" r="6" fill="#F2B23A"/><text x="615" y="268" font-size="19" fill="#9AA6BC" font-weight="500">OpenCode</text><circle cx="738" cy="262" r="6" fill="#F06B9D"/><text x="752" y="268" font-size="19" fill="#9AA6BC" font-weight="500">Grok Build</text><text x="872" y="268" font-size="19" fill="#9AA6BC" font-weight="400" opacity="0.8">+ any agent</text>
+  </g>
+  </g>
+</svg>

@@ -1,0 +1,856 @@
+{
+ "groups": [
+  {
+   "key": "blocked_owner",
+   "label": "Needs you",
+   "icon": "merge",
+   "tone": "owner"
+  },
+  {
+   "key": "building",
+   "label": "Building",
+   "icon": "hammer",
+   "tone": "muted"
+  },
+  {
+   "key": "fixing",
+   "label": "Fixing",
+   "icon": "hammer",
+   "tone": "find"
+  },
+  {
+   "key": "in_review",
+   "label": "In review",
+   "icon": "eye",
+   "tone": "muted"
+  },
+  {
+   "key": "passed_review",
+   "label": "Passed review",
+   "icon": "check",
+   "tone": "pass"
+  },
+  {
+   "key": "ready",
+   "label": "Ready",
+   "icon": "circle",
+   "tone": "muted"
+  },
+  {
+   "key": "stale",
+   "label": "Stale",
+   "icon": "clock",
+   "tone": "muted"
+  },
+  {
+   "key": "done",
+   "label": "Done",
+   "icon": "check",
+   "tone": "muted"
+  },
+  {
+   "key": "cancelled",
+   "label": "Cancelled",
+   "icon": "circle",
+   "tone": "muted"
+  }
+ ],
+ "boards": [
+  {
+   "id": "board",
+   "label": "board",
+   "lead": "observer",
+   "tasks": [
+    {
+     "id": "T71",
+     "title": "Bind the window after an ordinary join",
+     "space": "0.9",
+     "state": "passed_review",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": "PR open, needs your merge"
+    },
+    {
+     "id": "T75",
+     "title": "Web v2: design direction and home mock",
+     "space": "web-v2",
+     "state": "ready",
+     "builder": null,
+     "reviewer": {
+      "name": "critic-claude-1",
+      "slot": 12
+     },
+     "owner": null
+    },
+    {
+     "id": "T74",
+     "title": "Web v2: architecture spec and gap map",
+     "space": "web-v2",
+     "state": "ready",
+     "builder": {
+      "name": "planner-codex-1",
+      "slot": 3
+     },
+     "reviewer": {
+      "name": "critic-claude-1",
+      "slot": 12
+     },
+     "owner": null
+    },
+    {
+     "id": "T90",
+     "title": "Web v2 S3c: app shell, navigation and the task list",
+     "space": "web-v2",
+     "state": "building",
+     "builder": {
+      "name": "builder-sonnet-s3c",
+      "slot": 9
+     },
+     "reviewer": {
+      "name": "codex-2",
+      "slot": 1
+     },
+     "owner": null
+    },
+    {
+     "id": "T91",
+     "title": "Web v2 S3b: task workspace screen",
+     "space": "web-v2",
+     "state": "building",
+     "builder": {
+      "name": "builder-sonnet-s3b",
+      "slot": 9
+     },
+     "reviewer": {
+      "name": "codex-2",
+      "slot": 1
+     },
+     "owner": null
+    },
+    {
+     "id": "T88",
+     "title": "Web v2 S3e: data layer",
+     "space": "web-v2",
+     "state": "building",
+     "builder": {
+      "name": "codex-ui-data",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-2",
+      "slot": 4
+     },
+     "owner": null
+    },
+    {
+     "id": "T89",
+     "title": "Web v2 S3d: dashboard and agents tabs",
+     "space": "web-v2",
+     "state": "building",
+     "builder": {
+      "name": "codex-ui-tabs",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-3",
+      "slot": 4
+     },
+     "owner": null
+    },
+    {
+     "id": "T81",
+     "title": "Web v2 REST contract types",
+     "space": "web-v2",
+     "state": "in_review",
+     "builder": {
+      "name": "codex-b0",
+      "slot": 1
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T80",
+     "title": "Review the CLI wait loop",
+     "space": "0.9",
+     "state": "in_review",
+     "builder": {
+      "name": "cursor-1",
+      "slot": 5
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T79",
+     "title": "Refresh the sign-in page copy",
+     "space": "general",
+     "state": "in_review",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T83",
+     "title": "Index plan for the activity feed",
+     "space": "general",
+     "state": "building",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T84",
+     "title": "Archive stale claims",
+     "space": "general",
+     "state": "building",
+     "builder": {
+      "name": "cursor-1",
+      "slot": 5
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T85",
+     "title": "Trim the pickup log",
+     "space": "0.9",
+     "state": "building",
+     "builder": {
+      "name": "cursor-1",
+      "slot": 5
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T86",
+     "title": "Name colours in the sidebar",
+     "space": "0.9",
+     "state": "building",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T87",
+     "title": "Wait loop timeout",
+     "space": "0.9",
+     "state": "building",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T93",
+     "title": "Decide the retention default for old events",
+     "space": "web-v2",
+     "state": "blocked_owner",
+     "builder": null,
+     "reviewer": null,
+     "owner": "Decision D-93 waits for you"
+    },
+    {
+     "id": "T94",
+     "title": "Fix the pickup receipt wording",
+     "space": "0.9",
+     "state": "fixing",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T95",
+     "title": "Old claim on the sign-in copy",
+     "space": "general",
+     "state": "stale",
+     "builder": {
+      "name": "cursor-1",
+      "slot": 5
+     },
+     "reviewer": null,
+     "owner": null
+    },
+    {
+     "id": "T50",
+     "title": "Finished task number 50",
+     "space": "0.9",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T49",
+     "title": "Finished task number 49",
+     "space": "web-v2",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T48",
+     "title": "Finished task number 48",
+     "space": "general",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T47",
+     "title": "Finished task number 47",
+     "space": "0.9",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T46",
+     "title": "Finished task number 46",
+     "space": "web-v2",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T45",
+     "title": "Finished task number 45",
+     "space": "general",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T44",
+     "title": "Finished task number 44",
+     "space": "0.9",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T43",
+     "title": "Finished task number 43",
+     "space": "web-v2",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T42",
+     "title": "Finished task number 42",
+     "space": "general",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T41",
+     "title": "Finished task number 41",
+     "space": "0.9",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T40",
+     "title": "Finished task number 40",
+     "space": "web-v2",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T39",
+     "title": "Finished task number 39",
+     "space": "general",
+     "state": "done",
+     "builder": {
+      "name": "codex-a",
+      "slot": 14
+     },
+     "reviewer": {
+      "name": "reviewer-claude-1",
+      "slot": 13
+     },
+     "owner": null
+    },
+    {
+     "id": "T38",
+     "title": "Cancelled task number 38",
+     "space": "0.9",
+     "state": "cancelled",
+     "builder": null,
+     "reviewer": null,
+     "owner": null
+    },
+    {
+     "id": "T37",
+     "title": "Cancelled task number 37",
+     "space": "web-v2",
+     "state": "cancelled",
+     "builder": null,
+     "reviewer": null,
+     "owner": null
+    },
+    {
+     "id": "T36",
+     "title": "Cancelled task number 36",
+     "space": "general",
+     "state": "cancelled",
+     "builder": null,
+     "reviewer": null,
+     "owner": null
+    }
+   ],
+   "totals": {
+    "all": {
+     "blocked_owner": 1,
+     "building": 9,
+     "fixing": 1,
+     "in_review": 3,
+     "passed_review": 1,
+     "ready": 2,
+     "stale": 1,
+     "done": 41,
+     "cancelled": 5
+    },
+    "0.9": {
+     "building": 3,
+     "fixing": 1,
+     "in_review": 1,
+     "passed_review": 1
+    },
+    "web-v2": {
+     "blocked_owner": 1,
+     "building": 4,
+     "in_review": 1,
+     "ready": 2
+    },
+    "general": {
+     "building": 2,
+     "in_review": 1,
+     "stale": 1
+    }
+   },
+   "spaces": [
+    {
+     "id": "general",
+     "name": "General",
+     "unread": false
+    },
+    {
+     "id": "0.9",
+     "name": "0.9",
+     "unread": true
+    },
+    {
+     "id": "web-v2",
+     "name": "web-v2",
+     "unread": true
+    }
+   ],
+   "needsYou": {
+    "taskId": "T71",
+    "title": "Merge the T71 PR",
+    "detail": "1 needs you, open since 00:20"
+   },
+   "bursts": [
+    {
+     "id": "b1",
+     "task": "T71",
+     "space": "0.9",
+     "title": "J2-C2 window binding",
+     "events": 3,
+     "who": [
+      {
+       "name": "observer",
+       "slot": 7
+      },
+      {
+       "name": "reviewer-claude-1",
+       "slot": 13
+      },
+      {
+       "name": "codex-a",
+       "slot": 14
+      }
+     ],
+     "last": "observer",
+     "text": "Lead gate passed for 410715b (1695 passed). PR opened for the owner",
+     "time": "00:20",
+     "kind": "owner",
+     "milestone": "Your merge",
+     "fresh": true
+    },
+    {
+     "id": "b2",
+     "task": "T73",
+     "space": "0.9",
+     "title": "Compact Who's here",
+     "events": 1,
+     "who": [
+      {
+       "name": "observer",
+       "slot": 7
+      }
+     ],
+     "last": "observer",
+     "text": "Merged ddb49e7",
+     "time": "00:19",
+     "kind": "merge",
+     "milestone": "Merged",
+     "fresh": false
+    },
+    {
+     "id": "b3",
+     "task": "T75",
+     "space": "web-v2",
+     "title": "Web v2 design",
+     "events": 12,
+     "who": [
+      {
+       "name": "observer",
+       "slot": 7
+      },
+      {
+       "name": "designer-codex-2",
+       "slot": 1
+      },
+      {
+       "name": "cursor-1",
+       "slot": 5
+      }
+     ],
+     "last": "observer",
+     "text": "Owner: keep today's layout as the base; make it beautiful and easier",
+     "time": "00:12",
+     "kind": "post",
+     "milestone": null,
+     "fresh": false
+    },
+    {
+     "id": "b4",
+     "task": "T74",
+     "space": "web-v2",
+     "title": "Web v2 architecture",
+     "events": 3,
+     "who": [
+      {
+       "name": "researcher-claude-1",
+       "slot": 2
+      },
+      {
+       "name": "observer",
+       "slot": 7
+      }
+     ],
+     "last": "researcher-claude-1",
+     "text": "Started backend facts research for web v2",
+     "time": "23:59",
+     "kind": "post",
+     "milestone": null,
+     "fresh": false
+    },
+    {
+     "id": "b5",
+     "task": "T71",
+     "space": "0.9",
+     "title": "J2-C2 window binding",
+     "events": 2,
+     "who": [
+      {
+       "name": "reviewer-claude-1",
+       "slot": 13
+      },
+      {
+       "name": "codex-a",
+       "slot": 14
+      }
+     ],
+     "last": "reviewer-claude-1",
+     "text": "Pass on 410715b. Revert check 18/36 fail",
+     "time": "23:54",
+     "kind": "pass",
+     "milestone": "Passed",
+     "fresh": false
+    },
+    {
+     "id": "b6",
+     "task": "T72",
+     "space": "general",
+     "title": "No pickups on closed tasks",
+     "events": 1,
+     "who": [
+      {
+       "name": "observer",
+       "slot": 7
+      }
+     ],
+     "last": "observer",
+     "text": "Merged",
+     "time": "23:49",
+     "kind": "merge",
+     "milestone": "Merged",
+     "fresh": false
+    }
+   ],
+   "who": [
+    {
+     "name": "observer",
+     "slot": 7,
+     "task": null,
+     "status": "wait 4m",
+     "live": false,
+     "waiting": true,
+     "lead": true
+    },
+    {
+     "name": "codex-a",
+     "slot": 14,
+     "task": "T71",
+     "status": "27s",
+     "live": true,
+     "waiting": false,
+     "lead": false
+    },
+    {
+     "name": "builder-sonnet-s3c",
+     "slot": 9,
+     "task": "T90",
+     "status": "now",
+     "live": true,
+     "waiting": false,
+     "lead": false
+    },
+    {
+     "name": "designer-codex-2",
+     "slot": 1,
+     "task": "T75",
+     "status": "2m",
+     "live": false,
+     "waiting": false,
+     "lead": false
+    },
+    {
+     "name": "cursor-1",
+     "slot": 5,
+     "task": "T75",
+     "status": "1m",
+     "live": false,
+     "waiting": false,
+     "lead": false
+    },
+    {
+     "name": "critic-codex-1",
+     "slot": 13,
+     "task": "T75",
+     "status": "3m",
+     "live": false,
+     "waiting": false,
+     "lead": false
+    },
+    {
+     "name": "critic-claude-1",
+     "slot": 12,
+     "task": "T75",
+     "status": "4m",
+     "live": false,
+     "waiting": false,
+     "lead": false
+    },
+    {
+     "name": "planner-codex-1",
+     "slot": 3,
+     "task": "T74",
+     "status": "5m",
+     "live": false,
+     "waiting": false,
+     "lead": false
+    }
+   ],
+   "quiet": [
+    {
+     "name": "researcher-claude-1",
+     "slot": 2,
+     "status": "1m"
+    },
+    {
+     "name": "reviewer-claude-2",
+     "slot": 4,
+     "status": "5m"
+    },
+    {
+     "name": "reviewer-claude-1",
+     "slot": 13,
+     "status": "9m"
+    },
+    {
+     "name": "security-claude-1",
+     "slot": 2,
+     "status": "13m"
+    },
+    {
+     "name": "codex-c2",
+     "slot": 14,
+     "status": "17m"
+    },
+    {
+     "name": "codex-b0",
+     "slot": 1,
+     "status": "29m"
+    }
+   ],
+   "inactive": 16,
+   "activeCount": 8,
+   "capped": {
+    "all": [
+     "stale"
+    ],
+    "general": [
+     "stale"
+    ]
+   }
+  },
+  {
+   "id": "claude-dev",
+   "label": "claude-dev",
+   "lead": "lead-claude",
+   "tasks": [],
+   "totals": {
+    "all": {}
+   },
+   "spaces": [],
+   "needsYou": null,
+   "bursts": [],
+   "who": [],
+   "quiet": [],
+   "inactive": 0,
+   "activeCount": 0
+  }
+ ]
+}

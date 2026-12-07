@@ -1,0 +1,280 @@
+"""Resolve post recipients and derive current wait duties from board records."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+import json
+import re
+import sqlite3
+from typing import TYPE_CHECKING, Literal
+
+from .errors import NotAllowed
+from .store_identity import Session
+
+from .store_common import MAX_PAGE_SIZE, _limit
+from .store_pickup_read import _RESOLVE_TARGETS
+from .store_records import Event
+
+if TYPE_CHECKING:
+    from .store import Store
+
+ROOM_MENTION = re.compile(r"(?<![\w@])@(team:[A-Za-z0-9_-]+|[A-Za-z0-9][A-Za-z0-9_-]*)", re.IGNORECASE | re.ASCII)
+TASK_MENTION = re.compile(r"(?<![\w@])@([A-Za-z0-9][A-Za-z0-9_-]*)")
+
+_ROOM_ROLES = """
+SELECT lead FROM channels WHERE channel=:channel AND :roles
+UNION ALL SELECT coordinator FROM teams WHERE channel=:channel AND name IN (SELECT value FROM json_each(:teams))
+"""
+
+
+def room_mentions(db: sqlite3.Connection, channel: str, text: Sequence[str]) -> set[str | None]:
+    """Resolve explicit room officers and names for intersection with the original delivery set."""
+    names: set[str] = {token.lower() for part in text for token in ROOM_MENTION.findall(part)}
+    roles = bool(names.intersection({"lead", "coordinator"}))
+    teams = [token[5:] for token in names if token.startswith("team:")]
+    direct: set[str | None] = {token for token in names if ":" not in token and token not in ("lead", "coordinator")}
+    if roles or teams:
+        rows = db.execute(_ROOM_ROLES, {"channel": channel, "teams": json.dumps(teams), "roles": roles})
+        direct.update(r[0] for r in rows)
+    return direct
+
+
+def _legacy_tokens(text: str | None, kind: str) -> str:
+    pattern = ROOM_MENTION if kind == "room" else TASK_MENTION
+    return json.dumps(sorted({m.lower() for m in pattern.findall(text or "")}))
+
+
+def install(db: sqlite3.Connection) -> None:
+    """Register the legacy tokenizer so old post eligibility is checked before LIMIT."""
+    db.create_function("wait_tokens", 2, _legacy_tokens, deterministic=True)
+
+
+_VISIBLE = """
+visible AS MATERIALIZED (
+    SELECT value AS channel FROM json_each(:channels)
+    WHERE :actor='owner' OR EXISTS (
+        SELECT 1 FROM team_members WHERE channel=value AND agent=:actor
+    )
+)
+"""
+
+_REVIEWS = """
+task_review AS (
+    SELECT e.id FROM visible
+    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=visible.channel AND t.state='in_review'
+    CROSS JOIN events e ON e.id=t.review_request_id AND e.thread_id=t.id AND e.type='review.request'
+    WHERE t.reviewer=:actor AND NOT EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id)
+    ORDER BY e.id LIMIT :size
+),
+doc_review AS (
+    SELECT e.id FROM visible
+    CROSS JOIN docs d INDEXED BY docs_status ON d.channel=visible.channel AND d.status='in_review'
+    CROSS JOIN events e ON e.id=d.review_request_id AND e.thread_id=d.thread_id AND e.type='doc.review.request'
+    WHERE d.reviewer=:actor AND d.current_version=d.review_version
+    ORDER BY e.id LIMIT :size
+)
+"""
+
+_QUESTIONS = """
+routed AS (
+    SELECT q.ask_event_id AS id FROM questions q INDEXED BY questions_open_by_event
+    CROSS JOIN threads th ON th.id=q.thread_id
+    CROSS JOIN events e ON e.id=q.ask_event_id AND e.thread_id=th.id AND e.type='question.ask'
+    LEFT JOIN tasks t ON t.id=th.id
+    WHERE q.answer_event_id IS NULL AND q.ask_event_id>0 AND t.state IS NOT 'cancelled'
+      AND th.channel IN (SELECT channel FROM visible)
+      AND :actor=CASE q.route
+          WHEN 'agent' THEN q.route_name
+          WHEN 'lead' THEN (SELECT lead FROM channels WHERE channel=th.channel)
+          WHEN 'team' THEN (SELECT coordinator FROM teams WHERE channel=th.channel AND name=q.route_name)
+      END
+    ORDER BY q.ask_event_id LIMIT :size
+)
+"""
+
+_VERDICTS = """
+building AS (
+    SELECT t.id,t.review_request_id FROM visible
+    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=visible.channel
+    WHERE t.state IN ('building','fixing','stale','blocked_owner','passed_review')
+      AND t.builder=:actor AND t.review_request_id IS NOT NULL
+    UNION ALL
+    SELECT t.id,t.review_request_id FROM tasks t INDEXED BY tasks_ready
+    WHERE t.state='ready' AND t.builder=:actor AND t.channel IN (SELECT channel FROM visible)
+      AND t.review_request_id IS NOT NULL
+),
+current_verdict AS (
+    SELECT v.event_id AS id FROM building b
+    CROSS JOIN verdicts v ON v.request_id=b.review_request_id
+    CROSS JOIN events e ON e.id=v.event_id AND e.thread_id=b.id AND e.type='verdict'
+    WHERE NOT EXISTS (SELECT 1 FROM inbox WHERE agent=:actor AND event_id=v.event_id AND acked_at IS NOT NULL)
+    ORDER BY v.event_id LIMIT :size
+)
+"""
+
+_STALE = """
+stale_claims AS MATERIALIZED (
+    SELECT (
+        SELECT e.id FROM events e INDEXED BY events_by_thread
+        WHERE e.thread_id=t.id AND e.type IN ('claim.stale','state.stale') AND json_extract(e.data,'$.claim_id')='c-'||c.id
+        ORDER BY e.id DESC LIMIT 1
+    ) AS id FROM visible
+    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON visible.channel=t.channel AND t.state='stale'
+    CROSS JOIN claims c INDEXED BY claims_current ON c.task_id=t.id AND c.superseded=0
+    WHERE c.agent=:actor
+),
+stale AS (SELECT id FROM stale_claims WHERE id IS NOT NULL ORDER BY id LIMIT :size)
+"""
+
+# Review and question duties survive a pickup receipt. Resolve them directly
+# above. W2's resolver handles assignments, decisions and any additional slot.
+_PICKUPS = (
+    """
+open_targets AS (
+    WITH selected AS (
+        SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,th.channel
+        FROM pickups p INDEXED BY pickups_one_open
+        CROSS JOIN threads th ON th.id=p.thread_id
+        CROSS JOIN events e ON e.id=p.request_id AND e.thread_id=th.id
+        WHERE p.closed_at IS NULL AND p.paused_at IS NULL AND p.request_id>0
+          AND (p.kind IN ('decision','assignment') OR p.slot>0)
+          AND e.type NOT IN ('pickup.nudge','pickup') AND th.channel IN (SELECT channel FROM visible)
+    )
+"""
+    + _RESOLVE_TARGETS
+    + """
+),
+duties AS (
+    SELECT DISTINCT request_id AS id FROM open_targets WHERE current_target=:actor
+    ORDER BY request_id LIMIT :size
+)
+"""
+)
+
+_ADDRESSED = """
+CASE
+    WHEN json_type(e.data,'$.mentions')='array'
+        THEN EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') WHERE value=:actor)
+    WHEN json_type(e.data,'$.mentions') IS NULL AND instr(json_extract(e.data,'$.text'),'@') THEN EXISTS (
+        SELECT 1 FROM json_each(wait_tokens(json_extract(e.data,'$.text'),th.kind))
+        WHERE CASE
+            WHEN value='coordinator' OR (th.kind='room' AND value='lead') THEN (SELECT lead FROM channels WHERE channel=th.channel)
+            WHEN instr(value,':')>0 THEN (
+                SELECT coordinator FROM teams WHERE channel=th.channel AND name=substr(value,instr(value,':')+1)
+            )
+            ELSE value END = :actor
+    )
+    ELSE 0
+END
+"""
+_NOTICES = (
+    """
+notices AS (
+    SELECT i.event_id AS id FROM inbox i INDEXED BY inbox_unacked
+    CROSS JOIN events e ON e.id=i.event_id
+    CROSS JOIN threads th ON th.id=e.thread_id
+    WHERE i.agent=:actor AND i.acked_at IS NULL AND e.type IN ('claim.lost','post')
+      AND th.channel IN (SELECT channel FROM visible)
+      AND CASE WHEN e.type='claim.lost' THEN EXISTS (
+          SELECT 1 FROM claims c WHERE c.id=CAST(substr(json_extract(e.data,'$.claim_id'),3) AS INTEGER)
+          AND json_extract(e.data,'$.claim_id')='c-'||c.id AND c.agent=:actor AND c.task_id=th.id
+      ) ELSE e.author IS NOT :actor AND """
+    + _ADDRESSED
+    + """
+          AND NOT EXISTS (
+              SELECT 1 FROM events reply INDEXED BY thread_posters
+              WHERE reply.thread_id=th.id AND reply.author=:actor AND reply.id>e.id
+                AND reply.type IN ('task.create','post') AND reply.type='post'
+          )
+      END
+    ORDER BY i.event_id LIMIT :size
+)
+"""
+)
+
+_PENDING = (
+    "WITH "
+    + ",\n".join((_VISIBLE, _REVIEWS, _QUESTIONS, _VERDICTS, _STALE, _PICKUPS, _NOTICES))
+    + """
+    SELECT id FROM task_review UNION SELECT id FROM doc_review
+    UNION SELECT id FROM routed UNION SELECT id FROM current_verdict
+    UNION SELECT id FROM stale UNION SELECT id FROM duties UNION SELECT id FROM notices
+    ORDER BY id LIMIT :size
+"""
+)
+
+
+def _params(store: "Store", actor: str, channel_ids: Sequence[str] | None, limit: int) -> dict[str, str | int]:
+    channels = set(store._agent(actor).channels)
+    if channel_ids is not None:
+        channels.intersection_update(channel_ids)
+    return {"actor": actor, "channels": json.dumps(sorted(channels)), "size": _limit(limit), "include_answered": 0}
+
+
+def _actions(db: sqlite3.Connection, params: dict[str, str | int]) -> list[int]:
+    if params["channels"] == "[]":
+        return []
+    return [row[0] for row in db.execute(_PENDING, params)]
+
+
+def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | None = None, limit: int = MAX_PAGE_SIZE) -> list[Event]:
+    """Return the oldest outstanding duties in the caller's current membership, optionally narrowed."""
+    store.expire_due()
+    with store._read():
+        params = _params(store, actor, channel_ids, limit)
+        return store._events(_actions(store._db, params))
+
+
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    """An immutable thread entry classified at the instant of delivery."""
+
+    event: Event
+    delivery: Literal["action", "info"]
+
+
+_INFO = (
+    "WITH "
+    + _VISIBLE
+    + """
+SELECT i.event_id FROM inbox i INDEXED BY inbox_unacked
+CROSS JOIN events e ON e.id=i.event_id CROSS JOIN threads th ON th.id=e.thread_id
+WHERE i.agent=:actor AND i.acked_at IS NULL AND th.channel IN (SELECT channel FROM visible)
+AND i.event_id NOT IN (SELECT value FROM json_each(:ids))
+ORDER BY i.event_id LIMIT :remaining
+"""
+)
+
+_RECEIPTS = """
+INSERT INTO inbox(agent,event_id,handover)
+SELECT :actor,value,1 FROM json_each(:ids)
+WHERE NOT EXISTS(SELECT 1 FROM inbox WHERE agent=:actor AND event_id=value)
+"""
+
+_ACK = """
+UPDATE inbox SET acked_at=:now WHERE agent=:actor
+AND event_id IN (SELECT value FROM json_each(:ids)) AND acked_at IS NULL
+"""
+
+
+def wait_page(store: "Store", actor: str, *, needs_me: bool = False, limit: int = MAX_PAGE_SIZE, proof: Session | None = None) -> list[Delivery]:
+    """Select duties and consume only the informational tail of this page atomically."""
+    store.expire_due()
+    with store._write() as now:
+        if proof is not None and store.authenticate(proof).name != actor:
+            raise NotAllowed()
+        params = _params(store, actor, None, limit)
+        db = store._db
+        actions = _actions(db, params)
+        remaining = _limit(limit) - len(actions)
+        info = []
+        if remaining and not needs_me:
+            params.update(ids=json.dumps(actions), remaining=remaining)
+            info = [r[0] for r in db.execute(_INFO, params)]
+        events = store._events(actions + info)
+        # A successor can acknowledge the current verdict without changing its original recipients.
+        verdicts = [number for number, event in zip(actions, events, strict=False) if event.type == "verdict"]
+        if verdicts:
+            db.execute(_RECEIPTS, {"actor": actor, "ids": json.dumps(verdicts)})
+        if info:
+            db.execute(_ACK, {"actor": actor, "ids": json.dumps(info), "now": now})
+        return [Delivery(event, "action" if i < len(actions) else "info") for i, event in enumerate(events)]

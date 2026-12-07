@@ -1,0 +1,490 @@
+"""JSON route adapters for the Store's public pilot operations."""
+
+from dataclasses import asdict, dataclass
+from time import monotonic
+from typing import cast
+
+from .errors import InvalidInput, NotFound, WrongRepo
+from . import store_grants, store_repo
+from .store_repo import Repository
+from .store import Agent, Store
+from .store_records import MoveSnapshot
+from .store_common import MAX_PAGE_SIZE, _check_sequence
+from .store_identity import Session, canonical_name
+from .agent_kinds import JoinName, canonical_kind
+
+
+# Public Event.type values, including the coordinator event retained by v3 migration.
+INBOX_EVENT_TYPES = frozenset({
+    "doc.create", "doc.update", "doc.restore", "doc.comment", "doc.resolve", "doc.review.request", "doc.review.verdict",
+    "claim", "claim.lost", "coordinator.replaced", "decision.answer", "decision.ask",
+    "lead.replaced", "pickup", "pickup.nudge", "post", "question.answer", "question.ask", "review.request",
+    "claim.reclaimed", "state.stale", "takeover", "task.assign", "task.cancel", "task.create", "task.done", "task.move", "team.replaced", "verdict",
+})
+
+
+def inbox_types(raw: str | None) -> list[str] | None:
+    """Parse the public type filter shared by wait and bulk acknowledgment."""
+    if raw is None:
+        return None
+    event_types = raw.split(",", MAX_PAGE_SIZE)
+    _check_sequence(event_types)
+    if any(event_type not in INBOX_EVENT_TYPES for event_type in event_types):
+        raise InvalidInput()
+    return event_types
+
+
+class _Fields:
+    def __init__(
+        self, values: dict[str, object], *,
+        required: tuple[str, ...] = (), optional: tuple[str, ...] = (), arrays: tuple[str, ...] = (),
+    ) -> None:
+        if not set(required) <= values.keys() <= set(required + optional):
+            raise InvalidInput()
+        for name, value in values.items():
+            if name in arrays:
+                if not isinstance(value, list) or not all(_is_text(item) for item in value):
+                    raise InvalidInput()
+            elif not (value is None and name in optional) and not _is_text(value):
+                raise InvalidInput()
+        self._values = values
+
+    def text(self, name: str) -> str:
+        return cast(str, self._values[name])
+
+    def optional(self, name: str) -> str | None:
+        return cast(str | None, self._values.get(name))
+
+    def array(self, name: str) -> list[str]:
+        return cast(list[str], self._values.get(name, []))
+
+
+def _is_text(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _repository(fields: _Fields, *, deadline: float | None = None) -> Repository:
+    root, common = fields.optional("repo"), fields.optional("git_dir")
+    if not root or not common:
+        raise WrongRepo()
+    repo = Repository.inspect(root, deadline=deadline)
+    if repo.git_dir != common:
+        raise WrongRepo()
+    return repo
+
+
+@dataclass(frozen=True)
+class PreparedUp:
+    """Validated startup arguments and unlocked repository probes."""
+
+    fields: _Fields
+    repository: Repository
+    candidate: str | None
+
+
+def prepare_up(values: dict[str, object]) -> PreparedUp:
+    """Inspect the caller's repository and candidate branch outside the Store lock."""
+    deadline = monotonic() + store_repo.PREFLIGHT_SECONDS
+    fields = _Fields(values, required=("repo", "git_dir"),
+                     optional=("channel", "current_branch", "branch", "kind", "name", "tool", "role", "focus"))
+    repo = _repository(fields, deadline=deadline)
+    if "current_branch" in values and fields.optional("current_branch") != repo.branch:
+        raise InvalidInput()
+    candidate = store_repo.working_branch(repo, fields.optional("branch"), deadline=deadline)
+    return PreparedUp(fields, repo, candidate)
+
+
+def up(store: Store, values: dict[str, object], proof: Session | None, *,
+       prepared: PreparedUp | None = None) -> dict[str, object]:
+    """Start a new window or reuse a selected window on the channel's bound repository."""
+    if prepared is None:
+        prepared = prepare_up(values)
+    fields = prepared.fields
+    channel = fields.optional("channel")
+    if channel is None and proof is not None:
+        channels = store.authenticate(proof).channels
+        if len(channels) != 1:
+            raise InvalidInput()
+        channel = channels[0]
+    binding = store_repo.up(store, fields.optional("name"), fields.optional("kind"), channel or "general",
+                            prepared.repository, fields.optional("branch"), proof, prepared.candidate, tool=fields.optional("tool"),
+                            naming=JoinName("lead", fields.optional("role"), fields.optional("focus")))
+    session = binding.session or proof
+    if session is None:
+        raise InvalidInput()
+    result: dict[str, object] = {
+        "name": session.name, "handle": session.handle, "channel": binding.channel,
+        "branch": binding.branch, "room_id": binding.room_id, "lead": binding.lead,
+    }
+    if binding.session is not None:
+        result["secret"] = binding.session.secret
+    return result
+
+
+def join(store: Store, values: dict[str, object], proof: Session | None) -> dict[str, object]:
+    """Create, resume or parent a window on the Unix listener."""
+    helper = values.get("helper", False)
+    if not isinstance(helper, bool):
+        raise InvalidInput()
+    fields = _Fields({key: value for key, value in values.items() if key != "helper"},
+                     required=("kind",), optional=("name", "channels", "resume", "cwd", "team", "repo", "git_dir", "tool", "role", "focus"),
+                     arrays=("channels",))
+    kind, name = fields.text("kind"), fields.optional("name")
+    if name is not None and "resume" in values:
+        name = canonical_name(name)
+    kind = canonical_kind(kind)
+    if "resume" in values:
+        if (proof is None or (name, fields.text("resume")) != (proof.name, proof.handle)
+                or values.keys() != {"name", "kind", "resume", "cwd"} or fields.optional("cwd") is None):
+            raise InvalidInput()
+        session = store.resume(proof, kind, cwd=fields.text("cwd"))
+    else:
+        if (proof is not None) != helper or "cwd" in values:
+            raise InvalidInput()
+        repo = _repository(fields)
+        policy = JoinName("helper" if helper else "builder", fields.optional("role"), fields.optional("focus"))
+        tool = fields.optional("tool")
+        session = store.join_named(policy, name, kind, tool=tool, parent=proof, repository=repo,
+                                   channels=fields.array("channels") if "channels" in values else None,
+                                   team=fields.optional("team"))
+    return asdict(session)
+
+
+def dispatch(
+    store: Store, agent: Agent, method: str, path: str, values: dict[str, object], *, proof: Session | None = None,
+) -> dict[str, object]:
+    """Validate and run an authenticated API request, then return its JSON fields."""
+    actor = agent.name
+    if path.startswith("/docs/"):
+        return _document(store, actor, method, path.removeprefix("/docs/"), values)
+    match (method, *path.split("/")[1:]):
+        case ("POST", "events", request, "pickup"):
+            from . import api_pickup
+
+            return api_pickup.pickup(store, actor, request, values)
+        case ("GET", "whoami"):
+            _Fields(values)
+            return asdict(agent)
+        case ("GET", "tasks"):
+            fields = _Fields(values, optional=("channel", "all", "unrouted", "before"))
+            if "unrouted" in values:
+                if fields.text("unrouted") != "1" or "channel" not in values or "all" in values:
+                    raise InvalidInput()
+                return {"tasks": [asdict(t) for t in store.unrouted_tasks(
+                    actor, fields.text("channel"), before=fields.optional("before"))]}
+            if "before" in values:
+                raise InvalidInput()
+            if "all" in values and fields.text("all") != "1":
+                raise InvalidInput()
+            return {"tasks": [asdict(task) for task in store.task_overview(
+                actor, channel=fields.optional("channel"), include_done="all" in values,
+            )]}
+        case ("GET", "tasks", task, "handoff"):
+            fields = _Fields(values, optional=("claim_id",))
+            return asdict(store.handoff(actor, task, claim_id=fields.optional("claim_id")))
+        case ("GET", "tasks", task, "thread"):
+            fields = _Fields(values, optional=("limit", "before", "claim_id"))
+            try:
+                limit = int(fields.text("limit")) if "limit" in values else 20
+            except ValueError as error:
+                raise InvalidInput() from error
+            return {"events": [asdict(event) for event in store.read_thread(
+                actor, task, limit=limit, before=fields.optional("before"), claim_id=fields.optional("claim_id"),
+            )]}
+        case ("POST", "team", "create"):
+            fields = _Fields(values, required=("channel", "team"))
+            store.team_create(actor, fields.text("channel"), fields.text("team"))
+            return {"channel": fields.text("channel"), "team": fields.text("team")}
+        case ("POST", "coordinator" | "lead" | "team" as role, "take"):
+            replace = values.get("replace", False)
+            if not isinstance(replace, bool):
+                raise InvalidInput()
+            fields = _Fields({key: value for key, value in values.items() if key != "replace"},
+                             required=("channel", "team") if role == "team" else ("channel",), optional=("expect",))
+            channel = fields.text("channel")
+            expect = fields.optional("expect")
+            if role == "team":
+                team = fields.text("team")
+                slot = store.team_take(actor, channel, team, replace=replace, expect=expect)
+                return {"channel": channel, "team": team, **asdict(slot)}
+            slot = store.lead_take(actor, channel, replace=replace, expect=expect)
+            return {"channel": channel, "coordinator": actor, **asdict(slot)}
+        case ("POST", "tasks"):
+            fields = _Fields(values, required=("channel", "brief"),
+                             optional=("builder", "reviewer", "owned_files", "team", "group", "brief_path"), arrays=("owned_files",))
+            return asdict(store.create_task(
+                actor, fields.text("channel"), fields.text("brief"), builder=fields.optional("builder"),
+                reviewer=fields.optional("reviewer"), owned_files=fields.array("owned_files"),
+                team=fields.optional("team"), group=fields.optional("group"), brief_path=fields.optional("brief_path"),
+            ))
+        case ("GET", "tasks", "next"):
+            fields = _Fields(values, optional=("channel",))
+            return {"tasks": [asdict(task) for task in store.task_next(actor, channel=fields.optional("channel"))]}
+        case ("POST", "tasks", task, "move"):
+            fields = _Fields(values, required=("team", "cause", "expected_state"),
+                             optional=("builder", "reviewer", "expected_claim", "expected_team", "expected_move"))
+            expected = MoveSnapshot(fields.text("expected_state"), fields.optional("expected_claim"),
+                                    fields.optional("expected_team"), fields.optional("expected_move"))
+            return asdict(store.task_move(actor, task, team=fields.text("team"), cause=fields.text("cause"),
+                                          builder=fields.optional("builder"), reviewer=fields.optional("reviewer"),
+                                          expected=expected, proof=proof))
+        case ("POST", "tasks", task, "assign"):
+            fields = _Fields(values, optional=("builder", "reviewer", "team", "claim_id"))
+            return asdict(store.task_assign(actor, task, builder=fields.optional("builder"),
+                                             reviewer=fields.optional("reviewer"), team=fields.optional("team"),
+                                             claim_id=fields.optional("claim_id")))
+        case _:
+            return _workflow(store, actor, method, path, values, proof=proof)
+
+
+def _generated(values: dict[str, object]) -> tuple[bool, dict[str, object]]:
+    value = values.get("generated", False)
+    if not isinstance(value, bool):
+        raise InvalidInput()
+    return value, {k: v for k, v in values.items() if k != "generated"}
+
+
+def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str, object], *,
+              proof: Session | None = None) -> dict[str, object]:
+    match (method, *path.split("/")[1:]):
+        case ("POST", "claim"):
+            generated, values = _generated(values)
+            fields = _Fields(values, required=("worktree",), optional=("task_id", "ready_channel", "cause"))
+            return asdict(store.claim(actor, fields.optional("task_id"), worktree=fields.text("worktree"),
+                                      ready_channel=fields.optional("ready_channel"), cause=fields.optional("cause"), public=True, generated=generated, proof=proof))
+        case ("POST", "tasks", task, "claim", "check" | "status" as action):
+            fields = _Fields(values, optional=("claim_id",))
+            claim_id = fields.optional("claim_id")
+            if action == "check" and claim_id is not None:
+                return asdict(store.claim_check(actor, task, claim_id))
+            return asdict(store.claim_status(actor, task, claim_id))
+        case ("POST", "tasks", task, "renew"):
+            fields = _Fields(values, required=("claim_id",))
+            return asdict(store.renew(actor, task, fields.text("claim_id")))
+        case ("POST", "tasks", task, "post"):
+            fields = _Fields(values, required=("text",), optional=("cause", "claim_id"))
+            return asdict(store.post(actor, task, fields.text("text"), cause=fields.optional("cause"),
+                                     claim_id=fields.optional("claim_id")))
+        case ("POST", "tasks", task, "own"):
+            fields = _Fields(values, required=("path", "claim_id", "cause"))
+            return asdict(store_grants.own(store, actor, task, fields.text("claim_id"), fields.text("path"), cause=fields.text("cause")))
+        case ("POST", "tasks", task, "review", "request"):
+            fields = _Fields(values, required=("claim_id", "commit"), optional=("cause",))
+            return asdict(store.review_request(actor, task, fields.text("claim_id"), fields.text("commit"),
+                                               cause=fields.optional("cause")))
+        case ("POST", "tasks", task, "review", "verdict"):
+            fields = _Fields(values, required=("commit", "result", "text"), optional=("cause",))
+            return asdict(store.verdict(actor, task, fields.text("commit"), fields.text("result"),
+                                        fields.text("text"), cause=fields.optional("cause")))
+        case ("POST", "tasks", task, "decision", "ask"):
+            fields = _Fields(values, required=("question", "recommendation", "options", "cause"),
+                             optional=("claim_id",), arrays=("options",))
+            return asdict(store.decision_ask(
+                actor, task, fields.text("question"), fields.text("recommendation"), fields.array("options"),
+                cause=fields.text("cause"), claim_id=fields.optional("claim_id"),
+            ))
+        case ("POST", "decisions", decision, "answer"):
+            fields = _Fields(values, required=("relayed",))
+            return asdict(store.decision_answer(actor, decision, fields.text("relayed")))
+        case ("POST", "tasks", task, "ask"):
+            fields = _Fields(values, required=("target", "text"), optional=("cause",))
+            return asdict(store.ask(actor, task, fields.text("target"), fields.text("text"),
+                                    cause=fields.optional("cause")))
+        case ("POST", "questions", question, "answer"):
+            fields = _Fields(values, required=("text",), optional=("cause",))
+            return asdict(store.answer(actor, question, fields.text("text"), cause=fields.optional("cause")))
+        case ("POST", "tasks", task, "reclaim"):
+            fields = _Fields(values, required=("worktree", "from_claim"), optional=("cause",))
+            if proof is None:
+                raise InvalidInput()
+            recovered, replacement = store.task_reclaim(
+                actor, task, fields.text("worktree"), from_claim=fields.text("from_claim"),
+                proof=proof, cause=fields.optional("cause"),
+            )
+            return {"claim": asdict(recovered), "session": asdict(replacement)}
+        case ("POST", "tasks", task, "takeover"):
+            generated, values = _generated(values)
+            fields = _Fields(values, required=("worktree",), optional=("cause", "from_claim", "base", "target_head"))
+            return asdict(store.takeover(actor, task, fields.text("worktree"), cause=fields.optional("cause"),
+                                         from_claim=fields.optional("from_claim"), base=fields.optional("base"),
+                                         target_head=fields.optional("target_head"), public=True,
+                                         generated=generated, proof=proof))
+        case ("POST", "tasks", task, "cancel"):
+            fields = _Fields(values, required=("reason",), optional=("cause",))
+            return asdict(store.task_cancel(actor, task, fields.text("reason"), cause=fields.optional("cause")))
+        case ("POST", "tasks", task, "done"):
+            fields = _Fields(values, required=("merged", "cause"))
+            return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause")))
+        case ("POST", "ack"):
+            if values.get("all") is True:
+                filters = {k: v for k, v in values.items() if k != "all"}
+                if filters.keys() - {"type", "task"} or not all(_is_text(v) for v in filters.values()):
+                    raise InvalidInput()
+                fields = _Fields(filters, optional=("type", "task"))
+                return {"acked": store.ack_all(actor, event_types=inbox_types(fields.optional("type")), task_id=fields.optional("task"))}
+            fields = _Fields(values, required=("event_ids",), arrays=("event_ids",))
+            acked, skipped = store.ack_counts(actor, fields.array("event_ids"))
+            return {"acked": acked, "skipped": skipped} if skipped else {"acked": acked}
+        case _:
+            raise NotFound()
+
+
+def _number(value: str) -> int:
+    if not (0 < len(value) <= 19 and value.isascii() and value.isdecimal() and 0 < int(value) < 2**63):
+        raise InvalidInput()
+    return int(value)
+
+
+def _document(store: Store, actor: str, method: str, action: str, values: dict[str, object]) -> dict[str, object]:
+    from . import store_docs as docs
+
+    provenance = ("cause", "path", "commit_sha")
+
+    def fields(*required: str, optional: tuple[str, ...] = ()) -> _Fields:
+        return _Fields(values, required=required, optional=optional)
+
+    match method, action:
+        case "POST", "create":
+            f = fields("board", "title", "reason", optional=("space", "body", *provenance))
+            return asdict(
+                docs.create(
+                    store,
+                    actor,
+                    f.text("board"),
+                    f.text("title"),
+                    f.optional("body"),
+                    f.text("reason"),
+                    space=f.optional("space"),
+                    **{k: f.optional(k) for k in provenance},
+                )
+            )
+        case "POST", "update":
+            f = fields("doc_id", "base", "reason", optional=("body", *provenance))
+            return asdict(
+                docs.update(
+                    store,
+                    actor,
+                    f.text("doc_id"),
+                    f.optional("body"),
+                    _number(f.text("base")),
+                    f.text("reason"),
+                    **{k: f.optional(k) for k in provenance},
+                )
+            )
+        case "POST", "restore":
+            f = fields("doc_id", "version", "base")
+            return asdict(
+                docs.restore(store, actor, f.text("doc_id"), _number(f.text("version")), _number(f.text("base")))
+            )
+        case "POST", "comment":
+            f = fields("doc_id", "text", optional=("at", "reply"))
+            return asdict(
+                docs.comment(
+                    store, actor, f.text("doc_id"), f.text("text"), at=f.optional("at"), reply=f.optional("reply")
+                )
+            )
+        case "POST", "resolve":
+            return asdict(docs.resolve(store, actor, fields("comment_id").text("comment_id")))
+        case "POST", "review/request":
+            f = fields("doc_id", "version", "reviewer")
+            return asdict(
+                docs.request_review(store, actor, f.text("doc_id"), _number(f.text("version")), f.text("reviewer"))
+            )
+        case "POST", "review/verdict":
+            f = fields("doc_id", "version", "result", "text")
+            return asdict(
+                docs.verdict(
+                    store, actor, f.text("doc_id"), _number(f.text("version")), f.text("result"), f.text("text")
+                )
+            )
+        case "GET", "read":
+            f = fields("doc_id", optional=("version",))
+            version = f.optional("version")
+            return asdict(
+                docs.read(
+                    store, actor, f.text("doc_id"), version=_number(version) if version is not None else None
+                )
+            )
+        case "GET", "diff":
+            f = fields("doc_id", "from_version", "to_version")
+            return {
+                "diff": docs.diff(
+                    store, actor, f.text("doc_id"), _number(f.text("from_version")), _number(f.text("to_version"))
+                )
+            }
+        case "GET", "versions":
+            f = fields("doc_id", optional=("before", "limit"))
+            before = f.optional("before")
+            return {
+                "versions": [
+                    asdict(v)
+                    for v in docs.versions(
+                        store,
+                        actor,
+                        f.text("doc_id"),
+                        before=_number(before) if before is not None else None,
+                        limit=_number(f.optional("limit") or "50"),
+                    )
+                ]
+            }
+        case "GET", "list":
+            f = fields(optional=("board", "status", "before", "limit"))
+            return {
+                "docs": [
+                    asdict(v)
+                    for v in docs.list_docs(
+                        store,
+                        actor,
+                        board=f.optional("board"),
+                        status=f.optional("status"),
+                        before=f.optional("before"),
+                        limit=_number(f.optional("limit") or "50"),
+                    )
+                ]
+            }
+        case "GET", "comments":
+            f = fields("doc_id", optional=("parent", "after", "limit"))
+            parent = f.optional("parent")
+            return {
+                "comments": [
+                    asdict(v)
+                    for v in docs.comments(
+                        store,
+                        actor,
+                        f.text("doc_id"),
+                        parent=parent,
+                        after=f.optional("after"),
+                        limit=_number(f.optional("limit") or ("20" if parent else "50")),
+                    )
+                ]
+            }
+    raise NotFound()
+
+
+def wait_options(values: dict[str, object]) -> tuple[str, float]:
+    """Validate the classified wait body before replacing any live waiter."""
+    mode, timeout = values.get("mode"), values.get("timeout", 30)
+    if values.keys() - {"mode", "timeout"} or not isinstance(mode, str) or mode not in {"all", "needs_me"}:
+        raise InvalidInput()
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout < float("inf"):
+        raise InvalidInput()
+    return mode, float(min(timeout, 30))
+
+
+def action_wait_payload(store: Store, actor: str, proof: Session, mode: str) -> dict[str, object] | None:
+    """Return the classified page with existing parent labels, or continue polling."""
+    from .api_pickup import wait_payload
+
+    page = store.wait_page(actor, needs_me=mode == "needs_me", proof=proof)
+    if not page:
+        return None
+    result = wait_payload(store, actor, [item.event for item in page])
+    for value, item in zip(cast(list[dict[str, object]], result["entries"]), page, strict=True):
+        value["delivery"] = item.delivery
+    return result

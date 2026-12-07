@@ -1,0 +1,165 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import {
+  CENTRE_MAX,
+  CENTRE_MIN,
+  CENTRE_STEP,
+  centreFromDrag,
+  clampCentre,
+  readCentre,
+  readRail,
+  readStored,
+  storeChoice,
+} from "../shell-size";
+
+export type Pane = "tasks" | "workspace" | "board";
+
+export type RailState = { collapsed: boolean; toggle: () => void };
+
+type Props = {
+  left: (rail: RailState) => ReactNode;
+  centre: ReactNode;
+  right: ReactNode;
+  /** Which column a phone shows. Desktop shows all three. */
+  pane: Pane;
+};
+
+/**
+ * Three columns: the rail, the task list and the selected view.
+ * The centre width is a pixel value held in the CSS variable `--centre-w` and written through
+ * the CSSOM, which the strict content security policy allows. A style attribute it would not.
+ */
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return;
+    const media = matchMedia("(max-width: 1023px)");
+    const apply = () => setNarrow(media.matches);
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, []);
+  return narrow;
+}
+
+export function AppShell({ left, centre, right, pane }: Props): ReactElement {
+  const [open, setOpen] = useState(() => readRail(readStored("ab-rail")));
+  const [width, setWidth] = useState(() => readCentre(readStored("ab-centre")));
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ startX: number; start: number; pointerId: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const narrow = useNarrow();
+
+  useLayoutEffect(() => {
+    layoutRef.current?.style.setProperty("--centre-w", `${width}px`);
+  }, [width]);
+
+  useEffect(() => {
+    storeChoice("ab-rail", open ? "open" : "closed");
+  }, [open]);
+
+  const toggle = useCallback(() => setOpen((value) => !value), []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        toggle();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggle]);
+
+  function commit(next: number): void {
+    setWidth(next);
+    storeChoice("ab-centre", String(next));
+  }
+
+  function endDrag(target: HTMLElement, pointerId: number): void {
+    if (typeof target.hasPointerCapture === "function" && target.hasPointerCapture(pointerId)) {
+      target.releasePointerCapture(pointerId);
+    }
+    drag.current = null;
+    setDragging(false);
+  }
+
+  return (
+    <div
+      ref={layoutRef}
+      className="layout"
+      data-rail={open ? "open" : "closed"}
+      data-has-splitter=""
+    >
+      <aside data-pane="board" data-active={pane === "board"} aria-label="Board, spaces and who is here" className="scroll min-w-0">
+        {left({ collapsed: !open && !narrow, toggle })}
+      </aside>
+      <div data-pane="tasks" data-active={pane === "tasks"} className="centre-wrap">
+        <section aria-label="Tasks and activity" className="panel scroll h-full">
+          {centre}
+        </section>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize task list"
+          aria-valuemin={CENTRE_MIN}
+          aria-valuemax={CENTRE_MAX}
+          aria-valuenow={width}
+          tabIndex={0}
+          className="splitter"
+          data-dragging={dragging}
+          onKeyDown={(event) => {
+            const next =
+              event.key === "ArrowRight" ? width + CENTRE_STEP
+              : event.key === "ArrowLeft" ? width - CENTRE_STEP
+              : event.key === "Home" ? CENTRE_MIN
+              : event.key === "End" ? CENTRE_MAX
+              : null;
+            if (next === null) return;
+            event.preventDefault();
+            commit(clampCentre(next));
+          }}
+          onPointerDown={(event) => {
+            if (drag.current !== null || event.button !== 0) return;
+            if (typeof event.currentTarget.setPointerCapture === "function") {
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }
+            drag.current = { startX: event.clientX, start: width, pointerId: event.pointerId };
+            setDragging(true);
+          }}
+          onPointerMove={(event) => {
+            const state = drag.current;
+            if (state === null || event.pointerId !== state.pointerId) return;
+            if (event.buttons === 0) {
+              endDrag(event.currentTarget, state.pointerId);
+              setWidth(state.start);
+              return;
+            }
+            setWidth(centreFromDrag(state.start, event.clientX - state.startX));
+          }}
+          onPointerUp={(event) => {
+            const state = drag.current;
+            if (state === null || event.pointerId !== state.pointerId) return;
+            endDrag(event.currentTarget, state.pointerId);
+            commit(centreFromDrag(state.start, event.clientX - state.startX));
+          }}
+          onPointerCancel={(event) => {
+            const state = drag.current;
+            if (state === null || event.pointerId !== state.pointerId) return;
+            endDrag(event.currentTarget, state.pointerId);
+            setWidth(state.start);
+          }}
+          onLostPointerCapture={(event) => {
+            const state = drag.current;
+            if (state === null || state.pointerId !== event.pointerId) return;
+            drag.current = null;
+            setDragging(false);
+            setWidth(state.start);
+          }}
+        />
+      </div>
+      <main data-pane="workspace" data-active={pane === "workspace"} aria-label="Selected view" className="panel scroll min-w-0">
+        {right}
+      </main>
+    </div>
+  );
+}

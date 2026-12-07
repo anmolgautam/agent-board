@@ -1,0 +1,209 @@
+"""Records returned by the board store."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+import json
+import sqlite3
+
+from .store_identity import Session
+from .errors import NotFound
+from .store_common import _optional_event_id, thread_subject
+
+type EventValue = str | list[str] | float | None
+
+
+@dataclass(frozen=True, slots=True)
+class Claim:
+    """A builder's claim and its deadline, absent while paused."""
+
+    id: str
+    task_id: str
+    agent: str
+    worktree: str
+    lease_until: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """An immutable event with its original recipients and an empty state for channel events."""
+
+    id: str
+    task_id: str | None
+    type: str
+    author: str | None
+    state: str
+    created_at: float
+    cause: str | None
+    data: dict[str, EventValue]
+    recipients: tuple[str, ...]
+    subject: str
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """An open owner decision from the task thread."""
+
+    id: str
+    event_id: str
+    question: str
+    recommendation: str
+    options: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Question:
+    """An unanswered agent question."""
+
+    id: str
+    event_id: str
+    asker: str
+    target: str
+    question: str
+
+
+@dataclass(frozen=True, slots=True)
+class MoveInfo:
+    """The latest move identifier and its recorded assignments and continuation."""
+
+    id: str
+    data: dict[str, EventValue]
+
+
+@dataclass(frozen=True, slots=True)
+class MoveSnapshot:
+    """The assignment a lead observed before requesting a move."""
+
+    state: str
+    claim_id: str | None
+    team: str | None
+    last_move_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Handoff:
+    """Current task state and the information needed by the next agent."""
+
+    task_id: str
+    channel: str
+    state: str
+    builder: str | None
+    reviewer: str | None
+    worktree: str | None
+    coordinator: str | None
+    next_to_act: str | None
+    review_commit: str | None
+    merged_commit: str | None
+    review_request_id: str | None
+    current_verdict: Event | None
+    open_findings: tuple[Event, ...]
+    open_decisions: tuple[Decision, ...]
+    open_questions: tuple[Question, ...]
+    owned_files: tuple[str, ...]
+    unread_count: int
+    claim_id: str | None = None
+    team: str | None = None
+    group: str | None = None
+    git_dir: str | None = None
+    repo: str | None = None
+    branch: str | None = None
+    release_base: str | None = None
+    release_event: str | None = None
+    claim_cause: str | None = None
+    claim_base: str | None = None
+    previous_claim: str | None = None
+    claim_generated: bool = False
+    reclaimed_from: str | None = None
+    findings_rounds: int = 0
+    last_move: MoveInfo | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskSummary:
+    """A task's current state and display fields for a channel listing."""
+
+    id: str
+    title: str
+    state: str
+    builder: str | None
+    reviewer: str | None
+    team: str | None = field(default=None, kw_only=True)
+    group: str | None = field(default=None, kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
+class TaskOverview(TaskSummary):
+    """A task summary with counts of outstanding questions and decisions."""
+
+    open_questions: int
+    open_decisions: int
+    findings_rounds: int = 0
+
+
+# The v3 store interface keeps its public event names until the lifecycle API changes.
+_STORED_TYPES = {"state.stale": "claim.stale", "takeover": "claim.taken_over"}
+_PUBLIC_TYPES = {stored: public for public, stored in _STORED_TYPES.items()}
+
+
+def stored_event_type(public: str) -> str:
+    """Return the durable v4 type used in both the log and replay keys."""
+    return _STORED_TYPES.get(public, public)
+
+
+def same_commit(recorded: EventValue, commit: str) -> bool:
+    """Compare a stored commit with its normalized request spelling."""
+    return isinstance(recorded, str) and recorded.lower() == commit
+
+
+def read_events(db: sqlite3.Connection, numbers: Sequence[int]) -> list[Event]:
+    """Hydrate a bounded set of events in the caller's requested order."""
+    if not numbers:
+        return []
+    requested = json.dumps(numbers)
+    rows = {row["id"]: row for row in db.execute(
+        """SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id
+           WHERE e.id IN (SELECT value FROM json_each(?))""", (requested,),
+    )}
+    recipients: dict[int, list[str]] = {}
+    for item in db.execute(
+        """SELECT event_id, agent FROM inbox WHERE handover = 0
+           AND event_id IN (SELECT value FROM json_each(?)) ORDER BY event_id, agent""", (requested,),
+    ):
+        recipients.setdefault(item["event_id"], []).append(item["agent"])
+    events = []
+    for number in numbers:
+        row = rows.get(number)
+        if row is None:
+            raise NotFound("Unknown event")
+        events.append(Event(
+            f"e-{number}", f"T{row['thread_id']}" if row["kind"] == "task" else None,
+            _PUBLIC_TYPES.get(row["type"], row["type"]), row["author"], row["state"], row["created_at"],
+            _optional_event_id(row["cause"]), json.loads(row["data"]), tuple(recipients.get(number, ())),
+            thread_subject(row["kind"], row["thread_id"]),
+        ))
+    return events
+
+
+@dataclass(frozen=True)
+class Startup:
+    """Public channel binding and the caller's newly issued window, when applicable."""
+
+    name: str
+    channel: str
+    branch: str
+    room_id: str
+    lead: str
+    session: Session | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class PickupRow:
+    """One open request obligation with its current channel-scoped target."""
+
+    request: str
+    kind: str
+    subject: str
+    target: str | None
+    stage: int
+    armed_at: float
+    paused: bool
+    slot: int

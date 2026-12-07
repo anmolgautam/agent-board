@@ -1,0 +1,372 @@
+"""Versioned SQLite DDL for fresh boards and migration steps."""
+
+from .store_identity import IDENTITY_SCHEMA
+
+SCHEMA_VERSION = 9
+
+# Freeze the v4 definitions. Later migrations extend them through new DDL.
+
+MEMBER_INDEX = "CREATE INDEX team_members_by_team ON team_members(channel,team,agent)"
+
+BOARD_CONTROL_TABLE = """CREATE TABLE board_control (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    channel TEXT NOT NULL REFERENCES channels(channel)
+)"""
+
+THREAD_TABLE_V4 = """CREATE TABLE threads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel TEXT NOT NULL REFERENCES channels(channel),
+    kind TEXT NOT NULL CHECK(kind IN ('task', 'room')),
+    name TEXT,
+    CHECK ((kind = 'room') = (name IS NOT NULL)),
+    UNIQUE(channel, name),
+    UNIQUE(id, channel)
+)"""
+
+CHANNEL_TABLES = (
+    """CREATE TABLE channels (
+    channel TEXT PRIMARY KEY NOT NULL,
+    lead TEXT REFERENCES agents(name),
+    generation INTEGER NOT NULL DEFAULT 0,
+    git_dir TEXT,
+    repo TEXT,
+    branch TEXT
+)""",
+    BOARD_CONTROL_TABLE,
+    """CREATE TABLE teams (
+    channel TEXT NOT NULL REFERENCES channels(channel),
+    name TEXT NOT NULL,
+    coordinator TEXT REFERENCES agents(name),
+    generation INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(channel, name)
+)""",
+    """CREATE TABLE team_members (
+    channel TEXT NOT NULL,
+    agent TEXT NOT NULL REFERENCES agents(name),
+    team TEXT NOT NULL,
+    PRIMARY KEY(channel, agent),
+    FOREIGN KEY(channel, team) REFERENCES teams(channel, name)
+)""",
+    MEMBER_INDEX,
+    THREAD_TABLE_V4,
+)
+
+TASK_TABLE = """
+CREATE TABLE {table} (
+    id INTEGER PRIMARY KEY REFERENCES threads(id),
+    channel TEXT NOT NULL,
+    builder TEXT REFERENCES agents(name),
+    reviewer TEXT REFERENCES agents(name),
+    worktree TEXT,
+    owned_files TEXT NOT NULL,
+    state TEXT NOT NULL,
+    resume_state TEXT,
+    review_commit TEXT,
+    merged_commit TEXT,
+    review_request_id INTEGER REFERENCES events(id),
+    team TEXT,
+    task_group TEXT,
+    brief_path TEXT,
+    FOREIGN KEY(channel, team) REFERENCES teams(channel, name),
+    FOREIGN KEY(id, channel) REFERENCES threads(id, channel)
+);
+"""
+
+EVENT_TABLE = """
+CREATE TABLE {table} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id INTEGER NOT NULL REFERENCES threads(id),
+    type TEXT NOT NULL,
+    author TEXT REFERENCES agents(name),
+    state TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    cause INTEGER REFERENCES events(id),
+    data TEXT NOT NULL
+);
+"""
+
+QUESTION_TABLE = """
+CREATE TABLE {table} (
+    id INTEGER PRIMARY KEY,
+    thread_id INTEGER NOT NULL REFERENCES threads(id),
+    asker TEXT NOT NULL REFERENCES agents(name),
+    target TEXT NOT NULL,
+    question TEXT NOT NULL,
+    ask_event_id INTEGER REFERENCES events(id),
+    answer_event_id INTEGER REFERENCES events(id),
+    route TEXT NOT NULL CHECK (route IN ('lead', 'team', 'agent')),
+    route_name TEXT,
+    CHECK ((route = 'lead') = (route_name IS NULL))
+);
+"""
+
+THREAD_INDEXES = (
+    """CREATE INDEX IF NOT EXISTS tasks_ready ON tasks(builder, channel, id) WHERE state = 'ready'""",
+    """CREATE INDEX IF NOT EXISTS tasks_by_channel ON tasks(channel, id)""",
+    """CREATE INDEX IF NOT EXISTS events_by_thread ON events(thread_id, id)""",
+    """CREATE INDEX IF NOT EXISTS thread_posters ON events(thread_id, author)
+    WHERE type IN ('task.create', 'post')""",
+    """CREATE INDEX IF NOT EXISTS questions_open ON questions(thread_id, id) WHERE answer_event_id IS NULL""",
+)
+
+WORK_TABLES = (
+    """CREATE TABLE IF NOT EXISTS claims (
+    id INTEGER PRIMARY KEY,
+    task_id INTEGER NOT NULL REFERENCES tasks(id),
+    agent TEXT NOT NULL REFERENCES agents(name),
+    worktree TEXT NOT NULL,
+    lease_until REAL,
+    superseded INTEGER NOT NULL DEFAULT 0 CHECK (superseded IN (0, 1))
+)""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS claims_current ON claims(task_id) WHERE superseded = 0""",
+    """CREATE INDEX IF NOT EXISTS claims_by_agent ON claims(agent, task_id)""",
+    """CREATE INDEX IF NOT EXISTS claims_due ON claims(lease_until) WHERE superseded = 0""",
+    """CREATE TABLE IF NOT EXISTS inbox (
+    agent TEXT NOT NULL REFERENCES agents(name),
+    event_id INTEGER NOT NULL REFERENCES events(id),
+    acked_at REAL,
+    handover INTEGER NOT NULL DEFAULT 0 CHECK (handover IN (0, 1)),
+    PRIMARY KEY (agent, event_id)
+)""",
+    """CREATE INDEX IF NOT EXISTS inbox_unacked ON inbox(agent, event_id) WHERE acked_at IS NULL""",
+    """CREATE INDEX IF NOT EXISTS inbox_recipients ON inbox(event_id, agent)""",
+    """CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY,
+    task_id INTEGER NOT NULL REFERENCES tasks(id),
+    question TEXT NOT NULL,
+    recommendation TEXT NOT NULL,
+    options TEXT NOT NULL,
+    ask_event_id INTEGER REFERENCES events(id),
+    answer TEXT,
+    answer_event_id INTEGER REFERENCES events(id)
+)""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS decisions_open ON decisions(task_id) WHERE answer_event_id IS NULL""",
+    """CREATE INDEX IF NOT EXISTS decisions_open_by_event
+    ON decisions(ask_event_id) WHERE answer_event_id IS NULL""",
+    """CREATE TABLE IF NOT EXISTS verdicts (
+    request_id INTEGER PRIMARY KEY REFERENCES events(id),
+    event_id INTEGER NOT NULL UNIQUE REFERENCES events(id),
+    commit_sha TEXT NOT NULL,
+    result TEXT NOT NULL CHECK (result IN ('pass', 'findings')),
+    findings TEXT NOT NULL DEFAULT '[]'
+)""",
+    """CREATE TABLE IF NOT EXISTS action_results (
+    agent TEXT NOT NULL REFERENCES agents(name),
+    cause INTEGER NOT NULL REFERENCES events(id),
+    action TEXT NOT NULL,
+    result_event_id INTEGER NOT NULL REFERENCES events(id),
+    PRIMARY KEY (agent, cause, action)
+)""",
+)
+
+SCHEMA_V4 = (
+    *IDENTITY_SCHEMA,
+    *CHANNEL_TABLES,
+    TASK_TABLE.format(table="tasks"),
+    EVENT_TABLE.format(table="events"),
+    QUESTION_TABLE.format(table="questions"),
+    *THREAD_INDEXES,
+    *WORK_TABLES,
+)
+
+V5_TABLES = (
+    """CREATE TABLE pickups (
+    id INTEGER PRIMARY KEY,
+    request_id INTEGER NOT NULL REFERENCES events(id),
+    thread_id INTEGER NOT NULL REFERENCES threads(id),
+    kind TEXT NOT NULL CHECK (kind IN ('review','question','decision','assignment')),
+    slot INTEGER NOT NULL DEFAULT 0,
+    key TEXT NOT NULL,
+    target TEXT REFERENCES agents(name),
+    armed_at REAL NOT NULL,
+    paused_at REAL,
+    paused_s REAL NOT NULL DEFAULT 0,
+    stage INTEGER NOT NULL DEFAULT 0 CHECK (stage BETWEEN 0 AND 3),
+    next_due REAL,
+    wake_due REAL,
+    pickup_event_id INTEGER REFERENCES events(id),
+    closed_at REAL,
+    closed_reason TEXT CHECK (closed_reason IN ('picked','answered','superseded','done','retargeted')),
+    CHECK ((closed_at IS NULL) = (closed_reason IS NULL))
+)""",
+    "CREATE UNIQUE INDEX pickups_one_open ON pickups(request_id, slot) WHERE closed_at IS NULL",
+    "CREATE INDEX pickups_due ON pickups(next_due, id) WHERE closed_at IS NULL AND paused_at IS NULL",
+    "CREATE INDEX pickups_open_thread ON pickups(thread_id) WHERE closed_at IS NULL",
+    "CREATE INDEX pickups_owner ON pickups(armed_at, id) WHERE closed_at IS NULL AND stage = 3",
+    """CREATE TABLE pickup_nudges (
+    pickup_id INTEGER NOT NULL REFERENCES pickups(id),
+    stage INTEGER NOT NULL,
+    event_id INTEGER NOT NULL UNIQUE REFERENCES events(id),
+    PRIMARY KEY (pickup_id, stage)
+)""",
+    """CREATE TABLE parent_copies (
+    parent TEXT NOT NULL REFERENCES agents(name),
+    event_id INTEGER NOT NULL REFERENCES events(id),
+    for_agent TEXT NOT NULL REFERENCES agents(name),
+    PRIMARY KEY (parent, event_id, for_agent)
+)""",
+    """CREATE TABLE wake_targets (
+    agent TEXT PRIMARY KEY REFERENCES agents(name),
+    method TEXT NOT NULL CHECK (method IN ('codex_queue','parent','none')),
+    thread_uuid TEXT UNIQUE,
+    state TEXT NOT NULL CHECK (state IN ('pending','approved','verified','stale','off','failed')),
+    session_handle TEXT,
+    approved_by TEXT REFERENCES agents(name),
+    nonce_hash TEXT,
+    nonce_until REAL,
+    set_at REAL NOT NULL,
+    CHECK ((method = 'codex_queue') = (thread_uuid IS NOT NULL))
+)""",
+    """CREATE TABLE wake_attempts (
+    id INTEGER PRIMARY KEY,
+    pickup_id INTEGER REFERENCES pickups(id),
+    stage TEXT NOT NULL CHECK (stage IN ('W','1','H') AND (stage = 'H') = (pickup_id IS NULL)),
+    agent TEXT NOT NULL REFERENCES agents(name),
+    at REAL NOT NULL,
+    exit_code INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('reserved','dispatching','sent','failed','timeout',
+        'rate_limited','unavailable','cancelled','ambiguous','skipped_late')),
+    UNIQUE (pickup_id, stage)
+)""",
+    "CREATE INDEX wake_by_agent ON wake_attempts(agent, at)",
+    "CREATE INDEX wake_by_time ON wake_attempts(at)",
+)
+
+SCHEMA_V5 = (*SCHEMA_V4, *V5_TABLES)
+
+EVENT_BOARD_TRIGGERS = (
+    """CREATE TRIGGER events_insert_board AFTER INSERT ON events
+    BEGIN
+        INSERT INTO event_boards(event_id, board)
+        VALUES (NEW.id, (SELECT channel FROM threads WHERE id=NEW.thread_id));
+    END""",
+    """CREATE TRIGGER threads_immutable_channel BEFORE UPDATE OF channel ON threads
+    WHEN NEW.channel IS NOT OLD.channel
+    BEGIN
+        SELECT RAISE(ABORT, 'immutable_thread_channel');
+    END""",
+    """CREATE TRIGGER events_immutable_thread BEFORE UPDATE OF thread_id ON events
+    WHEN NEW.thread_id IS NOT OLD.thread_id
+    BEGIN
+        SELECT RAISE(ABORT, 'immutable_event_thread');
+    END""",
+)
+
+V6_TABLES = (
+    """CREATE TABLE event_boards (
+    event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+    board TEXT NOT NULL REFERENCES channels(channel)
+)""",
+    "CREATE INDEX events_by_board ON event_boards(board, event_id)",
+    *EVENT_BOARD_TRIGGERS,
+    "CREATE INDEX tasks_by_state ON tasks(state, id)",
+    "CREATE INDEX tasks_by_channel_state ON tasks(channel, state, id)",
+    "CREATE INDEX questions_open_by_event ON questions(ask_event_id) WHERE answer_event_id IS NULL",
+)
+
+SCHEMA_V6 = (*SCHEMA_V5, *V6_TABLES)
+
+
+# Only rooms have a thread name. A document title lives in docs.
+THREAD_TABLE_V7 = """CREATE TABLE "{table}" (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel TEXT NOT NULL REFERENCES channels(channel),
+    kind TEXT NOT NULL CHECK(kind IN ('task', 'room', 'doc')),
+    name TEXT,
+    CHECK ((kind = 'room') = (name IS NOT NULL)),
+    UNIQUE(channel, name),
+    UNIQUE(id, channel)
+)"""
+
+V7_TABLES = (
+    # REPLACE deletes the old row, bypassing the v6 UPDATE guard.
+    """CREATE TRIGGER threads_guard_replacement BEFORE INSERT ON threads
+    WHEN EXISTS (SELECT 1 FROM threads WHERE id=NEW.id AND channel IS NOT NEW.channel)
+    BEGIN
+        SELECT RAISE(ABORT, 'immutable_thread_channel');
+    END""",
+    """CREATE TABLE docs (
+    thread_id INTEGER PRIMARY KEY, channel TEXT NOT NULL, title TEXT NOT NULL, space TEXT,
+    status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','in_review','approved','superseded')),
+    current_version INTEGER NOT NULL, review_version INTEGER, approved_version INTEGER,
+    approval_decision INTEGER REFERENCES decisions(id), superseded_by INTEGER REFERENCES docs(thread_id),
+    reviewer TEXT REFERENCES agents(name), review_request_id INTEGER REFERENCES events(id),
+    open_comments INTEGER NOT NULL DEFAULT 0 CHECK(open_comments>=0),
+    UNIQUE(thread_id,channel), FOREIGN KEY(thread_id,channel) REFERENCES threads(id,channel)
+)""",
+    "CREATE INDEX docs_board ON docs(channel,thread_id)",
+    "CREATE INDEX docs_status ON docs(channel,status,thread_id)",
+    "CREATE INDEX docs_owner_status ON docs(status,thread_id)",
+    "CREATE INDEX doc_review_requests ON events(thread_id,json_extract(data,'$.version'),id) WHERE type='doc.review.request'",
+    """CREATE TABLE doc_versions (
+    doc_id INTEGER NOT NULL, channel TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>0),
+    base_version INTEGER, author TEXT NOT NULL REFERENCES agents(name),
+    reason TEXT NOT NULL CHECK(length(CAST(reason AS BLOB))<=200), cause TEXT,
+    created_at REAL NOT NULL, body TEXT NOT NULL CHECK(length(CAST(body AS BLOB))<=262144),
+    sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+    source TEXT NOT NULL CHECK(source IN ('upload','repo','restore')), repo TEXT, path TEXT, commit_sha TEXT,
+    source_author TEXT REFERENCES agents(name),
+    event_id INTEGER NOT NULL REFERENCES events(id),
+    CHECK ((source='restore') = (source_author IS NOT NULL)),
+    PRIMARY KEY(doc_id,version), FOREIGN KEY(doc_id,channel) REFERENCES docs(thread_id,channel)
+)""",
+    "CREATE INDEX doc_versions_by_author ON doc_versions(doc_id, author, version)",
+    "CREATE INDEX doc_versions_by_source_author ON doc_versions(doc_id, source_author, version) WHERE source_author IS NOT NULL",
+    """CREATE TRIGGER doc_versions_no_update BEFORE UPDATE ON doc_versions
+    BEGIN
+        SELECT RAISE(ABORT, 'immutable_doc_version');
+    END""",
+    """CREATE TRIGGER doc_versions_no_delete BEFORE DELETE ON doc_versions
+    BEGIN
+        SELECT RAISE(ABORT, 'immutable_doc_version');
+    END""",
+    # REPLACE can delete a version via either unique key without firing a DELETE trigger.
+    """CREATE TRIGGER doc_versions_no_replace BEFORE INSERT ON doc_versions
+    WHEN EXISTS (SELECT 1 FROM doc_versions WHERE doc_id=NEW.doc_id AND version=NEW.version)
+      OR EXISTS (SELECT 1 FROM doc_versions WHERE rowid=NEW.rowid)
+    BEGIN
+        SELECT RAISE(ABORT, 'immutable_doc_version');
+    END""",
+    """CREATE TABLE doc_comments (
+    id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL, channel TEXT NOT NULL, version INTEGER NOT NULL,
+    anchor TEXT, quote TEXT, quote_sha256 TEXT, parent_id INTEGER, author TEXT NOT NULL REFERENCES agents(name),
+    event_id INTEGER NOT NULL REFERENCES events(id), status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','resolved')),
+    resolved_by TEXT REFERENCES agents(name), resolved_at REAL,
+    UNIQUE(id,doc_id), FOREIGN KEY(parent_id,doc_id) REFERENCES doc_comments(id,doc_id),
+    FOREIGN KEY(doc_id,version) REFERENCES doc_versions(doc_id,version),
+    FOREIGN KEY(doc_id,channel) REFERENCES docs(thread_id,channel)
+)""",
+    "CREATE INDEX doc_comments_top ON doc_comments(doc_id,id) WHERE parent_id IS NULL AND status='open'",
+    "CREATE INDEX doc_comments_replies ON doc_comments(parent_id,id) WHERE parent_id IS NOT NULL",
+)
+
+SCHEMA_V7 = (
+    *(THREAD_TABLE_V7.format(table="threads") if ddl == THREAD_TABLE_V4 else ddl for ddl in SCHEMA_V6),
+    *V7_TABLES,
+)
+
+V8_INDEXES = (
+    "CREATE INDEX docs_channel_space ON docs(channel,space,thread_id)",
+    "CREATE INDEX docs_space ON docs(space,thread_id)",
+    "CREATE INDEX doc_roots ON doc_comments(doc_id,id) WHERE parent_id IS NULL",
+    "CREATE INDEX doc_roots_status ON doc_comments(doc_id,status,id) WHERE parent_id IS NULL",
+    "CREATE INDEX doc_roots_anchor ON doc_comments(doc_id,version,anchor,quote_sha256,id,status) WHERE parent_id IS NULL",
+)
+
+SCHEMA_V8 = (*SCHEMA_V7, *V8_INDEXES)
+AGENTS_V9 = """CREATE TABLE IF NOT EXISTS agents (
+    name TEXT PRIMARY KEY NOT NULL CHECK (
+        instr(name, char(0)) = 0 AND length(name) BETWEEN 1 AND 32 AND name NOT GLOB '*[^a-z0-9-]*'
+        AND name NOT LIKE '-%' AND name NOT LIKE '%-' AND name != 'coordinator'
+    ),
+    kind TEXT NOT NULL CHECK (kind IN ('owner','claude','codex','cursor','opencode','other')
+        AND (kind = 'owner') = (name = 'owner')),
+    channels TEXT NOT NULL,
+    joined_by TEXT REFERENCES agents(name),
+    owner_hash TEXT CHECK ((name = 'owner') = (owner_hash IS NOT NULL)),
+    tool_name TEXT CHECK (tool_name IS NULL OR (kind = 'other' AND typeof(tool_name) = 'text'
+        AND instr(tool_name, char(0)) = 0 AND length(tool_name) BETWEEN 1 AND 40
+        AND tool_name NOT GLOB '*[^A-Za-z0-9 .-]*'))
+)"""
+SCHEMA_V9 = (AGENTS_V9, *SCHEMA_V8[1:])
+SCHEMA = SCHEMA_V9

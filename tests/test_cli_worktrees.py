@@ -1,0 +1,177 @@
+"""Check caller-side worktree creation and replay with temporary repositories."""
+
+from argparse import Namespace
+import subprocess
+
+import pytest
+
+from agent_board import cli_worktrees
+from agent_board.errors import AlreadyClaimed, ClaimChanged, WorktreeInUse
+
+
+def _git(root, *args):
+    return subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+class _Session:
+    def __init__(self, handoff):
+        self.handoff = handoff
+        self.client = self
+        self.calls = []
+
+    def identity(self):
+        return {"name": "builder"}
+
+    def task_request(self, method, task, action, **fields):
+        return self.request(method, f"/tasks/{task}/{action}", **fields)
+
+    def request(self, method, route, **fields):
+        self.calls.append((method, route, fields))
+        if route.endswith("/handoff"):
+            return self.handoff
+        if route.endswith("/claim/check"):
+            return {"id": fields["claim_id"], "task_id": "T2", "agent": "builder",
+                    "worktree": self.handoff["worktree"]}
+        self.handoff["worktree"] = fields["worktree"]
+        return {"id": "c-2", "task_id": "T2", "agent": "builder", "worktree": fields["worktree"]}
+
+
+@pytest.fixture
+def repository(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-b", "working")
+    _git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+         "commit", "--allow-empty", "-m", "root")
+    return root.resolve()
+
+
+def _target(root):
+    return root / ".board/worktrees/T2-builder"
+
+
+def _handoff(root, **values):
+    return {"task_id": "T2", "state": "ready", "repo": str(root), "git_dir": str(root / ".git"),
+            "branch": "working"} | values
+
+
+def _args(**values):
+    fields = {"command": "task", "task": "T2", "cause": "e-1", "new_worktree": True}
+    return Namespace(**(fields | values))
+
+
+def test_generated_claim_creates_from_working_branch(repository):
+    session = _Session(_handoff(repository))
+    claim = cli_worktrees.acquire(_args(), session)
+
+    target = _target(repository)
+    assert claim["worktree"] == str(target)
+    assert _git(target, "branch", "--show-current") == "board/T2-builder"
+    assert _git(target, "rev-parse", "HEAD") == _git(repository, "rev-parse", "working")
+
+
+def test_unrelated_existing_path_is_retained(repository):
+    target = _target(repository)
+    target.mkdir(parents=True)
+    marker = target / "keep"
+    marker.touch()
+    session = _Session(_handoff(repository))
+
+    with pytest.raises(WorktreeInUse) as refused:
+        cli_worktrees.acquire(_args(), session)
+
+    assert refused.value.details["checkout"] == str(target)
+    assert marker.is_file()
+    assert all(method == "GET" for method, _, _ in session.calls)
+
+
+def test_recover_existing_only_with_current_matching_claim(repository):
+    target = _target(repository)
+    _git(repository, "worktree", "add", "-b", "board/T2-builder", str(target), "working")
+    session = _Session(_handoff(repository, builder="builder", worktree=str(target),
+                                claim_id="c-2", claim_cause="e-1", claim_generated=True))
+    claim = cli_worktrees.acquire(_args(), session)
+
+    assert claim["id"] == "c-2"
+    assert [route for _, route, _ in session.calls] == ["/tasks/T2/handoff", "/tasks/T2/claim/check"]
+
+
+def test_manual_takeover_requires_new_checkout_at_old_head(repository):
+    old = repository.parent / "old"
+    new = repository.parent / "new"
+    _git(repository, "worktree", "add", "--detach", str(old), "working")
+    _git(repository, "worktree", "add", "--detach", str(new), "working")
+    _git(old, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+         "commit", "--allow-empty", "-m", "previous builder")
+    values = _handoff(repository, worktree=str(old), claim_id="c-1")
+    values["state"] = "stale"
+    session = _Session(values)
+    args = _args(command="takeover", new_worktree=False, worktree=str(new), from_claim="c-1")
+
+    with pytest.raises(ClaimChanged):
+        cli_worktrees.acquire(args, session)
+
+    _git(new, "checkout", "--detach", _git(old, "rev-parse", "HEAD"))
+    cli_worktrees.acquire(args, session)
+
+    assert session.calls[-1][2]["base"] == _git(old, "rev-parse", "HEAD")
+
+
+def test_released_head_and_cause_override_working_branch(repository):
+    old = _git(repository, "rev-parse", "HEAD")
+    _git(repository, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+         "commit", "--allow-empty", "-m", "new work")
+    session = _Session(_handoff(repository, release_base=old, release_event="e-2"))
+
+    with pytest.raises(ClaimChanged):
+        cli_worktrees.acquire(_args(), session)
+
+    cli_worktrees.acquire(_args(cause="e-2"), session)
+
+    assert _git(_target(repository), "rev-parse", "HEAD") == old
+
+
+def test_generated_takeover_binds_head_and_claim(repository):
+    old = repository.parent / "old"
+    _git(repository, "worktree", "add", "--detach", str(old), "working")
+    _git(old, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+         "commit", "--allow-empty", "-m", "stale work")
+    session = _Session(_handoff(repository, state="stale", claim_id="c-1", worktree=str(old)))
+
+    cli_worktrees.acquire(_args(command="takeover"), session)
+
+    base = _git(old, "rev-parse", "HEAD")
+    assert _git(_target(repository), "rev-parse", "HEAD") == base
+    assert session.calls[1][2] == {
+        "base": base, "from_claim": "c-1", "generated": True,
+        "cause": "e-1", "worktree": str(_target(repository)),
+    }
+
+
+def test_failed_server_mutation_leaves_created_checkout_for_cleanup(repository):
+    class LosingSession(_Session):
+        def request(self, method, route, **fields):
+            if route == "/claim":
+                raise AlreadyClaimed()
+            return super().request(method, route, **fields)
+
+    with pytest.raises(AlreadyClaimed) as error:
+        cli_worktrees.acquire(_args(), LosingSession(_handoff(repository)))
+
+    target = _target(repository)
+    assert error.value.details["checkout"] == str(target)
+    assert _git(target, "branch", "--show-current") == "board/T2-builder"
+
+
+def test_cleanup_hints_only_delete_recorded_generated_branch(repository):
+    target = _target(repository)
+    _git(repository, "worktree", "add", "-b", "board/T2-builder", str(target), "working")
+    handoff = _handoff(repository, worktree=str(target), builder="builder")
+
+    manual = cli_worktrees.cleanup_hint(handoff)
+    generated = cli_worktrees.cleanup_hint(handoff | {"claim_generated": True})
+
+    assert manual == f"git -C {repository} worktree remove {target}"
+    assert generated == f"{manual}\ngit -C {repository} branch -d board/T2-builder"

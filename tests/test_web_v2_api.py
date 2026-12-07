@@ -1,0 +1,369 @@
+"""Public read API contract and integrated listener tests."""
+
+from helpers_server import http_board
+
+
+# Q-203 defers a dedicated task.move representation.
+DEFERRED_TASK_WAIT_KINDS = frozenset({"task.move"})
+
+# Q-184 keeps D1 document events out of the typed HTTP union. D2 empties this set.
+DEFERRED_DOC_WAIT_KINDS = frozenset(
+    {
+        "doc.create",
+        "doc.update",
+        "doc.restore",
+        "doc.comment",
+        "doc.resolve",
+        "doc.review.request",
+        "doc.review.verdict",
+    }
+)
+
+
+def test_read_contract_complete():
+    from agent_board.web_api import create_api_app
+
+    schema = create_api_app().openapi()
+    paths = {
+        "/api/v1/" + path
+        for path in (
+            "session",
+            "boards",
+            "overview",
+            "tasks",
+            "tasks/{task_id}",
+            "tasks/{task_id}/events",
+            "activity",
+            "pending",
+            "presence",
+            "docs",
+            "docs/{doc_id}",
+            "docs/{doc_id}/versions",
+            "docs/{doc_id}/versions/{version}",
+            "docs/{doc_id}/versions/{version}/body",
+            "docs/{doc_id}/versions/{version}/raw",
+            "docs/{doc_id}/diff",
+            "docs/{doc_id}/threads",
+            "docs/{doc_id}/threads/{root_id}/replies",
+            "docs/{doc_id}/versions/{version}/markers",
+        )
+    }
+    assert set(schema["paths"]) == paths
+    operations = []
+    for resource in schema["paths"].values():
+        assert set(resource) == {"get"}
+        operations.append(resource["get"]["operationId"])
+        assert "422" not in resource["get"]["responses"]
+        assert "401" in resource["get"]["responses"]
+    assert len(set(operations)) == len(operations)
+    session = schema["components"]["schemas"]["SessionStatus"]
+    assert set(session["properties"]) == {"authenticated", "generation"}
+
+
+def test_bootstrap_is_opaque_bounded_and_scoped():
+    from agent_board.store_threads import AllBoards, Boards
+    from agent_board.web_api.context import BootstrapCache
+
+    now = [1.0]
+    cache = BootstrapCache(clock=lambda: now[0])
+    principal = cache.bind(b"one")
+    scope = Boards(frozenset({"board"}))
+    token = principal.mint(scope, 876543210)
+    assert "876543210" not in token and token != principal.mint(scope, 876543210)
+    assert principal.lookup(scope, token) == 876543210
+    assert principal.lookup(AllBoards(), token) is None
+    assert cache.bind(b"two").lookup(scope, token) is None
+    assert BootstrapCache().bind(b"one").lookup(scope, token) is None
+    now[0] += 30
+    assert principal.lookup(scope, token) is None
+    old = principal.mint(scope, 1)
+    for value in range(128):
+        latest = principal.mint(scope, value)
+    assert principal.lookup(scope, old) is None
+    assert principal.lookup(scope, latest) == 127
+
+
+def test_session_reports_only_authentication_and_generation(http_board):
+    headers = http_board.owner_headers()
+    response = http_board.call("GET", "/api/v1/session", headers=headers)
+    assert response.status == 200
+    assert set(response.data) == {"authenticated", "generation"}
+    assert response.data["authenticated"] is True
+    assert isinstance(response.data["generation"], str) and response.data["generation"]
+    assert response.headers["Cache-Control"] == "no-store"
+    assert http_board.call("GET", "/api/v1/session", headers=headers).data == response.data
+
+
+def test_api_uses_nested_errors_and_existing_tcp_agent_paths_remain_flat(http_board):
+    cases = (
+        ("GET", "session", 401, "unauthorized"),
+        ("GET", "tasks", 401, "unauthorized"),
+        ("GET", "missing", 404, "not_found"),
+        ("POST", "session", 405, "method_not_allowed"),
+    )
+    for method, path, status, code in cases:
+        response = http_board.call(method, "/api/v1/" + path)
+        assert response.status == status
+        assert response.data["error"]["code"] == code
+        assert set(response.data["error"]) == {"code", "message"}
+        assert response.headers["Cache-Control"] == "no-store"
+    assert http_board.call("GET", "/whoami").data == {"error": "not_allowed"}
+
+
+def test_bad_query_rejected_without_echo(http_board):
+    headers = http_board.owner_headers()
+    for path in ("session?unexpected=marker", "tasks?limit=marker", "tasks?limit=1&limit=2", "tasks?limit=0"):
+        response = http_board.call("GET", "/api/v1/" + path, headers=headers)
+        assert (response.status, response.data) == (
+            400,
+            {"error": {"code": "invalid_input", "message": "Invalid request."}},
+        )
+
+
+def test_failed_reader_open_prevents_ready_and_releases_lock(tmp_path, monkeypatch):
+    from threading import Event
+
+    import pytest
+
+    from agent_board import server
+    from agent_board.errors import BoardError
+    from agent_board.paths import Paths
+
+    def unavailable(*args, **kwargs):
+        raise OSError
+
+    monkeypatch.setattr("agent_board.web_api.reader.open_read_connection", unavailable)
+    ready = Event()
+    paths = Paths()
+    paths.prepare_home()
+    with server.create_server(paths.db, port=0) as board:
+
+        def announce():
+            ready.set()
+            board.request_stop()
+
+        with pytest.raises(BoardError):
+            board.serve_forever(on_ready=announce)
+    assert not ready.is_set()
+    assert not paths.socket.exists()
+    with paths.server_lock(paths.db):
+        pass
+
+
+def _resources(task):
+    return ("session", "boards", "overview?live_bootstrap=true", "tasks", f"tasks/{task}", f"tasks/{task}/events", "activity", "pending", "presence")
+
+
+def _assert_public_keys(value):
+    if isinstance(value, list):
+        for item in value:
+            _assert_public_keys(item)
+    elif isinstance(value, dict):
+        assert value.get("type") != "unknown", value.get("id")
+        assert not value.keys() & {
+            "handle",
+            "secret",
+            "worktree",
+            "path",
+            "owned_files",
+            "token",
+            "cookie_key",
+            "login_code",
+            "recipients",
+            "window_id",
+            "selector",
+            "raw",
+            "watermark",
+        }
+        for item in value.values():
+            _assert_public_keys(item)
+
+
+def test_every_resource_requires_owner(http_board):
+    task = http_board.create()["task_id"]
+    for path in _resources(task):
+        response = http_board.call("GET", "/api/v1/" + path)
+        assert response.status == 401, path
+        assert response.data["error"]["code"] == "unauthorized"
+
+
+def test_public_projections_omit_internal_metadata(http_board):
+    from contextlib import closing
+    import json
+    import sqlite3
+
+    task, claim = http_board.start()
+    http_board.question(task, claim)
+    marker = "internal-fixture-marker"
+    with closing(sqlite3.connect(http_board.database)) as db, db:
+        db.execute("UPDATE events SET data=json_set(data, '$.internal_annotation', ?, '$.worktree', ?)", (marker, marker))
+    headers = http_board.owner_headers()
+    for path in _resources(task):
+        reply = http_board.call("GET", "/api/v1/" + path, headers=headers)
+        assert reply.status == 200, path
+        serialized = json.dumps(reply.data)
+        assert marker not in serialized
+        assert str(http_board.repo) not in serialized
+        _assert_public_keys(reply.data)
+        assert reply.headers["Cache-Control"] == "no-store"
+
+
+def test_hidden_and_missing_resources_indistinguishable(http_board, monkeypatch):
+    from agent_board.store_threads import Boards
+    from agent_board.web_api.context import ApiState
+
+    task = http_board.create()["task_id"]
+    headers = http_board.owner_headers()
+    monkeypatch.setattr(ApiState, "_visibility", lambda _: Boards(frozenset()))
+    for suffix in ("", "/events"):
+        hidden = http_board.call("GET", f"/api/v1/tasks/{task}{suffix}", headers=headers)
+        missing = http_board.call("GET", f"/api/v1/tasks/T999999{suffix}", headers=headers)
+        assert hidden.status == missing.status == 404
+        assert hidden.data == missing.data
+    for resource in ("boards", "tasks", "pending", "presence", "activity"):
+        reply = http_board.call("GET", "/api/v1/" + resource, headers=headers)
+        assert reply.status == 200, resource
+        assert reply.data["items"] == []
+        assert reply.data["next_cursor"] is None
+
+
+def test_public_event_timestamp_is_utc_rfc3339(http_board):
+    from datetime import datetime, timedelta
+
+    task = http_board.create()["task_id"]
+    reply = http_board.call("GET", f"/api/v1/tasks/{task}/events", headers=http_board.owner_headers())
+    stamp = reply.data["items"][0]["created_at"]
+    assert isinstance(stamp, str)
+    parsed = datetime.fromisoformat(stamp)
+    assert parsed.utcoffset() == timedelta(0)
+    assert parsed.timestamp() == http_board.clock.now()
+
+
+def test_task_continuation_survives_inserts_and_rejects_changed_filter(http_board):
+    from urllib.parse import urlencode
+
+    ids = [http_board.create()["task_id"] for _ in range(3)]
+    headers = http_board.owner_headers()
+    page = http_board.call("GET", "/api/v1/tasks?limit=1", headers=headers)
+    assert [item["id"] for item in page.data["items"]] == [ids[2]]
+    cursor = page.data["next_cursor"]
+    http_board.create()
+    continuation = urlencode({"before": cursor})
+    page = http_board.call("GET", "/api/v1/tasks?" + continuation, headers=headers)
+    assert [item["id"] for item in page.data["items"]] == ids[1::-1]
+    assert page.data["next_cursor"] is None
+    reply = http_board.call("GET", "/api/v1/tasks?state=ready&" + continuation, headers=headers)
+    assert (reply.status, reply.data["error"]["code"]) == (400, "invalid_cursor")
+
+
+def test_bootstrap_opt_in_and_session_generation_agree(http_board):
+    http_board.create()
+    headers = http_board.owner_headers()
+    generation = http_board.call("GET", "/api/v1/session", headers=headers).data["generation"]
+    for query, requested in (("", False), ("?live_bootstrap=true", True)):
+        reply = http_board.call("GET", "/api/v1/overview" + query, headers=headers)
+        assert reply.status == 200
+        assert reply.data["generation"] == generation
+        assert bool(reply.data["bootstrap_cursor"]) is requested
+        assert reply.data["snapshot_event_id"].startswith("e-")
+
+
+def test_overview_contract_has_closed_counts_and_recency(http_board):
+    from datetime import datetime
+
+    from agent_board.states import STATES
+    from agent_board.web_api import create_api_app
+
+    task, claim = http_board.start()
+    http_board.question(task, claim)
+    reply = http_board.call("GET", "/api/v1/overview", headers=http_board.owner_headers())
+    assert reply.status == 200
+    assert set(reply.data["counts"]) == set(STATES)
+    assert reply.data["counts"]["cancelled"] == {"count": 0, "capped": False}
+    ask = reply.data["pending"]["items"][0]
+    assert datetime.fromisoformat(ask["asked_at"]).timestamp() == http_board.clock.now()
+    models = create_api_app().openapi()["components"]["schemas"]
+    counts = models["TaskCounts"]
+    assert counts["additionalProperties"] is False
+    assert set(counts["required"]) == set(STATES)
+    assert set(models["PresenceClaim"]["properties"]["state"]["enum"]) == set(STATES)
+    assert set(models["PresenceItem"]["properties"]["kind"]["enum"]) == {"claude", "codex", "cursor", "opencode", "other"}
+
+
+def test_event_union_is_narrowable_and_tasks_have_latest_time(http_board):
+    from datetime import datetime
+
+    from agent_board.server import _WAIT_EVENT_TYPES
+    from agent_board.web_api import create_api_app
+    from agent_board.web_api.tasks import _EVENT_MODELS
+
+    schema = create_api_app().openapi()
+    models = schema["components"]["schemas"]
+    system = set(models["SystemEvent"]["properties"]["type"]["enum"])
+    assert system.isdisjoint(_EVENT_MODELS)
+    assert _WAIT_EVENT_TYPES - (system | set(_EVENT_MODELS)) == DEFERRED_DOC_WAIT_KINDS | DEFERRED_TASK_WAIT_KINDS
+    for resource in schema["paths"].values():
+        for parameter in resource["get"].get("parameters", []):
+            if parameter["name"] == "before":
+                assert any(branch.get("maxLength") == 512 for branch in parameter["schema"]["anyOf"])
+    task = http_board.create()["task_id"]
+    headers = http_board.owner_headers()
+    listing = http_board.call("GET", "/api/v1/tasks", headers=headers).data["items"][0]
+    detail = http_board.call("GET", "/api/v1/tasks/" + task, headers=headers).data
+    assert detail["latest_event_at"] == listing["latest_event_at"]
+    assert datetime.fromisoformat(detail["latest_event_at"]).timestamp() == http_board.clock.now()
+    response = http_board.call("GET", "/api/v1/tasks?before=" + "a" * 513, headers=headers)
+    assert (response.status, response.data["error"]["code"]) == (400, "invalid_cursor")
+
+
+def test_rest_doc_comment_uses_unknown_without_invalid_payload_fallback(http_board, caplog):
+    from agent_board.web_api.tasks import EventPage, SystemEvent
+    from conftest import BUILDER
+    from helpers_server import CHANNEL
+
+    sentinel = "doc-comment-payload-044"
+    initial = http_board.ok(
+        "POST",
+        "/docs/create",
+        as_agent=BUILDER,
+        body={
+            "board": CHANNEL,
+            "title": "Notes",
+            "body": "Page",
+            "reason": "Initial",
+        },
+    )
+    comment = http_board.ok("POST", "/docs/comment", as_agent=BUILDER, body={"doc_id": initial["subject"], "text": sentinel})
+    response = http_board.call("GET", "/api/v1/activity", headers=http_board.owner_headers())
+    assert response.status == 200
+    assert sentinel not in str(response.data)
+    (item,) = (event for event in EventPage.model_validate(response.data).items if event.id == comment["id"])
+    assert isinstance(item, SystemEvent)
+    assert item.type == "unknown"
+    assert item.payload.model_dump() == {}
+    assert "event_payload_invalid" not in caplog.text
+
+
+def test_rest_task_move_deferred_to_unknown(http_board, caplog):
+    from conftest import COORDINATOR
+    from helpers_server import CHANNEL
+    from agent_board.web_api.tasks import EventPage, SystemEvent
+
+    item = http_board.create()
+    http_board.ok("POST", "/team/create", as_agent=COORDINATOR, body={"team": "destination", "channel": CHANNEL})
+    event = http_board.ok(
+        "POST",
+        f"/tasks/{item['task_id']}/move",
+        as_agent=COORDINATOR,
+        body={
+            "cause": item["id"],
+            "team": "destination",
+            "expected_team": "claude",
+            "expected_state": "ready",
+        },
+    )
+    response = http_board.call("GET", "/api/v1/activity", headers=http_board.owner_headers())
+    assert response.status == 200
+    (entry,) = (e for e in EventPage.model_validate(response.data).items if e.id == event["id"])
+    assert isinstance(entry, SystemEvent) and entry.type == "unknown" and entry.payload.model_dump() == {}
+    assert "event_payload_invalid" not in caplog.text

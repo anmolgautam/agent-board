@@ -1,0 +1,242 @@
+from concurrent.futures import ThreadPoolExecutor
+import multiprocessing
+from multiprocessing.connection import Connection
+from queue import Queue
+from threading import Event
+from time import monotonic
+
+import pytest
+
+from agent_board.store import Store
+from agent_board.store_common import MAX_PAGE_SIZE
+from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
+from helpers_server import BoardHTTP, http_board  # noqa: F401
+
+
+def watch_inbox(monkeypatch, actor):
+    checks = Queue()
+    original = Store.inbox
+
+    def checked(store, who, **kwargs):
+        entries = original(store, who, **kwargs)
+        if who == actor:
+            checks.put(entries)
+        return entries
+
+    monkeypatch.setattr(Store, "inbox", checked)
+    return checks
+
+
+def receive_then_pause(board: BoardHTTP, pipe: Connection):
+    pipe.send(board.ok("GET", "/wait?timeout=3", as_agent=BUILDER))
+    pipe.close()
+    Event().wait(10)
+
+
+def test_reply_before_wait_returns_immediately_and_only_once_in_thread(http_board):
+    task, claim = http_board.start()
+    ask = http_board.question(task, claim)
+    http_board.drain(BUILDER)
+    decision = ask["data"]["decision_id"]
+    answer = http_board.relay(decision, "overall")
+    before = monotonic()
+    assert http_board.ok("GET", "/wait?timeout=3", as_agent=BUILDER) == {"entries": [answer]}
+    assert monotonic() - before < 1
+    assert http_board.relay(decision, "overall") == answer
+    events = http_board.ok("GET", f"/tasks/{task}/thread", as_agent=BUILDER)["events"]
+    assert [event for event in events if event["type"] == "decision.answer"] == [answer]
+
+
+def test_client_crash_replays_delivery_and_action_until_acked(http_board, monkeypatch):
+    task, claim = http_board.start()
+    request_path = f"/tasks/{task}/review/request"
+    request = http_board.ok("POST", request_path, as_agent=BUILDER,
+                            body={"claim_id": claim, "commit": "a1b2c30"})
+    http_board.drain(BUILDER)
+    checks = watch_inbox(monkeypatch, BUILDER)
+    context = multiprocessing.get_context("spawn")
+    reader, writer = context.Pipe(duplex=False)
+    client = context.Process(target=receive_then_pause, args=(http_board, writer))
+    client.start()
+    writer.close()
+    try:
+        assert checks.get(timeout=2) == []
+        verdict = http_board.ok("POST", f"/tasks/{task}/review/verdict", as_agent=REVIEWER, body={
+            "commit": "a1b2c30", "cause": request["id"], "text": "Fix clear", "result": "findings",
+        })
+        assert reader.poll(5)
+        assert reader.recv() == {"entries": [verdict]}
+        client.kill()
+        client.join(timeout=5)
+        assert client.exitcode is not None and client.exitcode < 0
+    finally:
+        if client.is_alive():
+            client.kill()
+            client.join(timeout=5)
+        client.close()
+        reader.close()
+
+    assert http_board.ok("GET", "/wait?timeout=0", as_agent=BUILDER) == {"entries": [verdict]}
+    body = {"claim_id": claim, "commit": "d4e5f60", "cause": verdict["id"]}
+    fixed = http_board.ok("POST", request_path, as_agent=BUILDER, body=body)
+    assert http_board.ok("POST", request_path, as_agent=BUILDER, body=body) == fixed
+    events = http_board.ok("GET", f"/tasks/{task}/thread", as_agent=BUILDER)["events"]
+    assert [event for event in events if event["cause"] == verdict["id"]] == [fixed]
+    assert http_board.ack(BUILDER, verdict["id"]) == 1
+    assert http_board.ack(BUILDER, verdict["id"]) == 0
+    assert http_board.ok("GET", "/wait?timeout=0", as_agent=BUILDER) == {"timeout": True}
+
+
+def test_committed_post_wakes_only_with_deliveries(http_board, monkeypatch):
+    from agent_board import server
+
+    task, _ = http_board.start()
+    checks = watch_inbox(monkeypatch, OBSERVER)
+    monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 10.0)
+    waiting = http_board.background_wait(OBSERVER)
+    assert checks.get(timeout=1) == []
+
+    route = f"/tasks/{task}/post"
+    http_board.ok("POST", route, as_agent=COORDINATOR, body={"text": "Unrelated"})
+    assert checks.get(timeout=1) == []
+    assert waiting.empty()
+    before = monotonic()
+    post = http_board.ok("POST", route, as_agent=COORDINATOR, body={"text": f"@{OBSERVER} heads up"})
+    assert waiting.get(timeout=1) == {"entries": [post]}
+    assert monotonic() - before < 1
+
+
+def test_filtered_wait_rechecks_after_unrelated_delivery_and_wakes_for_match(http_board, monkeypatch):
+    from agent_board import server
+
+    task, _ = http_board.start()
+    checks = watch_inbox(monkeypatch, OBSERVER)
+    monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 10.0)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(http_board.ok, "GET", "/wait?timeout=3&type=question.ask,review.request",
+                              as_agent=OBSERVER)
+        assert checks.get(timeout=1) == []
+
+        post = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR,
+                             body={"text": f"@{OBSERVER} progress update"})
+        assert checks.get(timeout=1) == []
+        assert not waiting.done()
+
+        question = http_board.ok("POST", f"/tasks/{task}/ask", as_agent=COORDINATOR,
+                                 body={"target": f"@{OBSERVER}", "text": "Ready to review?"})
+        assert waiting.result(timeout=1) == {"entries": [question]}
+
+    assert http_board.ok("GET", "/wait?timeout=0&type=question.ask", as_agent=OBSERVER) == {"entries": [question]}
+    assert http_board.ok("GET", "/wait?timeout=0", as_agent=OBSERVER) == {"entries": [post, question]}
+
+
+@pytest.mark.parametrize(("query", "status", "code"), [
+    ("type=", 400, "invalid_input"),
+    ("type=post,", 400, "invalid_input"),
+    ("type=post,%20", 400, "invalid_input"),
+    ("type=question_ask", 400, "invalid_input"),
+    ("type=claim.stale", 400, "invalid_input"),
+    ("type=claim.taken_over", 400, "invalid_input"),
+    ("type=post,question_ask", 400, "invalid_input"),
+    ("type=post&type=question.ask", 400, "invalid_input"),
+    ("type=" + ",".join(["post"] * (MAX_PAGE_SIZE + 1)), 413, "too_large"),
+])
+def test_wait_rejects_invalid_type_queries(http_board, query, status, code):
+    reply = http_board.call("GET", f"/wait?timeout=0&{query}", as_agent=BUILDER)
+    assert (reply.status, reply.data) == (status, {"error": code})
+
+
+@pytest.mark.parametrize(("types", "status", "code"), [
+    ("question_ask", 400, "invalid_input"),
+    ("post,", 400, "invalid_input"),
+    (",".join(["post"] * (MAX_PAGE_SIZE + 1)), 413, "too_large"),
+])
+def test_invalid_filter_keeps_the_callers_open_wait(http_board, monkeypatch, types, status, code):
+    task, _ = http_board.start()
+    checks = watch_inbox(monkeypatch, OBSERVER)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(http_board.ok, "GET", "/wait?timeout=3&type=question.ask", as_agent=OBSERVER)
+        assert checks.get(timeout=1) == []
+
+        rejected = http_board.call("GET", f"/wait?timeout=0&type={types}", as_agent=OBSERVER)
+        assert (rejected.status, rejected.data) == (status, {"error": code})
+
+        question = http_board.ok("POST", f"/tasks/{task}/ask", as_agent=COORDINATOR,
+                                 body={"target": f"@{OBSERVER}", "text": "Ready to review?"})
+        assert waiting.result(timeout=1) == {"entries": [question]}
+
+
+@pytest.mark.parametrize("query", ["", "&type=state.stale"])
+def test_idle_expiry_reaches_waiter(http_board, monkeypatch, query):
+    task, _ = http_board.start()
+    http_board.drain(COORDINATOR)
+    checks = watch_inbox(monkeypatch, COORDINATOR)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(http_board.ok, "GET", f"/wait?timeout=3{query}", as_agent=COORDINATOR)
+        assert checks.get(timeout=1) == []
+        http_board.clock.advance(601)
+        entries = waiting.result(timeout=2)["entries"]
+    assert [(event["task_id"], event["type"], event["state"]) for event in entries] == [
+        (task, "state.stale", "stale"),
+    ]
+
+
+def test_refused_decision_still_wakes_waiters_on_expiry(http_board, monkeypatch):
+    from agent_board import server
+
+    created = http_board.create()
+    task = created["task_id"]
+    http_board.ok("POST", "/claim", as_agent=BUILDER, body=http_board.claim_body(task))
+    http_board.drain(BUILDER)
+    checks = watch_inbox(monkeypatch, BUILDER)
+    monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 10.0)
+    waiting = http_board.background_wait(BUILDER)
+    assert checks.get(timeout=1) == []
+
+    http_board.clock.advance(600)
+    response = http_board.call("POST", f"/tasks/{task}/decision/ask", as_agent=COORDINATOR, body={
+        "cause": created["id"], "question": "Choose?", "recommendation": "A", "options": ["A", "B"],
+    })
+    assert (response.status, response.data) == (409, {"error": "invalid_transition"})
+    entries = waiting.get(timeout=1)["entries"]
+    assert [(event["task_id"], event["type"], event["state"]) for event in entries] == [
+        (task, "state.stale", "stale"),
+    ]
+
+
+def test_second_wait_replaces_first_and_empty_wait_times_out(http_board, monkeypatch):
+    checks = watch_inbox(monkeypatch, OBSERVER)
+    first = http_board.background_wait(OBSERVER)
+    assert checks.get(timeout=1) == []
+    before = monotonic()
+    second = http_board.background_wait(OBSERVER, timeout=0.2)
+    assert first.get(timeout=1) == {"replaced": True}
+    assert second.get(timeout=1) == {"timeout": True}
+    assert monotonic() - before >= 0.18
+
+
+def test_wait_returns_oldest_fifty_then_remainder(http_board):
+    task = http_board.create()
+    for index in range(54):
+        http_board.ok("POST", f"/tasks/{task['task_id']}/post", as_agent=COORDINATOR,
+                      body={"text": f"Post {index}"})
+    first = http_board.ok("GET", "/wait?timeout=0", as_agent=REVIEWER)["entries"]
+    assert len(first) == 50
+    assert first[0]["id"] == task["id"]
+    assert http_board.ack(REVIEWER, *(entry["id"] for entry in first)) == 50
+    remainder = http_board.ok("GET", "/wait?timeout=0", as_agent=REVIEWER)["entries"]
+    assert len(remainder) == 5
+    ids = [int(event["id"][2:]) for event in first + remainder]
+    assert ids == sorted(set(ids))
+
+
+def test_wait_timeout_defaults_to_cap_and_clamps_larger_requests(http_board, monkeypatch):
+    from agent_board import server
+
+    assert server._MAX_WAIT_SECONDS == 30.0
+    monkeypatch.setattr(server, "_MAX_WAIT_SECONDS", 0.2)
+    for path in ("/wait", "/wait?timeout=300"):
+        before = monotonic()
+        assert http_board.ok("GET", path, as_agent=OBSERVER) == {"timeout": True}
+        assert 0.18 <= monotonic() - before < 1

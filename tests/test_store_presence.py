@@ -1,0 +1,292 @@
+"""Test the frozen, channel-scoped presence projections in temporary stores."""
+
+from dataclasses import FrozenInstanceError, asdict
+import json
+from time import perf_counter
+
+import pytest
+
+from agent_board.errors import NotAllowed
+from agent_board.store_identity import ensure_channel
+from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER, legacy_channels
+from helpers_server import CHANNEL
+
+
+@pytest.fixture
+def presence():
+    from agent_board import store_presence
+    return store_presence
+
+
+def _agent(page, name):
+    return next(row for row in page.agents if row.name == name)
+
+
+def _who(presence, board, actor=BUILDER, channel=CHANNEL, **kwargs):
+    with board.store._read() as now:
+        return presence.who(board.store._db, actor, channel, now=now, **kwargs)
+
+
+def _queries(board):
+    statements = []
+    board.store._db.set_trace_callback(statements.append)
+    return statements
+
+
+def _read_statements(statements):
+    return [sql for statement in statements if (sql := statement.strip()).startswith(("SELECT", "WITH"))]
+
+
+def test_membership_is_checked_before_loading_rows(presence, board):
+    board.store.join("outsider", "codex", channels=["other"])
+    statements = _queries(board)
+    try:
+        with pytest.raises(NotAllowed):
+            _who(presence, board, actor="outsider")
+    finally:
+        board.store._db.set_trace_callback(None)
+    reads = _read_statements(statements)
+    assert len(reads) == 1 and "team_members" in reads[0]
+
+
+@pytest.mark.parametrize("add_members, count", [(0, 5), (45, 50)])
+def test_page_queries_are_bounded_and_read_only(presence, board, add_members, count):
+    for index in range(add_members):
+        board.store.join(f"a{index:02}", "codex", channels=[CHANNEL], team="claude")
+    old_changes = board.store._db.total_changes
+    statements = _queries(board)
+    try:
+        page = _who(presence, board)
+    finally:
+        board.store._db.set_trace_callback(None)
+    assert len(page.agents) == count
+    reads = _read_statements(statements)
+    assert len(reads) == 6
+    member_plan = [row[3] for row in board.store._db.execute("EXPLAIN QUERY PLAN " + reads[1])]
+    assert any("team_members" in detail and "channel=? AND agent<?" in detail for detail in member_plan)
+    assert not any(sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE")) for sql in statements)
+    assert board.store._db.total_changes == old_changes
+    assert page.lead.holder == COORDINATOR
+    assert any(slot.holder == COORDINATOR and slot.team == "claude" for slot in page.coordinators)
+
+
+def test_cursor_returns_next_lower_page_in_ascending_order(presence, board):
+    for index in range(46):
+        board.store.join(f"a{index:02}", "codex", channels=[CHANNEL], team="claude")
+
+    page = _who(presence, board)
+    assert len(page.agents) == 50 and page.next_before == page.agents[0].name == "a01"
+    lower = _who(presence, board, before="A01")
+    assert [agent.name for agent in lower.agents] == ["a00"]
+    assert lower.next_before is None
+
+
+def test_owner_batch_pages_are_independent_and_include_empty_channels(presence, board):
+    board.store.join("other-person", "codex", channels=["other"])
+    with board.store._write():
+        ensure_channel(board.store._db, "empty")
+    statements = _queries(board)
+    try:
+        with board.store._read() as now:
+            pages = presence.who_owner(board.store._db, [CHANNEL, "other", "empty", "missing"], per_channel=2, now=now)
+    finally:
+        board.store._db.set_trace_callback(None)
+
+    assert set(pages) == {CHANNEL, "other", "empty"}
+    assert len(pages[CHANNEL].agents) == 2 and pages[CHANNEL].next_before
+    assert [member.name for member in pages["other"].agents] == ["other-person"]
+    assert pages["empty"].agents == ()
+    assert len(_read_statements(statements)) == 7
+
+
+def test_persisted_status_and_privacy(presence, board):
+    task, _ = board.start()
+    board.question(task, board.store.claim_check(BUILDER, task, "c-1"))
+    with board.store._write():
+        board.store._db.execute("UPDATE sessions SET last_seen=100 WHERE name=?", (BUILDER,))
+        board.store._db.execute("UPDATE sessions SET last_seen=NULL WHERE name=?", (REVIEWER,))
+        board.store._db.execute("UPDATE sessions SET ended_at=110 WHERE name=?", (REPLACEMENT,))
+        board.store._db.execute("DELETE FROM sessions WHERE name=?", (OBSERVER,))
+
+    board.clock.advance(600)
+    page = _who(presence, board)
+    assert _agent(page, BUILDER).status == "active"
+    board.clock.advance(1)
+    page = _who(presence, board)
+    assert _agent(page, BUILDER).status == "quiet"
+    assert _agent(page, REVIEWER).status == "not seen"
+    assert _agent(page, REPLACEMENT).session == "ended"
+    assert _agent(page, REPLACEMENT).ended_at == 110
+    assert _agent(page, OBSERVER).session == "none"
+    assert asdict(_agent(page, BUILDER).pickup) == {
+        "source": "w2", "open": 0, "oldest_request": None, "oldest_waited_s": None, "capped": False,
+    }
+    serialized = json.dumps(asdict(page))
+    private = board.store._db.execute("SELECT handle,secret_hash FROM sessions WHERE name=?", (BUILDER,)).fetchone()
+    for forbidden in (*private, str(board.worktree), "per tool or overall?", "capacity", "last_pickup"):
+        assert forbidden not in serialized
+    with pytest.raises(FrozenInstanceError):
+        page.channel = "other"
+
+
+def test_claims_are_scoped_and_done_and_expired_claims_are_read_only(presence, board):
+    live, _ = board.start()
+    done, _ = board.start()
+    with board.store._write():
+        board.store._db.execute("UPDATE tasks SET state='done' WHERE id=?", (int(done[1:]),))
+    board.clock.advance(601)
+    changes = board.store._db.total_changes
+
+    page = _who(presence, board)
+    claim, = _agent(page, BUILDER).claims
+    assert (claim.task, claim.state) == (live, "stale")
+    assert board.store._db.total_changes == changes
+
+
+def _insert_inbox_events(board, subject, actor, count, *, first_at=100):
+    event_ids = []
+    for offset in range(count):
+        event = board.store._db.execute(
+            "INSERT INTO events(thread_id,type,state,created_at,data) VALUES (?,'post','ready',?,'{}')",
+            (int(subject[1:]), first_at + offset),
+        ).lastrowid
+        board.store._db.execute("INSERT INTO inbox(agent,event_id) VALUES (?,?)", (actor, event))
+        event_ids.append(f"e-{event}")
+    return event_ids
+
+
+def test_foreign_deliveries_and_role_data_do_not_affect_presence(presence, board):
+    store = board.store
+    other = "other"
+    for member in (COORDINATOR, BUILDER, REVIEWER):
+        legacy_channels(store, member, [CHANNEL, other], team="claude")
+    store.coordinator_take(COORDINATOR, other)
+    store.join("other-parent", "codex", channels=[other], team="claude")
+    store.join("local-helper", "codex", channels=[CHANNEL], team="claude")
+    foreign = store.create_task(COORDINATOR, other, "Foreign title", builder=BUILDER, reviewer=REVIEWER)
+    claim = store.claim(BUILDER, foreign.task_id, worktree=board.replacement)
+    store.review_request(BUILDER, foreign.task_id, claim.id, "abcdef0")
+    with store._write():
+        store._db.execute("UPDATE agents SET joined_by='other-parent' WHERE name='local-helper'")
+        _insert_inbox_events(board, foreign.task_id, BUILDER, 550)
+    before = _who(presence, board)
+    assert _agent(before, BUILDER).unread.count == 0 and not _agent(before, BUILDER).unread.capped
+    assert not _agent(before, BUILDER).claims and not _agent(before, REVIEWER).reviews_owed
+    helper = _agent(before, "local-helper")
+    assert helper.helper_of is None and "helper" in helper.roles
+
+    local, local_claim = board.start()
+    request = store.review_request(BUILDER, local, local_claim.id, "abcdef1")
+    with store._write():
+        matching = _insert_inbox_events(board, local, BUILDER, 48, first_at=200)
+    current = _who(presence, board)
+    unread = _agent(current, BUILDER).unread
+    assert unread.count == 49 and not unread.capped
+    assert unread.oldest_at == 100 and unread.oldest_event != matching[0]
+    assert [claim.task for claim in _agent(current, BUILDER).claims] == [local]
+    owed, = _agent(current, REVIEWER).reviews_owed
+    assert (owed.task, owed.request_event, owed.picked_up) == (local, request.id, False)
+    with store._write():
+        _insert_inbox_events(board, local, BUILDER, 1)
+    unread_at_cap = _agent(_who(presence, board), BUILDER).unread
+    assert unread_at_cap.count == 50 and not unread_at_cap.capped
+    with store._write():
+        _insert_inbox_events(board, local, BUILDER, 1)
+    above_cap = _agent(_who(presence, board), BUILDER).unread
+    assert above_cap.count == 50 and above_cap.capped
+    assert (unread_at_cap.oldest_event, unread_at_cap.oldest_at) == (unread.oldest_event, unread.oldest_at)
+
+
+def test_500_matching_unreads_with_5000_done_tasks(presence, board):
+    task, _ = board.start()
+    with board.store._write():
+        db = board.store._db
+        for number in range(1000, 6000):
+            db.execute("INSERT INTO threads(id,channel,kind) VALUES (?,?,'task')", (number, CHANNEL))
+            db.execute("INSERT INTO tasks(id,channel,state,owned_files) VALUES (?,?,'done','[]')", (number, CHANNEL))
+            db.execute("INSERT INTO claims(task_id,agent,worktree) VALUES (?,?,?)", (number, BUILDER, str(board.worktree)))
+        _insert_inbox_events(board, task, BUILDER, 500)
+    before = perf_counter()
+    page = _who(presence, board)
+    elapsed = perf_counter() - before
+    row = _agent(page, BUILDER)
+    assert not row.claims_more and [claim.task for claim in row.claims] == [task]
+    assert row.unread.count == 50 and row.unread.capped
+    print(f"Sparse presence read: {elapsed * 1000:.2f} ms")
+
+
+def test_claim_and_review_caps_preserve_channel_local_order(presence, board):
+    expected = []
+    for _ in range(6):
+        task, claim = board.start()
+        review = board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+        expected.append((task, review.id))
+
+    page = _who(presence, board)
+    builder = _agent(page, BUILDER)
+    assert builder.claims_more
+    assert [claim.task for claim in builder.claims] == [task for task, _ in expected[:5]]
+    assert [(review.task, review.request_event) for review in _agent(page, REVIEWER).reviews_owed] == expected[:5]
+
+
+def test_reviews_scan_the_large_channel_once_for_a_wide_page(presence, board):
+    task, claim = board.start()
+    request = board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    member_names = [REVIEWER, *(f"extra-{i}" for i in range(49))]
+    db = board.store._db
+    with board.store._write():
+        db.execute("""
+            INSERT INTO threads(id,channel,kind)
+            SELECT value,?,'task' FROM json_each(?)
+        """, (CHANNEL, json.dumps(list(range(1000, 51000)))))
+        db.execute("""
+            INSERT INTO tasks(id,channel,state,owned_files)
+            SELECT id,channel,'done','[]' FROM threads WHERE id>=1000
+        """)
+
+    def measure(members):
+        vm_steps = 0
+
+        def count_steps():
+            nonlocal vm_steps
+            vm_steps += 1000
+            return 0
+
+        db.set_progress_handler(count_steps, 1000)
+        begin = perf_counter()
+        try:
+            reviews = presence._reviews(db, json.dumps([(CHANNEL, member) for member in members]))
+        finally:
+            db.set_progress_handler(None, 0)
+        owed, = reviews[CHANNEL, REVIEWER]
+        assert (owed.task, owed.request_event) == (task, request.id)
+        return vm_steps, (perf_counter() - begin) * 1000
+
+    narrow_steps, narrow_ms = measure([REVIEWER])
+    wide_steps, wide_ms = measure(member_names)
+    assert 0 < narrow_steps <= wide_steps < 2 * narrow_steps
+    print(f"50k done reviews: 1 projected reviewer {narrow_ms:.2f} ms/{narrow_steps} steps; "
+          f"50 reviewers {wide_ms:.2f} ms/{wide_steps} steps")
+
+
+def test_foreign_unread_scan_cost_keeps_foreign_rows_out_of_output(presence, board):
+    store = board.store
+    other = "other"
+    ensure_channel(store._db, other)
+    other_thread = store._db.execute("SELECT id FROM threads WHERE channel=? AND kind='room'", (other,)).fetchone()[0]
+    with store._write():
+        store._db.execute("""
+            WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<100000)
+            INSERT INTO events(thread_id,type,state,created_at,data)
+            SELECT ?,'post','ready',n,'{}' FROM numbers
+        """, (other_thread,))
+        store._db.execute(
+            "INSERT INTO inbox(agent,event_id) SELECT ?,id FROM events WHERE thread_id=?",
+            (BUILDER, other_thread),
+        )
+    begin = perf_counter()
+    projected = _who(presence, board)
+    elapsed = (perf_counter() - begin) * 1000
+    unread = _agent(projected, BUILDER).unread
+    assert (unread.count, unread.capped, unread.oldest_event, unread.oldest_at) == (0, False, None, None)
+    print(f"Presence with 100k foreign inbox rows: {elapsed:.2f} ms")

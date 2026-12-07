@@ -1,0 +1,83 @@
+import type { ReadAdapter } from "./types";
+
+/** A read failure with a status, server error code and optional retry delay. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly retryAfterMs?: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+function retryDelay(value: string | null, now: number): number {
+  if (!value) return 2000;
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+  return Number.isFinite(delay) ? Math.max(0, delay) : 2000;
+}
+
+async function readError(response: Response): Promise<ApiError> {
+  const delay = response.status === 503 ? retryDelay(response.headers.get("Retry-After"), Date.now()) : undefined;
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  const error = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+  if (typeof error?.code === "string" && typeof error.message === "string") {
+    return new ApiError(response.status, error.code, error.message, delay);
+  }
+  const code = response.status === 401 ? "unauthorized" : "request_failed";
+  return new ApiError(response.status, code, "The read request failed.", delay);
+}
+
+/** Read from T81's fixed, credentialed same-origin JSON routes. */
+export function createFetchAdapter(request: typeof fetch = (...args) => fetch(...args)): ReadAdapter {
+  async function get<T>(path: string, query: object = {}, signal?: AbortSignal): Promise<T> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) params.set(key, String(value));
+    }
+    const url = "/api/v1" + path + (params.size ? "?" + params.toString() : "");
+    try {
+      const response = await request(url, {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+        headers: { Accept: "application/json" },
+        signal,
+      });
+      if (!response.ok) throw await readError(response);
+      return await response.json() as T;
+    } catch (error) {
+      if (error instanceof ApiError || signal?.aborted) throw error;
+      throw new ApiError(0, "connection_error", "The server could not be reached.");
+    }
+  }
+
+  const taskPath = (id: string) => {
+    // encodeURIComponent does not escape dot segments, which the browser normalizes.
+    if (id === "." || id === ".." || !id) {
+      throw new ApiError(400, "invalid_input", "Invalid task ID.");
+    }
+    return "/tasks/" + encodeURIComponent(id);
+  };
+
+  return {
+    overview: (board, signal) => get("/overview", { board }, signal),
+    tasks: (query, signal) => get("/tasks", query, signal),
+    taskDetail: async (id, signal) => get(taskPath(id), {}, signal),
+    thread: async (id, query, signal) => get(taskPath(id) + "/events", query, signal),
+    activity: (query, signal) => get("/activity", query, signal),
+    presence: (query, signal) => get("/presence", query, signal),
+    pending: (query, signal) => get("/pending", query, signal),
+    boards: (query, signal) => get("/boards", query, signal),
+    session: (signal) => get("/session", {}, signal),
+    bootstrap: (signal) => get("/overview", { live_bootstrap: true }, signal),
+  };
+}

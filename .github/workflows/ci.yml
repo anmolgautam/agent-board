@@ -1,0 +1,163 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: ruff
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Ruff
+        run: python -m ruff check
+
+  test:
+    name: py${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Tests
+        run: python -m pytest --cov=agent_board --cov-fail-under=86
+      - name: Strict mypy
+        run: python -m mypy --strict
+
+  locked-web:
+    name: Locked web runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements/*.lock
+      - name: Install locked CI bootstrap
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements/ci-bootstrap.lock
+      - name: Verify dependency locks
+        shell: bash
+        env:
+          UV_EXCLUDE_NEWER: "2026-12-06T00:00:00Z"
+        run: |
+          git ls-files --error-unmatch requirements/{web,ci-bootstrap,ci-dev}.lock
+          # Starlette is transitive, so constrain it only when compiling the lock.
+          printf '%s\n' 'starlette==1.10.0' |
+            uv pip compile pyproject.toml --constraints - --python-version 3.12 --universal --generate-hashes \
+              --custom-compile-command 'CI Verify dependency locks (web runtime only)' -o requirements/web.lock
+          printf '%s\n' 'uv==0.13.13' 'setuptools==84.2.1' |
+            uv pip compile - --python-version 3.12 --universal --generate-hashes \
+              --custom-compile-command 'CI Verify dependency locks (CI lock generator and editable build backend)' -o requirements/ci-bootstrap.lock
+          uv pip compile pyproject.toml --extra dev --constraints requirements/web.lock \
+            --python-version 3.12 --universal --generate-hashes \
+            --custom-compile-command 'CI Verify dependency locks (web runtime and dev tools)' -o requirements/ci-dev.lock
+          git diff --exit-code -- requirements/{web,ci-bootstrap,ci-dev}.lock
+      - name: Install locked runtime and dev tools
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements/ci-dev.lock
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
+      - name: Tests
+        run: python -m pytest --cov=agent_board --cov-fail-under=86
+
+  web-v2:
+    name: web-v2
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web-v2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: web-v2/.nvmrc
+          cache: npm
+          cache-dependency-path: web-v2/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Vitest
+        run: npx vitest run
+      - name: Type check
+        run: npx tsc -b
+      - name: Build
+        run: npm run build
+
+  gate-rules:
+    name: gate rules
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # The gate script and policy come from the BASE commit, never from the change under
+      # test. File ownership needs the board, which CI does not have: it is a local
+      # merge condition (gates-and-runners.md). A change to the gate itself fails here
+      # with "lead review required".
+      - name: Rule greps from the trusted base
+        run: |
+          set -eu
+          for ref in "$BASE_SHA" "$CANDIDATE_SHA"; do
+            test "$(git cat-file -t "$ref")" = commit
+          done
+          script=skills/agent-board/scripts/gate.sh
+          entry=$(git ls-tree "$BASE_SHA" -- "$script")
+          if [ -z "$entry" ]; then
+            previous=$(git log -1 --full-history --format=%H "$BASE_SHA" -- "$script")
+            if [ -n "$previous" ]; then
+              echo "::error::Previously installed gate missing from PR base $BASE_SHA."
+              exit 1
+            fi
+            echo "::notice::No gate on PR base $BASE_SHA. Bootstrap requires lead review of $CANDIDATE_SHA."
+            exit 0
+          fi
+          trusted="$(mktemp)"
+          trap 'rm -f "$trusted"' EXIT
+          git show "$BASE_SHA:$script" > "$trusted"
+          bash "$trusted" "$CANDIDATE_SHA" --base "$BASE_SHA" --rules-only

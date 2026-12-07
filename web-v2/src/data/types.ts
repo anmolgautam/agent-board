@@ -1,0 +1,341 @@
+// T81 draft OpenAPI contract at 4ef660f. Replace these declarations with aliases to
+// ../api/schema when the generated contract is available on the shared base.
+
+export interface AssignmentPayload {
+  builder: string | null;
+  reviewer: string | null;
+}
+
+export interface BoardItem {
+  id: string;
+  label: string;
+  lead: string | null;
+}
+
+export interface CancellationPayload {
+  reason: string;
+}
+
+export interface CommitPayload {
+  commit: string;
+}
+
+export interface DecisionAnswerEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: DecisionAnswerPayload;
+  task_id: string | null;
+  type: "decision.answer";
+}
+
+export interface DecisionAnswerPayload {
+  answer: string;
+  decision_id: string;
+}
+
+export interface DecisionAskEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: DecisionAskPayload;
+  task_id: string | null;
+  type: "decision.ask";
+}
+
+export interface DecisionAskPayload {
+  decision_id: string;
+  options: Array<string>;
+  question: string;
+  recommendation: string;
+}
+
+export interface ErrorMessage {
+  code: "invalid_input" | "invalid_cursor" | "invalid_host" | "unauthorized" | "not_allowed" | "not_found" | "method_not_allowed" | "not_acceptable" | "response_too_large" | "busy" | "unavailable" | "internal_error";
+  message: string;
+}
+
+export interface ErrorResponse {
+  error: ErrorMessage;
+}
+
+export interface EventPage {
+  items: Array<TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | TaskDoneEvent | SystemEvent>;
+  next_cursor: string | null;
+}
+
+export interface OpenDecision {
+  decision_id: string;
+  event_id: string;
+  options: Array<string>;
+  question: string;
+  recommendation: string;
+}
+
+export interface Overview {
+  activity: EventPage;
+  board: string | null;
+  bootstrap_cursor: string | null;
+  counts: TaskCounts;
+  generation: string;
+  pending: PendingPage;
+  snapshot_event_id: string | null;
+  tasks: TaskPage;
+}
+
+export interface BoardPage {
+  items: Array<BoardItem>;
+  next_cursor: string | null;
+}
+
+export interface PendingPage {
+  items: Array<PendingItem>;
+  next_cursor: string | null;
+}
+
+export interface PresencePage {
+  items: Array<PresenceItem>;
+  next_cursor: string | null;
+}
+
+export interface PendingItem {
+  asked_at: string;
+  board: string;
+  event_id: string;
+  id: string;
+  kind: "question.ask" | "decision.ask";
+  question: string;
+  thread_id: string;
+}
+
+export interface PresenceClaim {
+  state: TaskState;
+  task: string;
+  title: string;
+}
+
+export interface PresenceCount {
+  capped: boolean;
+  count: number;
+}
+
+export interface PresenceItem {
+  claims: Array<PresenceClaim>;
+  claims_more: boolean;
+  kind: "claude" | "codex" | "cursor" | "opencode" | "other";
+  tool_name?: string | null;
+  last_seen_at: string | null;
+  name: string;
+  pickup: PresenceCount;
+  reviews_more: boolean;
+  reviews_owed: Array<PresenceReview>;
+  roles: Array<"lead" | "coordinator" | "helper">;
+  status: "active" | "waiting" | "quiet" | "ended" | "not seen";
+  status_since: string | null;
+  team: string | null;
+  unread: PresenceCount;
+}
+
+export interface PresenceReview {
+  request_event: string;
+  task: string;
+}
+
+export type PublicPayload = Record<string, never>;
+
+export interface QuestionAnswerEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: QuestionAnswerPayload;
+  task_id: string | null;
+  type: "question.answer";
+}
+
+export interface QuestionAnswerPayload {
+  answer: string;
+  question_id: string;
+}
+
+export interface QuestionAskEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: QuestionAskPayload;
+  task_id: string | null;
+  type: "question.ask";
+}
+
+export interface QuestionAskPayload {
+  question: string;
+  question_id: string;
+}
+
+export interface ReviewRequestEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: CommitPayload;
+  task_id: string | null;
+  type: "review.request";
+}
+
+export interface SessionStatus {
+  authenticated: true;
+  generation: string;
+}
+
+export interface SystemEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: PublicPayload;
+  task_id: string | null;
+  type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "team.replaced" | "unknown";
+}
+
+export interface TaskAssignEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: AssignmentPayload;
+  task_id: string | null;
+  type: "task.assign";
+}
+
+export interface TaskCancelEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: CancellationPayload;
+  task_id: string | null;
+  type: "task.cancel";
+}
+
+export interface TaskDetail {
+  board: string;
+  brief: string;
+  builder: string | null;
+  coordinator: string | null;
+  current_verdict: VerdictEvent | null;
+  id: string;
+  latest_event_id: string | null;
+  latest_event_at: string | null;
+  next_to_act: string | null;
+  open_decisions: Array<OpenDecision>;
+  open_findings: Array<VerdictEvent>;
+  review_request_id: string | null;
+  reviewer: string | null;
+  state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+  title: string;
+}
+
+export interface TaskDoneEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: TaskDonePayload;
+  task_id: string | null;
+  type: "task.done";
+}
+
+export interface TaskDonePayload {
+  merged_commit: string;
+}
+
+export interface TaskPage {
+  items: Array<TaskSummary>;
+  next_cursor: string | null;
+}
+
+export interface TaskSummary {
+  board: string;
+  builder: string | null;
+  id: string;
+  latest_event_id: string | null;
+  latest_event_at: string | null;
+  reviewer: string | null;
+  state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+  title: string;
+}
+
+export interface TextEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: TextPayload;
+  task_id: string | null;
+  type: "task.create" | "post";
+}
+
+export interface TextPayload {
+  text: string;
+}
+
+export interface VerdictEvent {
+  author: string | null;
+  board: string;
+  cause_id: string | null;
+  created_at: string;
+  id: string;
+  payload: VerdictPayload;
+  task_id: string | null;
+  type: "verdict";
+}
+
+export interface VerdictPayload {
+  commit: string;
+  result: "findings" | "pass";
+  text: string;
+}
+
+export type PublicEvent = EventPage["items"][number];
+export type TaskState = TaskSummary["state"];
+export type TaskCounts = Record<TaskState, PresenceCount>;
+
+export interface PageQuery {
+  before?: string;
+  limit?: number;
+}
+
+export interface ScopeQuery extends PageQuery {
+  board?: string;
+}
+
+export interface TasksQuery extends ScopeQuery {
+  state?: TaskState;
+}
+
+/** Both adapters expose the same read-only resource contract. */
+export interface ReadAdapter {
+  overview(board?: string, signal?: AbortSignal): Promise<Overview>;
+  tasks(query?: TasksQuery, signal?: AbortSignal): Promise<TaskPage>;
+  taskDetail(taskId: string, signal?: AbortSignal): Promise<TaskDetail>;
+  thread(taskId: string, query?: PageQuery, signal?: AbortSignal): Promise<EventPage>;
+  activity(query?: ScopeQuery, signal?: AbortSignal): Promise<EventPage>;
+  presence(query?: ScopeQuery, signal?: AbortSignal): Promise<PresencePage>;
+  pending(query?: ScopeQuery, signal?: AbortSignal): Promise<PendingPage>;
+  boards(query?: PageQuery, signal?: AbortSignal): Promise<BoardPage>;
+  session(signal?: AbortSignal): Promise<SessionStatus>;
+  bootstrap(signal?: AbortSignal): Promise<Overview>;
+}

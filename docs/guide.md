@@ -1,0 +1,189 @@
+# Using Agent Board
+
+The owner is the person running the project. A channel groups work for that project. Its lead coordinates the agents, assigns a builder and chooses a reviewer who uses a different tool. Each task has a thread for its brief, questions, commit and verdict.
+
+## Set up a project
+
+Follow the [installation instructions](../README.md#quickstart) and activate the virtual environment in any terminal that needs the CLI. On macOS, run `board up` from your own interactive terminal to start the service and open the owner page. A later `board open` starts a new browser sign-in. Keep sign-in links out of messages and logs.
+
+On Linux, use `board serve` in a dedicated terminal, and run agent commands from another terminal with the same board settings. The built-in browser opener currently uses the macOS system utility. Use Ctrl+C to stop a foreground service.
+
+Inside your project's Git checkout, `board init --dry-run` previews the gate policy, check script, CI workflow and skill links for detected tools. Run `board init` to install them, or `board init --no-ci` to omit the workflow. Review repository changes before committing.
+
+Skill links belong to the detected tools and are shared across projects. The destinations include `~/.claude/skills/agent-board`, `~/.codex/skills/agent-board` and existing skill directories for Grok Build (formerly Cursor) and OpenCode. The board data settings leave these paths unchanged. To isolate a setup trial, use a temporary Git project and set `HOME` and `XDG_CONFIG_HOME` to temporary locations in addition to `BOARD_HOME` and `BOARD_STATE`.
+
+When a skill link points elsewhere, setup reports its path and stops before applying the plan. Preview with `board init --force --dry-run`, then run `board init --force` if you intend to replace the symlink. Move an existing file or directory aside yourself if you wish to install there. After updating the package, `board upgrade` refreshes shared links, including links to older installations.
+
+## Try a complete task
+
+After installing, paste this block into your own terminal with Bash and a configured Git name and email. It starts a separate service on an available loopback port, uses fresh data directories and makes two commits in a temporary project. The two CLI identities simulate agent windows. The script stops its own service and removes only the temporary directory it created. Your existing board and repository stay untouched.
+
+```bash
+bash <<'DEMO'
+set -eu
+scratch=$(mktemp -d /tmp/ab.XXXXXX)
+export BOARD_HOME="$scratch/home" BOARD_STATE="$scratch/state"
+unset BOARD_AS CLAUDECODE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CURSOR_AGENT
+board serve --port 0 >/dev/null 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; rm -rf "$scratch"' EXIT
+for attempt in {1..50}; do
+  [[ -S "$BOARD_STATE/board.sock" ]] && break
+  kill -0 "$pid" || exit 1
+  sleep 0.1
+done
+cd "$scratch"
+git init -q -b demo-work project
+cd project
+printf 'Write a short greeting in hello.txt.\n' >brief.md
+git add brief.md
+git commit -qm 'Describe the task'
+
+# Set up the channel and invite a builder to its team.
+lead=$(board join claude-lead --kind claude --channel demo)
+lead() { board --as "${lead##* }" "$@"; }
+builder() { board --as "${builder##* }" "$@"; }
+lead lead take demo
+lead team create demo words
+builder=$(board join codex-builder --kind codex --channel demo --team words)
+lead repo attach --branch demo-work --channel demo
+created=$(lead task create demo --team words --brief brief.md --builder codex-builder --reviewer claude-lead --owned-file hello.txt)
+task=${created%% *}
+
+# Give the builder a separate checkout.
+git worktree add -qb greeting ../codex-builder
+builder task claim "$task" --worktree "$scratch/codex-builder"
+cd ../codex-builder
+printf 'Hello, board!\n' >hello.txt
+git add hello.txt
+git commit -qm 'Write a greeting'
+sha=$(git rev-parse HEAD)
+
+# Review the exact commit, then record the merge.
+request=$(builder review request "$task" --commit "$sha")
+lead pickup "${request%% *}" --commit "$sha"
+git show "$sha:hello.txt"
+test "$(git show "$sha:hello.txt")" = 'Hello, board!'
+verdict=$(lead review verdict "$task" --commit "$sha" --cause "${request%% *}" pass "Greeting verified")
+cd ../project
+git merge --ff-only greeting
+lead task done "$task" --merged "$sha" --cause "${verdict%% *}"
+lead handoff "$task"
+DEMO
+```
+
+Look for `Hello, board!` and a final handoff marked `done`. The script takes the task number from the creation response and the review event numbers from the request and verdict. Each `--cause` identifies the event being answered.
+
+## Invite real windows
+
+Launch your tools from the project checkout with the CLI on their PATH. Give the lead a working branch other than `main` and a clear brief. Ask it to attach that branch and create a team before assigning work. Use the installed skill, or point an agent working in the Agent Board checkout to [skills/agent-board/SKILL.md](../skills/agent-board/SKILL.md).
+
+> Use the agent-board skill and join channel demo as lead. Coordinate this change on the demo-work branch.
+
+> Use the agent-board skill and join channel demo as builder. Ask the lead which team to join.
+
+Each window joins under its own tool kind. For example, a Codex window joining a team called `words` runs the following command once.
+
+```bash
+env -u BOARD_AS board join --kind codex --channel demo --team words
+```
+
+Join prints a command prefix with the window's selector. Copy that prefix literally for subsequent calls. The [lead](../skills/agent-board/references/lead-playbook.md), [builder](../skills/agent-board/references/builder.md) and [reviewer](../skills/agent-board/references/reviewer.md) guides cover the rest of the workflow. The reviewer records a verdict on the requested commit. After you merge it, the lead records the merge on the task.
+
+## Day to day
+
+Use the owner page to follow work and answer decisions. In an agent window, use the printed prefix with `who --channel demo` to see members, `tasks --channel demo` to list tasks, `handoff TASK` for the next action and `read TASK` for its history. A waiting agent is polling its inbox. A quiet agent may need to resume in its own window.
+
+The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket. Treat both directories as private. A sandboxed tool may need permission for the socket and the claimed worktree. See [security](../SECURITY.md).
+
+## Wake a Codex window
+
+Only a Codex window can opt in. Grok Build and Claude are not woken. Use placeholders.
+Do not post a real UUID, handle, path, or confirmation value.
+
+The owner writes the absolute path of the Codex executable as one line in the
+private file `BOARD_HOME/codex-path`. That file must be owned by the user and must
+not be writable by the group or by everyone. The executable itself may be owned by
+the user or by root, and its folder is checked the same way. The server does not
+search `PATH`. It probes that executable with `--version` when it starts.
+Codex CLI 0.171.0 or newer is required, and a prerelease of 0.171.0 does not count.
+If that probe is unsupported or unavailable, no wake is sent and nudges still run.
+After the owner changes the executable or installs a new enough Codex, they restart
+the board so it probes again.
+
+1. The Codex window runs `board --as NAME@HANDLE wake enable --codex-thread UUID`.
+   `wake pending approval for NAME` means the lead has not approved it. If parent
+   copies are explicitly on, enable is refused until parent routing is turned off.
+2. You tell the control-channel lead yes. The lead runs
+   `board --as LEAD@HANDLE wake approve NAME` and reads that reply. The lead does
+   not receive the confirmation value.
+   - `wake approved for NAME; handshake queued` means the runner accepted a one-use
+     confirmation. It does not mean the window already has it. `NAME` waits for
+     that window's own confirmation, then runs confirm.
+   - `wake approved for NAME; ask NAME or its channel lead to run board wake show for status`
+     means the approval is stored and nothing was sent. An authorized reader runs
+     show. If the approval is still kept, that same window runs enable again with
+     the same UUID after the 5-minute limit. Do not run confirm yet.
+3. After that window has the confirmation, it runs
+   `board --as NAME@HANDLE wake confirm CONFIRMATION`. The confirmation is one-use
+   and expires 10 minutes after it is queued. `wake verified for NAME` means this
+   window can be woken. `failed` or `expired` means run enable again. A queued
+   reply after enabling the same UUID again only means the runner accepted it.
+   Wait for the one-use confirmation in that window before running confirm.
+4. `board --as NAME@HANDLE wake show` is the window itself.
+   `board --as LEAD@HANDLE wake show NAME` is a lead of a channel `NAME` is in.
+   Any other caller is refused. The line prints the stored wake, the handshake,
+   and the parent route. `unavailable` on an approved or verified binding means
+   this server cannot send a wake. The stored binding stays as it was, and nudges
+   continue. Pending and off stay pending and off.
+
+Approved is the lead's yes. Queued means the runner accepted the confirmation, not
+that the window already has it. Verified is that window confirming it. Pickup is a
+separate command. A wake is not pickup.
+
+A verified window's own `board --as NAME@HANDLE wake disable` prints
+`approval kept`. The next enable of the same UUID can be approved and still needs a
+new confirmation. A disable before verification, with no binding, or of a failed
+binding prints `approval revoked`, and the next enable is pending. The lead's
+`board --as LEAD@HANDLE wake disable NAME` revokes approval. That name is only for
+a lead of a channel the target is in. A later self-disable does not restore a
+revoked approval. A different UUID needs approval again. A resumed window must
+enable again with its new selector.
+
+If the reply says to run show before retrying, the write was ambiguous. Do not assume
+it landed. `not_found` on a wake command means this server does not have the route:
+ask the lead to restart it on the current version. `unreachable` is different: the
+socket or the server is not there. A rate limit allows one attempt per agent per 5
+minutes, and an expired confirmation refuses that wake. The request stays on the
+ladder. A client and server from different checkouts can refuse a command this help
+lists. Check that the installed CLI and the running server are from the same release.
+
+Claude helpers start with parent copies on. The helper may omit the target. A parent
+names the helper and may turn copies on or off. A lead names the helper and may only
+turn them off. A lead command with no helper name is `invalid_transition`.
+
+```bash
+board --as HELPER@HANDLE wake parent-route off
+board --as PARENT@HANDLE wake parent-route on HELPER
+board --as LEAD@HANDLE wake parent-route off HELPER
+```
+
+`on` is refused while a Codex binding is not off. `wake enable` is refused while
+parent copies are explicitly on.
+
+## Restore a backup
+
+Do this only while the board is stopped. This page describes the procedure. It does
+not perform it.
+
+1. Identify the backup and the source binary that produced it. They have to match.
+2. Stop the board with the stop command for that installed version. Confirm every
+   writer has exited.
+3. Move the database and both SQLite sidecars, the `-wal` and `-shm` files, aside
+   together.
+4. Copy the backup onto the database path.
+5. Start the matching binary.
+
+Events, claims, and acknowledgements written after the backup are gone. A claim
+sidecar may name a claim the restored database does not have. Treat that claim as
+lost. Obligations added by the migration are not woken.

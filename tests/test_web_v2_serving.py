@@ -1,0 +1,243 @@
+"""Exercise the packaged React shell over the real owner listener."""
+
+from contextlib import closing
+from http.client import HTTPConnection
+from importlib.resources import files
+import re
+from urllib.parse import urlsplit
+
+import pytest
+
+from helpers_server import http_board  # noqa: F401
+
+
+def document():
+    return files("agent_board").joinpath("web_dist", "index.html").read_bytes()
+
+
+def refs(html):
+    return re.findall(r'(?:src|href)="(/[^"]+)"', html.decode())
+
+
+def test_resources_are_self_contained():
+    html = document()
+    assert b'id="root"' in html
+    assert not re.search(rb"<script(?![^>]* src=)", html)
+    paths = refs(html)
+    assert any(p.endswith(".css") for p in paths)
+    assert any(p.startswith("/assets/") and p.endswith(".js") for p in paths)
+    for path in paths:
+        content = files("agent_board").joinpath("web_dist", path[1:]).read_bytes()
+        assert content
+        if path.endswith(".js"):
+            assert b"Fixture data until the live stream is connected" not in content
+
+
+def get(board, path, headers=None):
+    address = urlsplit(board.origin)
+    with closing(HTTPConnection(address.hostname, address.port, timeout=5)) as connection:
+        connection.request("GET", path, headers=headers or {})
+        r = connection.getresponse()
+        return r.status, r.headers, r.read()
+
+
+@pytest.mark.parametrize("path", ["/", "/agents", "/unknown/route", "/tasks/T1", "/legacy", "/legacy/tasks/T1", "/theme-init.js", "/assets/missing.js"])
+def test_requires_owner(http_board, path):
+    status, headers, _ = get(http_board, path)
+    assert status == 303 and headers["location"] == "/login-required"
+    assert headers["cache-control"] == "no-store"
+
+
+def test_navigation_and_assets(http_board):
+    from agent_board.web_policy import DEFAULT_CSP
+
+    auth = http_board.owner_headers()
+    html = document()
+    for path in ("/", "/index.html", "/tasks/T1", "/dashboard?board=%23alpha", "/agents/builder", "/docs/DOC-5", "/other/path"):
+        status, headers, payload = get(http_board, path, auth)
+        assert status == 200 and payload == html
+        assert headers["cache-control"] == "no-store"
+        assert headers["content-security-policy"] == DEFAULT_CSP
+    for path in refs(html):
+        assert get(http_board, path)[0] == 303
+        status, headers, payload = get(http_board, path, auth)
+        assert status == 200 and payload == files("agent_board").joinpath("web_dist", path[1:]).read_bytes()
+        assert headers["content-type"].split(";")[0] == ("text/css" if path.endswith(".css") else "text/javascript")
+        if path.startswith("/assets/"):
+            assert "immutable" in headers["cache-control"] and "private" in headers["cache-control"]
+        else:
+            assert headers["cache-control"] == "no-store"
+        assert headers["content-security-policy"] == DEFAULT_CSP
+
+
+def test_reserved_paths_and_api(http_board):
+    auth = http_board.owner_headers()
+    for path in ("/assets", "/assets/missing.js", "/absent.css", "/api/unknown", "/API/v1/overview", "/login-test", "/legacy/other"):
+        status, _, payload = get(http_board, path, auth)
+        assert status in (403, 404) and b'id="root"' not in payload
+    assert get(http_board, "/api/v1/overview")[0] == 401
+    status, headers, _ = get(http_board, "/api/v1/overview", auth)
+    assert status == 200 and headers["content-type"].startswith("application/json")
+
+
+def test_legacy_navigation_and_saved_links(http_board):
+    task, _ = http_board.start()
+    auth = http_board.owner_headers()
+    for path in ("/legacy", "/legacy/tasks/" + task):
+        status, headers, payload = get(http_board, path, auth)
+        assert status == 200
+        links = re.findall(rb'href="(/[^"]*)"', payload)
+        assert links and all(p.startswith(b"/legacy") for p in links)
+        assert b'href="/legacy/tasks/' + task.encode() + b'"' in payload
+        assert "sha256-" in headers["content-security-policy"]
+    for path in ("/rooms/R1", "/tasks/" + task + "?full=1", "/tasks/" + task + "?full=1&before=e-10"):
+        status, headers, _ = get(http_board, path, auth)
+        assert status == 303 and headers["location"] == "/legacy" + path
+
+
+def copy_bundle(tmp_path):
+    root = files("agent_board").joinpath("web_dist")
+    target = tmp_path / "web_dist"
+    (target / "assets").mkdir(parents=True)
+    for item in ("index.html", *(p[1:] for p in refs(document()))):
+        (target / item).write_bytes(root.joinpath(item).read_bytes())
+    return target
+
+
+@pytest.fixture(params=["absent", "theme-init.js", "assets/*.js", "assets/*.css", "invalid-html", "empty-script"])
+def missing_build(tmp_path, monkeypatch, request):
+    from agent_board import web_static
+
+    part = request.param
+    if part != "absent":
+        root = copy_bundle(tmp_path)
+        if part == "invalid-html":
+            (root / "index.html").write_bytes(b"\xff")
+        elif part == "empty-script":
+            next(root.glob("assets/*.js")).write_bytes(b"")
+        else:
+            next(root.glob(part)).unlink()
+    monkeypatch.setattr(web_static, "files", lambda package: tmp_path)
+
+
+def test_missing_build_falls_back_to_legacy(missing_build, http_board, caplog):
+    task, _ = http_board.start()
+    auth = http_board.owner_headers()
+    for path in ("/", "/tasks/" + task):
+        assert get(http_board, path)[0] == 303
+        status, _, body = get(http_board, path, auth)
+        assert status == 200 and b'id="root"' not in body
+    assert any(r.message == "web_dist_missing" for r in caplog.get_records("setup"))
+
+
+def test_saved_room_link_preserves_the_legacy_response(http_board):
+    from agent_board.store import Store
+    from helpers_server import CHANNEL
+
+    with closing(Store(http_board.database)) as store:
+        room = store.sidebar_rooms([CHANNEL])[CHANNEL]
+    auth = http_board.owner_headers()
+    status, headers, _ = get(http_board, f"/rooms/{room}", auth)
+    assert (status, headers["location"]) == (303, f"/legacy/rooms/{room}")
+    assert get(http_board, headers["location"], auth)[0] == 409  # D-89
+
+
+@pytest.mark.parametrize("case", ["header-only", "empty", "expired"])
+def test_current_browser_login_is_required_for_each_packaged_route(http_board, case):
+    if case == "expired":
+        headers = http_board.owner_headers()
+        http_board.clock.advance(30 * 24 * 60 * 60)
+    elif case == "empty":
+        port = urlsplit(http_board.origin).port
+        headers = {"Cookie": f"board_owner_{port}="}
+    else:
+        # Scheme alone never establishes a browser login. No private proof is used.
+        headers = {"Authorization": "Bearer synthetic-test-marker"}
+    for path in ("/", "/tasks/T1", "/other/path", *refs(document())):
+        status, response, body = get(http_board, path, headers)
+        assert (status, response["location"], body) == (303, "/login-required", b"")
+        assert response["cache-control"] == "no-store"
+
+
+@pytest.fixture
+def extra_assets(tmp_path, monkeypatch):
+    from agent_board import web_static
+
+    copy_bundle(tmp_path)
+    types = {"body-12345678.woff2": "font/woff2", "cover-12345678.avif": "image/avif", "main-12345678.js.map": "application/json", "logo.svg": "image/svg+xml"}
+    for name in types:
+        (tmp_path / "web_dist" / "assets" / name).write_bytes(b"fixture")
+    monkeypatch.setattr(web_static, "files", lambda _: tmp_path)
+    return types
+
+
+def test_local_build_can_include_fonts_images_and_maps(extra_assets, http_board):
+    headers = http_board.owner_headers()
+    for name, media in extra_assets.items():
+        status, response, body = get(http_board, "/assets/" + name, headers)
+        assert status == 200 and body == b"fixture" and response["content-type"] == media
+        cache = response["cache-control"]
+        assert ("immutable" in cache) == ("12345678" in name)
+
+
+def test_local_owner_fixture_requires_its_exact_browser_login(tmp_path):
+    """Exercise the page dispatcher in process without a listener or saved credentials."""
+    from email.message import Message
+    from types import SimpleNamespace
+    from agent_board.auth import RequestAuth
+    from agent_board.store import Store
+    from agent_board.web_legacy import _browser_page
+    from agent_board.web_static import load_build
+
+    build = load_build()
+    with closing(Store(tmp_path / "isolated.sqlite")) as store:
+        proof = store.bootstrap_owner()
+        auth = RequestAuth(store, proof)
+        port = 7400
+        service = SimpleNamespace(auth=auth, port=port)
+        value = auth.exchange(auth.open(proof), port=port).partition(";")[0]
+        for field, sample in (("Authorization", "Bearer " + proof), ("Cookie", value + "x")):
+            headers = Message()
+            headers[field] = sample
+            for path in ("/", "/tasks/T1", "/other/path", *refs(document())):
+                response = _browser_page(service, headers, path, "", build)
+                assert response.status_code == 303
+                assert response.headers["location"] == "/login-required"
+                assert response.headers["cache-control"] == "no-store"
+                assert not response.body
+
+
+def test_linked_optional_resources_are_skipped(tmp_path, monkeypatch):
+    from agent_board import web_static
+
+    root = copy_bundle(tmp_path)
+    (root / "assets/logo.png").symlink_to(root / "theme-init.js")
+    monkeypatch.setattr(web_static, "files", lambda _: tmp_path)
+    build = web_static.load_build()
+    assert "/index.html" in build and "/assets/logo.png" not in build
+
+
+@pytest.mark.parametrize("part", [".", "assets", "index.html", "theme-init.js", "assets/*.js"])
+def test_linked_required_resource_uses_legacy(tmp_path, monkeypatch, part, caplog):
+    from agent_board import web_static
+
+    root = copy_bundle(tmp_path)
+    entry = root if part == "." else next(root.glob(part))
+    target = entry.rename(tmp_path / "fixture")
+    entry.symlink_to(target, target_is_directory=target.is_dir())
+    monkeypatch.setattr(web_static, "files", lambda _: tmp_path)
+    assert not web_static.load_build()
+    assert any(r.message == "web_dist_missing" for r in caplog.records)
+
+
+def test_skipped_entries_log_one_count_without_names(tmp_path, monkeypatch, caplog):
+    from agent_board import web_static
+
+    root = copy_bundle(tmp_path)
+    for name in ("sample.wasm", "sample.json", "sample.txt", ".sample.js"):
+        (root / "assets" / name).write_bytes(b"fixture")
+    (root / "assets/sample.svg").symlink_to(root / "theme-init.js")
+    monkeypatch.setattr(web_static, "files", lambda _: tmp_path)
+    assert web_static.load_build()
+    records = [r.message for r in caplog.records if r.name == "agent_board.web_static"]
+    assert records == ["web_dist_skipped count=5"]

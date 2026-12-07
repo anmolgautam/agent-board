@@ -1,0 +1,67 @@
+from pathlib import Path
+import stat
+
+import pytest
+
+from agent_board.errors import BoardError
+from agent_board.server import create_server
+from helpers_server import http_board
+from conftest import BUILDER
+
+
+@pytest.mark.parametrize("method,path", [
+    ("POST", "/join"), ("GET", "/whoami"), ("GET", "/tasks/T1/handoff"),
+    ("GET", "/tasks/T1/thread"), ("GET", "/wait?timeout=0"), ("POST", "/tasks"),
+    ("POST", "/claim"), ("POST", "/tasks/T1/claim/check"), ("POST", "/tasks/T1/renew"),
+    ("POST", "/tasks/T1/post"), ("POST", "/tasks/T1/review/request"),
+    ("POST", "/tasks/T1/review/verdict"), ("POST", "/tasks/T1/decision/ask"),
+    ("POST", "/decisions/D-1/answer"), ("POST", "/tasks/T1/takeover"),
+    ("POST", "/tasks/T1/done"), ("POST", "/ack"),
+])
+def test_tcp_refuses_agent_api(http_board, method, path):
+    reply = http_board.call(method, path, headers=http_board.owner_headers())
+    assert (reply.status, reply.data) == (403, {"error": "not_allowed"})
+
+
+def test_same_origin_owner_post_cannot_change_state(http_board):
+    task = http_board.create()["task_id"]
+    reply = http_board.call("POST", f"/tasks/{task}/post", headers=http_board.owner_headers(),
+                            body={"text": "forbidden"})
+    assert reply.status == 403
+    assert len(http_board.ok("GET", f"/tasks/{task}/thread", as_agent=BUILDER)["events"]) == 1
+
+
+def test_listener_has_private_modes(http_board):
+    import os
+    state = Path(os.environ["BOARD_STATE"])
+    assert stat.S_IMODE((state / "board.sock").stat().st_mode) == 0o600
+    assert stat.S_IMODE(state.stat().st_mode) == 0o700
+
+
+def test_socket_path_bound(tmp_path, monkeypatch):
+    from agent_board.store import Store
+
+    db = tmp_path / "board.db"
+    store = Store(db)
+    owner = store.bootstrap_owner()
+    store.close()
+    monkeypatch.setenv("BOARD_STATE", str(tmp_path / ("é" * 53)))
+    with pytest.raises(BoardError) as refusal:
+        with create_server(db, port=0, owner_token=owner):
+            pass
+    assert refusal.value.code == "socket_path_too_long"
+
+
+def test_single_listener_per_database(http_board, tmp_path, monkeypatch):
+    import os
+    # A second state directory and ephemeral port isolate the per-database lock.
+    monkeypatch.setenv("BOARD_STATE", str(Path(os.environ["BOARD_STATE"]) / "second"))
+    with pytest.raises(BoardError) as refusal:
+        with create_server(tmp_path / "board.sqlite", port=0, owner_token=http_board.tokens["owner"]):
+            pass
+    assert refusal.value.code == "board_running"
+
+
+def test_tcp_only_advertises_page_reads(http_board):
+    reply = http_board.call("OPTIONS", "/", headers=http_board.owner_headers())
+    assert reply.status == 405 and reply.headers["Allow"] == "GET"

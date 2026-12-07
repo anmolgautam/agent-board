@@ -1,0 +1,120 @@
+import type { TaskDetail } from "./api-types";
+import type { BoardEvent, Stage } from "./types";
+
+/** The board's actor name for the owner (`agent_board.store._OWNER`). */
+export const OWNER = "owner";
+
+export interface Next {
+  lead: string;
+  detail: string;
+  /** The owner acts now: the server names them next, or an owner decision is open. */
+  needsOwner: boolean;
+  /** The owner's merge is the open step: the story ends with a pending owner node. */
+  awaitsMerge: boolean;
+}
+
+/** Display facts read from the loaded history by id. They never decide what is next. */
+export interface HistoryFacts {
+  /** The commit of the server's current review request, when that request is loaded. */
+  commit?: string;
+  /** Why a cancelled task was cancelled, when the cancellation is loaded. */
+  cancelReason?: string;
+}
+
+function clamp(text: string, max = 260): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+function shortSha(commit: string): string {
+  return commit.slice(0, 7);
+}
+
+export function historyFacts(detail: TaskDetail, events: readonly BoardEvent[]): HistoryFacts {
+  const id = detail.review_request_id;
+  const commit = id === null ? undefined : events.find((event) => event.id === id)?.sha;
+  const cancel = detail.state === "cancelled" ? [...events].reverse().find((event) => event.type === "cancel") : undefined;
+  return { commit, cancelReason: cancel?.reason };
+}
+
+/**
+ * The workflow step the server says is open, for the header's current chip. None once the task
+ * is finished. History marks the other chips done; it never picks the current one.
+ */
+export function currentStage(detail: TaskDetail): Stage | null {
+  switch (detail.state) {
+    case "ready":
+    case "stale":
+      return "claim";
+    case "building":
+      return "review";
+    case "blocked_owner":
+      return "qa";
+    case "in_review":
+      return "verdict";
+    case "fixing":
+      return "fix";
+    case "passed_review":
+      return "pr";
+    case "done":
+    case "cancelled":
+      return null;
+  }
+}
+
+function ownerDecision(detail: TaskDetail): Next | null {
+  const [first, ...rest] = detail.open_decisions;
+  if (first === undefined) return null;
+  const more = rest.length === 0 ? "" : ` and ${rest.length} more`;
+  const recommended = first.recommendation === "" ? "" : ` Recommended: ${first.recommendation}`;
+  return { lead: `Next: your answer to ${first.decision_id}${more}.`, detail: clamp(`${first.question}${recommended}`), needsOwner: true, awaitsMerge: false };
+}
+
+function stateStep(detail: TaskDetail, facts: HistoryFacts): { lead: string; detail?: string } {
+  const actor = detail.next_to_act;
+  const verdict = detail.current_verdict;
+  switch (detail.state) {
+    case "ready":
+      return { lead: actor === null ? "Next: a builder is assigned." : `Next: ${actor} claims it and starts building.` };
+    case "building":
+      return { lead: `Next: ${actor ?? "the builder"} builds it and sends it to review.` };
+    case "blocked_owner":
+      return { lead: `Next: an owner decision, relayed by ${actor ?? "the lead"}.` };
+    case "in_review":
+      return { lead: `Next: ${actor ?? "the reviewer"} reviews ${facts.commit ?? "the requested commit"}.` };
+    case "fixing":
+      return { lead: `Next: ${actor ?? "the builder"} fixes the findings on ${verdict?.payload.commit ?? facts.commit ?? "the last review"}.`, detail: verdict?.payload.text };
+    case "stale":
+      return { lead: `Next: a replacement builder takes over; ${detail.coordinator ?? "the lead"} can arrange it.` };
+    case "passed_review": {
+      const commit = verdict?.payload.commit ?? facts.commit;
+      const result = commit === undefined ? "Review passed." : `Review passed at ${shortSha(commit)}.`;
+      const next = actor === OWNER ? "Next: your merge." : `Next: ${actor ?? "the lead"}. Your merge comes after.`;
+      return { lead: `${result} ${next}`, detail: verdict?.payload.text };
+    }
+    case "done":
+      return { lead: "Done: merged." };
+    case "cancelled":
+      return { lead: "Cancelled: nothing left to do.", detail: facts.cancelReason };
+  }
+}
+
+/**
+ * What happens next, from the server's task detail alone: its state, `next_to_act`, open decisions
+ * and current verdict. `facts` only fills in display text (the requested commit, a cancellation
+ * reason); events never decide the step. Finished tasks come first and ask nobody for anything; an
+ * open owner decision comes before any other step. The owner is asked only when the server names
+ * them next or a decision of theirs is open, never because of the state alone.
+ */
+export function deriveNext(detail: TaskDetail, facts: HistoryFacts = {}): Next {
+  const finished = detail.state === "done" || detail.state === "cancelled";
+  const decision = finished ? null : ownerDecision(detail);
+  if (decision !== null) return decision;
+  const step = stateStep(detail, facts);
+  const ownerNext = !finished && detail.next_to_act === OWNER;
+  return {
+    lead: step.lead,
+    detail: clamp(step.detail ?? ""),
+    needsOwner: ownerNext,
+    awaitsMerge: ownerNext && detail.state === "passed_review",
+  };
+}

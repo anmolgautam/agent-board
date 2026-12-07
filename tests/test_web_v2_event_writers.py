@@ -1,0 +1,91 @@
+"""Exercise typed public event projections using the real Store writers."""
+
+from agent_board.web_api import create_api_app
+from conftest import BUILDER, COORDINATOR, REVIEWER
+from helpers_server import http_board
+
+
+def test_store_writes_preserve_every_typed_event_payload(http_board):
+    def post(path, actor, **body):
+        return http_board.ok("POST", path, as_agent=actor, body=body)
+
+    task_body = http_board.task_body()
+    del task_body["reviewer"]
+    created = post("/tasks", COORDINATOR, **task_body)
+    task = created["task_id"]
+    path = f"/tasks/{task}"
+
+    assigned = post(f"{path}/assign", COORDINATOR, reviewer=REVIEWER)
+    claim = post("/claim", BUILDER, **http_board.claim_body(task))
+    message = "Use the existing test fixture."
+    posted = post(f"{path}/post", BUILDER, text=message, claim_id=claim["id"])
+    question = "Which fixture should we use?"
+    asked = post(f"{path}/ask", BUILDER, target=COORDINATOR, text=question)
+    question_id = asked["data"]["question_id"]
+    answer = "Use the checkout fixture."
+    answered = post(f"/questions/{question_id}/answer", COORDINATOR, text=answer)
+
+    decision = "What should the default be?"
+    recommendation = "Enabled"
+    options = ["Disabled", recommendation]
+    requested_decision = post(
+        f"{path}/decision/ask", COORDINATOR, question=decision, recommendation=recommendation,
+        options=options, cause=posted["id"], claim_id=claim["id"],
+    )
+    decision_id = requested_decision["data"]["decision_id"]
+    resolved_decision = post(f"/decisions/{decision_id}/answer", COORDINATOR, relayed=recommendation)
+
+    initial_sha, review_sha, merged_sha = "abc1230", "abc1231", "abc1232"
+    review = post(f"{path}/review/request", BUILDER, commit=initial_sha, claim_id=claim["id"])
+    finding_text = "Cover both fixture values."
+    findings = post(
+        f"{path}/review/verdict", REVIEWER, commit=initial_sha, result="findings", text=finding_text, cause=review["id"],
+    )
+    rereview = post(f"{path}/review/request", BUILDER, commit=review_sha, claim_id=claim["id"])
+    passed = post(f"{path}/review/verdict", REVIEWER, commit=review_sha, result="pass", text="", cause=rereview["id"])
+    done = post(f"{path}/done", COORDINATOR, merged=merged_sha, cause=passed["id"])
+
+    cancelled_create = http_board.create()
+    cancelled_task = cancelled_create["task_id"]
+    reason = "Replaced by the completed task."
+    cancelled = post(f"/tasks/{cancelled_task}/cancel", COORDINATOR, reason=reason)
+
+    completed_events = {
+        created["id"]: ("task.create", {"text": task_body["brief"]}),
+        assigned["id"]: ("task.assign", {"builder": BUILDER, "reviewer": REVIEWER}),
+        posted["id"]: ("post", {"text": message}),
+        asked["id"]: ("question.ask", {"question_id": question_id, "question": question}),
+        answered["id"]: ("question.answer", {"question_id": question_id, "answer": answer}),
+        requested_decision["id"]: ("decision.ask", {
+            "decision_id": decision_id, "question": decision, "recommendation": recommendation, "options": options,
+        }),
+        resolved_decision["id"]: ("decision.answer", {"decision_id": decision_id, "answer": recommendation}),
+        review["id"]: ("review.request", {"commit": initial_sha}),
+        findings["id"]: ("verdict", {"commit": initial_sha, "result": "findings", "text": finding_text}),
+        rereview["id"]: ("review.request", {"commit": review_sha}),
+        passed["id"]: ("verdict", {"commit": review_sha, "result": "pass", "text": ""}),
+        done["id"]: ("task.done", {"merged_commit": merged_sha}),
+    }
+    cancelled_events = {
+        cancelled_create["id"]: ("task.create", {"text": cancelled_create["data"]["text"]}),
+        cancelled["id"]: ("task.cancel", {"reason": reason}),
+    }
+    all_events = completed_events | cancelled_events
+    event_schema = create_api_app().openapi()["components"]["schemas"]["EventItem"]
+    typed_kinds = {
+        kind for kind, model in event_schema["discriminator"]["mapping"].items()
+        if model != "#/components/schemas/SystemEvent"
+    }
+    assert {kind for kind, _ in all_events.values()} == typed_kinds
+
+    headers = http_board.owner_headers()
+    for resource, expected in (
+        (f"{path}/events", completed_events),
+        (f"/tasks/{cancelled_task}/events", cancelled_events),
+        ("/activity", all_events),
+    ):
+        page = http_board.ok("GET", f"/api/v1{resource}?limit=50", headers=headers)
+        assert page["next_cursor"] is None
+        items = {item["id"]: (item["type"], item["payload"]) for item in page["items"]}
+        assert {event_id: items.get(event_id) for event_id in expected} == expected, resource
+        assert all(kind != "unknown" for kind, _ in items.values()), resource

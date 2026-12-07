@@ -1,0 +1,44 @@
+name: Agent Board gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gate-rules:
+    name: gate rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the rules from the trusted base
+        shell: bash
+        run: |
+          set -eu
+          for ref in "$BASE_SHA" "$CANDIDATE_SHA"; do
+            test "$(git cat-file -t "$ref")" = commit
+          done
+          script=skills/agent-board/scripts/gate.sh
+          entry=$(git ls-tree "$BASE_SHA" -- "$script")
+          if [ -z "$entry" ]; then
+            previous=$(git log -1 --full-history --format=%H "$BASE_SHA" -- "$script")
+            if [ -n "$previous" ]; then
+              echo "::error::Previously installed gate missing from PR base $BASE_SHA."
+              exit 1
+            fi
+            echo "::notice::No gate on PR base $BASE_SHA. Bootstrap requires lead review of $CANDIDATE_SHA."
+            exit 0
+          fi
+          trusted="$(mktemp)"
+          trap 'rm -f "$trusted"' EXIT
+          git show "$BASE_SHA:$script" > "$trusted"
+          bash "$trusted" "$CANDIDATE_SHA" --base "$BASE_SHA" --rules-only

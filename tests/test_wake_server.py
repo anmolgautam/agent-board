@@ -1,0 +1,294 @@
+"""Approved wake routes on a disposable board with a synthetic queue."""
+
+from contextlib import closing
+import sqlite3
+
+import pytest
+
+from conftest import BUILDER, COORDINATOR, REVIEWER
+from helpers_server import CHANNEL, http_board  # noqa: F401
+
+_THREAD = "11111111-2222-3333-4444-5555555589ab"
+_PENDING = {"agent": BUILDER, "state": "pending", "thread": "…89ab", "handshake": None}
+
+
+def _setup(board):
+    with closing(sqlite3.connect(board.database)) as db, db:
+        db.execute("INSERT OR REPLACE INTO board_control(singleton,channel) VALUES(1,?)", (CHANNEL,))
+
+
+def _post(board, op, caller=BUILDER, **values):
+    return board.ok("POST", f"/wake/{op}", as_agent=caller, body=values)
+
+
+def _show(board):
+    return board.ok("GET", "/wake", as_agent=BUILDER)
+
+
+def _queue(monkeypatch, callback):
+    from agent_board.pickup_runtime import PickupRuntime
+
+    monkeypatch.setattr(PickupRuntime, "wake_available", property(lambda _: True))
+    monkeypatch.setattr(PickupRuntime, "enqueue_handshake", lambda _, reservation: callback(reservation), raising=False)
+
+
+def test_show_intent_and_enable_do_not_schedule_before_approval(http_board, monkeypatch):
+    queued = []
+    _queue(monkeypatch, queued.append)
+    assert _show(http_board) == {
+        "agent": BUILDER, "wake": None, "thread": None, "handshake": None, "parent_route": None,
+    }
+    assert _post(http_board, "enable", codex_thread=_THREAD) == _PENDING
+    assert _show(http_board) == {
+        "agent": BUILDER, "wake": "pending", "thread": "…89ab", "handshake": None, "parent_route": None,
+    }
+    assert not queued
+
+
+@pytest.mark.parametrize("outcome", ["queued", "refused", "raised", "limited"])
+def test_approval_reply_distinguishes_delivery_and_observes_commit(http_board, monkeypatch, caplog, outcome):
+    _setup(http_board)
+    _post(http_board, "enable", codex_thread=_THREAD)
+    seen = []
+
+    def enqueue(job):
+        with closing(sqlite3.connect(http_board.database)) as db:
+            seen.append(db.execute("SELECT state FROM wake_targets WHERE agent=?", (BUILDER,)).fetchone()[0])
+        if outcome == "raised":
+            raise sqlite3.OperationalError("private callback detail")
+        if outcome == "limited":
+            with closing(sqlite3.connect(http_board.database)) as db, db:
+                db.execute("UPDATE wake_attempts SET state='rate_limited' WHERE id=?", (job.attempt_id,))
+        return outcome == "queued"
+
+    _queue(monkeypatch, enqueue)
+    result = _post(http_board, "approve", COORDINATOR, agent=BUILDER.upper())
+    assert seen == ["approved"]
+    assert result == {"agent": BUILDER, "state": "approved", "handshake": "queued" if outcome == "queued" else None}
+    assert _show(http_board)["wake"] == "approved"
+    if outcome != "queued":
+        assert _show(http_board)["handshake"] == ("rate_limited" if outcome == "limited" else "failed")
+    if outcome == "raised":
+        assert "wake_enqueue_failed" in caplog.text
+    assert "private callback detail" not in caplog.text
+    repeat = http_board.call("POST", "/wake/approve", as_agent=COORDINATOR, body={"agent": BUILDER})
+    assert repeat.status == 403 and repeat.data == {"error": "not_allowed"}
+
+
+@pytest.mark.parametrize("age,expected", [(0, "verified"), (600, "expired")])
+def test_confirmation_reports_committed_outcome(http_board, monkeypatch, age, expected):
+    _setup(http_board)
+    queued = []
+    _queue(monkeypatch, lambda job: queued.append(job) or True)
+    _post(http_board, "enable", codex_thread=_THREAD)
+    _post(http_board, "approve", COORDINATOR, agent=BUILDER)
+    http_board.clock.advance(age)
+    result = _post(http_board, "confirm", nonce=queued[0].nonce)
+    assert result == {"agent": BUILDER, "state": expected}
+
+
+def test_self_and_lead_disable_have_distinct_reenable_behavior(http_board, monkeypatch):
+    _setup(http_board)
+    queued = []
+    _queue(monkeypatch, lambda job: queued.append(job) or True)
+    _post(http_board, "enable", codex_thread=_THREAD)
+    _post(http_board, "approve", COORDINATOR, agent=BUILDER)
+    assert _post(http_board, "confirm", nonce=queued[0].nonce)["state"] == "verified"
+    assert _post(http_board, "disable") == {"agent": BUILDER, "state": "off", "approval": "kept"}
+    http_board.clock.advance(301)
+    result = _post(http_board, "enable", codex_thread=_THREAD)
+    assert result == {**_PENDING, "state": "approved", "handshake": "queued"}
+    assert _post(http_board, "disable", COORDINATOR, agent=BUILDER) == {
+        "agent": BUILDER, "state": "off", "approval": "revoked"
+    }
+    assert _post(http_board, "enable", codex_thread=_THREAD) == _PENDING
+
+
+def test_self_disable_before_confirmation_requires_new_approval(http_board, monkeypatch):
+    _setup(http_board)
+    _queue(monkeypatch, lambda _: True)
+    _post(http_board, "enable", codex_thread=_THREAD)
+    _post(http_board, "approve", COORDINATOR, agent=BUILDER)
+    assert _post(http_board, "disable") == {"agent": BUILDER, "state": "off", "approval": "revoked"}
+    assert _post(http_board, "enable", codex_thread=_THREAD) == _PENDING
+
+
+def test_parent_route_switch_agrees_with_show(http_board):
+    http_board.ok("POST", "/join", as_agent=REVIEWER, body={
+        "kind": "claude", "name": "claude-helper-docs", "helper": True,
+        "repo": str(http_board.repo), "git_dir": str(http_board.repo / ".git"),
+    })
+    off = _post(http_board, "parent-route", REVIEWER, route="off", agent="claude-helper-docs")
+    assert off == {"agent": "claude-helper-docs", "parent_route": "off"}
+    on = _post(http_board, "parent-route", REVIEWER, route="on", agent="claude-helper-docs")
+    assert on == {"agent": "claude-helper-docs", "parent_route": "on", "parent": REVIEWER}
+    assert http_board.ok("GET", "/wake?agent=claude-helper-docs", as_agent=COORDINATOR)["parent_route"] == "on"
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/wake/enable", {}), ("/wake/enable", {"codex_thread": "sample"}),
+    ("/wake/approve", {"agent": 42}), ("/wake/confirm", {"nonce": ""}),
+    ("/wake/disable", {"extra": "field"}), ("/wake/parent-route", {"route": "auto"}),
+])
+def test_invalid_wake_request_matches_contract(http_board, path, body):
+    result = http_board.call("POST", path, as_agent=BUILDER, body=body)
+    assert result.status == 400 and result.data == {"error": "invalid_input"}
+
+
+def test_public_read_is_unix_only_and_requires_exact_query(http_board):
+    assert http_board.call("GET", "/wake", unix=False).status == 403
+    assert http_board.call("GET", "/wake?extra=1", as_agent=BUILDER).status == 400
+    assert http_board.call("GET", "/wake?agent=unknown", as_agent=BUILDER).status == 403
+
+
+@pytest.fixture
+def stepped_board(monkeypatch, request):
+    from threading import Event
+    ready = Event()
+    from agent_board.pickup_scheduler import PickupScheduler
+
+    schedulers = []
+
+    def start(scheduler):
+        schedulers.append(scheduler)
+        ready.set()
+        return True
+
+    monkeypatch.setattr(PickupScheduler, "start", start)
+    board = request.getfixturevalue("http_board")
+    assert ready.wait(5) and len(schedulers) == 1
+    return board, schedulers[0]
+
+
+def test_review_reminder_and_receipt_through_actual_server_runtime(stepped_board):
+    board, scheduler = stepped_board
+    task, claim = board.start()
+    review = board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER,
+                      body={"commit": "abc1234", "claim_id": claim})
+    board.ok("POST", "/ack", as_agent=REVIEWER, body={"event_ids": [review["id"]]})
+    board.clock.advance(600)
+    route = "/wait?timeout=0&type=pickup.nudge"
+    assert board.ok("GET", route, as_agent=REVIEWER) == {"timeout": True}
+    scheduler.tick()
+    nudge, = board.ok("GET", route, as_agent=REVIEWER)["entries"]
+    assert nudge["cause"] == review["id"] and nudge["data"]["stage"] == 1
+    board.ok("POST", "/ack", as_agent=REVIEWER, body={"event_ids": [nudge["id"]]})
+    receipt = board.ok("POST", f'/events/{review["id"]}/pickup', as_agent=REVIEWER, body={"commit": "abc1234"})
+    assert receipt["request"]["id"] == review["id"]
+    seen, = board.ok("GET", "/wait?timeout=0&type=pickup", as_agent=BUILDER)["entries"]
+    assert seen["id"] == receipt["receipt"]["id"]
+    board.clock.advance(7200)
+    scheduler.tick()
+    assert board.ok("GET", route, as_agent=REVIEWER) == {"timeout": True}
+
+
+def test_verified_assignment_wakes_at_deadline_and_pickup_stops_retry(monkeypatch, request):
+    from queue import Queue
+
+    from agent_board.pickup_runtime import PickupRuntime
+    from agent_board.wake_codex import HandshakeJob, WakeJob, WakeResult
+
+    deliveries = Queue()
+
+    def runner(job, *, timeout):
+        deliveries.put(job)
+        return WakeResult("sent", "zero", 0.0)
+
+    def runtime(store, paths, notify_waiters):
+        return PickupRuntime(store, paths, notify_waiters, runner=runner, version_probe=lambda *_: "supported")
+
+    monkeypatch.setattr("agent_board.server._make_runtime", runtime)
+    board, scheduler = request.getfixturevalue("stepped_board")
+    _setup(board)
+    _post(board, "enable", codex_thread=_THREAD)
+    _post(board, "approve", COORDINATOR, agent=BUILDER)
+    handshake = deliveries.get(timeout=5)
+    assert isinstance(handshake, HandshakeJob)
+    assert _post(board, "confirm", nonce=handshake.nonce)["state"] == "verified"
+    board.clock.advance(301)
+    assignment = board.create()
+    event_id = assignment["id"]
+    board.ack(BUILDER, event_id)
+
+    def attempts():
+        with closing(sqlite3.connect(board.database)) as db:
+            return db.execute(
+                "SELECT a.stage FROM pickups p JOIN wake_attempts a ON a.pickup_id=p.id "
+                "WHERE p.request_id=? ORDER BY a.id", (int(event_id[2:]),),
+            ).fetchall()
+
+    board.clock.advance(119)
+    scheduler.tick()
+    assert attempts() == []
+    board.clock.advance(1)
+    scheduler.tick()
+    assert attempts() == [("W",)]
+    job = deliveries.get(timeout=5)
+    assert isinstance(job, WakeJob)
+    assert job.thread_id == _THREAD and f"e-{job.event_number}" == event_id
+    receipt = board.ok("POST", f"/events/{event_id}/pickup", as_agent=BUILDER, body={})
+    assert receipt["request"]["id"] == event_id
+    board.clock.advance(480)
+    scheduler.tick()
+    assert attempts() == [("W",)]
+
+
+@pytest.mark.parametrize("kind,status,error", [
+    ("claude", 403, "not_allowed"), ("codex", 409, "invalid_transition"),
+])
+def test_enable_for_routed_helper_checks_kind_before_route(http_board, kind, status, error):
+    from agent_board.store import Store
+
+    with closing(Store(http_board.database, clock=http_board.clock)) as store:
+        parent = store.join("review-parent", kind, channels=[CHANNEL], team="claude")
+        helper = store.join("review-helper", kind, parent=parent)
+    http_board.tokens[helper.name] = f"{helper.name}@{helper.handle}.{helper.secret}"
+    _post(http_board, "parent-route", helper.name, route="on")
+    result = http_board.call("POST", "/wake/enable", as_agent=helper.name, body={"codex_thread": _THREAD})
+    assert (result.status, result.data) == (status, {"error": error})
+
+
+def test_unavailable_runtime_preserves_approved_binding_and_history(http_board):
+    _setup(http_board)
+    assert _show(http_board)["wake"] is None
+    _post(http_board, "enable", codex_thread=_THREAD)
+    assert _show(http_board)["wake"] == "pending"
+    result = _post(http_board, "approve", COORDINATOR, agent=BUILDER)
+    assert result == {"agent": BUILDER, "state": "approved", "handshake": None}
+    assert _show(http_board) == {
+        "agent": BUILDER, "wake": "unavailable", "thread": "…89ab",
+        "handshake": "unavailable", "parent_route": None,
+    }
+    _post(http_board, "disable")
+    assert _show(http_board)["wake"] == "off"
+
+
+def test_verified_binding_reports_runtime_availability_without_mutation(http_board, monkeypatch):
+    from agent_board.pickup_runtime import PickupRuntime
+
+    _setup(http_board)
+    queued = []
+    _queue(monkeypatch, lambda job: queued.append(job) or True)
+    _post(http_board, "enable", codex_thread=_THREAD)
+    _post(http_board, "approve", COORDINATOR, agent=BUILDER)
+    _post(http_board, "confirm", nonce=queued[0].nonce)
+    verified = _show(http_board)
+    assert verified["wake"] == "verified"
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(PickupRuntime, "wake_available", property(lambda _: False))
+        assert _show(http_board) == {**verified, "wake": "unavailable"}
+    assert _show(http_board) == verified
+
+
+def test_handshake_completion_propagates_unexpected_callback_errors(tmp_path):
+    from agent_board.api_wake import complete
+    from agent_board.store import Store
+    from agent_board.store_wake_delivery import HandshakeReservation
+
+    def unexpected(_):
+        raise TypeError("unexpected callback error")
+
+    job = HandshakeReservation(1, BUILDER, "synthetic")
+    with closing(Store(tmp_path / "board.db")) as store:
+        with pytest.raises(TypeError, match="unexpected callback error"):
+            complete(store, ({"handshake": None}, job), unexpected)

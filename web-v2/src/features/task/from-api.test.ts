@@ -1,0 +1,40 @@
+import { expect, it } from "vitest";
+import type { PublicEvent, TaskDetail } from "./api-types";
+import { eventsFromApi, summaryFromDetail } from "./from-api";
+import { buildStory } from "./story-model";
+
+const at = (n: number) => `2026-12-04T00:0${n}:00Z`;
+const base = { board: "web", task_id: "T71" };
+const items: PublicEvent[] = [
+  { ...base, id: "e-1", type: "task.create", author: "observer", cause_id: null, created_at: at(0), payload: { text: "Brief." } },
+  { ...base, id: "e-2", type: "claim", author: "codex-a", cause_id: null, created_at: at(1), payload: {} },
+  { ...base, id: "e-3", type: "question.ask", author: "codex-a", cause_id: null, created_at: at(2), payload: { question: "Why?", question_id: "Q-1" } },
+  { ...base, id: "e-4", type: "question.answer", author: "observer", cause_id: null, created_at: at(2), payload: { answer: "Because.", question_id: "Q-1" } },
+  { ...base, id: "e-5", type: "review.request", author: "codex-a", cause_id: null, created_at: at(3), payload: { commit: "aaa1111" } },
+  { ...base, id: "e-6", type: "verdict", author: "rev", cause_id: "e-5", created_at: at(4), payload: { commit: "aaa1111", result: "findings", text: "P1 bug." } },
+  { ...base, id: "e-7", type: "review.request", author: "codex-a", cause_id: "e-6", created_at: at(5), payload: { commit: "bbb2222" } },
+  { ...base, id: "e-8", type: "verdict", author: "rev", cause_id: "e-7", created_at: at(6), payload: { commit: "bbb2222", result: "pass", text: "Fine." } },
+  { ...base, id: "e-9", type: "pickup", author: null, cause_id: null, created_at: at(6), payload: {} },
+  { ...base, id: "e-10", type: "decision.ask", author: "observer", cause_id: null, created_at: at(7), payload: { decision_id: "D-1", options: ["a"], question: "Merge?", recommendation: "yes" } },
+];
+
+it("maps the public events so the story links findings, fix and verdict", () => {
+  const story = buildStory(eventsFromApi(items));
+  expect(story.groups.map((g) => g.stage)).toEqual(["brief", "claim", "qa", "review", "findings", "fix", "verdict", "qa"]);
+  const finding = story.groups[4].entries[0];
+  expect(finding.type === "finding" && finding.fix).toEqual({ anchor: "m-fix", round: 1, sha: "bbb2222" });
+  expect(finding.type === "finding" && finding.verdict?.event.id).toBe("e-8");
+  const qa = story.groups[2].entries[0];
+  expect(qa.type === "question" && qa.answer?.id).toBe("e-4");
+});
+
+it("treats a decision ask as the owner's and a system event as folded chatter", () => {
+  const events = eventsFromApi(items);
+  expect(events.find((e) => e.id === "e-10")).toMatchObject({ type: "ask", toOwner: true, ref: "D-1" });
+  expect(events.find((e) => e.id === "e-9")).toMatchObject({ type: "status", label: "pickup" });
+});
+
+it("builds the header summary from task detail", () => {
+  const detail = { id: "T71", title: "t", builder: "a", reviewer: null, coordinator: null, state: "in_review", board: "web", brief: "", latest_event_at: null, latest_event_id: null, next_to_act: null, current_verdict: null, open_decisions: [], open_findings: [], review_request_id: null } satisfies TaskDetail;
+  expect(summaryFromDetail(detail)).toEqual({ id: "T71", title: "t" });
+});

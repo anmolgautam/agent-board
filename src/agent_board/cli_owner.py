@@ -1,0 +1,89 @@
+"""Terminal-only owner access to the local browser page."""
+
+from collections.abc import Callable
+import re
+import subprocess
+from urllib.parse import urlsplit
+
+from . import cli_lifecycle
+from .auth import Unauthorized
+from .client import Client, InvalidResponse
+from .errors import BoardError, NotFound
+from .paths import Paths
+
+_ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?")
+_CODE = re.compile(r"[A-Za-z0-9_-]{16,128}")
+
+
+class OwnerTerminalOnly(BoardError):
+    """The owner command needs an interactive terminal outside agent harnesses."""
+
+    code = "owner_terminal_only"
+
+
+class OwnerRefused(BoardError):
+    """The listener could not authorize an owner-terminal request."""
+
+    code = "owner_refused"
+
+
+class BrowserOpenFailed(BoardError):
+    """The local browser could not be launched."""
+
+    code = "browser_open_failed"
+
+
+def require_terminal(selected: str | None) -> None:
+    """Refuse owner operations while a window is selected or an agent marker is set."""
+    if selected is not None or not cli_lifecycle.owner_terminal():
+        raise OwnerTerminalOnly()
+
+
+def owner_operation(
+    paths: Paths, selected: str | None, action: Callable[[Client], dict[str, object]],
+) -> dict[str, object]:
+    """Run an owner operation and recover one explicitly refused stale proof."""
+    require_terminal(selected)
+    pending = paths.pending_owner()
+    token = paths.owner_token()
+    if not token:
+        raise OwnerRefused()
+    try:
+        return action(Client(paths.socket, owner_token=token))
+    except Unauthorized:
+        # Only a staged generation observed before the request can justify a retry.
+        if pending and pending != token and paths.owner_token() == pending:
+            try:
+                return action(Client(paths.socket, owner_token=pending))
+            except Unauthorized:
+                pass
+        raise OwnerRefused() from None
+
+
+def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> None:
+    """Request one local browser sign-in and pass it directly to the system opener."""
+    try:
+        result = owner_operation(
+            paths, selected, lambda client: client.request("POST", "/owner/open", rotate=True if rotate else None),
+        )
+    except NotFound:
+        raise OwnerRefused() from None
+    origin, code = result.get("origin"), result.get("code")
+    if not isinstance(origin, str) or _ORIGIN.fullmatch(origin) is None:
+        raise InvalidResponse()
+    if not isinstance(code, str) or _CODE.fullmatch(code) is None:
+        raise InvalidResponse()
+    try:
+        if urlsplit(origin).port == 0:
+            raise InvalidResponse()
+    except ValueError:
+        raise InvalidResponse() from None
+
+    # The system opener receives only the validated local URL, without a shell.
+    try:
+        subprocess.run(  # noqa: S603
+            ["/usr/bin/open", f"{origin}/login?code={code}"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise BrowserOpenFailed() from None

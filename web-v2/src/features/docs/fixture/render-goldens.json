@@ -1,0 +1,1617 @@
+{
+ "generated_by": "fixture/render-goldens.py (render_doc, parse, legacy_blocks)",
+ "cases": [
+  {
+   "name": "BOM title and CRLF collisions",
+   "markdown": "\ufeff# Title\r\n\r\n## Topic\r\n## Topic-2\r\n## Topic\r\n",
+   "headings": [
+    {
+     "level": 1,
+     "anchor": "doc-heading-title"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-topic"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-topic-2"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-topic-3"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-title",
+     "kind": "heading",
+     "text": "Title",
+     "level": 1
+    },
+    {
+     "source": {
+      "start": 3,
+      "end": 3
+     },
+     "anchor": "doc-heading-topic",
+     "kind": "heading",
+     "text": "Topic",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 4,
+      "end": 4
+     },
+     "anchor": "doc-heading-topic-2",
+     "kind": "heading",
+     "text": "Topic-2",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 5,
+      "end": 5
+     },
+     "anchor": "doc-heading-topic-3",
+     "kind": "heading",
+     "text": "Topic",
+     "level": 2
+    }
+   ],
+   "extents": {
+    "doc-heading-title": [
+     1,
+     1
+    ],
+    "doc-heading-topic": [
+     3,
+     3
+    ],
+    "doc-heading-topic-2": [
+     4,
+     4
+    ],
+    "doc-heading-topic-3": [
+     5,
+     5
+    ]
+   },
+   "legacy": [
+    {
+     "key": "# Title",
+     "start": 1,
+     "end": 1,
+     "digest": "79aeaf7ba450cdab4b13e948c49101b1de4d13e9b45e10e51ee99442c982a7e8"
+    },
+    {
+     "key": "Title",
+     "start": 1,
+     "end": 1,
+     "digest": "79aeaf7ba450cdab4b13e948c49101b1de4d13e9b45e10e51ee99442c982a7e8"
+    },
+    {
+     "key": "## Topic",
+     "start": 3,
+     "end": 3,
+     "digest": "7eaeadd3a2353de3ba87e233b2e439f36a5906c531ca2fed9d85289ea62a5312"
+    },
+    {
+     "key": "Topic",
+     "start": 3,
+     "end": 3,
+     "digest": "7eaeadd3a2353de3ba87e233b2e439f36a5906c531ca2fed9d85289ea62a5312"
+    },
+    {
+     "key": "## Topic-2",
+     "start": 4,
+     "end": 4,
+     "digest": "13d98e864ca6dcab8275a2848047e28a3effcdbafdf4e3c4ddbba3bb748c98ea"
+    },
+    {
+     "key": "Topic-2",
+     "start": 4,
+     "end": 4,
+     "digest": "13d98e864ca6dcab8275a2848047e28a3effcdbafdf4e3c4ddbba3bb748c98ea"
+    },
+    {
+     "key": "## Topic",
+     "start": 5,
+     "end": 5,
+     "digest": "7eaeadd3a2353de3ba87e233b2e439f36a5906c531ca2fed9d85289ea62a5312"
+    },
+    {
+     "key": "Topic",
+     "start": 5,
+     "end": 5,
+     "digest": "7eaeadd3a2353de3ba87e233b2e439f36a5906c531ca2fed9d85289ea62a5312"
+    }
+   ]
+  },
+  {
+   "name": "CRLF headings and text",
+   "markdown": "## One\r\ntext\r\n\r\n### Two\r\n",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-one"
+    },
+    {
+     "level": 3,
+     "anchor": "doc-heading-two"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-one",
+     "kind": "heading",
+     "text": "One",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 2,
+      "end": 2
+     },
+     "anchor": "p1",
+     "kind": "paragraph",
+     "runs": [
+      {
+       "kind": "text",
+       "text": "text"
+      }
+     ]
+    },
+    {
+     "source": {
+      "start": 4,
+      "end": 4
+     },
+     "anchor": "doc-heading-two",
+     "kind": "heading",
+     "text": "Two",
+     "level": 3
+    }
+   ],
+   "extents": {
+    "doc-heading-one": [
+     1,
+     1
+    ],
+    "p1": [
+     2,
+     2
+    ],
+    "doc-heading-two": [
+     4,
+     4
+    ]
+   },
+   "legacy": [
+    {
+     "key": "## One",
+     "start": 1,
+     "end": 1,
+     "digest": "a55e10c7089ff9208ec0e1476b7f94bcfc476db2742fefe45161a95475a266f4"
+    },
+    {
+     "key": "One",
+     "start": 1,
+     "end": 1,
+     "digest": "a55e10c7089ff9208ec0e1476b7f94bcfc476db2742fefe45161a95475a266f4"
+    },
+    {
+     "key": "p1",
+     "start": 2,
+     "end": 2,
+     "digest": "982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1"
+    },
+    {
+     "key": "### Two",
+     "start": 4,
+     "end": 4,
+     "digest": "b34795983c54569608b50d67d9c363c692380f5826b395c3058b2b7f4582933d"
+    },
+    {
+     "key": "Two",
+     "start": 4,
+     "end": 4,
+     "digest": "b34795983c54569608b50d67d9c363c692380f5826b395c3058b2b7f4582933d"
+    }
+   ]
+  },
+  {
+   "name": "BOM before the first heading",
+   "markdown": "\ufeff## First\n\nbody",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-first"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-first",
+     "kind": "heading",
+     "text": "First",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 3,
+      "end": 3
+     },
+     "anchor": "p1",
+     "kind": "paragraph",
+     "runs": [
+      {
+       "kind": "text",
+       "text": "body"
+      }
+     ]
+    }
+   ],
+   "extents": {
+    "doc-heading-first": [
+     1,
+     1
+    ],
+    "p1": [
+     3,
+     3
+    ]
+   },
+   "legacy": [
+    {
+     "key": "## First",
+     "start": 1,
+     "end": 1,
+     "digest": "64fa1c05a2d303ba9f163a4c5c02530d86f3a31777e778e5cacf4131d8559b27"
+    },
+    {
+     "key": "First",
+     "start": 1,
+     "end": 1,
+     "digest": "64fa1c05a2d303ba9f163a4c5c02530d86f3a31777e778e5cacf4131d8559b27"
+    },
+    {
+     "key": "p1",
+     "start": 3,
+     "end": 3,
+     "digest": "230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5"
+    }
+   ]
+  },
+  {
+   "name": "tab after the hashes",
+   "markdown": "##\tTabbed\n###\t\tTwo tabs",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-tabbed"
+    },
+    {
+     "level": 3,
+     "anchor": "doc-heading-two-tabs"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-tabbed",
+     "kind": "heading",
+     "text": "Tabbed",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 2,
+      "end": 2
+     },
+     "anchor": "doc-heading-two-tabs",
+     "kind": "heading",
+     "text": "Two tabs",
+     "level": 3
+    }
+   ],
+   "extents": {
+    "doc-heading-tabbed": [
+     1,
+     1
+    ],
+    "doc-heading-two-tabs": [
+     2,
+     2
+    ]
+   },
+   "legacy": [
+    {
+     "key": "##\tTabbed",
+     "start": 1,
+     "end": 1,
+     "digest": "937e42dfecb1053a5418ad9d5fa03195d1e17fa3936396794691d384df3757c4"
+    },
+    {
+     "key": "Tabbed",
+     "start": 1,
+     "end": 1,
+     "digest": "937e42dfecb1053a5418ad9d5fa03195d1e17fa3936396794691d384df3757c4"
+    },
+    {
+     "key": "###\t\tTwo tabs",
+     "start": 2,
+     "end": 2,
+     "digest": "8d82b1d6ff82678592a4f0b9b9bf85f0bab7b7844f6ec701f756d3fa9ef63dc3"
+    },
+    {
+     "key": "Two tabs",
+     "start": 2,
+     "end": 2,
+     "digest": "8d82b1d6ff82678592a4f0b9b9bf85f0bab7b7844f6ec701f756d3fa9ef63dc3"
+    }
+   ]
+  },
+  {
+   "name": "all six levels",
+   "markdown": "# L1\n## L2\n### L3\n#### L4\n##### L5\n###### L6\n####### not a heading",
+   "headings": [
+    {
+     "level": 1,
+     "anchor": "doc-heading-l1"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-l2"
+    },
+    {
+     "level": 3,
+     "anchor": "doc-heading-l3"
+    },
+    {
+     "level": 4,
+     "anchor": "doc-heading-l4"
+    },
+    {
+     "level": 5,
+     "anchor": "doc-heading-l5"
+    },
+    {
+     "level": 6,
+     "anchor": "doc-heading-l6"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-l1",
+     "kind": "heading",
+     "text": "L1",
+     "level": 1
+    },
+    {
+     "source": {
+      "start": 2,
+      "end": 2
+     },
+     "anchor": "doc-heading-l2",
+     "kind": "heading",
+     "text": "L2",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 3,
+      "end": 3
+     },
+     "anchor": "doc-heading-l3",
+     "kind": "heading",
+     "text": "L3",
+     "level": 3
+    },
+    {
+     "source": {
+      "start": 4,
+      "end": 4
+     },
+     "anchor": "doc-heading-l4",
+     "kind": "heading",
+     "text": "L4",
+     "level": 4
+    },
+    {
+     "source": {
+      "start": 5,
+      "end": 5
+     },
+     "anchor": "doc-heading-l5",
+     "kind": "heading",
+     "text": "L5",
+     "level": 5
+    },
+    {
+     "source": {
+      "start": 6,
+      "end": 6
+     },
+     "anchor": "doc-heading-l6",
+     "kind": "heading",
+     "text": "L6",
+     "level": 6
+    },
+    {
+     "source": {
+      "start": 7,
+      "end": 7
+     },
+     "anchor": "p1",
+     "kind": "paragraph",
+     "runs": [
+      {
+       "kind": "text",
+       "text": "####### not a heading"
+      }
+     ]
+    }
+   ],
+   "extents": {
+    "doc-heading-l1": [
+     1,
+     1
+    ],
+    "doc-heading-l2": [
+     2,
+     2
+    ],
+    "doc-heading-l3": [
+     3,
+     3
+    ],
+    "doc-heading-l4": [
+     4,
+     4
+    ],
+    "doc-heading-l5": [
+     5,
+     5
+    ],
+    "doc-heading-l6": [
+     6,
+     6
+    ],
+    "p1": [
+     7,
+     7
+    ]
+   },
+   "legacy": [
+    {
+     "key": "# L1",
+     "start": 1,
+     "end": 1,
+     "digest": "f79ff0c1b4bceffad1b04b22ba9eacf0fa68bb98500bd04d5c8d9b7d82a49b75"
+    },
+    {
+     "key": "L1",
+     "start": 1,
+     "end": 1,
+     "digest": "f79ff0c1b4bceffad1b04b22ba9eacf0fa68bb98500bd04d5c8d9b7d82a49b75"
+    },
+    {
+     "key": "## L2",
+     "start": 2,
+     "end": 2,
+     "digest": "d47653044fe6f49403fd9cfc48e515741cf36e2c7e0bb622a219d6b75f33aa53"
+    },
+    {
+     "key": "L2",
+     "start": 2,
+     "end": 2,
+     "digest": "d47653044fe6f49403fd9cfc48e515741cf36e2c7e0bb622a219d6b75f33aa53"
+    },
+    {
+     "key": "### L3",
+     "start": 3,
+     "end": 3,
+     "digest": "65448bff7681ae43b7da14adcd37ef971ae0a72e0f2dba8aab0afcc2a56ef792"
+    },
+    {
+     "key": "L3",
+     "start": 3,
+     "end": 3,
+     "digest": "65448bff7681ae43b7da14adcd37ef971ae0a72e0f2dba8aab0afcc2a56ef792"
+    },
+    {
+     "key": "#### L4",
+     "start": 4,
+     "end": 4,
+     "digest": "3fc178614f35db45e636777113eb93f8a1afdb088451b713221416da369575c6"
+    },
+    {
+     "key": "L4",
+     "start": 4,
+     "end": 4,
+     "digest": "3fc178614f35db45e636777113eb93f8a1afdb088451b713221416da369575c6"
+    },
+    {
+     "key": "##### L5",
+     "start": 5,
+     "end": 5,
+     "digest": "43507b6da9eeb5a2831dacd6c9cd8ef8503563a577bac19ac7f3ef4c1d06f93a"
+    },
+    {
+     "key": "L5",
+     "start": 5,
+     "end": 5,
+     "digest": "43507b6da9eeb5a2831dacd6c9cd8ef8503563a577bac19ac7f3ef4c1d06f93a"
+    },
+    {
+     "key": "###### L6",
+     "start": 6,
+     "end": 6,
+     "digest": "6c27fb4651013ed18d6dfed0106cab1e254bb7b5a61f09bce99ab38b2136852e"
+    },
+    {
+     "key": "L6",
+     "start": 6,
+     "end": 6,
+     "digest": "6c27fb4651013ed18d6dfed0106cab1e254bb7b5a61f09bce99ab38b2136852e"
+    },
+    {
+     "key": "p1",
+     "start": 7,
+     "end": 7,
+     "digest": "9ce148bee166e3e543b14067e0cab82890ff58d10411b185e9fcdc061b4eb62b"
+    }
+   ]
+  },
+  {
+   "name": "trailing spaces in the title",
+   "markdown": "## Topic   \n## Topic\t",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-topic"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-topic-2"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-topic",
+     "kind": "heading",
+     "text": "Topic",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 2,
+      "end": 2
+     },
+     "anchor": "doc-heading-topic-2",
+     "kind": "heading",
+     "text": "Topic",
+     "level": 2
+    }
+   ],
+   "extents": {
+    "doc-heading-topic": [
+     1,
+     1
+    ],
+    "doc-heading-topic-2": [
+     2,
+     2
+    ]
+   },
+   "legacy": [
+    {
+     "key": "## Topic   ",
+     "start": 1,
+     "end": 1,
+     "digest": "c030eb28f7745ffb0fbd2ca9e30f39a7bb0107265ebadd41c9ca468c8f74a115"
+    },
+    {
+     "key": "Topic",
+     "start": 1,
+     "end": 1,
+     "digest": "c030eb28f7745ffb0fbd2ca9e30f39a7bb0107265ebadd41c9ca468c8f74a115"
+    },
+    {
+     "key": "## Topic\t",
+     "start": 2,
+     "end": 2,
+     "digest": "0fa4f52f797fdce978f4401950d6e1add69389d1c6e24fb17df7d7554ded547b"
+    },
+    {
+     "key": "Topic",
+     "start": 2,
+     "end": 2,
+     "digest": "0fa4f52f797fdce978f4401950d6e1add69389d1c6e24fb17df7d7554ded547b"
+    }
+   ]
+  },
+  {
+   "name": "truncation collisions",
+   "markdown": "## aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n## aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n## aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2\n## aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-3"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-4"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "kind": "heading",
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 2,
+      "end": 2
+     },
+     "anchor": "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2",
+     "kind": "heading",
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 3,
+      "end": 3
+     },
+     "anchor": "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-3",
+     "kind": "heading",
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 4,
+      "end": 4
+     },
+     "anchor": "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-4",
+     "kind": "heading",
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "level": 2
+    }
+   ],
+   "extents": {
+    "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+     1,
+     1
+    ],
+    "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2": [
+     2,
+     2
+    ],
+    "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-3": [
+     3,
+     3
+    ],
+    "doc-heading-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-4": [
+     4,
+     4
+    ]
+   },
+   "legacy": [
+    {
+     "key": "## aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "start": 1,
+     "end": 1,
+     "digest": "857ead900ea0ca80c35585f95aa20977cff4798bc1bc7fb45e93121f5d40fa65"
+    },
+    {
+     "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "start": 1,
+     "end": 1,
+     "digest": "857ead900ea0ca80c35585f95aa20977cff4798bc1bc7fb45e93121f5d40fa65"
+    },
+    {
+     "key": "## aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "start": 2,
+     "end": 2,
+     "digest": "857ead900ea0ca80c35585f95aa20977cff4798bc1bc7fb45e93121f5d40fa65"
+    },
+    {
+     "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "start": 2,
+     "end": 2,
+     "digest": "857ead900ea0ca80c35585f95aa20977cff4798bc1bc7fb45e93121f5d40fa65"
+    },
+    {
+     "key": "## aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2",
+     "start": 3,
+     "end": 3,
+     "digest": "64994dab6f55430803b0847395b5f10585221496cfe30b4c00aae600e3d4fb44"
+    },
+    {
+     "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2",
+     "start": 3,
+     "end": 3,
+     "digest": "64994dab6f55430803b0847395b5f10585221496cfe30b4c00aae600e3d4fb44"
+    },
+    {
+     "key": "## aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "start": 4,
+     "end": 4,
+     "digest": "857ead900ea0ca80c35585f95aa20977cff4798bc1bc7fb45e93121f5d40fa65"
+    },
+    {
+     "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "start": 4,
+     "end": 4,
+     "digest": "857ead900ea0ca80c35585f95aa20977cff4798bc1bc7fb45e93121f5d40fa65"
+    }
+   ]
+  },
+  {
+   "name": "hash without a space is text",
+   "markdown": "#NoSpace\n\n## Real",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-real"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "p1",
+     "kind": "paragraph",
+     "runs": [
+      {
+       "kind": "text",
+       "text": "#NoSpace"
+      }
+     ]
+    },
+    {
+     "source": {
+      "start": 3,
+      "end": 3
+     },
+     "anchor": "doc-heading-real",
+     "kind": "heading",
+     "text": "Real",
+     "level": 2
+    }
+   ],
+   "extents": {
+    "p1": [
+     1,
+     1
+    ],
+    "doc-heading-real": [
+     3,
+     3
+    ]
+   },
+   "legacy": [
+    {
+     "key": "p1",
+     "start": 1,
+     "end": 1,
+     "digest": "c08fd1a010e709d7f389f7aae1252acad85814924bc3021eacfb866b60ba3c53"
+    },
+    {
+     "key": "## Real",
+     "start": 3,
+     "end": 3,
+     "digest": "db41c96459c9b6481776e71a74d3ae278fc288e8460a5711ba76b0db42b80355"
+    },
+    {
+     "key": "Real",
+     "start": 3,
+     "end": 3,
+     "digest": "db41c96459c9b6481776e71a74d3ae278fc288e8460a5711ba76b0db42b80355"
+    }
+   ]
+  },
+  {
+   "name": "indented fence hides a heading",
+   "markdown": "  ```\n# not a heading\n  ```\n## After",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-after"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 3
+     },
+     "anchor": "p1",
+     "kind": "code",
+     "lang": "",
+     "text": "# not a heading"
+    },
+    {
+     "source": {
+      "start": 4,
+      "end": 4
+     },
+     "anchor": "doc-heading-after",
+     "kind": "heading",
+     "text": "After",
+     "level": 2
+    }
+   ],
+   "extents": {
+    "p1": [
+     1,
+     3
+    ],
+    "doc-heading-after": [
+     4,
+     4
+    ]
+   },
+   "legacy": [
+    {
+     "key": "## After",
+     "start": 4,
+     "end": 4,
+     "digest": "69ae344632c65f52e82966889da9ef7ac3e76850bcc1a1f1f97a4a358ae2164e"
+    },
+    {
+     "key": "After",
+     "start": 4,
+     "end": 4,
+     "digest": "69ae344632c65f52e82966889da9ef7ac3e76850bcc1a1f1f97a4a358ae2164e"
+    }
+   ]
+  },
+  {
+   "name": "unclosed fence",
+   "markdown": "```\n## inside\n",
+   "headings": [],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 3
+     },
+     "anchor": "p1",
+     "kind": "code",
+     "lang": "",
+     "text": "## inside\n"
+    }
+   ],
+   "extents": {
+    "p1": [
+     1,
+     3
+    ]
+   },
+   "legacy": []
+  },
+  {
+   "name": "bare CR headings share a raw line",
+   "markdown": "## One\r### Two\n## Three",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-one"
+    },
+    {
+     "level": 3,
+     "anchor": "doc-heading-two"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-three"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-one",
+     "kind": "heading",
+     "text": "One",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-two",
+     "kind": "heading",
+     "text": "Two",
+     "level": 3
+    },
+    {
+     "source": {
+      "start": 2,
+      "end": 2
+     },
+     "anchor": "doc-heading-three",
+     "kind": "heading",
+     "text": "Three",
+     "level": 2
+    }
+   ],
+   "extents": {
+    "doc-heading-one": [
+     1,
+     1
+    ],
+    "doc-heading-two": [
+     2,
+     2
+    ],
+    "doc-heading-three": [
+     3,
+     3
+    ]
+   },
+   "legacy": [
+    {
+     "key": "## One",
+     "start": 1,
+     "end": 1,
+     "digest": "a55e10c7089ff9208ec0e1476b7f94bcfc476db2742fefe45161a95475a266f4"
+    },
+    {
+     "key": "One",
+     "start": 1,
+     "end": 1,
+     "digest": "a55e10c7089ff9208ec0e1476b7f94bcfc476db2742fefe45161a95475a266f4"
+    },
+    {
+     "key": "### Two",
+     "start": 2,
+     "end": 2,
+     "digest": "b34795983c54569608b50d67d9c363c692380f5826b395c3058b2b7f4582933d"
+    },
+    {
+     "key": "Two",
+     "start": 2,
+     "end": 2,
+     "digest": "b34795983c54569608b50d67d9c363c692380f5826b395c3058b2b7f4582933d"
+    },
+    {
+     "key": "## Three",
+     "start": 3,
+     "end": 3,
+     "digest": "b97717d3908792107a35bf0eb08684dd47c6faaae361b4c3ebcdf6ac79908815"
+    },
+    {
+     "key": "Three",
+     "start": 3,
+     "end": 3,
+     "digest": "b97717d3908792107a35bf0eb08684dd47c6faaae361b4c3ebcdf6ac79908815"
+    }
+   ]
+  },
+  {
+   "name": "CRLF fence",
+   "markdown": "```py\r\n# comment\r\n```\r\n## After fence\r\n",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-after-fence"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 3
+     },
+     "anchor": "p1",
+     "kind": "code",
+     "lang": "py",
+     "text": "# comment"
+    },
+    {
+     "source": {
+      "start": 4,
+      "end": 4
+     },
+     "anchor": "doc-heading-after-fence",
+     "kind": "heading",
+     "text": "After fence",
+     "level": 2
+    }
+   ],
+   "extents": {
+    "p1": [
+     1,
+     3
+    ],
+    "doc-heading-after-fence": [
+     4,
+     4
+    ]
+   },
+   "legacy": [
+    {
+     "key": "## After fence",
+     "start": 4,
+     "end": 4,
+     "digest": "f394acee60e7435ceb9c2751e08157df785a66866a32503e8070efc06d7578f5"
+    },
+    {
+     "key": "After fence",
+     "start": 4,
+     "end": 4,
+     "digest": "f394acee60e7435ceb9c2751e08157df785a66866a32503e8070efc06d7578f5"
+    }
+   ]
+  },
+  {
+   "name": "Unicode folding",
+   "markdown": "# Stra\u00dfe\n## STRASSE-2\n### Stra\u00dfe\n#### \u6587\n##### Caf\u00e9\n###### \ufb03",
+   "headings": [
+    {
+     "level": 1,
+     "anchor": "doc-heading-strasse"
+    },
+    {
+     "level": 2,
+     "anchor": "doc-heading-strasse-2"
+    },
+    {
+     "level": 3,
+     "anchor": "doc-heading-strasse-3"
+    },
+    {
+     "level": 4,
+     "anchor": "doc-heading-section"
+    },
+    {
+     "level": 5,
+     "anchor": "doc-heading-cafe"
+    },
+    {
+     "level": 6,
+     "anchor": "doc-heading-ffi"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-strasse",
+     "kind": "heading",
+     "text": "Stra\u00dfe",
+     "level": 1
+    },
+    {
+     "source": {
+      "start": 2,
+      "end": 2
+     },
+     "anchor": "doc-heading-strasse-2",
+     "kind": "heading",
+     "text": "STRASSE-2",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 3,
+      "end": 3
+     },
+     "anchor": "doc-heading-strasse-3",
+     "kind": "heading",
+     "text": "Stra\u00dfe",
+     "level": 3
+    },
+    {
+     "source": {
+      "start": 4,
+      "end": 4
+     },
+     "anchor": "doc-heading-section",
+     "kind": "heading",
+     "text": "\u6587",
+     "level": 4
+    },
+    {
+     "source": {
+      "start": 5,
+      "end": 5
+     },
+     "anchor": "doc-heading-cafe",
+     "kind": "heading",
+     "text": "Caf\u00e9",
+     "level": 5
+    },
+    {
+     "source": {
+      "start": 6,
+      "end": 6
+     },
+     "anchor": "doc-heading-ffi",
+     "kind": "heading",
+     "text": "\ufb03",
+     "level": 6
+    }
+   ],
+   "extents": {
+    "doc-heading-strasse": [
+     1,
+     1
+    ],
+    "doc-heading-strasse-2": [
+     2,
+     2
+    ],
+    "doc-heading-strasse-3": [
+     3,
+     3
+    ],
+    "doc-heading-section": [
+     4,
+     4
+    ],
+    "doc-heading-cafe": [
+     5,
+     5
+    ],
+    "doc-heading-ffi": [
+     6,
+     6
+    ]
+   },
+   "legacy": [
+    {
+     "key": "# Stra\u00dfe",
+     "start": 1,
+     "end": 1,
+     "digest": "07e914f1e354c58a25a7c082dfc85746bf2c8245c53fc8f3d682aa97190ca3f5"
+    },
+    {
+     "key": "Stra\u00dfe",
+     "start": 1,
+     "end": 1,
+     "digest": "07e914f1e354c58a25a7c082dfc85746bf2c8245c53fc8f3d682aa97190ca3f5"
+    },
+    {
+     "key": "## STRASSE-2",
+     "start": 2,
+     "end": 2,
+     "digest": "9ec008b012c4460e6466fdc0d86c271ed9a9714333d9915aa56d0cdcd00242a2"
+    },
+    {
+     "key": "STRASSE-2",
+     "start": 2,
+     "end": 2,
+     "digest": "9ec008b012c4460e6466fdc0d86c271ed9a9714333d9915aa56d0cdcd00242a2"
+    },
+    {
+     "key": "### Stra\u00dfe",
+     "start": 3,
+     "end": 3,
+     "digest": "f9376cbe7023e82d6f724b5e25f74c9fa05e904e2061495ccec70417143c62cd"
+    },
+    {
+     "key": "Stra\u00dfe",
+     "start": 3,
+     "end": 3,
+     "digest": "f9376cbe7023e82d6f724b5e25f74c9fa05e904e2061495ccec70417143c62cd"
+    },
+    {
+     "key": "#### \u6587",
+     "start": 4,
+     "end": 4,
+     "digest": "cd1cc085134cb10a450f9402a730301df4865f135f0ccb7591faf8ec4ace8954"
+    },
+    {
+     "key": "\u6587",
+     "start": 4,
+     "end": 4,
+     "digest": "cd1cc085134cb10a450f9402a730301df4865f135f0ccb7591faf8ec4ace8954"
+    },
+    {
+     "key": "##### Caf\u00e9",
+     "start": 5,
+     "end": 5,
+     "digest": "6de169f47766c710338921504c90f7dac375097be2f4c01e482b821ae1b4813b"
+    },
+    {
+     "key": "Caf\u00e9",
+     "start": 5,
+     "end": 5,
+     "digest": "6de169f47766c710338921504c90f7dac375097be2f4c01e482b821ae1b4813b"
+    },
+    {
+     "key": "###### \ufb03",
+     "start": 6,
+     "end": 6,
+     "digest": "7c34a8c3586df297856e16ca455c5e030fd11da26b7f3d967f5fd4698e80a9b2"
+    },
+    {
+     "key": "\ufb03",
+     "start": 6,
+     "end": 6,
+     "digest": "7c34a8c3586df297856e16ca455c5e030fd11da26b7f3d967f5fd4698e80a9b2"
+    }
+   ]
+  },
+  {
+   "name": "legacy controls",
+   "markdown": "## Zero\u200bwidth\rtext\finside\n\f\nAfter",
+   "headings": [
+    {
+     "level": 2,
+     "anchor": "doc-heading-zerowidth"
+    }
+   ],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 1
+     },
+     "anchor": "doc-heading-zerowidth",
+     "kind": "heading",
+     "text": "Zero\ufffdwidth",
+     "level": 2
+    },
+    {
+     "source": {
+      "start": 1,
+      "end": 3
+     },
+     "anchor": "p1",
+     "kind": "paragraph",
+     "runs": [
+      {
+       "kind": "text",
+       "text": "text\ufffdinside\n\ufffd\nAfter"
+      }
+     ]
+    }
+   ],
+   "extents": {
+    "doc-heading-zerowidth": [
+     1,
+     1
+    ],
+    "p1": [
+     2,
+     4
+    ]
+   },
+   "legacy": [
+    {
+     "key": "## Zero\u200bwidth",
+     "start": 1,
+     "end": 1,
+     "digest": "372bdc3205ab84d8e023a0a99fee34d7cc16e22a640d01e6e1b4c13d9d09e7f7"
+    },
+    {
+     "key": "Zero\u200bwidth",
+     "start": 1,
+     "end": 1,
+     "digest": "372bdc3205ab84d8e023a0a99fee34d7cc16e22a640d01e6e1b4c13d9d09e7f7"
+    },
+    {
+     "key": "p1",
+     "start": 2,
+     "end": 2,
+     "digest": "9ff2642bdbcc06c4e19a824e07859e45da81e5e4786bbf7db67ed3361507943c"
+    },
+    {
+     "key": "p2",
+     "start": 4,
+     "end": 4,
+     "digest": "7b68fe5510851da3d89100c569d3265e044d8656d95750c376b7a0972dea7330"
+    }
+   ]
+  },
+  {
+   "name": "mixed list and quote",
+   "markdown": "1. T2\n\t- **b**\n- *other*\n> First\n> DOC-9223372036854775807\n",
+   "headings": [],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 3
+     },
+     "anchor": "p1",
+     "kind": "list",
+     "ordered": true,
+     "items": [
+      {
+       "depth": 1,
+       "ordered": true,
+       "runs": [
+        {
+         "kind": "id",
+         "id": "T2"
+        }
+       ]
+      },
+      {
+       "depth": 2,
+       "ordered": false,
+       "runs": [
+        {
+         "kind": "bold",
+         "text": "b"
+        }
+       ]
+      },
+      {
+       "depth": 1,
+       "ordered": false,
+       "runs": [
+        {
+         "kind": "italic",
+         "text": "other"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "source": {
+      "start": 4,
+      "end": 5
+     },
+     "anchor": "p2",
+     "kind": "quote",
+     "runs": [
+      {
+       "kind": "text",
+       "text": "First\n"
+      },
+      {
+       "kind": "id",
+       "id": "DOC-9223372036854775807"
+      }
+     ]
+    }
+   ],
+   "extents": {
+    "p1": [
+     1,
+     3
+    ],
+    "p2": [
+     4,
+     5
+    ]
+   },
+   "legacy": []
+  },
+  {
+   "name": "valid and invalid tables",
+   "markdown": "a\\|b|c\n-|:-:\n|x|\ny|z\n\na|b\n---\n",
+   "headings": [],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 4
+     },
+     "anchor": "p1",
+     "kind": "table",
+     "header": [
+      "a|b",
+      "c"
+     ],
+     "rows": [
+      [
+       "x",
+       ""
+      ],
+      [
+       "y",
+       "z"
+      ]
+     ]
+    },
+    {
+     "source": {
+      "start": 6,
+      "end": 7
+     },
+     "anchor": "p2",
+     "kind": "paragraph",
+     "runs": [
+      {
+       "kind": "text",
+       "text": "a|b\n---"
+      }
+     ]
+    }
+   ],
+   "extents": {
+    "p1": [
+     1,
+     4
+    ],
+    "p2": [
+     6,
+     7
+    ]
+   },
+   "legacy": [
+    {
+     "key": "p1",
+     "start": 6,
+     "end": 7,
+     "digest": "a39165c4ca8300c58541b6a3b578417837981cc4664e62da2996d6a8cc36728f"
+    }
+   ]
+  },
+  {
+   "name": "33 columns",
+   "markdown": "h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h\n-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-\na|b\n\nAfter",
+   "headings": [],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 3
+     },
+     "anchor": "p1",
+     "kind": "raw_card",
+     "original_kind": "table",
+     "level": null,
+     "label": null
+    },
+    {
+     "source": {
+      "start": 5,
+      "end": 5
+     },
+     "anchor": "p2",
+     "kind": "paragraph",
+     "runs": [
+      {
+       "kind": "text",
+       "text": "After"
+      }
+     ]
+    }
+   ],
+   "extents": {
+    "p1": [
+     1,
+     3
+    ],
+    "p2": [
+     5,
+     5
+    ]
+   },
+   "legacy": [
+    {
+     "key": "p1",
+     "start": 1,
+     "end": 3,
+     "digest": "acbaadbc03978372ad9edf04baa2d231923b6b4132a471cfc4b9d1fa4d1fee6e"
+    },
+    {
+     "key": "p2",
+     "start": 5,
+     "end": 5,
+     "digest": "7b68fe5510851da3d89100c569d3265e044d8656d95750c376b7a0972dea7330"
+    }
+   ]
+  },
+  {
+   "name": "201 rows",
+   "markdown": "h|j\n-|-\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\na|b\n\nAfter",
+   "headings": [],
+   "blocks": [
+    {
+     "source": {
+      "start": 1,
+      "end": 203
+     },
+     "anchor": "p1",
+     "kind": "raw_card",
+     "original_kind": "table",
+     "level": null,
+     "label": null
+    },
+    {
+     "source": {
+      "start": 205,
+      "end": 205
+     },
+     "anchor": "p2",
+     "kind": "paragraph",
+     "runs": [
+      {
+       "kind": "text",
+       "text": "After"
+      }
+     ]
+    }
+   ],
+   "extents": {
+    "p1": [
+     1,
+     203
+    ],
+    "p2": [
+     205,
+     205
+    ]
+   },
+   "legacy": [
+    {
+     "key": "p1",
+     "start": 203,
+     "end": 203,
+     "digest": "0eab8a0a3380abf4c7d1fb0b43b66aafbb64a4b953e4eb2dccca579461912d0c"
+    },
+    {
+     "key": "p2",
+     "start": 205,
+     "end": 205,
+     "digest": "7b68fe5510851da3d89100c569d3265e044d8656d95750c376b7a0972dea7330"
+    }
+   ]
+  },
+  {
+   "name": "empty",
+   "markdown": "",
+   "headings": [],
+   "blocks": [],
+   "extents": {},
+   "legacy": []
+  }
+ ]
+}

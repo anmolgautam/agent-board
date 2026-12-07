@@ -1,0 +1,58 @@
+import { useEffect, useState, type ReactElement } from "react";
+import { Icon, type IconName } from "./icon";
+
+type Mode = "light" | "dark" | "system";
+
+const MODES: { mode: Mode; label: string; icon: IconName }[] = [
+  { mode: "light", label: "Light", icon: "sun" },
+  { mode: "dark", label: "Dark", icon: "moon" },
+  { mode: "system", label: "System", icon: "monitor" },
+];
+
+function themeMode(): Mode {
+  const stored = document.documentElement.dataset.theme;
+  return stored === "light" || stored === "dark" ? stored : "system";
+}
+
+function applyTheme(mode: Mode): void {
+  const dark = mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+  document.documentElement.dataset.theme = mode;
+  try {
+    localStorage.setItem("ab-theme", mode);
+  } catch (error) {
+    void error;
+  }
+}
+
+/** Light, dark or system, remembered per browser. `theme-init.js` applies it before first paint. */
+export function ThemeToggle(): ReactElement {
+  const [mode, setMode] = useState<Mode>(themeMode);
+  useEffect(() => {
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => {
+      if (document.documentElement.dataset.theme === "system") applyTheme("system");
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  return (
+    <div role="group" aria-label="Theme" className="seg flex items-center gap-0.5">
+      {MODES.map((item) => (
+        <button
+          key={item.mode}
+          type="button"
+          aria-label={item.label}
+          aria-pressed={mode === item.mode}
+          className="grid h-6 w-7 place-items-center"
+          onClick={() => {
+            applyTheme(item.mode);
+            setMode(item.mode);
+          }}
+        >
+          <Icon name={item.icon} className="h-3.5 w-3.5" />
+        </button>
+      ))}
+    </div>
+  );
+}

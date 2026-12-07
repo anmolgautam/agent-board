@@ -1,0 +1,46 @@
+// @vitest-environment happy-dom
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  ApiError, createFixtureAdapter, DataProvider, useOverview, useTaskDetail, useThread,
+} from "./index";
+
+afterEach(cleanup);
+
+it("provides fixture data and skips task resources without a selection", async () => {
+  const { result, rerender } = renderHook(({ taskId }: { taskId?: string }) => ({
+    detail: useTaskDetail(taskId),
+    thread: useThread(taskId),
+  }), { initialProps: { taskId: undefined as string | undefined } });
+  expect(result.current.detail.status).toBe("idle");
+  expect(result.current.thread.status).toBe("idle");
+  rerender({ taskId: "T71" });
+  await waitFor(() => expect(result.current.thread.status).toBe("success"));
+  expect(result.current.detail.data?.id).toBe("T71");
+  expect(result.current.thread.data?.items[0]?.type).toBe("task.create");
+});
+
+it("shares a read within the provider and clears other scope data when authorization expires", async () => {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  const adapter = createFixtureAdapter();
+  const overview = vi.spyOn(adapter, "overview");
+  adapter.taskDetail = vi.fn().mockRejectedValue(new ApiError(401, "unauthorized", "Sign in."));
+  const onUnauthorized = vi.fn();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <DataProvider adapter={adapter} onUnauthorized={onUnauthorized}>{children}</DataProvider>
+  );
+  const { result, rerender } = renderHook(({ taskId }: { taskId?: string }) => ({
+    one: useOverview("board"),
+    two: useOverview("board"),
+    detail: useTaskDetail(taskId),
+  }), { initialProps: { taskId: undefined as string | undefined }, wrapper });
+  await waitFor(() => expect(result.current.one.status).toBe("success"));
+  expect(result.current.two.data).toBe(result.current.one.data);
+  expect(overview).toHaveBeenCalledTimes(1);
+  rerender({ taskId: "T71" });
+  await waitFor(() => expect(result.current.one.error?.status).toBe(401));
+  expect(result.current.one.data).toBeUndefined();
+  expect(result.current.two.data).toBeUndefined();
+  expect(onUnauthorized).toHaveBeenCalledTimes(1);
+});

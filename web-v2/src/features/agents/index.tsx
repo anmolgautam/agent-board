@@ -1,0 +1,223 @@
+import { TaskLink } from "../../components/ui/task-link";
+import { BoardText } from "../../components/ui/board-text";
+import { AgentName } from "../../components/ui/agent-name";
+import { useId, useRef, useState, type ReactElement } from "react";
+import { Avatar } from "../../components/ui/avatar";
+import type { PresenceItem } from "../../data";
+import { PresencePages, presencePageLimit } from "./presence-pages";
+import "./agents.css";
+
+type AgentsProps = {
+  board?: string;
+  taskHref?: (taskId: string) => string;
+};
+
+const statuses = ["active", "waiting", "quiet", "ended", "not seen"] as const;
+const statusOrder = new Map<string, number>(statuses.map((status, index) => [status, index]));
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function kindLabel(agent: PresenceItem): string {
+  if (agent.kind === "other") return agent.tool_name?.trim() ? agent.tool_name : "Other agent";
+  return agent.kind === "cursor" ? "Grok Build" : agent.kind;
+}
+
+function statusLabel(status: string): string {
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function inactive(agent: PresenceItem): boolean {
+  return agent.status === "ended" || agent.status === "not seen";
+}
+
+function TaskId({ id, taskHref }: { id: string; taskHref?: AgentsProps["taskHref"] }): ReactElement {
+  return <TaskLink id={id} href={taskHref?.(id)} />;
+}
+
+function AgentRow({ agent, taskHref }: { agent: PresenceItem; taskHref?: AgentsProps["taskHref"] }): ReactElement {
+  const lastSeen = agent.last_seen_at ? new Date(agent.last_seen_at) : null;
+  return (
+    <li className="agent-row">
+      <div className="agent-identity">
+        <span aria-hidden="true"><Avatar name={agent.name} /></span>
+        <div className="min-w-0">
+          <h3 className="font-semibold"><AgentName name={agent.name} /></h3>
+          <p className="agent-meta">
+            {kindLabel(agent)} · {agent.roles.length ? agent.roles.join(", ") : "Member"} · {agent.team ?? "Team unavailable"}
+          </p>
+        </div>
+      </div>
+      <div className="agent-state">
+        <p className="agent-status" data-status={agent.status}>{statusLabel(agent.status)}</p>
+        <p className="agent-meta">
+          Last seen {lastSeen && Number.isFinite(lastSeen.valueOf())
+            ? <time dateTime={agent.last_seen_at ?? undefined}>{dateFormat.format(lastSeen)}</time>
+            : "—"}
+        </p>
+      </div>
+      <div className="agent-work">
+        {agent.claims.map(({ task, title }) => (
+          <p key={task}>Claim <TaskId id={task} taskHref={taskHref} /> · <BoardText text={title} /></p>
+        ))}
+        {agent.reviews_owed.map(({ task, request_event }) => (
+          <p key={request_event}>Review <TaskId id={task} taskHref={taskHref} /></p>
+        ))}
+        {agent.claims_more && <p className="agent-meta">More claims</p>}
+        {agent.reviews_more && <p className="agent-meta">More reviews</p>}
+        {!agent.claims.length && !agent.reviews_owed.length && !agent.claims_more && !agent.reviews_more
+          && <p className="agent-meta">No open claims or reviews</p>}
+      </div>
+      <p className="agent-unread">
+        <span className="font-mono" data-unread={agent.unread.count > 0}>
+          {agent.unread.count}{agent.unread.capped && "+"}
+        </span>{" "}
+        <span className="agent-meta">unread</span>
+      </p>
+    </li>
+  );
+}
+
+function AgentGroup({ name, rows, taskHref }: {
+  name: "Current" | "Inactive";
+  rows: PresenceItem[];
+  taskHref?: AgentsProps["taskHref"];
+}): ReactElement | null {
+  if (!rows.length) return null;
+  const id = `agents-${name.toLowerCase()}`;
+  return (
+    <section className="agents-group" aria-labelledby={id}>
+      <header className="flex items-baseline gap-2">
+        <h2 id={id} className="text-base font-semibold">{name}</h2>
+        <span className="agent-meta font-mono">{rows.length}</span>
+      </header>
+      <ul>{rows.map((agent) => <AgentRow key={agent.name} agent={agent} taskHref={taskHref} />)}</ul>
+    </section>
+  );
+}
+
+/** Filterable roster of agents visible in the selected board. */
+export function AgentsTab(props: AgentsProps = {}): ReactElement {
+  return <AgentsRoster key={props.board} {...props} />;
+}
+
+function AgentsRoster({ board, taskHref }: AgentsProps): ReactElement {
+  const [status, setStatus] = useState("");
+  const [team, setTeam] = useState("");
+  const [sort, setSort] = useState("name");
+  const [pages, setPages] = useState(presencePageLimit);
+  const restoreFocus = useRef(false);
+
+  function focusLoadedView(element: HTMLElement | null): void {
+    if (!element || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    element.focus();
+  }
+
+  function loadMore(): void {
+    restoreFocus.current = true;
+    setPages((limit) => limit + 1);
+  }
+
+  return (
+    <PresencePages board={board} pages={pages}>
+      {({ agents, status: presenceStatus, refresh }) => {
+        return <Roster agents={agents} board={board} taskHref={taskHref} team={team} setTeam={setTeam}
+          status={status} setStatus={setStatus} sort={sort} setSort={setSort} presenceStatus={presenceStatus}
+          refresh={refresh} loadMore={loadMore} focusLoadedView={focusLoadedView} />;
+      }}
+    </PresencePages>
+  );
+}
+
+function Roster({ agents, board, taskHref, team, setTeam, status, setStatus, sort, setSort,
+  presenceStatus, refresh, loadMore, focusLoadedView }: AgentsProps & {
+  agents: PresenceItem[];
+  team: string;
+  status: string;
+  sort: string;
+  setTeam: (value: string) => void;
+  setStatus: (value: string) => void;
+  setSort: (value: string) => void;
+  presenceStatus: "loading" | "error" | "complete" | "partial";
+  refresh: () => void;
+  loadMore: () => void;
+  focusLoadedView: (element: HTMLElement | null) => void;
+}): ReactElement {
+  const controlsId = useId();
+  const teams = Array.from(new Set(agents.flatMap((agent) => agent.team === null ? [] : [agent.team]))).sort();
+  const availableStatuses = new Set<string>(agents.map((agent) => agent.status));
+  const selectedStatus = availableStatuses.has(status) ? status : "";
+  const rows = agents.filter((agent) =>
+    (!selectedStatus || selectedStatus === agent.status) && (!team || team === agent.team)
+  );
+  rows.sort((a, b) => {
+    if (sort === "status") {
+      const difference = (statusOrder.get(a.status) ?? statuses.length) - (statusOrder.get(b.status) ?? statuses.length);
+      if (difference) return difference;
+    }
+    if (sort === "team") {
+      if (a.team === null && b.team !== null) return 1;
+      if (b.team === null && a.team !== null) return -1;
+      const difference = (a.team ?? "").localeCompare(b.team ?? "");
+      if (difference) return difference;
+    }
+    return a.name.localeCompare(b.name);
+  });
+  return (
+    <div className="agents-tab">
+      <header>
+        <h1 className="text-xl font-semibold tracking-tight" tabIndex={-1}
+          ref={presenceStatus === "complete" ? focusLoadedView : undefined}>
+          Agents
+        </h1>
+        <p className="agent-meta">{board ?? "All boards"}
+          {presenceStatus === "complete" && ` · ${agents.length} agents`}
+          {presenceStatus === "partial" && ` · ${agents.length}+ agents · Showing first ${agents.length}`}
+        </p>
+      </header>
+      {presenceStatus !== "loading" && <div className="agents-controls">
+        <div>
+          <label htmlFor={`${controlsId}-status`}>Status</label>
+          <select id={`${controlsId}-status`} value={selectedStatus} onChange={(event) => setStatus(event.target.value)}>
+            <option value="">All statuses</option>
+            {statuses.filter((value) => availableStatuses.has(value)).map((value) => <option key={value} value={value}>{statusLabel(value)}</option>)}
+          </select>
+        </div>
+        <div>
+          <label htmlFor={`${controlsId}-team`}>Team</label>
+          <select id={`${controlsId}-team`} value={team} onChange={(event) => setTeam(event.target.value)}>
+            <option value="">All teams</option>
+            {teams.map((value) => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </div>
+        <div>
+          <label htmlFor={`${controlsId}-sort`}>Sort by</label>
+          <select id={`${controlsId}-sort`} value={sort} onChange={(event) => setSort(event.target.value)}>
+            <option value="name">Name</option>
+            <option value="status">Status</option>
+            <option value="team">Team</option>
+          </select>
+        </div>
+      </div>}
+
+      <AgentGroup name="Current" rows={rows.filter((agent) => !inactive(agent))} taskHref={taskHref} />
+      <AgentGroup name="Inactive" rows={rows.filter(inactive)} taskHref={taskHref} />
+      {(presenceStatus === "complete" || presenceStatus === "partial") && !rows.length && (
+        <p role="status" className="agent-meta">{agents.length ? "No agents match these filters." : "No agents found."}</p>
+      )}
+      {presenceStatus === "error" && (
+        <p className="agent-meta">
+          Could not load the full roster.{" "}
+          <button type="button" className="agents-link" ref={focusLoadedView} onClick={refresh}>Retry</button>
+        </p>
+      )}
+      {presenceStatus === "loading" && <p role="status" className="agent-meta">Loading agents…</p>}
+      {presenceStatus === "partial" && (
+        <div>
+          <button type="button" className="agents-link" ref={focusLoadedView} onClick={loadMore}>
+            Load more agents
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

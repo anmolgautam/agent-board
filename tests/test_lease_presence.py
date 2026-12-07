@@ -1,0 +1,416 @@
+"""Editing leases follow external request admission, with no heartbeat inside waits."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from threading import Event
+
+import pytest
+
+from agent_board import server
+from agent_board.lease_presence import renew_due
+from agent_board.errors import BoardError, SessionReplaced
+from agent_board.store_repo import head
+from agent_board.store import Store
+from conftest import BUILDER, COORDINATOR, REPLACEMENT, REVIEWER, init_committed_git
+from helpers_server import CHANNEL as HTTP_CHANNEL, http_board
+from test_reclaim_store import CHANNEL, recovery
+from test_server_presence import _request, presence_board
+
+
+def deadline(store, claim):
+    return store._db.execute("SELECT lease_until FROM claims WHERE id=?", (int(claim.id[2:]),)).fetchone()[0]
+
+
+@pytest.fixture
+def active(presence_board, tmp_path):
+    board, s, clock, session = presence_board
+    lead = s.join("lead-agent", "claude")
+    s.coordinator_take(lead.name, "general")
+    task = s.create_task(lead.name, "general", "Edit", builder=session.name, reviewer=lead.name, team="codex").task_id
+    checkout = tmp_path / "checkout"
+    init_committed_git(checkout)
+    claim = s.claim(session.name, task, worktree=checkout)
+    return board, s, clock, session, claim
+
+
+def test_who_alone_keeps_lease_live_across_original_deadline(active):
+    board, s, clock, session, claim = active
+    events = s.read_thread(session.name, claim.task_id, snapshot=True)
+    for _ in range(3):
+        clock.advance(400)
+        status, _ = _request(board, "GET", "/who", session)
+        assert status == 200 and deadline(s, claim) == clock.now() + 630
+        assert s.expire_due() == 0
+    assert clock.now() > claim.lease_until
+    assert s.read_thread(session.name, claim.task_id, snapshot=True) == events
+    assert s._db.execute("SELECT last_seen FROM sessions WHERE name=?", (session.name,)).fetchone()[0] == 100
+
+
+def test_burst_obeys_strict_threshold_and_write_budget(active):
+    board, s, clock, session, claim = active
+    statements = []
+    s._db.set_trace_callback(lambda sql: statements.append(1) if sql == "BEGIN IMMEDIATE" else None)
+    try:
+        assert _request(board, "GET", "/who", session)[0] == 200
+        assert not statements and deadline(s, claim) == clock.now() + 600
+        clock.advance(1)
+        changes = s._db.total_changes
+        for _ in range(100):
+            assert _request(board, "GET", "/who", session)[0] == 200
+        assert s._db.total_changes - changes == len(statements) == 1
+        clock.advance(30)
+        assert _request(board, "GET", "/who", session)[0] == 200
+        assert len(statements) == 1 and deadline(s, claim) == clock.now() + 600
+        clock.advance(0.25)
+        assert _request(board, "GET", "/who", session)[0] == 200
+        assert len(statements) == 2 and deadline(s, claim) == clock.now() + 630
+    finally:
+        s._db.set_trace_callback(None)
+
+
+def test_admission_precedes_normal_dispatch(active, monkeypatch):
+    board, s, clock, session, claim = active
+    clock.advance(1)
+    original = server.dispatch
+    seen = []
+
+    def check(*args, **kwargs):
+        seen.append(deadline(s, claim))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(server, "dispatch", check)
+    assert _request(board, "GET", "/whoami", session)[0] == 200
+    assert seen == [clock.now() + 630]
+
+
+def test_wait_renews_before_blocking_and_never_on_internal_recheck(active, monkeypatch):
+    board, s, clock, session, claim = active
+    clock.advance(599)
+    seen = []
+    elapsed = 0
+
+    def wake(delay):
+        nonlocal elapsed
+        seen.append(deadline(s, claim))
+        elapsed += delay
+        clock.advance(31)
+
+    monkeypatch.setattr(server, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(board._changed, "wait", wake)
+    expected = clock.now() + 630
+    assert _request(board, "GET", "/wait?timeout=3&type=verdict", session) == (200, {"timeout": True})
+    assert seen == [expected] * 3 and deadline(s, claim) == expected
+    assert _request(board, "GET", "/wait?timeout=0&type=verdict", session) == (200, {"timeout": True})
+    assert deadline(s, claim) == clock.now() + 630
+
+
+def test_renew_all_due_claims_of_holder_only(recovery):
+    r = recovery
+    other = r.store.create_task(COORDINATOR, CHANNEL, "More", builder=BUILDER, reviewer=REVIEWER).task_id
+    second = r.store.claim(BUILDER, other, worktree=r.replacement)
+    r.clock.advance(31)
+    unrelated = r.store.join("unrelated", "codex", channels=[CHANNEL], team="claude")
+    before = r.store._db.total_changes
+    renew_due(r.store, unrelated)
+    assert r.store._db.total_changes == before
+    renew_due(r.store, r.proof)
+    assert deadline(r.store, second) == deadline(r.store, r.claim) == r.clock.now() + 630
+    assert r.store._db.total_changes == before + 2
+
+
+@pytest.mark.parametrize("delay", [0, 1])
+def test_expired_claim_is_left_for_normal_expiry(recovery, delay):
+    r = recovery
+    r.expire(delay=delay)
+    before = r.store._db.total_changes
+    renew_due(r.store, r.proof)
+    assert r.store._db.total_changes == before and deadline(r.store, r.claim) == r.claim.lease_until
+    assert r.store.expire_due() == 1
+    before = r.store._db.total_changes
+    renew_due(r.store, r.proof)
+    assert r.store._db.total_changes == before and r.handoff().state == "stale"
+
+
+def test_pause_and_findings_grace_survive_presence(recovery):
+    r = recovery
+    req = r.store.review_request(BUILDER, r.task, r.claim.id, "abcdef1")
+    r.clock.advance(999)
+    before = r.store._db.total_changes
+    renew_due(r.store, r.proof)
+    assert deadline(r.store, r.claim) is None and r.store._db.total_changes == before
+    r.store.verdict(REVIEWER, r.task, "abcdef1", "findings", "Revise", cause=req.id)
+    grace = r.clock.now() + 1800
+    before = r.store._db.total_changes
+    for _ in range(2):
+        r.clock.advance(600)
+        renew_due(r.store, r.proof)
+        assert deadline(r.store, r.claim) == grace and r.store._db.total_changes == before
+    r.clock.advance(1)
+    renew_due(r.store, r.proof)
+    assert deadline(r.store, r.claim) == r.clock.now() + 630
+
+
+def outcome(operation):
+    try:
+        return operation()
+    except BoardError as error:
+        return error.code
+
+
+def race(r, other, competitor, presence_first, monkeypatch):
+    """Probe presence at deadline-1. Start the rival at deadline, forcing both writer orders."""
+    probed, locked, attempted = Event(), Event(), Event()
+    first, second = (r.store, other) if presence_first else (other, r.store)
+    first_write, second_write = first._write, second._write
+
+    @contextmanager
+    def hold_first():
+        with first_write() as now:
+            locked.set()
+            if presence_first:
+                probed.set()
+            assert attempted.wait(5), "second writer did not contend"
+            yield now
+
+    @contextmanager
+    def queue_second():
+        if not presence_first:
+            probed.set()
+        assert locked.wait(5), "first writer did not acquire lock"
+        with second_write() as now:
+            yield now
+
+    def trace(sql):
+        if sql == "BEGIN IMMEDIATE":
+            attempted.set()
+
+    def pulse():
+        renew_due(r.store, r.proof)
+        return "admitted"
+
+    r.clock.advance(599)
+    second._db.set_trace_callback(trace)
+    before = r.store._db.total_changes
+    try:
+        with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+            patch.setattr(first, "_write", hold_first)
+            patch.setattr(second, "_write", queue_second)
+            presence = pool.submit(outcome, pulse)
+            assert probed.wait(5)
+            r.clock.advance(1)
+            rival = pool.submit(outcome, competitor)
+            return presence.result(timeout=8), rival.result(timeout=8), r.store._db.total_changes - before
+    finally:
+        second._db.set_trace_callback(None)
+
+
+@pytest.mark.parametrize("presence_first", [True, False])
+@pytest.mark.parametrize("rival", ["expire", "takeover", "rotate"])
+def test_renewal_serializes_against_expiry_takeover_and_rotation(recovery, presence_first, rival, monkeypatch):
+    r = recovery
+    base = head(r.checkout)
+    with closing(Store(r.database, clock=r.clock)) as other:
+
+        def competitor():
+            if rival == "expire":
+                return other.expire_due()
+            if rival == "rotate":
+                # After expiry, resume can succeed away from the original checkout.
+                other.resume(r.proof, "codex", cwd=r.replacement)
+                return "rotated"
+            return other.takeover(REPLACEMENT, r.task, r.replacement, public=True, from_claim=r.claim.id, base=base).id
+
+        presence, result, writes = race(r, other, competitor, presence_first, monkeypatch)
+    observed = r.store.handoff(COORDINATOR, r.task, snapshot=True)
+    if presence_first:
+        assert writes == 1 and presence == "admitted"
+        assert result == {"expire": 0, "takeover": "claim_changed", "rotate": "worktree_mismatch"}[rival]
+        assert deadline(r.store, r.claim) == r.clock.now() + 629
+        assert (observed.state, observed.claim_id) == ("building", r.claim.id)
+    else:
+        assert writes == 0
+        if rival == "rotate":
+            assert result == "rotated" and presence == "session_replaced"
+            assert deadline(r.store, r.claim) == r.claim.lease_until and observed.state == "stale"
+        elif rival == "expire":
+            assert result == 1 and presence == "admitted"
+            assert deadline(r.store, r.claim) is None and observed.state == "stale"
+        else:
+            assert result == observed.claim_id and result != r.claim.id and presence == "admitted"
+            assert deadline(r.store, r.claim) is None and observed.builder == REPLACEMENT
+
+
+@contextmanager
+def after_probe(r, monkeypatch, mutate):
+    original = r.store._write
+    with closing(Store(r.database, clock=r.clock)) as other, monkeypatch.context() as patch:
+
+        @contextmanager
+        def writer():
+            mutate(other)
+            with original() as now:
+                yield now
+
+        patch.setattr(r.store, "_write", writer)
+        yield
+
+
+@pytest.mark.parametrize("change", ["deadline", "pause", "findings", "session", "other_request"])
+def test_recheck_after_probe(recovery, change, monkeypatch):
+    r = recovery
+    r.clock.advance(10)
+    expected = None
+
+    def intervene(other):
+        nonlocal expected
+        if change == "deadline":
+            r.expire()
+        elif change == "session":
+            other.resume(r.proof, "codex", cwd=r.checkout)
+        elif change == "other_request":
+            renew_due(other, r.proof)
+            r.clock.advance(1)
+        else:
+            req = other.review_request(BUILDER, r.task, r.claim.id, "abcdef1")
+            if change == "findings":
+                other.verdict(REVIEWER, r.task, "abcdef1", "findings", "Revise", cause=req.id)
+        expected = deadline(other, r.claim)
+
+    before = r.store._db.total_changes
+    with after_probe(r, monkeypatch, intervene):
+        if change == "session":
+            with pytest.raises(SessionReplaced):
+                renew_due(r.store, r.proof)
+        else:
+            renew_due(r.store, r.proof)
+    assert deadline(r.store, r.claim) == expected
+    assert r.store._db.total_changes == before
+
+
+def test_new_claim_not_in_probe_is_untouched(recovery, monkeypatch):
+    r = recovery
+    r.clock.advance(1)
+    second = None
+
+    def fresh(other):
+        nonlocal second
+        task = other.create_task(COORDINATOR, CHANNEL, "More", builder=BUILDER, reviewer=REVIEWER).task_id
+        second = other.claim(BUILDER, task, worktree=r.replacement)
+        r.clock.advance(1)
+
+    with after_probe(r, monkeypatch, fresh):
+        renew_due(r.store, r.proof)
+    assert deadline(r.store, r.claim) == r.clock.now() + 630
+    assert deadline(r.store, second) == second.lease_until
+
+
+def test_ended_window_cannot_open_writer(recovery):
+    r = recovery
+    r.store.resume(r.proof, "codex", cwd=r.checkout)
+    r.clock.advance(1)
+    writers = []
+    r.store._db.set_trace_callback(lambda sql: writers.append(1) if sql == "BEGIN IMMEDIATE" else None)
+    try:
+        with pytest.raises(SessionReplaced):
+            renew_due(r.store, r.proof)
+    finally:
+        r.store._db.set_trace_callback(None)
+    assert not writers and deadline(r.store, r.claim) == r.claim.lease_until
+
+
+@pytest.mark.parametrize("change", ["holder", "phase", "retired"])
+def test_writer_checks_each_guard_even_when_deadline_is_unchanged(recovery, change, monkeypatch):
+    r = recovery
+    r.clock.advance(1)
+
+    # Isolate each check. Normal transitions also clear the lease, which
+    # could conceal a missing phase or retirement check in a race test.
+    def intervene(other):
+        with other._write():
+            if change == "phase":
+                other._db.execute("UPDATE tasks SET state='in_review' WHERE id=?", (int(r.task[1:]),))
+            elif change == "holder":
+                other._db.execute("UPDATE claims SET agent=? WHERE id=?", (REPLACEMENT, int(r.claim.id[2:])))
+            else:
+                other._db.execute("UPDATE claims SET superseded=1 WHERE id=?", (int(r.claim.id[2:]),))
+
+    before = r.store._db.total_changes
+    with after_probe(r, monkeypatch, intervene):
+        renew_due(r.store, r.proof)
+    assert r.store._db.total_changes == before and deadline(r.store, r.claim) == r.claim.lease_until
+
+
+@pytest.mark.parametrize("operation", ["up", "bad-up", "helper", "resume", "wrong-checkout", "bad-join"])
+def test_startup_and_registration_leave_leases_unchanged(http_board, operation):
+    from agent_board.store_repo import Repository
+
+    board = http_board
+    repo = Repository.inspect(board.repo)
+    binding = {"repo": repo.root, "git_dir": repo.git_dir}
+    with closing(Store(board.database, clock=board.clock)) as s:
+        s._db.execute("UPDATE channels SET branch=? WHERE channel=?", (repo.branch, HTTP_CHANNEL))
+        task, claim_id = board.start()
+        claim = s.claim_status(BUILDER, task, claim_id)
+        board.clock.advance(1)
+        if operation in ("up", "bad-up"):
+            route = "/up"
+            payload = binding if operation == "up" else {"attach": "invalid"}
+        elif operation == "helper":
+            route = "/join"
+            payload = {"name": "codex-helper", "kind": "codex", "helper": True, "channels": [HTTP_CHANNEL], **binding}
+        elif operation == "bad-join":
+            route = "/join"
+            payload = {"kind": "invalid"}
+        else:
+            route = "/join"
+            cwd = claim.worktree if operation == "resume" else str(board.replacement)
+            handle = s._db.execute("SELECT handle FROM sessions WHERE name=? AND ended_at IS NULL", (BUILDER,)).fetchone()[0]
+            payload = {"name": BUILDER, "kind": "codex", "resume": handle, "cwd": cwd}
+        response = board.call("POST", route, as_agent=BUILDER, body=payload)
+        if operation in ("up", "helper", "resume"):
+            assert response.status == 200
+        else:
+            expected = "worktree_mismatch" if operation == "wrong-checkout" else "invalid_input"
+            assert response.data["error"] == expected
+        assert deadline(s, claim) == claim.lease_until
+
+
+def test_busy_renewal_writer_does_not_fail_who(active, tmp_path, caplog):
+    board, s, clock, session, claim = active
+    clock.advance(1)
+    with closing(Store(tmp_path / "board.db", clock=clock)) as rival:
+        s._db.execute("PRAGMA busy_timeout=1")
+        with rival._write():
+            assert _request(board, "GET", "/who", session)[0] == 200
+            assert deadline(s, claim) == claim.lease_until
+        assert "lease_renewal_busy" in caplog.messages
+        assert _request(board, "GET", "/who", session)[0] == 200
+        assert deadline(s, claim) == clock.now() + 630
+
+
+def test_concurrent_burst_changes_one_row(active, monkeypatch):
+    from threading import Barrier
+
+    board, s, clock, session, claim = active
+    clock.advance(1)
+    before = s._db.total_changes
+    # The platform default accept backlog can be smaller than six.
+    board.unix.socket.listen(12)
+    pending = Barrier(6)
+    write = s._write
+
+    @contextmanager
+    def wait_for_other_probes():
+        pending.wait(timeout=5)
+        with write() as now:
+            yield now
+
+    monkeypatch.setattr(s, "_write", wait_for_other_probes)
+
+    def hit(_):
+        return _request(board, "GET", "/who", session)[0]
+
+    with ThreadPoolExecutor(max_workers=6) as clients:
+        assert list(clients.map(hit, range(100))) == [200] * 100
+    assert s._db.total_changes - before == 1
+    assert deadline(s, claim) == clock.now() + 630

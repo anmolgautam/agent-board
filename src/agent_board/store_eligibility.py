@@ -1,0 +1,264 @@
+"""Builder binding rules and component-wise ownership checks."""
+
+from collections.abc import Iterator, Sequence
+import json
+from pathlib import PurePosixPath, PureWindowsPath
+import sqlite3
+from unicodedata import category, normalize
+
+from .errors import FilesOverlap, InvalidInput, LeadCannotBuild, NotAllowed, NotInTeam, TooLarge
+from .path_policy import forbidden_path_part
+from .states import closed_states_json
+from .store_common import _check_text
+
+# Both the scheduler and each write evaluate this rule against the proposed binding.
+_JOINS = """
+    JOIN channels ch ON ch.channel=t.channel
+    LEFT JOIN team_members m ON m.channel=t.channel AND m.agent=:actor
+    LEFT JOIN agents builder_agent ON builder_agent.name=:actor
+    LEFT JOIN agents reviewer_agent ON reviewer_agent.name=t.reviewer
+"""
+_REFUSAL = """CASE
+    WHEN m.team IS NULL OR t.team IS NULL OR m.team!=t.team THEN 'not_in_team'
+    WHEN ch.lead=:actor THEN 'lead_cannot_build'
+    WHEN reviewer_agent.kind=builder_agent.kind {same_slug} THEN 'not_allowed'
+    WHEN :first AND t.builder IS NOT NULL AND t.builder!=:actor THEN 'not_allowed'
+    END"""
+
+
+def _refusal(db: sqlite3.Connection) -> str:
+    # Historical stores used to seed upgrades have no generic kinds or tool column.
+    same_slug = ""
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
+        same_slug = ("AND (builder_agent.kind <> 'other' OR "
+                     "tool_slug(builder_agent.tool_name) = tool_slug(reviewer_agent.tool_name))")
+    return _REFUSAL.format(same_slug=same_slug)
+
+
+def check(
+    db: sqlite3.Connection,
+    actor: str,
+    channel: str,
+    team: str | None,
+    reviewer: str | None,
+    *,
+    named: str | None = None,
+    first: bool = False,
+) -> None:
+    row = db.execute(
+        f"""
+        SELECT {_refusal(db)} FROM (SELECT :channel channel,:team team,:reviewer reviewer,:named builder) t
+        {_JOINS}
+    """,
+        {
+            "actor": actor,
+            "channel": channel,
+            "team": team,
+            "reviewer": reviewer,
+            "named": named,
+            "first": first,
+        },
+    ).fetchone()
+    if row is None or row[0] == "not_in_team":
+        raise NotInTeam()
+    if row[0] == "lead_cannot_build":
+        raise LeadCannotBuild()
+    if row[0] is not None:
+        raise NotAllowed()
+
+
+def ready(db: sqlite3.Connection, actor: str, channel: str | None, limit: int) -> Iterator[sqlite3.Row]:
+    """Yield eligible tasks in assignment order, applying the limit after overlap checks."""
+    rows = db.execute(
+        f"""
+        SELECT t.*, 'task' AS kind, (SELECT data FROM events WHERE thread_id=t.id AND type='task.create'
+             ORDER BY id LIMIT 1) AS brief_event
+        FROM tasks t {_JOINS}
+        WHERE t.state='ready' AND (:channel IS NULL OR t.channel=:channel) AND ({_refusal(db)}) IS NULL
+        ORDER BY (t.builder IS NULL), t.id
+    """,
+        {"actor": actor, "channel": channel, "first": True},
+    )
+    reserved: dict[str, _Reservations] = {}
+    for row in rows:
+        if row["owned_files"] != "[]":
+            task_channel = row["channel"]
+            index = reserved.get(task_channel)
+            if index is None:
+                index = reserved[task_channel] = _reservations(db, task_channel, reservations_only=True)
+            keys = index.keys_by_task.get(row["id"])
+            if keys is None:
+                keys = _keys(json.loads(row["owned_files"]))
+            if index.overlaps(keys, exclude=row["id"]):
+                continue
+        yield row
+        limit -= 1
+        if limit <= 0:
+            return
+
+
+_MAX_OWNED_PATH_BYTES = 1024
+_MAX_OWNED_PATH_COMPONENTS = 64
+
+
+def _path_bytes(value: str) -> int:
+    return len(value.encode("utf-8", errors="surrogatepass"))
+
+
+def _relative(value: str) -> PurePosixPath | None:
+    path = PurePosixPath(value)
+    if not value or path.is_absolute() or ".." in path.parts or "\0" in value:
+        return None
+    return path
+
+
+def paths(values: Sequence[str]) -> list[str]:
+    """Validate new ownership and preserve the submitted case for display."""
+    normalized = []
+    for value in values:
+        if _path_bytes(value) > _MAX_OWNED_PATH_BYTES:
+            raise TooLarge(f"Owned path exceeds {_MAX_OWNED_PATH_BYTES:,} bytes", limit=_MAX_OWNED_PATH_BYTES)
+        path = _relative(value)
+        if path is None:
+            raise InvalidInput("Expected a repository-relative owned path")
+        if len(path.parts) > _MAX_OWNED_PATH_COMPONENTS:
+            raise TooLarge(
+                f"Owned path exceeds {_MAX_OWNED_PATH_COMPONENTS} components", limit=_MAX_OWNED_PATH_COMPONENTS,
+            )
+        normalized.append(str(path))
+    return normalized
+
+
+def grant_path(value: str) -> str:
+    """Validate the literal repository path accepted by a builder's self-grant."""
+    _check_text(value, limit=_MAX_OWNED_PATH_BYTES)
+    if (
+        value != value.strip()
+        or not value.isprintable()
+        or any(char in "*?[]\\" or category(char) == "Cf" for char in value)
+        or PureWindowsPath(value).drive
+        or any(forbidden_path_part(part) for part in value.split("/"))
+    ):
+        raise InvalidInput("Expected one literal repository-relative owned path")
+    return paths((value,))[0]
+
+
+_PathKey = tuple[str, ...]
+_Keys = tuple[set[_PathKey], set[str]]
+
+
+def _keys(values: Sequence[str]) -> _Keys:
+    relative: set[_PathKey] = set()
+    opaque: set[str] = set()
+    for value in values:
+        path = _relative(value) if _path_bytes(value) <= _MAX_OWNED_PATH_BYTES else None
+        if path is None or len(path.parts) > _MAX_OWNED_PATH_COMPONENTS:
+            opaque.add(value)
+        else:
+            relative.add(tuple(normalize("NFD", normalize("NFD", part).casefold()) for part in path.parts))
+    return relative, opaque
+
+
+def _has_other(owners: set[int] | None, exclude: int | None) -> bool:
+    if not owners:
+        return False
+    return len(owners) > 1 or exclude not in owners
+
+
+class _PathNode:
+    def __init__(self) -> None:
+        self.children: dict[str, _PathNode] = {}
+        self.exact: set[int] = set()
+        self.subtree: set[int] = set()
+
+
+class _Reservations:
+    def __init__(self) -> None:
+        self.root = _PathNode()
+        self.opaque: dict[str, set[int]] = {}
+        self.keys_by_task: dict[int, _Keys] = {}
+
+    def add(self, task: int, keys: _Keys) -> None:
+        self.keys_by_task[task] = keys
+        relative, opaque = keys
+        for path in relative:
+            node = self.root
+            node.subtree.add(task)
+            for component in path:
+                child = node.children.get(component)
+                if child is None:
+                    child = node.children[component] = _PathNode()
+                node = child
+                node.subtree.add(task)
+            node.exact.add(task)
+        for text in opaque:
+            self.opaque.setdefault(text, set()).add(task)
+
+    def _path_owners(self, path: _PathKey, exclude: int | None) -> set[int] | None:
+        node = self.root
+        for component in path:
+            if _has_other(node.exact, exclude):
+                return node.exact
+            child = node.children.get(component)
+            if child is None:
+                return None
+            node = child
+        return node.subtree if _has_other(node.subtree, exclude) else None
+
+    def overlaps(self, keys: _Keys, *, exclude: int | None) -> bool:
+        return self.overlapping_tasks(keys, exclude=exclude) is not None
+
+    def overlapping_tasks(self, keys: _Keys, *, exclude: int | None) -> set[int] | None:
+        relative, opaque = keys
+        for path in relative:
+            if (owners := self._path_owners(path, exclude)) is not None:
+                return owners
+        for text in opaque:
+            owners = self.opaque.get(text)
+            if _has_other(owners, exclude):
+                return owners
+        return None
+
+
+def _reservations(
+    db: sqlite3.Connection, channel: str, *, exclude: int | None = None, reservations_only: bool,
+) -> _Reservations:
+    # Non-ready work reserves its files even when paused before the first claim.
+    rows = db.execute(
+        """
+        SELECT id, owned_files FROM tasks AS t
+        WHERE channel = :channel AND id IS NOT :exclude
+          AND state NOT IN (SELECT value FROM json_each(:closed))
+          AND owned_files != '[]'
+          AND (NOT :reservations_only OR state != 'ready' OR EXISTS (
+              SELECT 1 FROM claims WHERE task_id = t.id AND superseded = 0
+          ))
+        """,
+        {
+            "channel": channel, "exclude": exclude, "closed": closed_states_json(),
+            "reservations_only": reservations_only,
+        },
+    )
+    index = _Reservations()
+    for row in rows:
+        index.add(row["id"], _keys(json.loads(row["owned_files"])))
+    return index
+
+
+def check_files(
+    db: sqlite3.Connection,
+    channel: str,
+    owned: Sequence[str],
+    *,
+    exclude: int | None = None,
+    reservations_only: bool = False,
+) -> None:
+    """Reject an owned path that overlaps another relevant task in the channel."""
+    if not owned:
+        return
+    owners = _reservations(
+        db, channel, exclude=exclude, reservations_only=reservations_only,
+    ).overlapping_tasks(_keys(owned), exclude=exclude)
+    if owners is not None:
+        task_id = f"T{min(owner for owner in owners if owner != exclude)}"
+        raise FilesOverlap(f"Owned path overlaps {task_id}", task_id=task_id)

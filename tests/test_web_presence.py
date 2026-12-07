@@ -1,0 +1,131 @@
+"""Owner-side presence rendering from fictional projections."""
+
+from dataclasses import replace
+
+from agent_board.store_presence import AgentPresence, ClaimPresence, LeadPresence, ReviewOwed, UnreadPresence, WhoPage
+from agent_board.web_presence import PRESENCE_STYLE, render_presence
+
+
+def _agent(name="member", **changes):
+    base = AgentPresence(
+        name, "codex", "delivery", (), None, "open", None, 1100, "active", 1100, None, (), False, (),
+        UnreadPresence(0, False, None, None),
+    )
+    return replace(base, **changes)
+
+
+def _page(*agents, lead=None, next_before=None):
+    return WhoPage("general", 1150, 900, lead or LeadPresence(None, 0, None), (), agents, next_before)
+
+
+def test_lead_then_coordinators_then_members_and_helper_context():
+    page = _page(
+        _agent("aaron"),
+        _agent("zed", roles=("coordinator",)),
+        _agent("leila", roles=("lead", "coordinator")),
+        _agent("bea", helper_of="leila", roles=("helper",)),
+        _agent("ciara", roles=("coordinator",)),
+        lead=LeadPresence("leila", 1, "active"),
+    )
+
+    html = render_presence(page, now=1200)
+
+    assert html.index(">leila<") < html.index(">ciara<") < html.index(">zed<") < html.index(">aaron<") < html.index(">bea<")
+    assert "Helper of leila" in html
+    assert "Coordinator" in html
+    assert "<ul " in html and "<li " in html and "<h2" in html
+    assert ">codex<" in html
+
+
+def test_every_status_quiet_lead_and_configured_threshold():
+    page = _page(
+        _agent("lead", session="open", status="quiet", status_since=0, roles=("lead",)),
+        _agent("waiting", status="waiting", waiting_since=1140),
+        _agent("active"),
+        _agent("ended", status="ended", session="ended", ended_at=1000),
+        _agent("unseen", status="not seen", last_seen_at=None),
+        lead=LeadPresence("lead", 1, "quiet"),
+    )
+    html = render_presence(page, now=1200)
+    for label in ("Quiet · 20 min", "Waiting · 1 min", "Active", "Ended", "Not seen"):
+        assert label in html
+    assert "over 15 minutes" in html
+    assert "Lead quiet 20 min: session open." in html
+    assert "stays protected" not in html
+    controlled = render_presence(page, now=1200, control_channel=True)
+    assert "Lead quiet 20 min: session open, lead stays protected." in controlled
+    assert "var(--blocked)" in PRESENCE_STYLE
+
+
+def test_work_links_unread_cap_and_pickup_unknown():
+    row = _agent(
+        claims=(ClaimPresence("c-10", "T12", "Check the &lt;docs&gt;", "building", 1500),),
+        claims_more=True,
+        reviews_owed=(ReviewOwed("T13", "e-45"),),
+        unread=UnreadPresence(50, True, "e-41", 800),
+    )
+    html = render_presence(_page(row), now=1200)
+    assert 'href="/tasks/T12"' in html and 'href="/tasks/T13"' in html
+    assert "More claims" in html
+    assert '<details class="bp-details" id="bp-details-' in html
+    assert '<summary><span class="bp-dot bp-active"' in html
+    assert "Last board request 1 min ago" in html and "50+ unread · pickup unknown" in html
+    assert "e-41" not in html and "e-45" not in html
+
+
+def test_empty_and_truncated_groups():
+    assert "No agents in this channel." in render_presence(_page(), now=1200)
+    html = render_presence(_page(_agent(), next_before="internal-cursor"), now=1200)
+    assert "More agents in this channel." in html
+    assert "internal-cursor" not in html
+
+
+def test_compact_agent_row_shows_status_colour_crown_and_one_task_chip():
+    row = _agent(
+        "leila", roles=("lead",),
+        claims=(ClaimPresence("c-10", "T12", "Ship docs", "building", 1500),),
+        reviews_owed=(ReviewOwed("T13", "e-45"),),
+    )
+    html = render_presence(_page(row), now=1200)
+    summary = html.split("<summary", 1)[1].split("</summary>", 1)[0]
+    assert "1 active" in html
+    assert 'class="bp-dot bp-active"' in summary
+    assert 'class="bp-name ac ac-' in summary
+    assert "#u-crown" in summary
+    assert 'href="/tasks/T12"' in html.split("</summary>", 1)[1]
+    assert "T13" not in summary
+    assert "delivery" in html and "Ship docs" in html
+
+
+def test_inactive_group_is_closed_and_preserves_lead_and_current_work():
+    old = dict(status="quiet", last_seen_at=100, status_since=100)
+    html = render_presence(
+        _page(
+            _agent("recent", status="quiet", last_seen_at=300),
+            _agent("old-idle", **old),
+            _agent("old-lead", roles=("lead",), **old),
+            _agent("old-builder", claims=(ClaimPresence("c-2", "T2", "Build", "fixing", None),), **old),
+            _agent("unseen", status="not seen", last_seen_at=None),
+            lead=LeadPresence("old-lead", 1, "quiet"),
+        ), now=86_500,
+    )
+    open_rows, folded = html.split('<details class="bp-inactive" id="bp-inactive-', 1)
+    assert "open" not in folded.split(">", 1)[0]
+    assert "Inactive (1)" in folded and "old-idle" in folded
+    for name in ("recent", "old-lead", "old-builder", "unseen"):
+        assert name in open_rows
+    assert 'class="bp-row bp-dim"' in open_rows
+
+
+def test_rendered_fields_are_escaped_and_task_links_stay_local():
+    row = _agent(
+        name='<img src="fixture">',
+        kind='a"kind',
+        helper_of="<parent>",
+        claims=(ClaimPresence("c-10", "../other", "<fixture>", "building", None),),
+    )
+    html = render_presence(replace(_page(row), channel="<channel>"), now=1200)
+    for escaped in ("&lt;img", "a&quot;kind", "&lt;parent&gt;", "&lt;channel&gt;"):
+        assert escaped in html
+    assert "<img" not in html
+    assert 'href="/tasks/../other"' not in html

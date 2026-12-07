@@ -1,0 +1,473 @@
+"""Wake binding, reservation, dispatch fencing and startup recovery.
+
+Callers own the transaction and the clock. Nothing here commits, and reservation
+records carry no path, nonce, or thread UUID.
+"""
+
+from dataclasses import dataclass
+import hashlib
+import math
+import re
+import sqlite3
+from typing import cast
+
+from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound
+from .store_roles import membership
+from .store_wake_cancel import cancel_reserved
+from .store_wake_controls import disable as disable_wake_control
+
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_NONCE = re.compile(r"[^\s\x00-\x1f]{1,128}")
+_WAKE_STAGES = ("W", "1")
+_HANDSHAKE_SECONDS = 600
+_AGENT_WINDOW_SECONDS = 300
+_BOARD_WINDOW_SECONDS = 3600
+_AGENT_ATTEMPT_LIMIT = 1
+_BOARD_REMINDER_LIMIT = 20
+_BOARD_HANDSHAKE_LIMIT = 10
+_APPROVED_STATES = ("approved", "verified", "stale", "off")
+
+
+@dataclass(frozen=True, slots=True)
+class TargetBinding:
+    """The target's wake binding without proof material."""
+
+    agent: str
+    state: str
+
+
+@dataclass(frozen=True, slots=True)
+class Deadlines:
+    """Wake and escalation deadlines copied from the pickup row."""
+
+    wake_due: float | None
+    next_due: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class Reservation:
+    """One reserved wake attempt and the deadlines it was taken against."""
+
+    pickup_id: int
+    stage: str
+    agent: str
+    binding: TargetBinding
+    attempt_id: int
+    deadlines: Deadlines
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchResult:
+    """A dispatch CAS outcome. changed is true only for the call that left reserved."""
+
+    state: str
+    changed: bool
+
+
+def enable(db: sqlite3.Connection, agent: str, session_handle: str, thread_uuid: str, now: float) -> str:
+    """Record a Codex agent's own opt-in. Approval is kept only for the same UUID with approved_by set."""
+    _clock(now)
+    _require_live_codex(db, agent, session_handle)
+    if not isinstance(thread_uuid, str) or not _UUID.fullmatch(thread_uuid):
+        raise InvalidInput()
+    current = db.execute(
+        "SELECT method, thread_uuid, state, approved_by FROM wake_targets WHERE agent=?", (agent,)
+    ).fetchone()
+    if current is not None and current["method"] == "parent":
+        raise InvalidTransition()
+    holder = db.execute("SELECT agent FROM wake_targets WHERE thread_uuid=?", (thread_uuid,)).fetchone()
+    if holder is not None and holder["agent"] != agent:
+        raise NotAllowed()
+    kept = (
+        current is not None
+        and current["thread_uuid"] == thread_uuid
+        and current["approved_by"] is not None
+        and current["state"] in _APPROVED_STATES
+    )
+    state = "approved" if kept else "pending"
+    db.execute(
+        """
+        INSERT INTO wake_targets(
+            agent, method, thread_uuid, state, session_handle, approved_by, nonce_hash, nonce_until, set_at
+        ) VALUES (?, 'codex_queue', ?, ?, ?, NULL, NULL, NULL, ?)
+        ON CONFLICT(agent) DO UPDATE SET
+            method='codex_queue', thread_uuid=excluded.thread_uuid, state=excluded.state,
+            session_handle=excluded.session_handle, nonce_hash=NULL, nonce_until=NULL, set_at=excluded.set_at,
+            approved_by=CASE WHEN excluded.state='approved' THEN wake_targets.approved_by ELSE NULL END
+        """,
+        (agent, thread_uuid, state, session_handle, now),
+    )
+    if not kept:
+        cancel_reserved(db, agent)
+    return state
+
+
+def approve(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
+    """Approve a pending binding as the control-channel lead."""
+    _clock(now)
+    channel = _control_channel(db)
+    if channel is None or _control_lead(db, channel) != actor or membership(db, channel, actor) is None:
+        raise NotAllowed()
+    target = db.execute("SELECT kind FROM agents WHERE name=?", (agent,)).fetchone()
+    binding = db.execute("SELECT state FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+    if (
+        target is None or target["kind"] != "codex" or binding is None or binding["state"] != "pending"
+        or not _member_somewhere(db, agent)
+    ):
+        raise NotAllowed()
+    updated = db.execute(
+        """UPDATE wake_targets SET state='approved', approved_by=?, set_at=?
+           WHERE agent=? AND state='pending'""",
+        (actor, now, agent),
+    )
+    if updated.rowcount == 1:
+        cancel_reserved(db, agent)
+
+
+def queue_handshake(db: sqlite3.Connection, agent: str, nonce: str, now: float) -> None:
+    """Store a one-use hashed handshake for an approved binding. The nonce is not retained."""
+    _clock(now)
+    if not isinstance(nonce, str) or not _NONCE.fullmatch(nonce):
+        raise InvalidInput()
+    row = db.execute(
+        "SELECT state, session_handle FROM wake_targets WHERE agent=?", (agent,)
+    ).fetchone()
+    if row is None or row["state"] != "approved" or _live_handle(db, agent) != row["session_handle"]:
+        raise NotAllowed()
+    digest = hashlib.sha256(nonce.encode()).hexdigest()
+    db.execute(
+        "UPDATE wake_targets SET nonce_hash=?, nonce_until=? WHERE agent=? AND state='approved'",
+        (digest, now + _HANDSHAKE_SECONDS, agent),
+    )
+
+
+def confirm(db: sqlite3.Connection, agent: str, session_handle: str, nonce: str, now: float) -> str:
+    """Verify the registering window, or burn the nonce when the window or the clock does not match."""
+    _clock(now)
+    if not isinstance(nonce, str) or not _NONCE.fullmatch(nonce):
+        raise InvalidInput()
+    digest = hashlib.sha256(nonce.encode()).hexdigest()
+    row = db.execute(
+        """SELECT agent, state, session_handle, nonce_until FROM wake_targets WHERE nonce_hash=?""",
+        (digest,),
+    ).fetchone()
+    if row is None:
+        raise NotAllowed()
+    owner = str(row["agent"])
+    same_window = (
+        agent == owner
+        and session_handle == row["session_handle"]
+        and _live_handle(db, owner) == session_handle
+        and row["state"] == "approved"
+        and _member_somewhere(db, owner)
+    )
+    if not same_window:
+        _burn(db, owner, failed=True)
+        return "failed"
+    if row["nonce_until"] is None or float(row["nonce_until"]) <= now:
+        _burn(db, owner, failed=False)
+        return "expired"
+    updated = db.execute(
+        """UPDATE wake_targets SET state='verified', nonce_hash=NULL, nonce_until=NULL
+           WHERE agent=? AND state='approved'""",
+        (owner,),
+    )
+    if updated.rowcount == 1:
+        cancel_reserved(db, owner)
+    return "verified"
+
+
+def disable(db: sqlite3.Connection, agent: str, session_handle: str, now: float) -> None:
+    """Disable wake using the current self-disable rule after checking the live window."""
+    _require_live_codex(db, agent, session_handle)
+    disable_wake_control(db, agent, agent, now)
+    cancel_reserved(db, agent)
+
+
+def invalidate_session(db: sqlite3.Connection, agent: str, now: float) -> None:
+    """Stale an approved binding after its window is replaced. A never-approved opt-in stays pending."""
+    _clock(now)
+    updated = db.execute(
+        """UPDATE wake_targets SET state='stale', nonce_hash=NULL, nonce_until=NULL
+           WHERE agent=? AND approved_by IS NOT NULL AND state IN ('pending', 'approved', 'verified')""",
+        (agent,),
+    )
+    if updated.rowcount == 1:
+        cancel_reserved(db, agent)
+
+
+def reserve(
+    db: sqlite3.Connection, pickup_id: int, stage: str, agent: str, now: float,
+) -> Reservation | None:
+    """Reserve one wake stage inside the caller's transaction, or return None when it must not fire."""
+    _clock(now)
+    if stage not in _WAKE_STAGES:
+        raise InvalidInput()
+    row = _obligation(db, pickup_id)
+    if row is None or not _eligible(db, row, agent, now):
+        return None
+    predecessors = _predecessor_ids(db, row) if row["kind"] == "review" else []
+    if _stage_taken(db, stage, [int(row["id"]), *predecessors]):
+        return None
+    # §7 / §16: one admitted wake per target per 5 minutes, and 20 reminders per board per hour.
+    # A refusal is recorded as rate_limited and does not consume either budget.
+    if _rolling_limit(db, agent, now, handshake=False):
+        _insert_attempt(db, int(row["id"]), stage, agent, now, "rate_limited")
+        return None
+    attempt_id = _reserve_attempt(db, int(row["id"]), stage, agent, now)
+    if attempt_id is None:
+        return None
+    wake_due = float(row["wake_due"])
+    next_due = None if row["next_due"] is None else float(row["next_due"])
+    return Reservation(
+        int(row["id"]), stage, agent, TargetBinding(agent, "verified"), attempt_id, Deadlines(wake_due, next_due),
+    )
+
+
+def begin_dispatch(db: sqlite3.Connection, attempt_id: int, now: float) -> DispatchResult:
+    """Move a reserved attempt to dispatching, or cancel it when its winning binding or target no longer holds.
+
+    A repeat call returns the current state with changed false. It is not another winning transition.
+    """
+    _clock(now)
+    row = db.execute(
+        "SELECT id, state, agent, pickup_id, at FROM wake_attempts WHERE id=?", (attempt_id,)
+    ).fetchone()
+    if row is None:
+        raise NotFound()
+    if row["state"] != "reserved":
+        return DispatchResult(str(row["state"]), False)
+    agent = str(row["agent"])
+    won = _reservation_binding(db, agent, float(row["at"])) and _dispatch_current(
+        db, agent, int(row["pickup_id"])
+    )
+    if won:
+        updated = db.execute(
+            "UPDATE wake_attempts SET state='dispatching' WHERE id=? AND state='reserved'", (attempt_id,)
+        )
+        if updated.rowcount == 1:
+            return DispatchResult("dispatching", True)
+        return DispatchResult(_attempt_state(db, attempt_id), False)
+    updated = db.execute(
+        "UPDATE wake_attempts SET state='cancelled' WHERE id=? AND state='reserved'", (attempt_id,)
+    )
+    if updated.rowcount == 1:
+        return DispatchResult("cancelled", True)
+    return DispatchResult(_attempt_state(db, attempt_id), False)
+
+
+def recover_startup(db: sqlite3.Connection) -> None:
+    """Close abandoned reservations and in-flight dispatches so neither is sent again."""
+    db.execute("UPDATE wake_attempts SET state='cancelled' WHERE state='reserved'")
+    db.execute("UPDATE wake_attempts SET state='ambiguous' WHERE state='dispatching'")
+
+
+def _clock(now: float) -> None:
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+        raise InvalidInput()
+
+
+def _live_handle(db: sqlite3.Connection, agent: str) -> str | None:
+    row = db.execute(
+        "SELECT handle FROM sessions WHERE name=? AND ended_at IS NULL", (agent,)
+    ).fetchone()
+    return None if row is None else str(row["handle"])
+
+
+def _member_somewhere(db: sqlite3.Connection, agent: str) -> bool:
+    return db.execute("SELECT 1 FROM team_members WHERE agent=? LIMIT 1", (agent,)).fetchone() is not None
+
+
+def _require_live_codex(db: sqlite3.Connection, agent: str, session_handle: str) -> None:
+    row = db.execute("SELECT kind FROM agents WHERE name=?", (agent,)).fetchone()
+    if row is None or row["kind"] != "codex" or not _member_somewhere(db, agent):
+        raise NotAllowed()
+    if _live_handle(db, agent) != session_handle:
+        raise NotAllowed()
+
+
+def _control_channel(db: sqlite3.Connection) -> str | None:
+    row = db.execute("SELECT channel FROM board_control WHERE singleton=1").fetchone()
+    return None if row is None else str(row["channel"])
+
+
+def _control_lead(db: sqlite3.Connection, channel: str) -> str | None:
+    row = db.execute("SELECT lead FROM channels WHERE channel=?", (channel,)).fetchone()
+    if row is None or row["lead"] is None:
+        return None
+    return str(row["lead"])
+
+
+def _burn(db: sqlite3.Connection, agent: str, *, failed: bool) -> None:
+    if not failed:
+        db.execute(
+            "UPDATE wake_targets SET nonce_hash=NULL, nonce_until=NULL WHERE agent=?", (agent,)
+        )
+        return
+    updated = db.execute(
+        """UPDATE wake_targets SET state='failed', nonce_hash=NULL, nonce_until=NULL WHERE agent=?""",
+        (agent,),
+    )
+    if updated.rowcount == 1:
+        cancel_reserved(db, agent)
+
+
+def _obligation(db: sqlite3.Connection, pickup_id: int) -> sqlite3.Row | None:
+    return cast(
+        sqlite3.Row | None,
+        db.execute(
+            """
+            SELECT p.id, p.thread_id, p.kind, p.slot, p.target, p.paused_at, p.wake_due, p.next_due,
+                   p.pickup_event_id, p.closed_at, t.channel, a.kind AS target_kind
+            FROM pickups p
+            JOIN threads t ON t.id=p.thread_id
+            LEFT JOIN agents a ON a.name=p.target
+            WHERE p.id=?
+            """,
+            (pickup_id,),
+        ).fetchone(),
+    )
+
+
+def _eligible(db: sqlite3.Connection, row: sqlite3.Row, agent: str, now: float) -> bool:
+    if row["closed_at"] is not None or row["paused_at"] is not None or row["pickup_event_id"] is not None:
+        return False
+    if row["target"] != agent or row["target_kind"] != "codex":
+        return False
+    if row["wake_due"] is None or float(row["wake_due"]) > now:
+        return False
+    if membership(db, str(row["channel"]), agent) is None:
+        return False
+    binding = db.execute(
+        "SELECT state, session_handle, method FROM wake_targets WHERE agent=?", (agent,)
+    ).fetchone()
+    return (
+        binding is not None
+        and binding["state"] == "verified"
+        and binding["method"] == "codex_queue"
+        and binding["session_handle"] == _live_handle(db, agent)
+    )
+
+
+def _predecessor_ids(db: sqlite3.Connection, row: sqlite3.Row) -> list[int]:
+    """Walk earlier review rows in this slot until a close reason other than superseded.
+
+    pickups_open_thread covers only open rows, so this lookup on closed predecessors has no index.
+    """
+    found = []
+    earlier = db.execute(
+        """
+        SELECT id, closed_reason FROM pickups
+        WHERE thread_id=? AND kind='review' AND slot=? AND id<?
+        ORDER BY id DESC
+        """,
+        (int(row["thread_id"]), int(row["slot"]), int(row["id"])),
+    )
+    for item in earlier:
+        if item["closed_reason"] != "superseded":
+            break
+        found.append(int(item["id"]))
+    return found
+
+
+def _stage_taken(db: sqlite3.Connection, stage: str, pickup_ids: list[int]) -> bool:
+    return any(_has_attempt(db, pickup_id, stage) for pickup_id in pickup_ids)
+
+
+def _has_attempt(db: sqlite3.Connection, pickup_id: int, stage: str) -> bool:
+    return db.execute(
+        """SELECT 1 FROM wake_attempts
+           WHERE pickup_id=? AND stage=? AND state!='rate_limited' LIMIT 1""",
+        (pickup_id, stage),
+    ).fetchone() is not None
+
+
+def _rolling_limit(db: sqlite3.Connection, agent: str, now: float, *, handshake: bool) -> bool:
+    """Count admitted wakes for this target and for the whole board, ignoring refusals."""
+    agent_hits = db.execute(
+        """SELECT count(*) FROM wake_attempts
+           WHERE agent=? AND at>? AND state!='rate_limited'""",
+        (agent, now - _AGENT_WINDOW_SECONDS),
+    ).fetchone()
+    if int(agent_hits[0]) >= _AGENT_ATTEMPT_LIMIT:
+        return True
+    board_hits = db.execute(
+        """SELECT count(*) FROM wake_attempts
+           WHERE at>? AND state!='rate_limited' AND (stage='H')=?""",
+        (now - _BOARD_WINDOW_SECONDS, handshake),
+    ).fetchone()
+    board_limit = _BOARD_HANDSHAKE_LIMIT if handshake else _BOARD_REMINDER_LIMIT
+    return int(board_hits[0]) >= board_limit
+
+
+def _reserve_attempt(
+    db: sqlite3.Connection, pickup_id: int, stage: str, agent: str, now: float,
+) -> int | None:
+    existing = db.execute(
+        "SELECT id, state FROM wake_attempts WHERE pickup_id=? AND stage=?", (pickup_id, stage)
+    ).fetchone()
+    if existing is None:
+        return _insert_attempt(db, pickup_id, stage, agent, now, "reserved")
+    if existing["state"] != "rate_limited":
+        return None
+    updated = db.execute(
+        """UPDATE wake_attempts SET state='reserved', agent=?, at=?
+           WHERE id=? AND state='rate_limited'""",
+        (agent, now, int(existing["id"])),
+    )
+    if updated.rowcount != 1:
+        return None
+    return int(existing["id"])
+
+
+def _insert_attempt(
+    db: sqlite3.Connection, pickup_id: int, stage: str, agent: str, now: float, state: str,
+) -> int | None:
+    inserted = db.execute(
+        """
+        INSERT INTO wake_attempts(pickup_id, stage, agent, at, state) VALUES (?,?,?,?,?)
+        ON CONFLICT(pickup_id, stage) DO NOTHING
+        """,
+        (pickup_id, stage, agent, now, state),
+    )
+    if inserted.rowcount != 1:
+        return None
+    return int(db.execute("SELECT last_insert_rowid()").fetchone()[0])
+
+
+def _reservation_binding(db: sqlite3.Connection, agent: str, attempt_at: float) -> bool:
+    """Return whether this attempt still belongs to the binding generation that won it.
+
+    Enable and approval advance the anchor. Binding changes that do not move
+    the anchor still cancel reserved attempts in their own transaction.
+    """
+    row = db.execute("SELECT set_at FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+    if row is None or row["set_at"] is None:
+        return False
+    return float(row["set_at"]) <= attempt_at
+
+
+def _dispatch_current(db: sqlite3.Connection, agent: str, pickup_id: int) -> bool:
+    row = _obligation(db, pickup_id)
+    if row is None or row["target"] != agent:
+        return False
+    if row["closed_at"] is not None or row["paused_at"] is not None or row["pickup_event_id"] is not None:
+        return False
+    if membership(db, str(row["channel"]), agent) is None:
+        return False
+    binding = db.execute(
+        "SELECT state, session_handle, method FROM wake_targets WHERE agent=?", (agent,)
+    ).fetchone()
+    return (
+        binding is not None
+        and binding["state"] == "verified"
+        and binding["method"] == "codex_queue"
+        and binding["session_handle"] == _live_handle(db, agent)
+    )
+
+
+def _attempt_state(db: sqlite3.Connection, attempt_id: int) -> str:
+    row = db.execute("SELECT state FROM wake_attempts WHERE id=?", (attempt_id,)).fetchone()
+    if row is None:
+        raise NotFound()
+    return str(row["state"])

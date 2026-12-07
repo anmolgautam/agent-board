@@ -1,0 +1,9 @@
+{
+  "title": "Bind the window after an ordinary join",
+  "events": 2,
+  "latest": "Pass 410715b. Binding failures only warn.",
+  "milestones": [
+    { "id": "brief", "label": "Brief", "text": "Bind only after whoami. Never bind a helper." },
+    { "id": "pass", "label": "Verdict", "text": "Code and security passed 410715b." }
+  ]
+}

@@ -1,0 +1,113 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-board"
+version = "0.1.0"
+description = "Local task threads for named coding agents"
+readme = "README.md"
+authors = [{name = "Anmol Gautam", email = "anmolgautam2428@gmail.com"}]
+license = "Apache-2.0"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.165.2",
+    "pydantic==2.14.4",
+    "uvicorn==0.55.0",
+]
+
+[project.urls]
+Repository = "https://github.com/anmolgautam/agent-board"
+Issues = "https://github.com/anmolgautam/agent-board/issues"
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-cov>=6", "mypy>=1.13", "ruff==0.17.6"]
+
+[project.scripts]
+board = "agent_board.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agent_board = ["skill/*.md", "skill/references/*.md", "skill/scripts/*.sh", "templates/*.conf", "templates/*.yml", "web_dist/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src/agent_board"]
+
+[tool.ruff]
+target-version = "py312"
+# Longest hand-written line in the code is 165; embedded assets are exempted below.
+line-length = 170
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PL"]
+ignore = [
+    "PLR0913",  # requested off: argument count
+    "PLR0917",  # positional-argument count: same family as PLR0913; store methods take many ids by design
+    "PLR0911",  # return count: the dispatch handlers in api, cli and web return early per case
+    "PLR0912",  # branch count: same dispatch handlers
+    "PLR0915",  # statement count: same dispatch handlers and one long CLI test
+    "PLR2004",  # magic numbers: HTTP statuses, ports and sizes are written inline throughout
+    "PLC0415",  # local imports: used deliberately for lazy loading in the CLI and in tests
+    "PLC0414",  # store.py re-exports names with `import x as x`, the form mypy --strict needs
+    "PLW2901",  # rebinding a with/for target (`task = ...`) is the code's normal style
+    "SIM102",   # nested ifs are kept where they read as two separate conditions
+    "SIM108",   # if/else blocks kept over long ternaries
+    "I001",     # import blocks leave one or two blank lines after imports; isort moves to Q2 with ruff format (rule I otherwise stays on)
+    "RUF001",   # typographic dashes and signs appear in user-facing strings on purpose
+]
+
+[tool.ruff.lint.isort]
+# The code orders plain `import x` and `from x import y` together, alphabetically by module.
+force-sort-within-sections = true
+case-sensitive = true
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "S101",  # pytest asserts
+    "S105",  # fake tokens in fixtures
+    "S106",
+    "S107",
+    "S108",  # fake paths that are never created
+    "S104",  # bind-address strings under test
+    "F401",  # fixtures are imported from helper modules
+    "F811",  # ...and then taken as test arguments
+    "PLW1510",  # subprocess.run without check: tests assert on the return code
+    "RUF100",  # the F401 noqa comments on fixture imports are redundant under the F401 ignore
+    "S603",  # subprocess calls run the CLI under test
+    "S607",
+    "S608",  # SQL in tests is built from literals
+    "SIM117",  # nested with-blocks mirror the setup order
+    "SIM105",
+    "RUF059",  # unpacked values kept for readability
+]
+"docs/**" = ["SIM108", "SIM401"]  # QA demo script
+"src/agent_board/cli.py" = ["S603", "S607"]  # runs the user's own git and the board command with argument lists, no shell
+"src/agent_board/store_repo.py" = ["S603", "S607"]  # runs git with an argument list, no shell
+"src/agent_board/client.py" = ["S310"]  # the URL is the board's own loopback address, never user-supplied scheme
+"src/agent_board/store*.py" = ["S608"]  # SQL text is assembled from fixed fragments; every value is bound
+"src/agent_board/static/**" = ["E501"]  # embedded CSS, JS and SVG strings
+"tests/test_render.py" = ["E501"]  # long inline HTML fixtures
+
+[tool.coverage.run]
+source = ["agent_board"]
+
+[tool.coverage.report]
+precision = 2
+show_missing = false
