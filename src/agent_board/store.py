@@ -12,7 +12,8 @@ from typing import cast
 
 from . import store_reclaim, store_repo, store_transfer
 from .store_repo import Repository
-from . import store_actions
+from . import store_actions, store_archive
+from .board_policy import BoardPolicyContext, resolve_board_policy
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
 from .errors import (
@@ -158,10 +159,13 @@ class Store(IdentityStore):
         ))
         if self._event_fault is not None:
             self._event_fault(f"e-{number}")
-        self._db.executemany(
-            "INSERT INTO inbox(agent, event_id) VALUES (?, ?)",
-            ((name, number) for name in sorted(name for name in recipients if name is not None and name != author)),
-        )
+        names = sorted(name for name in recipients if name is not None and name != author)
+        if kind == "post":
+            asleep = store_archive.idle_helpers(
+                self._db, names, now, resolve_board_policy(BoardPolicyContext()).helper_archive_after_seconds,
+            )
+            names = [name for name in names if name not in asleep]
+        self._db.executemany("INSERT INTO inbox(agent, event_id) VALUES (?, ?)", ((name, number) for name in names))
         self._written.append((number, thread_id))
         return self._event(number)
 

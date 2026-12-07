@@ -128,13 +128,14 @@ class IdentityStore(ABC):
 
     def who(
         self, actor: str, channel: str, *, before: str | None = None, limit: int = 50,
-        activity: "PresenceActivity | None" = None,
+        activity: "PresenceActivity | None" = None, include_archived: bool = False,
     ) -> "WhoPage":
         """Read a bounded, member-authorized channel page."""
         from .store_presence import who
 
         with self._read() as now:
-            return who(self._db, actor, channel, before=before, limit=limit, now=now, activity=activity)
+            return who(self._db, actor, channel, before=before, limit=limit, now=now, activity=activity,
+                       include_archived=include_archived)
 
     def who_owner(
         self, channels: Sequence[str], *, per_channel: int = 30, activity: "PresenceActivity | None" = None,

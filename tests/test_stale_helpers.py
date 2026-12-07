@@ -1,0 +1,164 @@
+"""Idle helpers are archived at read time; leads and the host may archive; open work protects."""
+
+import pytest
+
+from agent_board import store_archive
+from agent_board.board_policy import BoardPolicy
+from agent_board.errors import InvalidInput, NotAllowed
+from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
+from helpers_server import CHANNEL
+
+HOUR = 3600
+
+
+def _helper(board, name="idle-helper"):
+    session = board.store.join(name, "codex", channels=[CHANNEL], team="claude")
+    with board.store._write():
+        board.store._db.execute("UPDATE agents SET joined_by=? WHERE name=?", (BUILDER, name))
+    return session
+
+
+def _names(board, actor=COORDINATOR, **kwargs):
+    return [agent.name for agent in board.store.who(actor, CHANNEL, **kwargs).agents]
+
+
+def test_idle_helper_is_hidden_by_default_and_shown_with_all(board):
+    _helper(board)
+    board.clock.advance(7 * HOUR)
+    assert "idle-helper" not in _names(board)
+    page = board.store.who(COORDINATOR, CHANNEL, include_archived=True)
+    helper = next(a for a in page.agents if a.name == "idle-helper")
+    assert helper.archived and not any(a.archived for a in page.agents if a.name != "idle-helper")
+    assert board.store.who(COORDINATOR, CHANNEL).archived_hidden == 1
+
+
+def test_helper_idle_under_limit_stays_listed(board):
+    _helper(board)
+    board.clock.advance(5 * HOUR)
+    assert "idle-helper" in _names(board)
+
+
+def test_non_helper_is_never_archived(board):
+    board.clock.advance(100 * HOUR)
+    assert {BUILDER, REVIEWER, OBSERVER} <= set(_names(board))
+
+
+def test_history_is_kept(board):
+    _helper(board)
+    count = board.store._db.execute("SELECT count(*) FROM agents WHERE name='idle-helper'").fetchone()[0]
+    board.clock.advance(7 * HOUR)
+    _names(board)
+    assert count == 1
+    assert board.store._db.execute("SELECT count(*) FROM agents WHERE name='idle-helper'").fetchone()[0] == 1
+
+
+def test_returning_helper_with_proof_is_unarchived(board):
+    session = _helper(board)
+    board.clock.advance(7 * HOUR)
+    assert "idle-helper" not in _names(board)
+    board.store.resume(session, "codex")
+    assert "idle-helper" in _names(board)
+
+
+def test_seen_touch_unarchives(board):
+    session = _helper(board)
+    board.clock.advance(7 * HOUR)
+    assert board.store.touch_seen("idle-helper", session.handle, board.clock.now())
+    assert "idle-helper" in _names(board)
+
+
+def test_configured_limit_is_clamped():
+    assert BoardPolicy(helper_archive_after_seconds=1).helper_archive_after_seconds == store_archive.MIN_AFTER_SECONDS
+    assert BoardPolicy(helper_archive_after_seconds=10**9).helper_archive_after_seconds == store_archive.MAX_AFTER_SECONDS
+    assert BoardPolicy().helper_archive_after_seconds == 6 * HOUR
+
+
+def test_custom_limit_applies(board):
+    _helper(board)
+    board.clock.advance(2 * HOUR)
+    with board.store._read() as now:
+        from agent_board import store_presence
+        page = store_presence.who(
+            board.store._db, COORDINATOR, CHANNEL, now=now, archive_after_seconds=HOUR,
+        )
+    assert "idle-helper" not in [a.name for a in page.agents]
+
+
+def test_active_claim_protects(board):
+    _helper(board, "claimer")
+    task = board.store.create_task(COORDINATOR, CHANNEL, "x", builder="claimer", reviewer=REVIEWER, owned_files=["a/b.py"])
+    from conftest import init_git
+    init_git(board.worktree.parent / "claimer-wt")
+    board.store.claim("claimer", task.task_id, worktree=board.worktree.parent / "claimer-wt")
+    board.clock.advance(7 * HOUR)
+    assert "claimer" in _names(board)
+
+
+def test_open_question_protects(board):
+    _helper(board, "asked")
+    task, _ = board.start()
+    board.store.ask(COORDINATOR, task, "asked", "what now?")
+    board.clock.advance(7 * HOUR)
+    assert "asked" in _names(board)
+
+
+def test_open_review_protects(board):
+    _helper(board, "rev")
+    task, claim = board.start()
+    board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    with board.store._write():
+        board.store._db.execute("UPDATE tasks SET reviewer='rev' WHERE id=?", (int(task.lstrip("T")),))
+    board.clock.advance(7 * HOUR)
+    assert "rev" in _names(board)
+
+
+def test_lead_is_never_archived_even_if_helper(board):
+    with board.store._write():
+        board.store._db.execute("UPDATE agents SET joined_by=? WHERE name=?", (BUILDER, COORDINATOR))
+    board.clock.advance(100 * HOUR)
+    assert COORDINATOR in _names(board, actor=BUILDER)
+
+
+def test_posts_are_not_delivered_to_archived_helper(board):
+    _helper(board)
+    other = _helper(board, "fresh-helper")
+    board.clock.advance(7 * HOUR)
+    board.store.touch_seen("fresh-helper", other.handle, board.clock.now())
+    task, _ = board.start()
+    board.store.post(COORDINATOR, task, "@idle-helper @fresh-helper hello")
+
+    def count(name):
+        return board.store._db.execute("SELECT count(*) FROM inbox WHERE agent=?", (name,)).fetchone()[0]
+
+    assert count("idle-helper") == 0
+    assert count("fresh-helper") >= 1
+
+
+def test_who_may_archive_names_allowed_and_refused(board):
+    _helper(board)
+    db = board.store._db
+    assert store_archive.may_archive(db, COORDINATOR, "idle-helper")      # channel lead
+    assert store_archive.may_archive(db, "owner", "idle-helper")          # host
+    with pytest.raises(NotAllowed):
+        store_archive.check_may_archive(db, "idle-helper", BUILDER)       # a helper cannot archive others
+    with pytest.raises(NotAllowed):
+        store_archive.check_may_archive(db, OBSERVER, "idle-helper")      # an ordinary member cannot
+    with pytest.raises(NotAllowed):
+        store_archive.check_may_archive(db, COORDINATOR, BUILDER)         # not a helper
+
+
+def test_ten_times_load_stays_bounded_queries(board):
+    for index in range(120):
+        board.store.join(f"h{index:03}", "codex", channels=[CHANNEL], team="claude")
+    with board.store._write():
+        board.store._db.execute("UPDATE agents SET joined_by=? WHERE name LIKE 'h%'", (BUILDER,))
+    board.clock.advance(7 * HOUR)
+    statements = []
+    board.store._db.set_trace_callback(statements.append)
+    try:
+        page = board.store.who(COORDINATOR, CHANNEL)
+    finally:
+        board.store._db.set_trace_callback(None)
+    assert 0 < page.archived_hidden <= 50 and page.next_before is not None
+    assert not any(a.archived for a in page.agents)
+    assert len([s for s in statements if s.strip().startswith(("SELECT", "WITH"))]) <= 8
