@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
-import select
+import selectors
 import signal
 import sqlite3
 import stat
@@ -14,6 +14,12 @@ from test_cli import BOARD, CLI, _env
 BUILDER, COORDINATOR, REPLACEMENT = "codex-builder", "claude-lead", "codex-builder-next"
 
 
+def _stdout_ready(process):
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        return bool(selector.select(timeout=5))
+
+
 @contextmanager
 def running_board(tmp_path, *, as_json=False):
     env = _env(tmp_path, "http://127.0.0.1:7400")
@@ -23,8 +29,7 @@ def running_board(tmp_path, *, as_json=False):
     with subprocess.Popen(args, cwd=tmp_path, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
         try:
-            ready, _, _ = select.select([process.stdout], [], [], 5)
-            assert ready, "board serve did not announce a listener"
+            assert _stdout_ready(process), "board serve did not announce a listener"
             output = process.stdout.readline().strip()
             assert (json.loads(output) if as_json else output) == ({"running": True} if as_json else "Board running.")
             yield env, output
@@ -111,8 +116,7 @@ def test_pilot_sample_with_crash_before_ack_and_cause_replay(tmp_path):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ) as session:
             try:
-                ready, _, _ = select.select([session.stdout], [], [], 5)
-                assert ready, "wait did not deliver the verdict"
+                assert _stdout_ready(session), "wait did not deliver the verdict"
                 line = session.stdout.readline()
                 assert line.startswith(verdict["id"])
                 assert all(secret not in line for secret in cli.tokens.values())

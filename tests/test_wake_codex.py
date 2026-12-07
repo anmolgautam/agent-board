@@ -3,7 +3,7 @@
 from dataclasses import replace
 import os
 from pathlib import Path
-import select
+import selectors
 import shlex
 import signal
 import stat
@@ -410,13 +410,20 @@ def test_group_timeout_closes_the_benign_grandchild_pipe(job):
     executable = job.cwd / "codex"
     executable.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -I launcher.py\n")
     try:
-        assert run_wake(job, timeout=2.0).outcome == "timeout"
-        # The byte proves a grandchild opened the pipe. EOF proves it closed the
-        # descriptor even though the fallback timeout has not elapsed.
-        assert select.select([reader], [], [], 2.0)[0] == [reader]
-        assert os.read(reader, 1) == b"R"
-        assert select.select([reader], [], [], 2.0)[0] == [reader]
-        assert os.read(reader, 1) == b""
+        with selectors.DefaultSelector() as selector:
+            key = selector.register(reader, selectors.EVENT_READ)
+            assert run_wake(job, timeout=2.0).outcome == "timeout"
+            # The byte proves a grandchild opened the pipe. EOF proves it closed the
+            # descriptor even though the fallback timeout has not elapsed.
+            assert selector.select(timeout=2.0) == [(key, selectors.EVENT_READ)]
+            assert os.read(reader, 1) == b"R"
+            # kqueue can report the final byte and writer closure together.
+            try:
+                eof = os.read(reader, 1)
+            except BlockingIOError:
+                assert selector.select(timeout=2.0) == [(key, selectors.EVENT_READ)]
+                eof = os.read(reader, 1)
+            assert eof == b""
     finally:
         os.close(reader)
 
