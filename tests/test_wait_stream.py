@@ -243,7 +243,7 @@ def test_hidden_only_deliveries_do_not_wake_wait_or_expose_a_checkpoint(http_boa
 
 def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_board: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     from concurrent.futures import ThreadPoolExecutor
-    from select import select
+    import selectors
     import signal
     import subprocess
     import sys
@@ -288,11 +288,13 @@ def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_
             assert http_board.ok("GET", "/wait/stream?timeout=0", as_agent=OBSERVER)["entries"] == []
             assert rival.result(timeout=2).data == {"replaced": True}
             assert follower.stdout is not None
-            for event in events:
-                assert select([follower.stdout], [], [], 5)[0]
-                line = follower.stdout.readline()
-                assert line, "follower exited during admission retry"
-                assert json.loads(line)["id"] == event["id"]
+            with selectors.DefaultSelector() as waiting:
+                waiting.register(follower.stdout, selectors.EVENT_READ)
+                for event in events:
+                    assert waiting.select(5)
+                    line = follower.stdout.readline()
+                    assert line, "follower exited during admission retry"
+                    assert json.loads(line)["id"] == event["id"]
             follower.send_signal(signal.SIGINT)
             rest, err = follower.communicate(timeout=5)
             assert follower.returncode == 130 and not rest

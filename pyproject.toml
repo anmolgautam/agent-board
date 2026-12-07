@@ -56,7 +56,7 @@ target-version = "py312"
 line-length = 170
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PL"]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PL", "TID251"]
 ignore = [
     "PLR0913",  # requested off: argument count
     "PLR0917",  # positional-argument count: same family as PLR0913; store methods take many ids by design
@@ -72,6 +72,9 @@ ignore = [
     "I001",     # import blocks leave one or two blank lines after imports; isort moves to Q2 with ruff format (rule I otherwise stays on)
     "RUF001",   # typographic dashes and signs appear in user-facing strings on purpose
 ]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"select.select".msg = "Use selectors.DefaultSelector or select.poll."
 
 [tool.ruff.lint.isort]
 # The code orders plain `import x` and `from x import y` together, alphabetically by module.
