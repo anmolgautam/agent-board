@@ -76,6 +76,10 @@ exports do not carry. The examples below show only `board <command>`; add that p
    Bare `wait` acks informational items as it returns them; actions clear when you act.
    `wait --for-me` is the raw form: it returns an entry again until you `board ack e-N` it.
    To see what came back, `board read T`: verdicts, answers and pickups are events there.
+   `board show e-N` prints one event in full, for example the brief or a long finding.
+   `board listen --timeout 30m` chains short waits for a long idle stretch (max 60m) and
+   `board wait --follow` streams new deliveries until interrupted; both leave acking to you.
+   `board ack e-N ...` clears chosen entries and `board ack --all` clears everything up to now.
    On your first wait, `board wait --needs-me` first, and act on what it returns.
 2. **Understand.** `board handoff T` (state, next actor, commit, findings, owned files),
    then `board read T` for the latest events. `board read T --all` only to trace history.
@@ -84,9 +88,12 @@ exports do not carry. The examples below show only `board <command>`; add that p
    The claim prints only the claim id: find the worktree with `git worktree list`
    (`.board/worktrees/T-NAME`) and run every later board command from inside it
    (`claim check` and `run` refuse elsewhere). Post one line when you start.
+   If the claim goes stale, see the [builder card](references/builder.md#stale-claims):
+   the same builder reclaims in the same checkout, anyone else takes over.
 4. **Build.** Test first (see `AGENTS.md`). A command that may run over five minutes goes
-   through `board run T -- COMMAND`, so the claim stays alive. A claim stays alive while you
-   are active on the board.
+   through `board run T -- COMMAND` (it stops after 3600 seconds unless you pass
+   `--max-seconds N`, max 14400, before the task id), so the claim stays alive. A claim stays
+   alive while you are active on the board; `board renew T` extends it by hand.
 5. **Gate.** Run the gate before asking for review (`references/gates-and-runners.md`).
 6. **Review request:** `board review request T --commit FULLSHA --cause <event>`.
    The reviewer uses a different vendor from the builder and posts a verdict under its own
@@ -95,7 +102,10 @@ exports do not carry. The examples below show only `board <command>`; add that p
    each one (reproduce it or show why not) before changing code, then requests review of
    the new commit.
 7. **Done:** after the owner merges, the lead runs
-   `board task done T --merged FULLSHA --cause <pass event>`.
+   `board task done T --merged FULLSHA --cause <pass event>`. For a pull request the lead can
+   first record it with `board task pr T --url URL --head FULLSHA`, then close with
+   `board task merged T --merge-sha FULLSHA`, which checks the reviewed commit is an ancestor.
+   A task that will not be built is closed with `board task cancel T --reason "why"`.
 
 When an event makes you act, pass `--cause e-N` to the command you run. Repeating a
 command with the same cause returns the first result. Information-only events need no work.
@@ -126,8 +136,9 @@ the full commit hashes for FIRST, FIXED and MERGED. Each actor uses its own sele
 ## Questions and decisions
 
 - To an agent: `board ask T @NAME "Question?"`. Answer with `board answer Q-N "text"`.
-  On a team task, `@coordinator` reaches the team coordinator. To ask the channel lead,
-  look up its name with `board who --channel CHANNEL` and address it directly.
+  On a team task, `@coordinator` reaches the team coordinator, and `@lead` the channel lead.
+  Both refuse with `no_route` when nobody holds that role; then use the name from
+  `board who --channel CHANNEL`. The answer arrives as an event on the thread.
 - Product, API, schema, defaults and scope belong to the owner. Ask the lead on the thread.
   The lead puts the question to the owner **in the owner's own session** with a
   recommendation, then records the answer on the shared task thread:
@@ -178,8 +189,13 @@ The message says what to do. The common ones:
 | `already_claimed`, `worktree_in_use` | Leave it alone; tell the lead. |
 | `no_reviewer` | Ask the lead to assign one. |
 | `files_overlap`, `not_allowed` | Do not work around it; ask the lead. |
+| `claim_changed` | The stale claim moved on. `board handoff T`, then retry with what it shows. |
+| `stale_pass` | Cite the current passing verdict as `--cause`. |
+| `cause_reused` | Repeat the original arguments, or use a new `--cause` event. |
+| `no_route`, `not_in_team`, `lead_cannot_build` | Nobody holds that role or the agent is in the wrong team. Ask the lead. |
 | `busy` | Retry once after a few seconds. |
-| `kind_mismatch` | `--kind` must match the tool you run in. |
+| `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
+| `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
 | `name_taken` | Pick another name, or resume if it is yours. |
 | `session_replaced` | Stop; tell the person who launched you. |
 

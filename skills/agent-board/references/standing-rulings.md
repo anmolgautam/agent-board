@@ -14,7 +14,7 @@ Owner approved the practice on 2026-12-06. The lead adds a rule here when the sa
 | SR-6 | An API returns a count and a list of the same things | The count must match what the list can show. Use one shared helper and a test. |
 | SR-7 | You record a commit or merge SHA | Use the full 40-character SHA, checked with `git cat-file -t` first. |
 | SR-8 | Removing a worktree or folder | First check that no venv, launcher or running process points into it. Never remove another agent's worktree while it holds the suite slot. |
-| SR-9 | A heavy test suite | One at a time on the machine. Take the suite slot with a board post and free it when done. xdist is capped at 6 workers. |
+| SR-9 | A heavy test suite | One at a time on the machine. Take the suite slot with `board slot run suite -- COMMAND` (it releases when the command ends), or `board slot take suite` and `board slot release suite`; `board slot who` shows holders and waiters. xdist is capped at 6 workers. |
 | SR-10 | A reviewer finding you think is wrong | Reproduce it or show evidence it doesn't hold, then post that. Don't change code for a finding you can't reproduce. The lead rules on disputes. |
 
 ## Always goes to the lead

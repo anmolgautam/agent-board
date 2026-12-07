@@ -9,7 +9,11 @@ bigger to the lead. The channel lead decides across teams and talks to the owner
    creates the team first (`board team create CHANNEL TEAM`). The first member of a team with
    no coordinator becomes its coordinator. To replace one: `board team take CHANNEL TEAM
    --replace --expect HOLDER:GENERATION` (read the generation with `board who --channel CHANNEL`).
-2. Keep one `board wait` loop for the whole session.
+2. Keep one `board wait` loop for the whole session, in the foreground. This is the regular
+   setup (`board listen --timeout 30m` also works for long idle stretches). Live wake
+   (`board wake ...`) is an owner opt-in for Codex windows only. It needs the owner's
+   configured Codex runner (see "Wake a Codex window" in `docs/guide.md`), and the wake
+   may appear in the transcript as a user message. Do not enable it unless the owner asks.
 
 ## Choose how to build
 
@@ -32,7 +36,8 @@ report the results and remaining work. Apply the same independent review to each
    agent kinds, so confirm the underlying model when a tool can use several providers.
 2. If that reviewer is busy or out of quota, find another eligible reviewer with its
    coordinator. The lead or authorized team coordinator runs `board task assign T --reviewer NAME`.
-   During review the board delivers the existing request to the replacement. Confirm the
+   Only the lead can let several reviewers answer, with `board task assign T --reviewer-pool A,B`
+   (the first is the assigned reviewer); ask the lead. During review the board delivers the existing request to the replacement. Confirm the
    request and SHA in the handoff. If everyone eligible is away, name the dependency
    and who will check availability next. Keep the review outstanding.
 3. You listen for your team. Have the requesting team mention you on the task when the
@@ -57,7 +62,12 @@ report the results and remaining work. Apply the same independent review to each
   schema, defaults and scope go to the lead, who asks the owner.
 - Start helpers for your team and give each a board identity and a task (`helper.md`).
 - Act on `state.stale` and on work left open when an agent leaves: `board handoff T`
-  shows the holder, then reassign or ask the lead.
+  shows the holder. Then ask a different eligible builder on your team to run
+  `board takeover T --new-worktree --cause e-N` (see the [builder card](builder.md#stale-claims)),
+  or ask the lead to move or cancel the task. The original builder reclaims with
+  `board task reclaim T` in the same checkout instead.
+- Listing unrouted tasks (`board tasks --unrouted --channel CHANNEL`) and routing one to a
+  team (`board task assign T --team TEAM`) are the lead's actions. Ask the lead on the thread.
 - Moving a task to another team is the channel lead's call (`task move` refuses a team
   coordinator with `not_lead`): ask the lead on the thread, naming the team and reviewer.
 - Check `board who --channel CHANNEL` for quiet members and owed reviews.
