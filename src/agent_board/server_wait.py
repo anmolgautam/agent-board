@@ -1,6 +1,6 @@
 """Authenticated wait stream requests on the Unix listener."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import batched
 import json
@@ -9,7 +9,7 @@ import os
 import re
 import select
 import socket
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from .errors import InvalidInput, NotAllowed, NotFound
 from .presence import SeenObservation
@@ -24,6 +24,77 @@ if TYPE_CHECKING:
 
 
 _MAX_WAIT_SECONDS = 30.0
+_SHOWN_LIMIT = MAX_PAGE_SIZE
+_SHOWN_SECONDS = 30 * 60.0
+
+
+@dataclass(slots=True)
+class _Window:
+    handle: str
+    # Insertion order is the order shown, so the oldest id is first.
+    shown_at: dict[str, float]
+
+
+class ShownActions:
+    """Remember which action ids a classified wait already returned to each window.
+
+    The record is in memory and only ever hides an action for a bounded time: at
+    most ``_SHOWN_LIMIT`` ids per agent, each for ``_SHOWN_SECONDS``. A new window
+    handle (session replaced) or a new server starts from nothing, so a lost record
+    shows an action once more and never hides one. Callers hold the board's wait
+    condition, which orders every read and update.
+    """
+
+    def __init__(self, now: Callable[[], float]) -> None:
+        self._now = now
+        self._windows: dict[str, _Window] = {}
+
+    def hidden(self, actor: str, handle: str) -> frozenset[str]:
+        """Return the ids still hidden from this window, pruning expired ones."""
+        window = self._windows.get(actor)
+        if window is None:
+            return frozenset()
+        if window.handle != handle:
+            del self._windows[actor]
+            return frozenset()
+        cutoff = self._now() - _SHOWN_SECONDS
+        for event_id in [key for key, at in window.shown_at.items() if at <= cutoff]:
+            del window.shown_at[event_id]
+        if not window.shown_at:
+            del self._windows[actor]
+        return frozenset(window.shown_at)
+
+    def record(self, actor: str, handle: str, event_ids: Iterable[str]) -> None:
+        """Mark ids as shown now, keeping only the newest ``_SHOWN_LIMIT`` per agent."""
+        window = self._windows.get(actor)
+        if window is None or window.handle != handle:
+            window = self._windows[actor] = _Window(handle, {})
+        now = self._now()
+        for event_id in event_ids:
+            window.shown_at.pop(event_id, None)
+            window.shown_at[event_id] = now
+        while len(window.shown_at) > _SHOWN_LIMIT:
+            del window.shown_at[next(iter(window.shown_at))]
+
+    def clear(self) -> None:
+        """Forget every window, as a restart would."""
+        self._windows.clear()
+
+
+def action_page(
+    store: Store, actor: str, proof: Session, mode: str, shown: frozenset[str],
+) -> tuple[dict[str, object], list[str]] | None:
+    """Return a classified page without the shown actions, and the action ids it returns."""
+    # api_pickup imported first closes a cycle through store_threads; import it after the Store.
+    from . import api_pickup
+
+    page = store.wait_page(actor, needs_me=mode == "needs_me", proof=proof, shown=shown)
+    if not page:
+        return None
+    result = api_pickup.wait_payload(store, actor, [item.event for item in page])
+    for value, item in zip(cast(list[dict[str, object]], result["entries"]), page, strict=True):
+        value["delivery"] = item.delivery
+    return result, [item.event.id for item in page if item.delivery == "action"]
 
 
 def wait_timeout(query: dict[str, str]) -> float:

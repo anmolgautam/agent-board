@@ -1,16 +1,22 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass
 import multiprocessing
 from multiprocessing.connection import Connection
+from pathlib import Path
 from queue import Queue
 from threading import Event
 from time import monotonic
 
 import pytest
 
+from agent_board.auth import RequestAuth
+from agent_board.clock import FakeClock
+from agent_board.server import _AsgiServer
 from agent_board.store import Store
 from agent_board.store_common import MAX_PAGE_SIZE
-from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
-from helpers_server import BoardHTTP, http_board  # noqa: F401
+from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER, init_git
+from helpers_server import CHANNEL, BoardHTTP, http_board  # noqa: F401
 
 
 def watch_inbox(monkeypatch, actor):
@@ -240,3 +246,186 @@ def test_wait_timeout_defaults_to_cap_and_clamps_larger_requests(http_board, mon
         before = monotonic()
         assert http_board.ok("GET", path, as_agent=OBSERVER) == {"timeout": True}
         assert 0.18 <= monotonic() - before < 1
+
+
+# Shown-once delivery for the classified wait (one window sees an action once).
+
+@dataclass
+class Waits:
+    service: object
+    store: Store
+    clock: FakeClock
+    sessions: dict
+    serve: object
+    root: Path
+
+    def task(self):
+        return self.store.create_task(
+            COORDINATOR, CHANNEL, "Clear old tool results", builder=BUILDER, reviewer=REVIEWER,
+            owned_files=["context/clear.py"],
+        ).task_id
+
+    def ask(self, task, text="Which file?"):
+        return self.store.ask(COORDINATOR, task, "@" + REVIEWER, text)
+
+    def page(self, actor=REVIEWER, *, mode="all", timeout=0, service=None, session=None):
+        result = (service or self.service).wait(session or self.sessions[actor], timeout, mode=mode)
+        if "entries" not in result:
+            return result
+        return [(entry["delivery"], entry["id"]) for entry in result["entries"]]
+
+
+@pytest.fixture
+def waits(tmp_path):
+    clock = FakeClock(100)
+    store = Store(tmp_path / "board.sqlite", clock=clock)
+    with closing(store):
+        token = store.bootstrap_owner("claude", channels=[CHANNEL])
+        sessions = {
+            name: store.join(name, kind, channels=[CHANNEL], team=None if name == COORDINATOR else "claude")
+            for name, kind in [(COORDINATOR, "claude"), (BUILDER, "codex"), (REVIEWER, "claude")]
+        }
+        store.coordinator_take(COORDINATOR, CHANNEL)
+        auth = RequestAuth(store, token)
+
+        def serve():
+            return _AsgiServer("127.0.0.1", 0, store, auth, clock=clock)
+
+        with serve() as service:
+            yield Waits(service, store, clock, sessions, serve, tmp_path)
+
+
+def test_action_is_returned_once_per_window_and_peek_still_lists_it(waits):
+    task = waits.task()
+    waits.store.ack_all(REVIEWER)
+    first = waits.ask(task)
+    assert waits.page() == [("action", first.id)]
+    assert waits.page() == {"timeout": True}
+    assert waits.page(mode="needs_me") == {"timeout": True}
+    assert [event.id for event in waits.store.pending_actions(REVIEWER)] == [first.id]
+    second = waits.ask(task, "And the test?")
+    assert waits.page() == [("action", second.id)]
+    assert [event.id for event in waits.store.pending_actions(REVIEWER)] == [first.id, second.id]
+
+
+def test_changed_review_request_is_returned_again(waits):
+    task = waits.task()
+    checkout = waits.root / "checkout"
+    init_git(checkout)
+    claim = waits.store.claim(BUILDER, task, worktree=checkout)
+    waits.store.ack_all(REVIEWER)
+    request = waits.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    assert ("action", request.id) in waits.page()
+    assert waits.page(mode="needs_me") == {"timeout": True}
+    waits.store.verdict(REVIEWER, task, "abcdef0", "findings", "Fix it", cause=request.id)
+    again = waits.store.review_request(BUILDER, task, claim.id, "bcdef01")
+    assert waits.page(mode="needs_me") == [("action", again.id)]
+
+
+def test_shown_action_returns_after_thirty_minutes(waits):
+    task = waits.task()
+    waits.store.ack_all(REVIEWER)
+    ask = waits.ask(task)
+    assert waits.page(mode="needs_me") == [("action", ask.id)]
+    waits.clock.advance(30 * 60 - 1)
+    assert waits.page(mode="needs_me") == {"timeout": True}
+    waits.clock.advance(1)
+    assert waits.page(mode="needs_me") == [("action", ask.id)]
+    assert waits.page(mode="needs_me") == {"timeout": True}
+
+
+def test_session_replace_and_restart_show_actions_again(waits):
+    task = waits.task()
+    waits.store.ack_all(REVIEWER)
+    ask = waits.ask(task)
+    assert waits.page(mode="needs_me") == [("action", ask.id)]
+    resumed = waits.store.resume(waits.sessions[REVIEWER], "claude")
+    assert waits.page(mode="needs_me", session=resumed) == [("action", ask.id)]
+    assert waits.page(mode="needs_me", session=resumed) == {"timeout": True}
+    with waits.serve() as restarted:
+        assert waits.page(mode="needs_me", session=resumed, service=restarted) == [("action", ask.id)]
+
+
+def test_info_is_still_acked_on_delivery_while_actions_are_hidden(waits):
+    task = waits.task()
+    waits.store.ack_all(REVIEWER)
+    ask = waits.ask(task)
+    assert waits.page() == [("action", ask.id)]
+    note = waits.store.post(COORDINATOR, task, "progress")
+    assert waits.page() == [("info", note.id)]
+    assert note not in waits.store.inbox(REVIEWER)
+    assert waits.page() == {"timeout": True}
+    assert [event.id for event in waits.store.pending_actions(REVIEWER)] == [ask.id]
+
+
+def test_own_stale_claim_action_does_not_hot_loop(waits):
+    task = waits.task()
+    checkout = waits.root / "checkout"
+    init_git(checkout)
+    waits.store.claim(BUILDER, task, worktree=checkout)
+    waits.store.ack_all(BUILDER)
+    waits.clock.advance(700)
+    first = waits.page(BUILDER, mode="needs_me")
+    assert [kind for kind, _ in first] == ["action"]
+    assert waits.page(BUILDER, mode="needs_me") == {"timeout": True}
+    assert waits.page(BUILDER) == {"timeout": True}
+
+
+def test_blocked_wait_returns_on_the_first_new_action_only(waits):
+    task = waits.task()
+    waits.store.ack_all(REVIEWER)
+    old = waits.ask(task)
+    assert waits.page() == [("action", old.id)]
+    with ThreadPoolExecutor(1) as pool:
+        blocked = pool.submit(waits.page, timeout=5)
+        _until(lambda: waits.service._waits.get(REVIEWER) is not None)
+        assert not blocked.done()
+        new = waits.ask(task, "One more?")
+        before = monotonic()
+        waits.service.notify_waiters()
+        assert blocked.result(timeout=3) == [("action", new.id)]
+        assert monotonic() - before < 1
+
+
+def test_second_wait_for_one_identity_replaces_the_first_and_shares_shown(waits):
+    task = waits.task()
+    waits.store.ack_all(REVIEWER)
+    ask = waits.ask(task)
+    assert waits.page() == [("action", ask.id)]
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(waits.page, timeout=5)
+        _until(lambda: waits.service._waits.get(REVIEWER) is not None)
+        assert waits.page() == {"timeout": True}
+        assert first.result(timeout=3) == {"replaced": True}
+    later = waits.ask(task, "Later?")
+    assert waits.page() == [("action", later.id)]
+
+
+def test_shown_set_is_bounded_per_window_and_expires():
+    from agent_board.server_wait import ShownActions
+
+    clock = FakeClock(0)
+    shown = ShownActions(clock.now)
+    shown.record("a", "h1", [f"e-{n}" for n in range(1, 52)])
+    hidden = shown.hidden("a", "h1")
+    assert len(hidden) == 50 and "e-1" not in hidden and "e-51" in hidden
+    clock.advance(10)
+    shown.record("a", "h1", ["e-2"])
+    clock.advance(30 * 60 - 5)
+    assert shown.hidden("a", "h1") == frozenset({"e-2"})
+    clock.advance(5)
+    assert shown.hidden("a", "h1") == frozenset()
+    shown.record("a", "h1", ["e-7"])
+    shown.record("b", "h9", ["e-8"])
+    assert shown.hidden("a", "h2") == frozenset()
+    assert shown.hidden("a", "h1") == frozenset()
+    assert shown.hidden("b", "h9") == frozenset({"e-8"})
+    shown.clear()
+    assert shown.hidden("b", "h9") == frozenset()
+
+
+def _until(check, seconds=3):
+    deadline = monotonic() + seconds
+    while not check():
+        assert monotonic() < deadline, "condition not reached"
+        Event().wait(0.01)

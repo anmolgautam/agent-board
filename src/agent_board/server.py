@@ -467,6 +467,7 @@ class BoardService:
         self._waits: dict[str, WaitTicket] = {}
         self._last_wait: dict[str, WaitEpisode] = {}
         self._episode_clock = clock.now if clock is not None else monotonic
+        self._shown = server_wait.ShownActions(self._episode_clock)
         self._seen_lock = Lock()
         self._seen: dict[str, _SeenEntry] = {}
         self._seen_order = count()
@@ -678,8 +679,11 @@ class BoardService:
                             if entries:
                                 return api_pickup.wait_payload(self.store, actor, entries)
                         else:
-                            page = api.action_wait_payload(self.store, actor, session, mode)
-                            if page is not None:
+                            hidden = self._shown.hidden(actor, ticket.handle)
+                            classified = server_wait.action_page(self.store, actor, session, mode, hidden)
+                            if classified is not None:
+                                page, shown = classified
+                                self._shown.record(actor, ticket.handle, shown)
                                 return page
                     remaining = deadline - monotonic()
                     if remaining <= 0:
@@ -732,6 +736,7 @@ class BoardService:
             self._closing = True
             self._waits.clear()
             self._last_wait.clear()
+            self._shown.clear()
             self._changed.notify_all()
         with self._seen_lock:
             self._seen_closed = True
