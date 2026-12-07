@@ -4,7 +4,7 @@ The gate catches honest mistakes on a committed change. A builder runs it before
 
 ## Install the gate
 
-Install the published CLI with `pipx install agent-board`, then run `board init` inside the repository. It creates `.board/gate.conf`, the gate script and `.github/workflows/agent-board-gate.yml` when those paths are absent. Use `board init --dry-run` to preview changes and `board init --no-ci` to omit the workflow. Add project checks to the policy. Track the policy with `git add -f .board/gate.conf` if the repository ignores `.board/`. The lead reviews the initial installation by hand.
+Install the CLI (from a checkout of this repo: `python -m pip install .`, see the README), then run `board init` inside the repository. It creates `.board/gate.conf`, the gate script and `.github/workflows/agent-board-gate.yml` when those paths are absent. Use `board init --dry-run` to preview changes and `board init --no-ci` to omit the workflow. Add project checks to the policy. Track the policy with `git add -f .board/gate.conf` if the repository ignores `.board/`. The lead reviews the initial installation by hand.
 
 Init links the detected tools' Agent Board skills to the package and prints the invitation to paste in an agent. For an editable CLI, pass `--dev` to allow links that follow the working tree. Run `board upgrade` after replacing the CLI package to refresh stale links and check the server build. If it reports an older server, run `board down && board up` in the owner terminal, then rerun `board upgrade` to confirm the builds match.
 
@@ -14,7 +14,7 @@ Record the files or directories the builder owns when creating the task with `--
 
 ## Run before requesting review
 
-From the claimed worktree, substitute the integration branch, task and your own selector. Use an interpreter with the project’s dependencies installed. For this repo use the Node version in `web-v2/.nvmrc`. Reserve the Python suite slot before a full run, following SR-9, and free it afterwards.
+From the claimed worktree, substitute the integration branch, task and your own selector. Use an interpreter with the project’s dependencies installed. For this repo use the Node version in `web-v2/.nvmrc`. Reserve the Python suite slot before a full run, following SR-9 (`board slot run suite -- COMMAND`, or `board slot take suite` and `board slot release suite`).
 
 ```bash
 (
