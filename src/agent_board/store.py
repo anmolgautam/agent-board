@@ -4,7 +4,6 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 import json
 from pathlib import Path
-import re
 import sqlite3
 from threading import RLock
 from time import monotonic
@@ -39,9 +38,6 @@ from .states import closed_states_json, is_closed, lease_runs, transition
 LEASE_SECONDS = 600
 FINDINGS_GRACE_SECONDS = 1800
 _OWNER = "owner"
-_COORDINATOR = "coordinator"
-# The task reading of a mention: Unicode-aware boundary like TASK_MENTION, plus the team:NAME form.
-_MENTION = re.compile(r"(?<![\w@])@(team:[A-Za-z0-9_-]+|[A-Za-z0-9][A-Za-z0-9_-]*)")
 
 
 def open_read_connection(path: str | Path, *, busy_timeout: float = 5.0) -> sqlite3.Connection:
@@ -145,7 +141,7 @@ class Store(IdentityStore):
             addressed = store_actions.room_mentions(self._db, task["channel"], text) if kind == "post" else set()
         else:
             recipients = set(targets) if targets is not None else self._recipients(task, kind)
-            resolved = self._mentioned(task, author, text)
+            resolved = store_threads.resolve_mentions(self, task, author, text)
             addressed = set().union(*resolved.values())
             recipients.update(addressed)
             recipients.intersection_update(store_threads.task_recipients(self._db, task["channel"], recipients))
@@ -194,33 +190,6 @@ class Store(IdentityStore):
             holder = store_roles.team_slot(self._db, task["channel"], team)["holder"] if team else None
             recipients.add(holder or self._coordinator(task["channel"]))
         return recipients
-
-    def _mentioned(self, task: sqlite3.Row, author: str | None, text: Sequence[str]) -> dict[str, set[str | None]]:
-        """Resolve each mention token of a task message to the agents it names, empty when it matches nothing."""
-        channel = task["channel"]
-        tokens = sorted({mention.lower() for value in text for mention in _MENTION.findall(value)})
-        resolved: dict[str, set[str | None]] = {token: set() for token in tokens}
-        lead = self._coordinator(channel)
-        for token in tokens:
-            if token == "lead":
-                resolved[token] = {lead}
-            elif token == _COORDINATOR:
-                coordinator = self._team_coordinator(channel, task["team"]) if task["team"] else None
-                resolved[token] = {coordinator if coordinator not in (None, author) else lead}
-            elif token.startswith("team:"):
-                resolved[token] = {self._team_coordinator(channel, token[5:])}
-        names = [t for t in tokens if t not in ("lead", _COORDINATOR) and not t.startswith("team:")]
-        batch_size = self._db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
-        for start in range(0, len(names), batch_size):
-            batch = names[start:start + batch_size]
-            placeholders = ", ".join("?" for _ in batch)
-            for row in self._db.execute(f"SELECT name FROM agents WHERE name IN ({placeholders})", batch):  # noqa: S608
-                resolved[row["name"]] = {row["name"]}
-        return resolved
-
-    def _team_coordinator(self, channel: str, team: str) -> str | None:
-        row = self._db.execute("SELECT coordinator FROM teams WHERE channel=? AND name=?", (channel, team)).fetchone()
-        return row[0] if row else None
 
     def _cause(
         self, task: sqlite3.Row, actor: str, action: str, cause: str | None,
