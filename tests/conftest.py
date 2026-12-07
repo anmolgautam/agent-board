@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+import signal
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -11,6 +12,14 @@ from agent_board.store import Claim, Event, Store
 
 
 pytest_plugins = ("web_v2_fallback_guard",)
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Give CLI children a normal Ctrl-C when pytest inherited SIG_IGN."""
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
 BUILDER = "codex-builder-1"
 REVIEWER = "claude-reviewer"
 REPLACEMENT = "codex-builder-2"
