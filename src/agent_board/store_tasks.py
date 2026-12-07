@@ -152,7 +152,7 @@ def assign(
             bound = _checked_builder(store, builder, channel, target, assigned)
         elif bound and team is not None and claim_id is None:
             bound = _checked_builder(store, bound, channel, target, assigned)
-        elif bound and assigned and store._agent(bound).model == store._agent(assigned).model:
+        elif bound and assigned and eligibility.same_model(store._db, bound, assigned):
             raise NotAllowed()
         if builder is not None or team is not None:
             eligibility.check_files(

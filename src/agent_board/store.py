@@ -175,6 +175,8 @@ class Store(IdentityStore):
         )} | {task["builder"], task["reviewer"]}
         if kind == "task.create":
             recipients.update(store_roles.task_targets(self._db, task))
+        if kind == "review.request":
+            recipients.update(store_eligibility.reviewer_pool(self._db, task))
         if kind == "verdict" and task["state"] == "passed_review":
             recipients.add(self._coordinator(task["channel"]))
         if kind == "pr.opened":
@@ -877,9 +879,9 @@ class Store(IdentityStore):
     def verdict(
         self, actor: str, task_id: str, commit: str, result: str, text: str, *, cause: str | None = None,
     ) -> Event:
-        """Record the assigned reviewer's verdict for the named request and SHA."""
+        """Record a verdict from the assigned reviewer or an eligible pool member for the named request and SHA."""
         with self._thread_write(actor, task_id) as (task, now):
-            self._require_role(actor, task["reviewer"])
+            store_eligibility.require_reviewer(self._db, actor, task)
             if cause is None or REVIEW_COMMIT_SHA.fullmatch(commit) is None:
                 raise StaleVerdict()
             commit = commit.lower()

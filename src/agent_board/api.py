@@ -5,7 +5,7 @@ from time import monotonic
 from typing import cast
 
 from .errors import InvalidInput, NotFound, WrongRepo
-from . import store_grants, store_repo
+from . import store_grants, store_repo, store_review
 from .store_repo import Repository
 from .store import Agent, Store
 from .store_records import MoveSnapshot
@@ -21,6 +21,7 @@ INBOX_EVENT_TYPES = frozenset({
     "claim", "claim.lost", "coordinator.replaced", "decision.answer", "decision.ask",
     "lead.replaced", "pickup", "pickup.nudge", "post", "question.answer", "question.ask", "review.request",
     "claim.reclaimed", "state.stale", "takeover", "task.assign", "task.cancel", "task.create", "task.done", "task.move", "team.replaced", "verdict",
+    "review.pool", "review.accept",
 })
 
 
@@ -335,6 +336,12 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             if proof is None:
                 raise InvalidInput()
             return asdict(store.mark_merged(actor, task, merge_sha=fields.text("merge_sha"), proof=proof))
+        case ("POST", "tasks", task, "reviewer-pool"):
+            fields = _Fields(values, required=("members",), arrays=("members",))
+            return asdict(store_review.set_pool(store, actor, task, fields.array("members")))
+        case ("POST", "tasks", task, "review", "accept"):
+            fields = _Fields(values, required=("commit", "reason"))
+            return asdict(store_review.accept(store, actor, task, fields.text("commit"), fields.text("reason")))
         case ("POST", "ack"):
             if values.get("all") is True:
                 filters = {k: v for k, v in values.items() if k != "all"}

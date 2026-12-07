@@ -89,6 +89,8 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     assign.add_argument("--team")
     assign.add_argument("--claim")
     assign.add_argument("--reviewer")
+    assign.add_argument("--reviewer-pool", metavar="A,B,...",
+                        help="any eligible member may give the verdict; the first is the assigned reviewer")
     move = _command(task, "move", "move a ready or stale task to another team as channel lead")
     move.add_argument("task")
     move.add_argument("--team", required=True, help="existing destination team")
@@ -152,6 +154,10 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     verdict.add_argument("--cause", required=True)
     verdict.add_argument("result", choices=("pass", "findings"))
     verdict.add_argument("text")
+    accept = _command(review, "accept", "as lead, accept a delta a pool member reviewed in a post")
+    accept.add_argument("task")
+    accept.add_argument("--commit", required=True, help="the current review request's commit")
+    accept.add_argument("--reason", required=True)
 
     decision = _group(commands, "decision", "request an owner decision")
     ask = _command(decision, "ask", "ask the owner to choose an option")
@@ -332,6 +338,10 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         parser.error("invalid port")
     if args.command == "task" and args.action == "claim" and args.ready is not None and args.cause is not None:
         parser.error("a caused claim must name its task")
+    if args.command == "task" and args.action == "assign" and args.reviewer_pool is not None and any(
+        value is not None for value in (args.builder, args.reviewer, args.team, args.claim)
+    ):
+        parser.error("--reviewer-pool is set on its own; assign the builder or team separately")
     if getattr(args, "new_worktree", False) and (not args.task or not args.cause):
         parser.error("--new-worktree needs a named task and a cause")
     if args.command == "ack":

@@ -8,7 +8,7 @@ from urllib.request import OpenerDirector
 
 import pytest
 
-from agent_board import cli as cli_module, cli_show
+from agent_board import cli as cli_module, cli_show, store_review
 from agent_board.client import Client
 from agent_board.errors import CauseReused, InvalidInput, NotFound
 from conftest import BUILDER, COORDINATOR, REVIEWER
@@ -183,6 +183,7 @@ def test_merge_and_pr_sha_refusals_say_bad_commit(board):
         lambda: board.store.record_pr(BUILDER, task, url="https://github.com/example/board/pull/1", head="xyz"),
         lambda: board.store.mark_merged(COORDINATOR, task, merge_sha="xyz"),
         lambda: board.store.mark_done(COORDINATOR, task, merged="xyz", cause=passed.id),
+        lambda: store_review.accept(board.store, COORDINATOR, task, "xyz", "Read the pool post"),
     ]
     for attempt in attempts:
         with pytest.raises(InvalidInput) as refused:
