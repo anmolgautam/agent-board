@@ -10,6 +10,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..board_policy import BoardPolicyContext, resolve_board_policy
+from .. import store_archive
 from ..states import STATES
 from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOPE
 from ..store_pickup_read import _RESOLVE_TARGETS
@@ -294,9 +295,11 @@ _PRESENCE_COUNT_CAP = 50
 
 
 def _presence_members(
-    db: sqlite3.Connection, scope: BoardScope, board: str | None, before: str | None, limit: int,
+    db: sqlite3.Connection, scope: BoardScope, board: str | None, before: str | None, limit: int, now: float,
 ) -> list[sqlite3.Row]:
     query, params = _visible_boards(scope, board)
+    after = resolve_board_policy(BoardPolicyContext()).helper_archive_after_seconds
+    bound: dict[str, object] = {**params, **store_archive.archived_params(now, after)}
     return list(db.execute(
         "WITH visible AS (" + query + "), page AS MATERIALIZED ("  # noqa: S608
         + """
@@ -304,7 +307,8 @@ def _presence_members(
                    max(m.agent IS visible.lead) AS lead, max(m.agent IS t.coordinator) AS coordinator
             FROM visible CROSS JOIN team_members m ON m.channel=visible.channel
             JOIN teams t ON t.channel=m.channel AND t.name=m.team
-        """ + (" WHERE m.agent < :before COLLATE BINARY" if before is not None else "") + """
+            WHERE NOT """ + store_archive.archived_sql("m.agent") + (
+            " AND m.agent < :before COLLATE BINARY" if before is not None else "") + """
             GROUP BY m.agent ORDER BY m.agent COLLATE BINARY DESC LIMIT :limit
         )
         SELECT page.*, a.kind, a.tool_name, a.joined_by IS NOT NULL AS helper, s.handle, s.last_seen,
@@ -313,7 +317,7 @@ def _presence_members(
         LEFT JOIN sessions s ON s.name=page.agent AND s.ended_at IS NULL
         ORDER BY page.agent COLLATE BINARY DESC
         """,
-        {**params, "before": before, "limit": limit},
+        {**bound, "before": before, "limit": limit},
     ))
 
 
@@ -440,7 +444,7 @@ def read_presence(
 ) -> list[PresenceItem]:
     """Page authorized agent names and read their bounded visible work and status."""
     require_board(db, scope, board)
-    rows = _presence_members(db, scope, board, before, limit)
+    rows = _presence_members(db, scope, board, before, limit, now)
     if not rows:
         return []
     visible, filters = _visible_boards(scope, board)

@@ -11,8 +11,8 @@ from helpers_server import CHANNEL, http_board  # noqa: F401
 HOUR = 3600
 
 
-def _helper(board, name="idle-helper"):
-    session = board.store.join(name, "codex", channels=[CHANNEL], team="claude")
+def _helper(board, name="idle-helper", kind="codex"):
+    session = board.store.join(name, kind, channels=[CHANNEL], team="claude")
     with board.store._write():
         board.store._db.execute("UPDATE agents SET joined_by=? WHERE name=?", (BUILDER, name))
     return session
@@ -119,32 +119,74 @@ def test_lead_is_never_archived_even_if_helper(board):
     assert COORDINATOR in _names(board, actor=BUILDER)
 
 
-def test_posts_are_not_delivered_to_archived_helper(board):
-    _helper(board)
-    other = _helper(board, "fresh-helper")
+def test_post_to_archived_helper_is_kept_for_resume(board):
+    session = _helper(board)
     board.clock.advance(7 * HOUR)
-    board.store.touch_seen("fresh-helper", other.handle, board.clock.now())
     task, _ = board.start()
-    board.store.post(COORDINATOR, task, "@idle-helper @fresh-helper hello")
+    event = board.store.post(COORDINATOR, task, "@idle-helper hello")
+    board.store.resume(session, "codex")
 
-    def count(name):
-        return board.store._db.execute("SELECT count(*) FROM inbox WHERE agent=?", (name,)).fetchone()[0]
+    def rows():
+        return board.store._db.execute(
+            "SELECT count(*) FROM inbox WHERE agent='idle-helper' AND event_id=?", (int(str(event.id).lstrip("e-")),),
+        ).fetchone()[0]
 
-    assert count("idle-helper") == 0
-    assert count("fresh-helper") >= 1
+    assert rows() == 1
+
+
+def test_memory_seen_does_not_change_post_delivery_or_archive(board):
+    _helper(board)
+    board.clock.advance(7 * HOUR)
+    task, _ = board.start()
+    board.store.post(COORDINATOR, task, "@idle-helper hi")
+    assert board.store._db.execute("SELECT count(*) FROM inbox WHERE agent='idle-helper'").fetchone()[0] == 1
+    assert store_archive.idle_helpers(board.store._db, ["idle-helper"], board.clock.now(), 6 * HOUR) == {"idle-helper"}
+
+
+def test_first_page_is_filled_with_live_members_not_archived_ones(board):
+    for index in range(50):
+        board.store.join(f"z-helper-{index:02}", "codex", channels=[CHANNEL], team="claude")
+    with board.store._write():
+        board.store._db.execute("UPDATE agents SET joined_by=? WHERE name LIKE 'z-helper-%'", (BUILDER,))
+    board.clock.advance(7 * HOUR)
+    page = board.store.who(COORDINATOR, CHANNEL)
+    names = [a.name for a in page.agents]
+    assert COORDINATOR in names and BUILDER in names and not any(n.startswith("z-helper") for n in names)
+    assert page.archived_hidden == 50
+
+
+def test_presence_route_data_hides_archived(board):
+    from agent_board import store_presence
+    from agent_board.store_threads import AllBoards
+    from agent_board.web_api.boards import read_presence
+    _helper(board)
+    board.clock.advance(7 * HOUR)
+    with board.store._read() as now:
+        items = read_presence(board.store._db, AllBoards(), board=None, before=None, limit=50, now=now)
+    assert "idle-helper" not in [item.name for item in items] and BUILDER in [item.name for item in items]
+
+
+def test_open_doc_review_protects(board):
+    from agent_board import store_docs
+    _helper(board, "docrev", "cursor")
+    key = store_docs.create(board.store, BUILDER, CHANNEL, "Guide", "Text", "First").subject
+    store_docs.request_review(board.store, BUILDER, key, 1, "docrev")
+    board.clock.advance(7 * HOUR)
+    assert "docrev" in _names(board)
 
 
 def test_who_may_archive_names_allowed_and_refused(board):
     _helper(board)
     db = board.store._db
-    assert store_archive.may_archive(db, COORDINATOR, "idle-helper")      # channel lead
+    assert not store_archive.may_archive(db, COORDINATOR, "idle-helper")  # channel lead
     assert store_archive.may_archive(db, "owner", "idle-helper")          # host
+    assert not store_archive.may_archive(db, "guest-owner", "idle-helper")  # any non-host actor
     with pytest.raises(NotAllowed):
         store_archive.check_may_archive(db, "idle-helper", BUILDER)       # a helper cannot archive others
     with pytest.raises(NotAllowed):
         store_archive.check_may_archive(db, OBSERVER, "idle-helper")      # an ordinary member cannot
     with pytest.raises(NotAllowed):
-        store_archive.check_may_archive(db, COORDINATOR, BUILDER)         # not a helper
+        store_archive.check_may_archive(db, "owner", BUILDER)             # not a helper
 
 
 def test_ten_times_load_stays_bounded_queries(board):
@@ -159,7 +201,7 @@ def test_ten_times_load_stays_bounded_queries(board):
         page = board.store.who(COORDINATOR, CHANNEL)
     finally:
         board.store._db.set_trace_callback(None)
-    assert 0 < page.archived_hidden <= 50 and page.next_before is not None
+    assert page.archived_hidden == 120
     assert not any(a.archived for a in page.agents)
     assert len([s for s in statements if s.strip().startswith(("SELECT", "WITH"))]) <= 8
 
