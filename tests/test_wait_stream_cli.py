@@ -2,7 +2,7 @@ from contextlib import contextmanager
 from itertools import pairwise
 import json
 import os
-from select import select
+import selectors
 import signal
 import subprocess
 import sys
@@ -34,7 +34,9 @@ def running(db):
 
 
 def read_event(proc):
-    assert select([proc.stdout], [], [], 8)[0], "no flushed stream event"
+    with selectors.DefaultSelector() as ready:
+        ready.register(proc.stdout, selectors.EVENT_READ)
+        assert ready.select(8), "no flushed stream event"
     line = proc.stdout.readline()
     assert line, "stream exited before the next event"
     return json.loads(line)

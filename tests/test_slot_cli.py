@@ -228,9 +228,11 @@ def test_slot_run_waits_then_renews_past_original_ttl_and_preserves_argv(run: Co
     from agent_board import cli_slots
     fifo = tmp_path / "finish"
     os.mkfifo(fifo)
-    program = """import os, select, sys
+    program = """import os, selectors, sys
 fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
-assert select.select([fd], [], [], 8)[0]
+with selectors.DefaultSelector() as ready:
+    ready.register(fd, selectors.EVENT_READ)
+    assert ready.select(8)
 assert os.read(fd, 1) == b'x'
 assert sys.argv[2:] == ['--', '--ttl', 'from child']
 sys.exit(28)
