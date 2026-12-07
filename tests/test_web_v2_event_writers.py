@@ -43,6 +43,8 @@ def test_store_writes_preserve_every_typed_event_payload(http_board):
     )
     rereview = post(f"{path}/review/request", BUILDER, commit=review_sha, claim_id=claim["id"])
     passed = post(f"{path}/review/verdict", REVIEWER, commit=review_sha, result="pass", text="", cause=rereview["id"])
+    pr_url = "https://github.com/example/project/pull/3"
+    pr = post(f"{path}/pr", BUILDER, url=pr_url, head=review_sha)
     done = post(f"{path}/done", COORDINATOR, merged=merged_sha, cause=passed["id"])
 
     cancelled_create = http_board.create()
@@ -64,6 +66,7 @@ def test_store_writes_preserve_every_typed_event_payload(http_board):
         findings["id"]: ("verdict", {"commit": initial_sha, "result": "findings", "text": finding_text}),
         rereview["id"]: ("review.request", {"commit": review_sha}),
         passed["id"]: ("verdict", {"commit": review_sha, "result": "pass", "text": ""}),
+        pr["id"]: ("pr.opened", {"url": pr_url, "head": review_sha}),
         done["id"]: ("task.done", {"merged_commit": merged_sha}),
     }
     cancelled_events = {
@@ -88,4 +91,7 @@ def test_store_writes_preserve_every_typed_event_payload(http_board):
         assert page["next_cursor"] is None
         items = {item["id"]: (item["type"], item["payload"]) for item in page["items"]}
         assert {event_id: items.get(event_id) for event_id in expected} == expected, resource
+        if pr["id"] in expected:
+            (opened,) = (item for item in page["items"] if item["id"] == pr["id"])
+            assert opened["cause_id"] == passed["id"]
         assert all(kind != "unknown" for kind, _ in items.values()), resource

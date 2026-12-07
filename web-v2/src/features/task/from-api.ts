@@ -61,6 +61,9 @@ export function eventsFromApi(items: PublicEvent[]): BoardEvent[] {
       case "task.cancel":
         out.push({ ...base, type: "cancel", reason: item.payload.reason, text: `Cancelled: ${item.payload.reason}` });
         break;
+      case "pr.opened":
+        out.push({ ...base, type: "pr", sha: item.payload.head, text: item.payload.url });
+        break;
       case "task.done":
         out.push({ ...base, type: "merge", sha: item.payload.merged_commit, text: "Merged." });
         break;

@@ -1,6 +1,8 @@
 // T81 draft OpenAPI contract at 4ef660f. Replace these declarations with aliases to
 // ../api/schema when the generated contract is available on the shared base.
 
+import type { components } from "../api/schema";
+
 export interface AssignmentPayload {
   builder: string | null;
   reviewer: string | null;
@@ -64,7 +66,7 @@ export interface ErrorResponse {
 }
 
 export interface EventPage {
-  items: Array<TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | TaskDoneEvent | SystemEvent>;
+  items: Array<TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | SystemEvent>;
   next_cursor: string | null;
 }
 

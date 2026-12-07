@@ -1,30 +1,27 @@
 """SQLite storage for the Agent Board pilot."""
 
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 import json
-from math import isfinite
 from pathlib import Path
-import re
 import sqlite3
 from threading import RLock
 from time import monotonic
 from typing import cast
 
-from . import store_reclaim, store_repo, store_transfer
+from . import store_pr, store_reclaim, store_repo, store_transfer
 from .store_repo import Repository
 from . import store_actions
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
 from .errors import (
-    AlreadyClaimed, BoardError, BranchRequired, CauseReused, ClaimLost, InvalidInput, InvalidTransition,
-    NoClaim, NoReviewer, NotAllowed, NotFound, NotGitRoot, StaleVerdict,
-    StalePass, TooLarge, WorktreeInUse, WorktreeMismatch, WrongBranch, WrongRepo, explain_not_allowed,
+    AlreadyClaimed, BoardError, CauseReused, ClaimLost, InvalidInput, InvalidTransition,
+    NoClaim, NoReviewer, NotAllowed, NotFound, StaleVerdict, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
 )
 from .store_common import (
     MAX_BRIEF_BYTES as MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES as MAX_MESSAGE_BYTES,
     MAX_PAGE_SIZE as MAX_PAGE_SIZE, _canonical, _check_message, _check_sequence, _check_text,
-    thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
+    REVIEW_COMMIT_SHA, thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
 )
 from .store_identity import Agent as Agent, IdentityStore, Session
 from .store_records import (
@@ -42,47 +39,6 @@ FINDINGS_GRACE_SECONDS = 1800
 _OWNER = "owner"
 _COORDINATOR = "coordinator"
 _MENTION = store_actions.TASK_MENTION
-_COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
-_PULL_URL = re.compile(r"https://github\.com/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/(?!\.{1,2}/)[A-Za-z0-9_.-]+/pull/[1-9][0-9]*/?")
-
-
-def _merge_git(git_dir: str, deadline: float, *args: str) -> str:
-    return store_repo.git(Path(git_dir), "--no-replace-objects", "--no-lazy-fetch", f"--git-dir={git_dir}", *args, deadline=deadline)
-
-
-def _resolve_merge_commit(git_dir: str, commit: str, deadline: float) -> str:
-    resolved = _merge_git(git_dir, deadline, "rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}")
-    # rev-parse can resolve a ref name or peel a tag. Require matching object IDs.
-    if not resolved.startswith(commit):
-        raise NotGitRoot()
-    return resolved
-
-
-def _integration_tip(git_dir: str, deadline: float) -> str:
-    origin_head = ""
-    with suppress(NotGitRoot):
-        origin_head = _merge_git(git_dir, deadline, "symbolic-ref", "--quiet", "--", "refs/remotes/origin/HEAD")
-    for ref in (origin_head, "refs/heads/main", "refs/heads/master"):
-        if ref:
-            with suppress(NotGitRoot):
-                tip = _merge_git(git_dir, deadline, "show-ref", "--verify", "--hash", "--", ref)
-                return _resolve_merge_commit(git_dir, tip, deadline)
-    raise BranchRequired("Cannot resolve an integration branch in the attached repository")
-
-
-def _verified_merge(git_dir: str, reviewed: str, merged: str, deadline: float) -> str:
-    try:
-        head = _resolve_merge_commit(git_dir, reviewed, deadline)
-        commit = _resolve_merge_commit(git_dir, merged, deadline)
-        _merge_git(git_dir, deadline, "merge-base", "--is-ancestor", head, commit)
-    except NotGitRoot:
-        raise InvalidInput("Cannot verify merge ancestry in the attached repository") from None
-    tip = _integration_tip(git_dir, deadline)
-    try:
-        _merge_git(git_dir, deadline, "merge-base", "--is-ancestor", commit, tip)
-    except NotGitRoot:
-        raise WrongBranch("Cannot verify the merge commit is reachable from the integration branch") from None
-    return commit
 
 
 def open_read_connection(path: str | Path, *, busy_timeout: float = 5.0) -> sqlite3.Connection:
@@ -867,7 +823,7 @@ class Store(IdentityStore):
             if task["state"] == "cancelled":
                 raise InvalidTransition("Review is closed for this task")
             self._require_claim(task, actor=actor, claim_id=claim_id)
-            if _COMMIT.fullmatch(commit) is None:
+            if REVIEW_COMMIT_SHA.fullmatch(commit) is None:
                 raise InvalidInput("Expected a 7–64 character hexadecimal commit SHA")
             commit = commit.lower()
             payload: dict[str, EventValue] = {"commit": commit}
@@ -894,7 +850,7 @@ class Store(IdentityStore):
         """Record the assigned reviewer's verdict for the named request and SHA."""
         with self._thread_write(actor, task_id) as (task, now):
             self._require_role(actor, task["reviewer"])
-            if cause is None or _COMMIT.fullmatch(commit) is None:
+            if cause is None or REVIEW_COMMIT_SHA.fullmatch(commit) is None:
                 raise StaleVerdict()
             commit = commit.lower()
             try:
@@ -980,115 +936,17 @@ class Store(IdentityStore):
 
     def record_pr(self, actor: str, task_id: str, *, url: str, head: str) -> Event:
         """Record a GitHub pull request for the task's current passing review."""
-        with self._thread_write(actor, task_id) as (task, now):
-            self._require_role(actor, task["builder"], self._coordinator(task["channel"]))
-            if task["state"] != "passed_review":
-                raise InvalidTransition("A pull request requires a passing review")
-            if _PULL_URL.fullmatch(url) is None:
-                raise InvalidInput("Expected an HTTPS GitHub pull request URL")
-            if _COMMIT.fullmatch(head) is None:
-                raise InvalidInput("Expected a 7–64 character hexadecimal head SHA")
-            head = head.lower()
-            if not same_commit(task["review_commit"], head):
-                raise StalePass()
-            cause = self._passing_verdict(task)
-            url = url.removesuffix("/")
-            saved = self._db.execute(
-                """SELECT id FROM events WHERE thread_id=? AND type='pr.opened' AND cause=?
-                   AND json_extract(data, '$.url')=? LIMIT 1""",
-                (task["id"], cause, url),
-            ).fetchone()
-            if saved is not None:
-                return self._event(saved["id"])
-            return self._append(task, "pr.opened", actor, now, {"url": url, "head": head}, cause=cause)
-
-    def _passing_verdict(self, task: sqlite3.Row) -> int:
-        verdict = self._db.execute(
-            "SELECT event_id FROM verdicts WHERE request_id = ? AND result = 'pass'",
-            (task["review_request_id"],),
-        ).fetchone()
-        if verdict is None:
-            raise StalePass()
-        return int(verdict["event_id"])
-
-    def _require_merge_authority(self, actor: str, task: sqlite3.Row) -> None:
-        # All channel leads are on the host's side in the local identity model.
-        # When guests exist, check the task's owning side here before authorizing its lead.
-        self._require_coordinator(actor, task["channel"])
-
-    def _merge_basis(self, task: sqlite3.Row) -> tuple[int, str, str]:
-        verdict = self._passing_verdict(task)
-        reviewed = task["review_commit"]
-        if not isinstance(reviewed, str) or _COMMIT.fullmatch(reviewed) is None:
-            raise StalePass()
-        git_dir = store_repo.bound_git_dir(self._db, task["channel"])
-        if git_dir is None:
-            raise WrongRepo()
-        return verdict, reviewed.lower(), git_dir
+        return store_pr.record_pr(self, actor, task_id, url=url, head=head)
 
     def mark_merged(
         self, actor: str, task_id: str, *, merge_sha: str, proof: Session | None = None, deadline: float | None = None,
     ) -> Event:
         """Close the task after verifying that the reviewed change reached the integration branch."""
-        with self._read():
-            if proof is not None and self.authenticate(proof).name != actor:
-                raise NotAllowed()
-            task = self._select_thread(actor, task_id, None, None, None, False)
-            self._require_merge_authority(actor, task)
-            if task["state"] != "done":
-                transition(task["state"], "mark_done")
-            if _COMMIT.fullmatch(merge_sha) is None:
-                raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA")
-            basis = self._merge_basis(task)
-        if deadline is None:
-            deadline = monotonic() + store_repo.PREFLIGHT_SECONDS
-        if not isfinite(deadline):
-            raise InvalidInput("Expected a finite Git preflight deadline")
-        verdict, reviewed, git_dir = basis
-        commit = _verified_merge(git_dir, reviewed, merge_sha.lower(), deadline)
-        with self._thread_write(actor, task_id, proof=proof) as (task, now):
-            self._require_merge_authority(actor, task)
-            if self._merge_basis(task) != basis:
-                raise StalePass()
-            return self._close_merged_task(task, actor, commit, f"e-{verdict}", now)
+        return store_pr.mark_merged(self, actor, task_id, merge_sha=merge_sha, proof=proof, deadline=deadline)
 
     def mark_done(self, actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None) -> Event:
         """Record the lead's merge confirmation, resolving its SHA locally when available."""
-        with self._read():
-            if proof is not None and self.authenticate(proof).name != actor:
-                raise NotAllowed()
-            task = self._select_thread(actor, task_id, None, None, None, False)
-            self._require_merge_authority(actor, task)
-            if cause != f"e-{self._passing_verdict(task)}":
-                raise StalePass()
-            if _COMMIT.fullmatch(merged) is None:
-                raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA")
-            git_dir = store_repo.bound_git_dir(self._db, task["channel"])
-        commit = merged.lower()
-        # Manual confirmation also supports repos where the attested SHA is unavailable locally.
-        if git_dir is not None and task["merged_commit"] != commit:
-            with suppress(NotGitRoot):
-                commit = _resolve_merge_commit(git_dir, commit, monotonic() + store_repo.PREFLIGHT_SECONDS)
-        with self._thread_write(actor, task_id, proof=proof) as (task, now):
-            self._require_merge_authority(actor, task)
-            if cause != f"e-{self._passing_verdict(task)}":
-                raise StalePass()
-            if store_repo.bound_git_dir(self._db, task["channel"]) != git_dir:
-                raise WrongRepo()
-            return self._close_merged_task(task, actor, commit, cause, now)
-
-    def _close_merged_task(self, task: sqlite3.Row, actor: str, merged: str, cause: str, now: float) -> Event:
-        payload: dict[str, EventValue] = {"text": "merged", "merged_commit": merged}
-        cause_number, saved = self._cause(task, actor, "task.done", cause, payload)
-        if saved is not None:
-            return saved
-        state = transition(task["state"], "mark_done")
-        self._db.execute("UPDATE tasks SET state = ?, merged_commit = ? WHERE id = ?", (state, merged, task["id"]))
-        event = self._append(self._task(task["id"]), "task.done", actor, now, payload, cause=cause_number)
-        claim = self._current_claim(task)
-        if claim is not None:
-            self._ended_claims.append(self._claim_record(claim))
-        return self._record_result(actor, event, cause_number)
+        return store_pr.mark_done(self, actor, task_id, merged=merged, cause=cause, proof=proof)
 
     def handoff(self, actor: str, task_id: str, *, claim_id: str | None = None, snapshot: bool = False) -> Handoff:
         """Read the task handoff, including this caller's unread count."""

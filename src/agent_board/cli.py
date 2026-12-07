@@ -189,12 +189,7 @@ class _Output:
             if (line := cli_errors.fix_line(error, args)) is not None:
                 self._print(line + cleanup, sys.stderr)
                 return
-        hint = _HINTS.get(error.code, "Check the board and try again.")
-        if args is not None and args.command == "task" and args.action == "merged":
-            if error.code == "branch_required":
-                hint = "Cannot resolve an integration branch from origin/HEAD, main, or master in the attached repository."
-            elif error.code == "wrong_branch":
-                hint = "Cannot verify the merge commit is reachable from the integration branch."
+        hint = cli_tasks.merge_error_hint(error, args) or _HINTS.get(error.code, "Check the board and try again.")
         if error.details.get("join_lost") is True:
             hint = "The join may have succeeded. If the handle is unavailable, join under a new name."
         elif error.code == "not_allowed" and isinstance(channel := error.details.get("control_channel"), str):
@@ -289,10 +284,8 @@ def _event(event: dict[str, object], *, short: bool = False, helpers: str = "") 
         text = f"{_text(data, identifier)} {text}"
     if kind == "task.assign":
         text = f"builder {data.get('builder') or '-'} | reviewer {data.get('reviewer') or '-'}"
-    if kind == "task.done":
-        text = f"merged {_text(data, 'merged_commit')}"
-    if kind == "pr.opened":
-        text = f"{_text(data, 'url')} at {_text(data, 'head')}"
+    if kind in {"task.done", "pr.opened"}:
+        text = cli_tasks.merge_line(kind, data)
     if short and kind == "pickup":
         commit = data.get("commit")
         text = _line(_text(data, "request"))
@@ -805,18 +798,8 @@ def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
             output.show(event, _event(event))
         case "reclaim":
             cli_tasks.reclaim(session, args, output)
-        case "pr":
-            event = session.task_request("POST", args.task, "pr", url=args.url, head=args.head)
-            output.show(event, _event(event))
-        case "merged":
-            event = session.task_request("POST", args.task, "merged", merge_sha=args.merge_sha)
-            output.show(event, _event(event))
-        case "done":
-            event = session.task_request("POST", args.task, "done", merged=args.merged, cause=args.cause)
-            handoff = session.task_request("GET", args.task, "handoff")
-            hint = cli_worktrees.cleanup_hint(handoff)
-            output.show(event if not hint else {**event, "cleanup": hint},
-                        _event(event) + ("\n" + hint if hint else ""))
+        case "pr" | "merged" | "done":
+            cli_tasks.merge(session, args, output)
     return 0
 
 

@@ -106,6 +106,13 @@ class CancellationPayload(PublicPayload):
     reason: str
 
 
+class PullRequestPayload(PublicPayload):
+    """Pull request URL and the reviewed head SHA."""
+
+    url: str
+    head: str
+
+
 class TaskDonePayload(PublicPayload):
     """Reviewed task's merge commit."""
 
@@ -186,6 +193,13 @@ class TaskCancelEvent(EventFields):
     payload: CancellationPayload
 
 
+class PullRequestOpenedEvent(EventFields):
+    """A pull request recorded for a passing review."""
+
+    type: Literal["pr.opened"]
+    payload: PullRequestPayload
+
+
 class TaskDoneEvent(EventFields):
     """A completed task."""
 
@@ -208,7 +222,7 @@ class SystemEvent(EventFields):
 
 type EventItem = Annotated[
     TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent
-    | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | TaskDoneEvent
+    | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | PullRequestOpenedEvent | TaskDoneEvent
     | SystemEvent,
     Field(discriminator="type"),
 ]
@@ -319,6 +333,7 @@ _EVENT_MODELS: dict[str, type[EventItem]] = {
     "decision.answer": DecisionAnswerEvent,
     "task.assign": TaskAssignEvent,
     "task.cancel": TaskCancelEvent,
+    "pr.opened": PullRequestOpenedEvent,
     "task.done": TaskDoneEvent,
 }
 _PUBLIC_EVENT_TYPES = {stored_event_type(name): name for name in ("state.stale", "takeover")}
