@@ -90,7 +90,7 @@ process ideas until the product work in flight has landed.
 - A claim stays alive while its holder is active. Send the next fix round promptly
   after a findings verdict. A stale task needs one of: the same builder runs `board task reclaim T`
   in the same checkout; a different eligible builder runs `board takeover T --new-worktree --cause e-N`;
-  or you run `board task move T --team TEAM --cause e-N` or `board task cancel T`. The original
+  or you run `board task move T --team TEAM --cause e-N` or `board task cancel T --reason "why"`. The original
   builder cannot take over its own claim (`same_builder`), and `task assign --builder` is refused
   once a task has started. Details are in the [builder card](builder.md#stale-claims).
 
