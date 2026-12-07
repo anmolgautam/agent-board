@@ -232,10 +232,10 @@ def test_wait_returns_oldest_fifty_then_remainder(http_board):
 
 
 def test_wait_timeout_defaults_to_cap_and_clamps_larger_requests(http_board, monkeypatch):
-    from agent_board import server
+    from agent_board import server_wait
 
-    assert server._MAX_WAIT_SECONDS == 30.0
-    monkeypatch.setattr(server, "_MAX_WAIT_SECONDS", 0.2)
+    assert server_wait._MAX_WAIT_SECONDS == 30.0
+    monkeypatch.setattr(server_wait, "_MAX_WAIT_SECONDS", 0.2)
     for path in ("/wait", "/wait?timeout=300"):
         before = monotonic()
         assert http_board.ok("GET", path, as_agent=OBSERVER) == {"timeout": True}

@@ -236,6 +236,15 @@ def parser() -> argparse.ArgumentParser:
     modes = wait.add_mutually_exclusive_group()
     modes.add_argument("--for-me", action="store_true", help="return raw unacknowledged deliveries")
     modes.add_argument("--needs-me", action="store_true", help="return only pending actions")
+    modes.add_argument("--follow", action="store_true", help=(
+        "stream new inbox deliveries until interrupted (JSON lines with --json). "
+        "Run board ack e-N yourself after handling a delivery. Events outside your inbox and duties "
+        "without a delivery are omitted. Use board wait --needs-me for pending actions and "
+        "board wait --for-me for routed helper labels. Follow omits action/info labels."
+    ))
+    wait.add_argument("--after", type=int, metavar="CURSOR", help="resume --follow after this delivery cursor (0 replays history)")
+    wait.add_argument("--page-size", type=int, metavar="N", help="deliver up to N events per --follow request (1–50, default 16)")
+    wait.add_argument("--retry-delay", type=float, metavar="SECONDS", help="pause between --follow reconnects (0.1–30, default 1)")
     wait.add_argument("--timeout", default="30s")
     wait.add_argument("--task", metavar="TASK", help="only return inbox entries from this task")
     wait.add_argument("--type", metavar="EVENT_TYPES", help="comma-separated public event types")
@@ -303,6 +312,18 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         if not math.isfinite(timeout) or timeout < 0:
             parser.error("invalid timeout")
         args.timeout = min(timeout, 30.0)
+        if args.follow:
+            from . import cli_wait
+
+            if args.timeout == 0 or (args.after is not None and not 0 <= args.after < 2**63):
+                parser.error("invalid follow cursor or poll timeout")
+            if args.page_size is not None and not 1 <= args.page_size <= 50:
+                parser.error("invalid follow page size")
+            if args.retry_delay is not None and not 0.1 <= args.retry_delay <= 30:
+                parser.error("invalid reconnect delay")
+            args.execute_local = cli_wait.execute
+        elif any(value is not None for value in (args.after, args.page_size, args.retry_delay)):
+            parser.error("stream options require --follow")
 
 
 def _doc_commands(commands: argparse._SubParsersAction[_Parser]) -> None:

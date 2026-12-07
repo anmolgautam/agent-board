@@ -198,11 +198,11 @@ def test_wait_type_rejects_unknown_and_stored_only_names(cli, event_type):
 
 
 def test_wait_type_does_not_fall_back_when_legacy_server_refuses(cli, http_board, monkeypatch):
-    from agent_board import server
+    from agent_board import server_wait
     from agent_board.errors import InvalidInput
 
     seen = []
-    timeout = server._timeout
+    timeout = server_wait.wait_timeout
 
     def legacy_timeout(query):
         seen.append(dict(query))
@@ -210,7 +210,7 @@ def test_wait_type_does_not_fall_back_when_legacy_server_refuses(cli, http_board
             raise InvalidInput()
         return timeout(query)
 
-    monkeypatch.setattr(server, "_timeout", legacy_timeout)
+    monkeypatch.setattr(server_wait, "wait_timeout", legacy_timeout)
     http_board.create()
 
     result = cli.call(BUILDER, "wait", "--for-me", "--timeout", "0", "--type", "question.ask,post")

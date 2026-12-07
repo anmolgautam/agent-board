@@ -1,0 +1,303 @@
+from contextlib import closing
+import json
+from typing import Any
+
+import pytest
+
+from agent_board.server_wait import StreamPage
+from agent_board.store import Store
+from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
+from helpers_server import http_board  # noqa: F401
+
+
+def page(board, actor, after=None, size=16):
+    path = f"/wait/stream?timeout=0&limit={size}"
+    if after is not None:
+        path += f"&after={after}"
+    return board.ok("GET", path, as_agent=actor)
+
+
+def test_start_at_tail_then_seek_durable_deliveries_including_late_handover(http_board):
+    board = http_board
+    task = board.create()["task_id"]
+    route = f"/tasks/{task}/post"
+    old = board.ok("POST", route, as_agent=COORDINATOR, body={"text": "before subscription"})
+    initial = page(board, OBSERVER)
+    assert initial["entries"] == []
+    new = board.ok("POST", route, as_agent=COORDINATOR, body={"text": f"@{OBSERVER} first"})
+    board.ack(OBSERVER, new["id"])
+    # An old question or verdict can acquire a new recipient through role handover.
+    with closing(Store(board.database)) as store, store._write():
+        store._db.execute("INSERT INTO inbox(agent,event_id,handover) VALUES(?,?,1)", (OBSERVER, int(old["id"][2:])))
+
+    first = page(board, OBSERVER, initial["cursor"], 1)
+    assert [e["id"] for e in first["entries"]] == [new["id"]]
+    assert first["entries"][0]["data"] == new["data"]
+    assert page(board, OBSERVER, initial["cursor"], 1) == first
+    second = page(board, OBSERVER, first["cursor"], 1)
+    assert [e["id"] for e in second["entries"]] == [old["id"]]
+    assert second["cursor"] > first["cursor"]
+    assert page(board, OBSERVER, second["cursor"]) == {"timeout": True}
+    assert board.ack(OBSERVER, old["id"]) == 1
+
+
+def test_read_visibility_overrides_stale_inbox_address(http_board):
+    board = http_board
+    task = board.create()["task_id"]
+    secret = "private-thread-sentinel"
+    event = board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": secret})
+    with closing(Store(board.database)) as store, store._write():
+        store._db.execute("DELETE FROM team_members WHERE agent=?", (REVIEWER,))
+    assert board.call("GET", f"/tasks/{task}/thread", as_agent=REVIEWER).status == 403
+    assert secret in json.dumps(page(board, BUILDER, 0))
+    denied = page(board, REVIEWER, 0)
+    assert secret not in json.dumps(denied)
+    assert event["id"] not in json.dumps(denied)
+
+
+@pytest.mark.parametrize("query", [
+    "after=-1", "after=9223372036854775808", "after=NaN", "limit=0", "limit=51",
+    "limit=5000000000000", "after=1&after=2", "actor=another",
+])
+def test_invalid_cursor_and_oversize_page_refused(http_board, query):
+    response = http_board.call("GET", "/wait/stream?timeout=0&" + query, as_agent=OBSERVER)
+    assert (response.status, response.data) == (400, {"error": "invalid_input"})
+
+
+def test_slow_reader_replays_500_events_in_bounded_pages(http_board):
+    board = http_board
+    task = board.create()["task_id"]
+    cursor = page(board, REVIEWER)["cursor"]
+    with closing(Store(board.database, clock=board.clock)) as store:
+        expected = [store.post(COORDINATOR, task, f"item {i}").id for i in range(500)]
+    received = []
+    while len(received) < len(expected):
+        next_page = page(board, REVIEWER, cursor, size=50)
+        entries = next_page["entries"]
+        assert 0 < len(entries) <= 50
+        received.extend(entry["id"] for entry in entries)
+        assert next_page["cursor"] > cursor
+        cursor = next_page["cursor"]
+    assert received == expected
+
+
+@pytest.fixture
+def single_slot(monkeypatch):
+    monkeypatch.setenv("BOARD_MAX_WAITERS", "1")
+
+
+def _race_wait(board, actor, barrier, results):
+    barrier.wait(timeout=10)
+    reply = board.call("GET", "/wait/stream?after=0&timeout=2", as_agent=actor)
+    results.put((actor, reply.status, reply.data, reply.headers.get("Retry-After")))
+
+
+def test_four_processes_compete_for_one_slot_and_slot_is_reusable(single_slot, http_board):
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(4)
+    results = ctx.Queue()
+    agents = [REVIEWER, BUILDER, OBSERVER, COORDINATOR]
+    workers = [ctx.Process(target=_race_wait, args=(http_board, name, barrier, results)) for name in agents]
+    try:
+        for worker in workers:
+            worker.start()
+        replies = [results.get(timeout=10) for _ in workers]
+        assert sorted(reply[1] for reply in replies) == [200, 503, 503, 503]
+        for _, status, data, retry in replies:
+            if status == 503:
+                assert (data, retry) == ({"error": "too_many_waiters"}, "1")
+        assert page(http_board, REVIEWER)["entries"] == []
+    finally:
+        for worker in workers:
+            worker.join(timeout=5)
+            if worker.is_alive():
+                worker.kill()
+                worker.join(timeout=5)
+            worker.close()
+        results.close()
+
+
+@pytest.mark.parametrize("setting", ["0", "64", "100000000000000000000", "broken"])
+def test_bad_cap_refused_before_opening_a_listener(tmp_path, monkeypatch, setting):
+    from agent_board.errors import InvalidInput
+    from agent_board.server import create_server
+
+    monkeypatch.setenv("BOARD_MAX_WAITERS", setting)
+    with pytest.raises(InvalidInput), create_server(tmp_path / "board.db", port=0):
+        pass
+
+
+@pytest.fixture
+def forty_slots(monkeypatch):
+    monkeypatch.setenv("BOARD_MAX_WAITERS", "40")
+
+
+def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slots, http_board, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+
+    from agent_board import server
+    from helpers_server import CHANNEL
+
+    task = http_board.create()["task_id"]
+    names = [f"watcher-{i}" for i in range(40)]
+    with closing(Store(http_board.database)) as store:
+        for name in names:
+            proof = store.join(name, "claude", channels=[CHANNEL], team="claude")
+            http_board.tokens[name] = f"{name}@{proof.handle}.{proof.secret}"
+
+    checked = Queue()
+    read = StreamPage.read
+
+    def observe(self, store, session):
+        result = read(self, store, session)
+        if result is None:
+            checked.put(session.name)
+        return result
+
+    monkeypatch.setattr(StreamPage, "read", observe)
+    monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 10)
+    with ThreadPoolExecutor(max_workers=len(names)) as pool:
+        futures = []
+        for name in names:
+            futures.append(pool.submit(http_board.ok, "GET", "/wait/stream?timeout=4&after=0", as_agent=name))
+            assert checked.get(timeout=2) == name
+        refused = http_board.call("GET", "/wait?timeout=1", as_agent=REVIEWER)
+        post = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": " ".join("@"+name for name in names)})
+        assert refused.data == {"error": "too_many_waiters"}
+        for future in futures:
+            assert [entry["id"] for entry in future.result(timeout=2)["entries"]] == [post["id"]]
+
+
+def test_stopped_follower_releases_capacity_while_idle(single_slot, http_board, monkeypatch):
+    from threading import Event
+
+    from agent_board import server
+    from agent_board.client import UnixConnection
+    from agent_board.paths import Paths
+
+    parked = Event()
+    released = Event()
+    read = StreamPage.read
+    wait = server.BoardService.wait
+
+    def observed_read(self, store, session):
+        result = read(self, store, session)
+        if session.name == OBSERVER:
+            parked.set()
+        return result
+
+    def observed_wait(service, session, *args, **kwargs):
+        try:
+            return wait(service, session, *args, **kwargs)
+        finally:
+            if session.name == OBSERVER:
+                released.set()
+
+    monkeypatch.setattr(StreamPage, "read", observed_read)
+    monkeypatch.setattr(server.BoardService, "wait", observed_wait)
+    monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 0.05)
+    with closing(UnixConnection(Paths().socket, timeout=5)) as client:
+        client.request("GET", "/wait/stream?after=0", headers={"Authorization": "Bearer " + http_board.tokens[OBSERVER]})
+        assert parked.wait(2)
+    assert released.wait(1), "the vanished consumer still occupies the only wait slot"
+    assert page(http_board, BUILDER)["entries"] == []
+
+
+def test_replaced_session_cannot_receive_next_page_after_parking(http_board, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from agent_board.paths import Paths
+
+    parked = Event()
+    read = StreamPage.read
+
+    def observed_read(self, store, session):
+        result = read(self, store, session)
+        parked.set()
+        return result
+
+    monkeypatch.setattr(StreamPage, "read", observed_read)
+    with ThreadPoolExecutor(1) as executor:
+        pending = executor.submit(http_board.call, "GET", "/wait/stream?after=0&timeout=3", as_agent=OBSERVER)
+        assert parked.wait(2)
+        proof = Paths().read_session(http_board.tokens[OBSERVER].partition(".")[0])
+        with closing(Store(http_board.database)) as store:
+            store.resume(proof, "claude")
+        assert pending.result(timeout=3).data == {"error": "session_replaced"}
+
+
+def test_hidden_only_deliveries_do_not_wake_wait_or_expose_a_checkpoint(http_board):
+    board = http_board
+    task = board.create()["task_id"]
+    with closing(Store(board.database)) as store, store._write():
+        store._db.execute("DELETE FROM team_members WHERE agent=?", (REVIEWER,))
+    # A recipient with no readable deliveries observes the same tail as an empty inbox.
+    assert page(board, REVIEWER) == {"cursor": 0, "entries": []}
+    assert page(board, REVIEWER, 0) == {"timeout": True}
+    assert board.ok("GET", f"/tasks/{task}/thread", as_agent=BUILDER)["events"]
+
+
+def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_board: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from select import select
+    import signal
+    import subprocess
+    import sys
+    from threading import Event
+
+    from agent_board import server
+    from agent_board.store_identity import Session
+
+    first = http_board.create()
+    ready, parked, refused = Event(), Event(), Event()
+    read, send = StreamPage.read, server._Handler._send
+
+    def observed_read(self: StreamPage, store: Store, session: Session) -> dict[str, object] | None:
+        result = read(self, store, session)
+        if session.name == OBSERVER and result is None:
+            parked.set()
+        return result
+
+    def observed_send(handler: server._Handler, status: int, payload: dict[str, object] | str | None = None, **headers: str) -> None:
+        if isinstance(payload, dict) and payload.get("entries") and handler.path.startswith("/wait/stream") and not ready.is_set():
+            # The ticket was released. Hold the first page here until the rival has it.
+            ready.set()
+            assert parked.wait(5)
+        if payload == {"error": "too_many_waiters"}:
+            refused.set()
+        send(handler, status, payload, **headers)
+
+    monkeypatch.setattr(StreamPage, "read", observed_read)
+    monkeypatch.setattr(server._Handler, "_send", observed_send)
+    selector = http_board.tokens[REVIEWER].partition(".")[0]
+    with ThreadPoolExecutor(1) as executor, subprocess.Popen(
+        [sys.executable, "-m", "agent_board.cli", "--as", selector, "--json", "wait", "--follow", "--after", "0", "--page-size", "1"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+    ) as follower:
+        try:
+            assert ready.wait(5)
+            rival = executor.submit(http_board.call, "GET", "/wait/stream?after=0&timeout=4", as_agent=OBSERVER)
+            assert refused.wait(3)
+            events = [first]
+            for message in ("during refusal", "also pending"):
+                events.append(http_board.ok("POST", f"/tasks/{first['task_id']}/post", as_agent=COORDINATOR, body={"text": message}))
+            assert http_board.ok("GET", "/wait/stream?timeout=0", as_agent=OBSERVER)["entries"] == []
+            assert rival.result(timeout=2).data == {"replaced": True}
+            assert follower.stdout is not None
+            for event in events:
+                assert select([follower.stdout], [], [], 5)[0]
+                line = follower.stdout.readline()
+                assert line, "follower exited during admission retry"
+                assert json.loads(line)["id"] == event["id"]
+            follower.send_signal(signal.SIGINT)
+            rest, err = follower.communicate(timeout=5)
+            assert follower.returncode == 130 and not rest
+            assert err.count(b"too_many_waiters") == 1
+        finally:
+            if follower.poll() is None:
+                follower.kill()
+                follower.wait(timeout=5)
