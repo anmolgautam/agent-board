@@ -276,8 +276,8 @@ def _event(event: dict[str, object], *, short: bool = False, helpers: str = "") 
         summary = f"v{_field(data, 'version')} {detail}"
     if kind == "task.move":
         summary = cli_tasks.move_line(data)
-    if kind in {"task.cancel", "task.own"}:
-        summary = _text(data, "path" if kind == "task.own" else "reason")
+    if kind in {"task.cancel", "task.own", "task.grant"}:
+        summary = _text(data, "reason" if kind == "task.cancel" else "path")
     text = _line(summary)
     if short and len(text) > 120:
         text = text[:117] + "..."
@@ -799,6 +799,9 @@ def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
             output.show(event, _event(event))
         case "cancel" | "own":
             event = cli_tasks.own(session, args) if args.action == "own" else cli_tasks.cancel(session, args)
+            output.show(event, _event(event))
+        case "grant":
+            event = cli_tasks.grant(session, args)
             output.show(event, _event(event))
         case "reclaim":
             cli_tasks.reclaim(session, args, output)

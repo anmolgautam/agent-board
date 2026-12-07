@@ -42,6 +42,11 @@ def own(session: _Session, args: argparse.Namespace) -> dict[str, object]:
     return session.task_request("POST", args.task, "own", claim_id=session.require_claim_id(args.task), path=args.path, cause=args.cause)
 
 
+def grant(session: _Session, args: argparse.Namespace) -> dict[str, object]:
+    """Record a channel-lead grant. The claim holder is not the actor."""
+    return session.task_request("POST", args.task, "grant", path=args.path, cause=args.cause)
+
+
 def merge(session: _Session, args: argparse.Namespace, output: _Output) -> None:
     """Record a pull request, verify its merge, or confirm a merge manually."""
     from .cli import _event

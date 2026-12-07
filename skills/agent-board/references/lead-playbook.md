@@ -21,6 +21,8 @@ attach the checkout before creating tasks: `board repo attach --branch B --chann
   and how it will be checked. One builder per task. Owned files never overlap.
 - A builder may add one free path within scope with `board task own T PATH --cause e-N`.
   Resolve competing file requests on the thread and name the release trigger.
+- Grant one extra path, after that approval, with `board task grant T PATH --cause e-N`.
+  The grant is an event. The ownership gate reads it. Overlap checks still apply.
 - Use `board tasks --unrouted --channel CHANNEL` to find tasks that need a team. Reassign with
   `board task assign T --reviewer Y` or move with `board task move T --team TEAM --cause e-N`.
 
