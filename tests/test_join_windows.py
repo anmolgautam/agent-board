@@ -10,7 +10,7 @@ from time import monotonic
 import pytest
 
 from agent_board import window_files as files
-from agent_board.errors import BoardError, Busy, IdentityConflict, InvalidInput
+from agent_board.errors import BoardError, Busy, IdentityConflict, InvalidInput, NotAllowed
 from agent_board.paths import LocalFiles, Paths
 
 KEY = "a" * 32
@@ -601,3 +601,152 @@ def test_discovery_total_visit_bound_includes_temporary_files(paths, monkeypatch
         (forward(paths).parent / f".board-{n}").touch()
     with pytest.raises(IdentityConflict):
         files.boards_for(paths, KEY)
+
+
+# Selector recovery by window key: find NAME's entry, and rebind it after a replacement.
+
+RENEWED = "builder-codex-1@fed"
+
+
+def test_selector_for_name_finds_the_one_primary_entry(paths):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    files.bind_primary(paths, KEY, "other", "someone-else@abc")
+    assert files.selector_for_name(paths, KEY, "builder-codex-1") == PRIMARY
+    assert files.selector_for_name(paths, KEY, "Builder-Codex-1") == PRIMARY
+    assert files.selector_for_name(paths, KEY, "nobody") is None
+    assert files.selector_for_name(paths, OTHER, "builder-codex-1") is None
+
+
+def test_selector_for_name_without_state_creates_nothing(paths):
+    assert files.selector_for_name(paths, KEY, "builder-codex-1") is None
+    assert not paths.state.exists()
+
+
+def test_selector_for_name_refuses_two_entries_for_one_name(paths):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    files.bind_primary(paths, KEY, "other", "builder-codex-1@bbb")
+    with pytest.raises(IdentityConflict) as err:
+        files.selector_for_name(paths, KEY, "builder-codex-1")
+    assert err.value.details == {"reason": "many_bindings"}
+
+
+def test_selector_for_name_refuses_an_adopted_helper(paths):
+    files.mark_handoff(paths, "board", HELPER)
+    files.adopt_handoff(paths, KEY, "board", HELPER)
+    with pytest.raises(NotAllowed) as err:
+        files.selector_for_name(paths, KEY, "reviewer-codex-2")
+    assert err.value.details == {"reason": "helper"}
+
+
+def test_selector_for_name_refuses_a_reverse_only_helper(paths):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    files.bind_helper(paths, KEY, HELPER)
+    assert files.selector_for_name(paths, KEY, "reviewer-codex-2") is None
+
+
+@pytest.mark.parametrize("damage", ["reverse", "forward", "intent"])
+def test_selector_for_name_fails_closed_on_any_malformed_entry(paths, damage):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    files.bind_primary(paths, KEY, "other", "someone-else@abc")
+    path = {"reverse": reverse(paths, "someone-else@abc"), "forward": forward(paths, board="other"),
+            "intent": intent(paths, "someone-else@abc")}[damage]
+    path.write_text("garbage\n")
+    with pytest.raises(IdentityConflict):
+        files.selector_for_name(paths, KEY, "builder-codex-1")
+
+
+@pytest.mark.parametrize("key,name", [("a" * 31, "builder"), (KEY, "bad/name"), (KEY, ""), (KEY, "owner")])
+def test_selector_for_name_rejects_invalid_inputs(paths, key, name):
+    with pytest.raises(BoardError) as err:
+        files.selector_for_name(paths, key, name)
+    assert err.value.code in {"invalid_input", "not_allowed"}
+    assert not paths.state.exists()
+
+
+def test_rebind_points_the_entry_at_the_replacement(paths):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    assert files.rebind(paths, KEY, PRIMARY, RENEWED) is True
+    assert files.selected_for(paths, KEY, "board") == RENEWED
+    assert files.owner_key(paths, RENEWED) == KEY
+    assert files.selector_for_name(paths, KEY, "builder-codex-1") == RENEWED
+    assert files.owner_key(paths, PRIMARY) is None
+    assert not intent(paths, PRIMARY).exists()
+    for path in (forward(paths), reverse(paths, RENEWED), intent(paths, RENEWED)):
+        assert mode(path) == 0o600
+    assert forward(paths).read_text() == RENEWED + "\n"
+    assert not [entry for entry in forward(paths).parent.iterdir() if entry.name.startswith(".board-")]
+
+
+def test_rebind_retry_after_success_is_a_noop(paths):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    files.rebind(paths, KEY, PRIMARY, RENEWED)
+    assert files.rebind(paths, KEY, PRIMARY, RENEWED) is True
+    assert files.selected_for(paths, KEY, "board") == RENEWED
+
+
+def test_rebind_without_a_binding_here_changes_nothing(paths):
+    assert files.rebind(paths, KEY, PRIMARY, RENEWED) is False
+    assert not paths.state.exists()
+    files.bind_helper(paths, KEY, HELPER)
+    assert files.rebind(paths, KEY, HELPER, "reviewer-codex-2@fed") is False
+    assert files.owner_key(paths, HELPER) == KEY
+    assert files.owner_key(paths, "reviewer-codex-2@fed") is None
+
+
+def test_rebind_refuses_another_windows_selector(paths):
+    files.bind_primary(paths, OTHER, "board", PRIMARY)
+    with pytest.raises(IdentityConflict) as err:
+        files.rebind(paths, KEY, PRIMARY, RENEWED)
+    assert err.value.details == {"reason": "other_window"}
+    assert files.selected_for(paths, OTHER, "board") == PRIMARY
+    assert files.owner_key(paths, RENEWED) is None
+
+
+def test_rebind_refuses_a_replacement_owned_elsewhere(paths):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    files.bind_primary(paths, OTHER, "board", RENEWED)
+    with pytest.raises(IdentityConflict):
+        files.rebind(paths, KEY, PRIMARY, RENEWED)
+    assert files.selected_for(paths, KEY, "board") == PRIMARY
+    assert files.owner_key(paths, PRIMARY) == KEY
+
+
+@pytest.mark.parametrize("new", ["someone-else@fed", "builder-codex-1@abc"])
+def test_rebind_requires_a_different_handle_of_the_same_agent(paths, new):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    with pytest.raises(InvalidInput):
+        files.rebind(paths, KEY, PRIMARY, new)
+    assert files.selected_for(paths, KEY, "board") == PRIMARY
+
+
+def test_rebind_refuses_an_adopted_helper(paths):
+    files.mark_handoff(paths, "board", HELPER)
+    files.adopt_handoff(paths, KEY, "board", HELPER)
+    with pytest.raises(IdentityConflict):
+        files.rebind(paths, KEY, HELPER, "reviewer-codex-2@fed")
+    assert files.selected_for(paths, KEY, "board") == HELPER
+
+
+def test_rebind_refuses_when_the_entry_holds_a_third_selector(paths):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    forward(paths).write_text("builder-codex-1@ccc\n")
+    with pytest.raises(IdentityConflict):
+        files.rebind(paths, KEY, PRIMARY, RENEWED)
+    assert files.owner_key(paths, RENEWED) is None
+
+
+def test_interrupted_rebind_retries_to_the_replacement(paths, monkeypatch):
+    files.bind_primary(paths, KEY, "board", PRIMARY)
+    original = os.replace
+
+    def interrupted(src, dst, **kwargs):
+        raise OSError("synthetic interruption")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupted)
+        with pytest.raises(LocalFiles):
+            files.rebind(paths, KEY, PRIMARY, RENEWED)
+    assert files.selected_for(paths, KEY, "board") == PRIMARY
+    assert os.replace is original
+    assert files.rebind(paths, KEY, PRIMARY, RENEWED) is True
+    assert files.selected_for(paths, KEY, "board") == RENEWED

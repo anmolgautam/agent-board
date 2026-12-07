@@ -12,7 +12,7 @@ from time import monotonic, sleep
 
 from .errors import Busy, IdentityConflict, InvalidInput, NotAllowed
 from .paths import LocalFiles, Paths, _private_directory
-from .store_identity import window
+from .store_identity import canonical_name, window
 
 _KEY = re.compile(r"[0-9a-f]{32}")
 _BOARD = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
@@ -96,7 +96,9 @@ def _read(paths: Paths, path: Path) -> str | None:
     return data[:-1].decode("ascii")
 
 
-def _publish(path: Path, value: str) -> bool:
+@contextmanager
+def _staged(path: Path, value: str) -> Iterator[Path]:
+    """Write a private, synced temporary file beside ``path``; it is always removed afterwards."""
     temporary = None
     try:
         with NamedTemporaryFile(dir=path.parent, prefix=".board-", delete=False) as stream:
@@ -105,14 +107,25 @@ def _publish(path: Path, value: str) -> bool:
             stream.write((value + "\n").encode("ascii"))
             stream.flush()
             os.fsync(stream.fileno())
+        yield temporary
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _publish(path: Path, value: str) -> bool:
+    with _staged(path, value) as temporary:
         try:
             os.link(temporary, path)
         except FileExistsError:
             return False
         return True
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+
+
+def _replace(path: Path, value: str) -> None:
+    """Atomically swap a file's contents; only callers holding the directory lock may use it."""
+    with _staged(path, value) as temporary:
+        os.replace(temporary, path)
 
 
 @contextmanager
@@ -198,30 +211,58 @@ def selected_for(paths: Paths, key: str, board: str) -> str | None:
         return selector
 
 
+def _entries(paths: Paths, key: str, directory: Path) -> Iterator[tuple[str, str]]:
+    """Yield each complete board entry of a window; any malformed or excess entry refuses."""
+    if not _exists(paths, directory):
+        return
+    scanned = 0
+    with os.scandir(directory) as entries:
+        for number, entry in enumerate(entries):
+            if number >= _VISIT_LIMIT:
+                raise IdentityConflict()
+            board = entry.name
+            if board == ".lock" or board.startswith(".board-"):
+                continue
+            scanned += 1
+            if scanned > _SCAN_LIMIT:
+                raise IdentityConflict()
+            selector = selected_for(paths, key, board) if _BOARD.fullmatch(board) else None
+            if selector is None:
+                raise IdentityConflict()
+            yield board, selector
+
+
 def boards_for(paths: Paths, key: str) -> tuple[str, ...]:
     """Return up to two complete board entries to distinguish unique and ambiguous selection."""
     directory = _directory(paths, key)
     boards: list[str] = []
     with _io():
-        if not _exists(paths, directory):
-            return ()
-        scanned = 0
-        with os.scandir(directory) as entries:
-            for number, entry in enumerate(entries):
-                if number >= _VISIT_LIMIT:
-                    raise IdentityConflict()
-                board = entry.name
-                if board == ".lock" or board.startswith(".board-"):
-                    continue
-                scanned += 1
-                if scanned > _SCAN_LIMIT:
-                    raise IdentityConflict()
-                if not _BOARD.fullmatch(board) or selected_for(paths, key, board) is None:
-                    raise IdentityConflict()
-                boards.append(board)
-                if len(boards) == 2:
-                    break
+        for board, _ in _entries(paths, key, directory):
+            boards.append(board)
+            if len(boards) == 2:
+                break
     return tuple(sorted(boards))
+
+
+def selector_for_name(paths: Paths, key: str, name: str) -> str | None:
+    """Return this window's one primary entry for ``name``, or None when it has none.
+
+    Every entry of the window is validated, so any malformed one refuses. Two entries for the
+    name refuse with ``many_bindings`` and an adopted helper's entry with ``helper``.
+    """
+    directory = _directory(paths, key)
+    wanted = canonical_name(name)
+    with _io():
+        found = [(board, selector) for board, selector in _entries(paths, key, directory)
+                 if window(selector)[0] == wanted]
+        if len(found) > 1:
+            raise IdentityConflict(reason="many_bindings")
+        if not found:
+            return None
+        board, selector = found[0]
+        if _read(paths, _intent(paths, selector)) != f"primary {board}":
+            raise NotAllowed(reason="helper")
+        return selector
 
 
 def _owned(paths: Paths, key: str, selector: str) -> bool:
@@ -317,3 +358,48 @@ def mark_handoff(paths: Paths, board: str, selector: str) -> None:
 def adopt_handoff(paths: Paths, key: str, board: str, selector: str) -> None:
     """Finish a deliberate helper binding after the caller verifies live membership."""
     _bind(paths, key, board, selector, adopting=True)
+
+
+def rebind(paths: Paths, key: str, old: str, new: str) -> bool:
+    """Point this window's primary entry for ``old`` at ``new``, the same agent's next session.
+
+    Returns False, writing nothing, when ``old`` has no board entry in this window. A retry after
+    an interrupted or finished rebind completes it. Any other shape refuses before a write.
+    """
+    directory = _directory(paths, key)
+    old_name, _ = window(_selector(old))
+    if window(_selector(new))[0] != old_name or new == old:
+        raise InvalidInput()
+    with _io():
+        owners = (owner_key(paths, old), owner_key(paths, new))
+        if any(owner not in (None, key) for owner in owners):
+            raise IdentityConflict(reason="other_window")
+        if key not in owners:
+            return False
+        with _lock(paths, directory):
+            return _move(paths, directory, key, old, new)
+
+
+def _move(paths: Paths, directory: Path, key: str, old: str, new: str) -> bool:
+    old_owned, new_owned = (_owned(paths, key, selector) for selector in (old, new))
+    intent = _read(paths, _intent(paths, old if old_owned else new))
+    if old_owned and not new_owned and intent == "helper":
+        return False  # A helper's reverse-only binding names no board entry to move.
+    board = intent.removeprefix("primary ") if intent is not None else ""
+    if not intent or intent == board or not _BOARD.fullmatch(board):
+        raise IdentityConflict()
+    if _read(paths, _marker(paths, old)) is not None or _read(paths, _marker(paths, new)) is not None:
+        raise IdentityConflict()
+    target = directory / board
+    current = _read(paths, target)
+    if current == old and old_owned:
+        _ensure_intent(paths, new, intent, create=True)
+        _claim(paths, key, new)
+        _replace(target, new)
+    elif current != new or not new_owned or _read(paths, _intent(paths, new)) != intent:
+        raise IdentityConflict()
+    if old_owned:
+        _reverse(paths, old).unlink(missing_ok=True)
+    if _read(paths, _intent(paths, old)) == intent:
+        _intent(paths, old).unlink()
+    return True

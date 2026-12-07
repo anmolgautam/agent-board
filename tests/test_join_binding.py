@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from agent_board import cli, window, window_files as files
+from agent_board import cli, cli_identity, window, window_files as files
 from agent_board.client import Unreachable
 from agent_board.errors import Busy, IdentityConflict, InvalidInput
 from agent_board.paths import Paths, Session
@@ -454,3 +454,16 @@ def test_marker_rechecks_owner_after_waiting_for_intent_lock(local, monkeypatch)
     assert files.owner_key(paths, _NEW) == key
     assert files.selected_for(paths, key, "alpha") == _NEW
     assert not (paths.sessions / f"{_NEW}.handoff").exists()
+
+
+def test_ordinary_join_binding_is_what_selector_recovery_reads(monkeypatch, capsys, local, reply):
+    paths, key = local
+    env = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": _RAW_ID}
+
+    assert run(monkeypatch, capsys, "join", "new-window", "--kind", "claude") == (0, f"board --as {_NEW}", "")
+
+    assert not window.detect_window(env).eligible
+    assert cli_identity.recover_selector(env, paths, "new-window", "claude") == _NEW
+    with pytest.raises(cli_identity.NoWindow):
+        cli_identity.recover_selector({"CURSOR_AGENT": "1"}, paths, "new-window", "cursor")
+    metadata(paths)
