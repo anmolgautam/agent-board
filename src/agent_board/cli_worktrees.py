@@ -77,12 +77,15 @@ def _free_candidate(
 ) -> tuple[Path, str]:
     """Pick the first candidate whose path and branch are unused and that is not the retired checkout."""
     for path, branch in candidates:
+        if path.resolve() != path:
+            # Every suffix shares the same parent, so a redirected parent refuses outright.
+            raise WorktreeInUse(checkout=str(path))
         if path.is_symlink() or path.exists() or str(path) == handoff.get("worktree"):
             continue
         if _branch_exists(repo.root, branch):
             continue
         return path, branch
-    raise WorktreeInUse()
+    raise WorktreeInUse(checkout=str(candidates[-1][0]))
 
 
 def _repo(values: dict[str, object]) -> Repository:
@@ -231,7 +234,7 @@ def _generated(
         claim = _request(args, session, path, from_claim=from_claim, base=base)
         return _status(session, {"claim_id": claim.get("id")}, args.task, actor, path)
     except BoardError as error:
-        error.details["checkout"] = str(path)
+        error.details.setdefault("checkout", str(path))
         raise
 
 

@@ -234,3 +234,27 @@ def test_cleanup_hint_accepts_suffixed_generated_names(repository):
     wrong = _name(repository, "-4")
     _git(repository, "worktree", "add", "-b", "board/T2-builder-3x", str(wrong), "working")
     assert "branch -d" not in cli_worktrees.cleanup_hint(handoff | {"worktree": str(wrong)})
+
+
+def test_symlinked_parent_refuses_before_creating_anything(repository, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (repository / ".board").symlink_to(elsewhere)
+
+    with pytest.raises(WorktreeInUse) as refused:
+        cli_worktrees.acquire(_args(), _Session(_handoff(repository)))
+
+    assert "checkout" in refused.value.details
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_exhausted_suffixes_name_a_taken_checkout_not_the_retired_one(repository):
+    retired = _target(repository)
+    for k in range(2, 10):
+        _name(repository, f"-{k}").mkdir(parents=True)
+    session = _Session(_handoff(repository, worktree=str(retired), claim_id="c-1", builder="other"))
+
+    with pytest.raises(WorktreeInUse) as refused:
+        cli_worktrees.acquire(_args(), session)
+
+    assert refused.value.details["checkout"] == str(_name(repository, "-9"))
