@@ -72,7 +72,8 @@ def _record_membership(store: "Store", task: sqlite3.Row, actor: str, now: float
         holder = roles.team_slot(store._db, task["channel"], change[key])["holder"]
         if holder:
             targets.append(holder)
-    store._append(task, "team.member", actor, now, change, targets=targets)
+    payload: dict[str, EventValue] = dict(change)
+    store._append(task, "team.member", actor, now, payload, targets=targets)
 
 
 def create(
