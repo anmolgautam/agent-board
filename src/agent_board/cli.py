@@ -9,15 +9,12 @@ from errno import EADDRINUSE
 from io import TextIOWrapper
 import json
 import logging
-import math
 import os
 from pathlib import Path
 import re
-import signal
 import sqlite3
-import subprocess
 import sys
-from time import monotonic, sleep, time
+from time import monotonic, sleep
 from typing import Any, TextIO, cast
 from urllib.error import URLError
 from urllib.parse import quote
@@ -25,22 +22,18 @@ from urllib.parse import quote
 from .cli_parser import parser as _parser, validate as _validate
 from .client import Client, InvalidResponse, StorageError, Unreachable, check_server_build
 from .errors import (
-    BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, NotAllowed, NotFound, SandboxDenied,
-    SessionReplaced, TooLarge, WorktreeMismatch,
+    BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, NotFound, TooLarge, WorktreeMismatch,
 )
 from .paths import LocalFiles, Paths, SavedClaim
 from .server import serve
-from .store import LEASE_SECONDS, MAX_BRIEF_BYTES, MAX_PAGE_SIZE
+from .store import MAX_BRIEF_BYTES, MAX_PAGE_SIZE
 from .store_common import worktree_contains
 from .store_repo import Repository
-from . import cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_show, cli_tasks, cli_worktrees
+from . import cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks, cli_worktrees
 from .store_identity import Session, canonical_name, window
 from .window import detect_window
 
 _MAX_THREAD_PAGES = 20
-_RUN_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-_CHILD_GRACE_SECONDS = 5.0
-_RENEW_RETRY_SECONDS = 0.1
 _LISTEN_REPLY_GRACE_SECONDS = 2.0
 
 _JOIN_LOG = logging.getLogger(f"{__name__}.join")
@@ -117,25 +110,8 @@ _HINTS = {
 }
 
 
-class _CommandFailed(BoardError):
-    code = "command_failed"
-
-
 class _PortInUse(BoardError):
     code = "port_in_use"
-
-
-class _LeaseExpired(ClaimLost):
-    pass
-
-
-class _RunTimeout(BoardError):
-    code = "run_timeout"
-
-
-class _RunSignal(Exception):
-    def __init__(self, sig: signal.Signals) -> None:
-        self.sig = sig
 
 
 class _Output:
@@ -212,7 +188,7 @@ class _Output:
             hint = f"Current holder and generation {holder}:{error.details['generation']}."
             if self.actor is not None and holder == self.actor:
                 hint = f"You already hold this role. {hint}"
-        elif isinstance(error, _LeaseExpired):
+        elif isinstance(error, cli_run.LeaseExpired):
             hint = "The last confirmed lease expired before renewal. Stop editing."
         elif isinstance(error, Busy) and error.details.get("ambiguous_write") is True:
             hint = "Read the thread before retrying."
@@ -587,120 +563,6 @@ def _read_thread(session: _Session, task: str, read_all: bool) -> dict[str, obje
     return result
 
 
-def _exit_status(returncode: int) -> int:
-    return returncode if returncode >= 0 else 128 - returncode
-
-
-def _stop_child(child: subprocess.Popen[bytes], sig: signal.Signals) -> None:
-    deadline = monotonic() + _CHILD_GRACE_SECONDS
-    try:
-        os.killpg(child.pid, sig)
-        child.wait(timeout=_CHILD_GRACE_SECONDS)
-        # The leader may exit before the rest of its process group.
-        while (remaining := deadline - monotonic()) > 0:
-            os.killpg(child.pid, 0)
-            sleep(min(0.05, remaining))
-    except (ProcessLookupError, subprocess.TimeoutExpired):
-        pass
-    finally:
-        # A descendant may have ignored the initial signal after the leader exited.
-        with suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
-        with suppress(subprocess.TimeoutExpired):
-            child.wait(timeout=1)
-
-
-def _lease_deadline(reply: dict[str, object]) -> float:
-    deadline = _field(reply, "lease_until")
-    if deadline is None:
-        return monotonic() + LEASE_SECONDS
-    if isinstance(deadline, bool) or not isinstance(deadline, (float, int)) or not math.isfinite(deadline):
-        raise InvalidResponse()
-    return monotonic() + max(0.0, deadline - time())
-
-
-def _wait_with_renewals(
-    child: subprocess.Popen[bytes], session: _Session, task: str, claim: str, deadline: float,
-    *, runtime_deadline: float = math.inf,
-) -> int:
-    retrying = False
-    while True:
-        bound = min(deadline, runtime_deadline)
-        now = monotonic()
-        if now >= bound:
-            raise _RunTimeout() if runtime_deadline <= deadline else _LeaseExpired()
-        interval = _RENEW_RETRY_SECONDS if retrying else (deadline - now) / 3
-        try:
-            return _exit_status(child.wait(timeout=min(interval, bound - now)))
-        except subprocess.TimeoutExpired:
-            pass
-        if monotonic() >= bound:
-            raise _RunTimeout() if runtime_deadline <= deadline else _LeaseExpired()
-        try:
-            reply = session.task_request("POST", task, "renew", claim_id=claim, deadline=bound)
-            deadline = _lease_deadline(reply)
-        except (ClaimLost, NotAllowed, SandboxDenied, SessionReplaced):
-            raise
-        except BoardError:
-            retrying = True
-        else:
-            retrying = False
-
-
-def _run(session: _Session, task: str, argv: list[str], output: _Output, *, max_seconds: float) -> int:
-    try:
-        live = session.check_claim(task, action="renew")
-        claim = _text(live, "id")
-        deadline = _lease_deadline(live)
-    except ClaimLost as error:
-        output.error(error)
-        return 1
-
-    child: subprocess.Popen[bytes] | None = None
-    received: signal.Signals | None = None
-    stop_with: signal.Signals | None = None
-    previous = {}
-
-    def interrupted(number: int, frame: object) -> None:
-        nonlocal received
-        if received is None:
-            received = signal.Signals(number)
-            # During Popen, defer raising until the child handle is available.
-            if child is not None:
-                raise _RunSignal(received)
-
-    try:
-        for sig in _RUN_SIGNALS:
-            previous[sig] = signal.signal(sig, interrupted)
-        try:
-            runtime_deadline = monotonic() + max_seconds
-            child = subprocess.Popen(argv, start_new_session=True)
-        except (OSError, ValueError):
-            raise _CommandFailed() from None
-        if received is not None:
-            raise _RunSignal(received)
-        return _wait_with_renewals(child, session, task, claim, deadline, runtime_deadline=runtime_deadline)
-    except _RunSignal as error:
-        stop_with = error.sig
-        return 128 + error.sig
-    except _RunTimeout as error:
-        stop_with = signal.SIGTERM
-        output.error(error)
-        return 124
-    except ClaimLost as error:
-        stop_with = signal.SIGTERM
-        output.error(error)
-        return 1
-    finally:
-        active, child = child, None
-        try:
-            if active is not None and (stop_with is not None or active.returncode is None):
-                _stop_child(active, stop_with or signal.SIGTERM)
-        finally:
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
-
-
 def _brief(file: str) -> str:
     with Path(file).open("rb") as stream:
         data = stream.read(MAX_BRIEF_BYTES + 1)
@@ -952,7 +814,7 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             )
             output.show(claim, _claim_line(claim))
         case "run":
-            return _run(session, args.task, args.argv, output, max_seconds=args.max_seconds)
+            return cli_run.run(session, args.task, args.argv, output, max_seconds=args.max_seconds)
         case "wait":
             filters = {k: v for k, v in (("type", args.type), ("task", args.task)) if v is not None}
             if args.for_me:

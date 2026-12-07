@@ -98,7 +98,7 @@ case-sensitive = true
     "RUF059",  # unpacked values kept for readability
 ]
 "docs/**" = ["SIM108", "SIM401"]  # QA demo script
-"src/agent_board/cli.py" = ["S603", "S607"]  # runs the user's own git and the board command with argument lists, no shell
+"src/agent_board/cli_run.py" = ["S603"]  # board run starts the user's own command from an argument list, no shell
 "src/agent_board/store_repo.py" = ["S603", "S607"]  # runs git with an argument list, no shell
 "src/agent_board/client.py" = ["S310"]  # the URL is the board's own loopback address, never user-supplied scheme
 "src/agent_board/store*.py" = ["S608"]  # SQL text is assembled from fixed fragments; every value is bound

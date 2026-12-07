@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_board import cli
+from agent_board import cli, cli_run
 from agent_board.errors import Busy
 
 
@@ -60,10 +60,10 @@ def runtime(monkeypatch):
     monkeypatch.setattr(cli, "Paths", lambda: paths)
     monkeypatch.setattr(cli, "Client", lambda *_: None)
     monkeypatch.setattr(cli, "_Session", lambda *_: harness)
-    monkeypatch.setattr(cli, "monotonic", lambda: harness.now)
-    monkeypatch.setattr(cli, "time", lambda: harness.now)
-    monkeypatch.setattr(cli.subprocess, "Popen", harness.spawn)
-    monkeypatch.setattr(cli, "_stop_child", harness.stop)
+    monkeypatch.setattr(cli_run, "monotonic", lambda: harness.now)
+    monkeypatch.setattr(cli_run, "time", lambda: harness.now)
+    monkeypatch.setattr(cli_run.subprocess, "Popen", harness.spawn)
+    monkeypatch.setattr(cli_run, "_stop_child", harness.stop)
 
     def run(*options, child_args=()):
         monkeypatch.setattr(sys, "argv", [
