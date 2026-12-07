@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import re
 import sqlite3
 from threading import RLock
 from time import monotonic
@@ -39,7 +40,8 @@ LEASE_SECONDS = 600
 FINDINGS_GRACE_SECONDS = 1800
 _OWNER = "owner"
 _COORDINATOR = "coordinator"
-_MENTION = store_actions.ROOM_MENTION
+# The task reading of a mention: Unicode-aware boundary like TASK_MENTION, plus the team:NAME form.
+_MENTION = re.compile(r"(?<![\w@])@(team:[A-Za-z0-9_-]+|[A-Za-z0-9][A-Za-z0-9_-]*)")
 
 
 def open_read_connection(path: str | Path, *, busy_timeout: float = 5.0) -> sqlite3.Connection:
