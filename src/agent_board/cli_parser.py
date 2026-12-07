@@ -216,6 +216,7 @@ def parser() -> argparse.ArgumentParser:
     who = _command(commands, "who", "show who is present and what each member holds")
     who.add_argument("--channel")
     who.add_argument("--before", metavar="NAME")
+    who.add_argument("--all", action="store_true", help="include archived (long idle) helpers")
 
     _task_commands(commands)
     _role_commands(commands)

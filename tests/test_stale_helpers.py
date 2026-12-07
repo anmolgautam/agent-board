@@ -6,7 +6,7 @@ from agent_board import store_archive
 from agent_board.board_policy import BoardPolicy
 from agent_board.errors import InvalidInput, NotAllowed
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
-from helpers_server import CHANNEL
+from helpers_server import CHANNEL, http_board  # noqa: F401
 
 HOUR = 3600
 
@@ -162,3 +162,26 @@ def test_ten_times_load_stays_bounded_queries(board):
     assert 0 < page.archived_hidden <= 50 and page.next_before is not None
     assert not any(a.archived for a in page.agents)
     assert len([s for s in statements if s.strip().startswith(("SELECT", "WITH"))]) <= 8
+
+
+def test_who_route_hides_archived_and_all_shows_them(http_board):
+    from agent_board.store import Store
+    from contextlib import closing
+    with closing(Store(http_board.database, clock=http_board.clock)) as store:
+        store.join("idle-helper", "codex", channels=[CHANNEL], team="claude")
+        with store._write():
+            store._db.execute("UPDATE agents SET joined_by=? WHERE name='idle-helper'", (BUILDER,))
+    http_board.clock.advance(7 * HOUR)
+    hidden = http_board.ok("GET", "/who", as_agent=BUILDER)
+    assert "idle-helper" not in {a["name"] for a in hidden["agents"]} and hidden["archived_hidden"] == 1
+    shown = http_board.ok("GET", "/who?all=1", as_agent=BUILDER)
+    assert next(a for a in shown["agents"] if a["name"] == "idle-helper")["archived"] is True
+    assert http_board.call("GET", "/who?all=maybe", as_agent=BUILDER).data["error"] == "invalid_input"
+
+
+
+def test_owner_batch_hides_archived_helpers_too(board):
+    _helper(board)
+    board.clock.advance(7 * HOUR)
+    page = board.store.who_owner([CHANNEL])[CHANNEL]
+    assert "idle-helper" not in [a.name for a in page.agents] and page.archived_hidden == 1

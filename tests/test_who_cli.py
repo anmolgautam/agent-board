@@ -27,9 +27,9 @@ def response():
             ],
             "claims_more": True, "reviews_owed": [{"task": "T27", "request_event": "e-17", "picked_up": None}],
             "unread": {"count": 2, "capped": True, "oldest_event": "e-1", "oldest_at": 9860},
-            "pickup": {"source": "unknown"},
+            "pickup": {"source": "unknown"}, "archived": False,
         }],
-        "next_before": "observer",
+        "next_before": "observer", "archived_hidden": 0,
     }
 
 
@@ -95,3 +95,17 @@ def test_who_rejects_malformed_reply_with_typed_error(invoke, response, capsys, 
 def test_who_keeps_server_refusal(invoke, capsys):
     assert invoke("who", "--channel", "other", error=NotAllowed())[0] == 3
     assert capsys.readouterr().err.startswith("not_allowed ")
+
+
+def test_who_all_flag_is_sent_and_archived_rows_are_marked(invoke, response, capsys):
+    response["agents"][0]["archived"] = True
+    status, requests = invoke("who", "--all")
+    assert status == 0 and requests == [("GET", "/who", {"all": "1"})]
+    assert "archived" in capsys.readouterr().out.splitlines()[2]
+
+
+def test_who_reports_hidden_archived_helpers(invoke, response, capsys):
+    response["archived_hidden"] = 3
+    status, requests = invoke("who")
+    assert status == 0 and requests == [("GET", "/who", {})]
+    assert "3 archived helpers hidden. Use --all to show them." in capsys.readouterr().out
