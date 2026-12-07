@@ -174,3 +174,23 @@ it("invalidates the board switcher with an overview frame", async () => {
   expect(load).toHaveBeenCalledTimes(2);
   cache.dispose();
 });
+
+it("refreshes the open thread promptly while still visiting dirty board lists", async () => {
+  const cache = createDataCache();
+  const calls: string[] = [];
+  for (const key of ["ready", "claimed", "review", "done", "discussion"]) {
+    const kind = key === "discussion" ? "thread" as const : "tasks" as const;
+    cache.subscribe({ key, kind, taskId: kind === "thread" ? "T9" : undefined,
+      load: async () => { calls.push(key); return 1; } }, () => {});
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  calls.length = 0;
+  const change = (id: number) => cache.invalidate({ id: "e-" + id, board: "board", taskId: "T9", kinds: ["tasks", "thread"] });
+  change(1);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls).toEqual(["discussion"]);
+  change(2);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(calls).toEqual(["discussion", "ready"]);
+  cache.dispose();
+});

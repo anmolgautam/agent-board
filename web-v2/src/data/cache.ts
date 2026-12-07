@@ -57,6 +57,7 @@ export function createDataCache(onUnauthorized?: () => void, isVisible = true) {
   let epoch = 0;
   let generation: string | undefined;
   let lastRefresh = -Infinity;
+  let servedOpenTask = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let unauthorized = false;
@@ -83,9 +84,15 @@ export function createDataCache(onUnauthorized?: () => void, isVisible = true) {
     if (!visible || unauthorized || disposed) return;
     const now = Date.now();
     const ready = [...entries.values()].filter((item) => item.dirty && !item.inFlight && item.due <= now);
-    const entry = ready.find((item) => item.resetPriority) ?? ready[0];
+    // The open task and discussion share the tab budget with many board columns.
+    // Alternate priority with the ordinary queue so continuous posts cannot starve lists.
+    const openTask = (item: Entry<unknown>) => item.resource.taskId !== undefined && item.pendingEvent > 0n;
+    const entry = ready.find((item) => item.resetPriority)
+      ?? (!servedOpenTask ? ready.find(openTask) : undefined)
+      ?? ready[0];
     if (entry) {
       lastRefresh = now;
+      servedOpenTask = openTask(entry);
       entry.resetPriority = false;
       entries.delete(entry.resource.key);
       entries.set(entry.resource.key, entry);
