@@ -292,7 +292,7 @@ def _team_coordinator(db: sqlite3.Connection, channel: str, team: str) -> str | 
 def resolve_mentions(
     store: "Store", task: sqlite3.Row, author: str | None, text: Sequence[str],
 ) -> dict[str, set[str | None]]:
-    """Resolve each mention mention of a task message to the agents it names, empty when it matches nothing.
+    """Resolve each mention of a task message to the agents it names, empty when it matches nothing.
 
     `@lead` is the channel lead, `@coordinator` the task team's coordinator (else the lead, as for questions),
     `@team:NAME` that team's coordinator, anything else an agent name.
