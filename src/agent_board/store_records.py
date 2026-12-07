@@ -173,7 +173,7 @@ def read_events(db: sqlite3.Connection, numbers: Sequence[int]) -> list[Event]:
     for number in numbers:
         row = rows.get(number)
         if row is None:
-            raise NotFound("Unknown event")
+            raise NotFound("Unknown event", why="unknown_event")
         events.append(Event(
             f"e-{number}", f"T{row['thread_id']}" if row["kind"] == "task" else None,
             _PUBLIC_TYPES.get(row["type"], row["type"]), row["author"], row["state"], row["created_at"],

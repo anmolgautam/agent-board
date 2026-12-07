@@ -168,6 +168,9 @@ def dispatch(
             from . import api_pickup
 
             return api_pickup.pickup(store, actor, request, values)
+        case ("GET", "events", event_id):
+            _Fields(values)
+            return asdict(store.show_event(actor, event_id))
         case ("GET", "whoami"):
             _Fields(values)
             return asdict(agent)

@@ -34,7 +34,7 @@ from .errors import (
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, InvalidInput,
     CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
     PickupRuntimeStartFailed,
-    SessionReplaced, StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch, error_reason,
+    SessionReplaced, StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch, error_reason, error_why,
 )
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
@@ -407,6 +407,8 @@ class _Handler(BaseHTTPRequestHandler):
                 from .agent_kinds import safe_suggestion
                 if suggestion := safe_suggestion(error.details.get("suggestion")):
                     details["suggestion"] = suggestion
+            if (why := error_why(error.code, error.details.get("why"))) is not None:
+                details["why"] = why
             if isinstance(error, ClaimLost):
                 details.update({key: error.details[key] for key in ("agent", "worktree") if key in error.details})
             if isinstance(error, FilesOverlap) and path.endswith("/own"):

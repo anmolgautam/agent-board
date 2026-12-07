@@ -40,6 +40,9 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     read.add_argument("task")
     read.add_argument("--all", action="store_true")
 
+    show = _command(commands, "show", "show one event in full")
+    show.add_argument("event")
+
     tasks = _command(commands, "tasks", "list recent tasks on your channels")
     tasks.add_argument("--channel")
     tasks.add_argument("--unrouted", action="store_true")

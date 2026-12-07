@@ -33,7 +33,7 @@ from .server import serve
 from .store import LEASE_SECONDS, MAX_BRIEF_BYTES, MAX_PAGE_SIZE
 from .store_common import worktree_contains
 from .store_repo import Repository
-from . import cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_tasks, cli_worktrees
+from . import cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_show, cli_tasks, cli_worktrees
 from .store_identity import Session, canonical_name, window
 from .window import detect_window
 
@@ -851,9 +851,7 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         return _startup_command(args, paths, selected, output)
     if command == "task" and args.action == "reclaim" and selected is None:
         raise cli_identity.ExplicitIdentity(reason="reclaim_requires_selector")
-    selected = cli_identity.resolve_acting(
-        os.environ, paths, selected, board=getattr(args, "board" if command == "doc" else "channel", None),
-    )
+    selected = cli_identity.resolve_acting(os.environ, paths, selected, board=getattr(args, "board" if command == "doc" else "channel", None))
     if selected is None:
         raise NoSession()
     if command == "task" and args.action in {"create", "assign"}:
@@ -901,6 +899,8 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             if thread.get("truncated") is True:
                 lines.insert(0, f"Earlier events omitted (showing the newest {len(lines)}).")
             output.show(thread, "\n".join(lines))
+        case "show":
+            output.show(*cli_show.fetch(client, args.event))
         case "tasks":
             result = client.request("GET", "/tasks", channel=args.channel, all="1" if args.all else None,
                                     unrouted="1" if args.unrouted else None, before=args.before)

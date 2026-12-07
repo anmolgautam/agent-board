@@ -21,7 +21,7 @@ from .auth import RotationFailed, RotationPending, Unauthorized
 from .errors import (
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
-    NoRoute, NoTeam, NotATask, UseDocCommand, error_reason,
+    NoRoute, NoTeam, NotATask, UseDocCommand, error_reason, error_why,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
     InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound, SandboxDenied, SessionReplaced,
     StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
@@ -294,4 +294,9 @@ class Client:
             })
         if code == FilesOverlap.code and isinstance(task_id := payload.get("task_id"), str) and re.fullmatch(r"T[1-9][0-9]{0,18}", task_id):
             return FilesOverlap(task_id=task_id)
-        return _ERRORS.get(code, InvalidResponse)() if isinstance(code, str) else InvalidResponse()
+        if not isinstance(code, str):
+            return InvalidResponse()
+        error = _ERRORS.get(code, InvalidResponse)()
+        if (why := error_why(code, payload.get("why"))) is not None:
+            error.details["why"] = why
+        return error
