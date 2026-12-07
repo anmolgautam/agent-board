@@ -1,6 +1,6 @@
 """Authenticated wait stream requests on the Unix listener."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import batched
 import json
@@ -15,7 +15,7 @@ from .errors import InvalidInput, NotAllowed, NotFound
 from .presence import SeenObservation
 from .store import Store
 from . import store_threads
-from .store_common import MAX_PAGE_SIZE, _optional_event_id, thread_subject
+from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
 from .store_records import _PUBLIC_TYPES
 
@@ -36,13 +36,14 @@ class _Window:
 
 
 class ShownActions:
-    """Remember which action ids a classified wait already returned to each window.
+    """Remember the action ids each window reported it received from a classified wait.
 
-    The record is in memory and only ever hides an action for a bounded time: at
-    most ``_SHOWN_LIMIT`` ids per agent, each for ``_SHOWN_SECONDS``. A new window
-    handle (session replaced) or a new server starts from nothing, so a lost record
-    shows an action once more and never hides one. Callers hold the board's wait
-    condition, which orders every read and update.
+    Only ids a client reports as seen are hidden, so a response lost on the way never
+    hides an action. The record is in memory and bounded: at most ``_SHOWN_LIMIT`` ids
+    per agent, each for ``_SHOWN_SECONDS``. A new window handle (session replaced) or
+    a new server starts from nothing, so a lost record shows an action once more and
+    never hides one. An id that is not one of the window's current actions hides
+    nothing. Callers hold the board's wait condition, which orders every read and update.
     """
 
     def __init__(self, now: Callable[[], float]) -> None:
@@ -65,7 +66,7 @@ class ShownActions:
         return frozenset(window.shown_at)
 
     def record(self, actor: str, handle: str, event_ids: Iterable[str]) -> None:
-        """Mark ids as shown now, keeping only the newest ``_SHOWN_LIMIT`` per agent."""
+        """Mark ids as seen now, keeping only the newest ``_SHOWN_LIMIT`` per agent."""
         window = self._windows.get(actor)
         if window is None or window.handle != handle:
             window = self._windows[actor] = _Window(handle, {})
@@ -81,20 +82,33 @@ class ShownActions:
         self._windows.clear()
 
 
-def action_page(
-    store: Store, actor: str, proof: Session, mode: str, shown: frozenset[str],
-) -> tuple[dict[str, object], list[str]] | None:
-    """Return a classified page without the shown actions, and the action ids it returns."""
+def seen_ids(values: Mapping[str, object]) -> tuple[tuple[str, ...], dict[str, object]]:
+    """Split and validate the optional ``seen`` list from a classified wait body.
+
+    The list names the action ids the client received on its previous page: at most
+    ``_SHOWN_LIMIT`` well-formed event ids. The rest of the body is returned unchanged.
+    """
+    rest = dict(values)
+    raw = rest.pop("seen", [])
+    if not isinstance(raw, list) or len(raw) > _SHOWN_LIMIT or not all(isinstance(item, str) for item in raw):
+        raise InvalidInput()
+    for event_id in raw:
+        _id_number(event_id, "e-")
+    return tuple(dict.fromkeys(cast(list[str], raw))), rest
+
+
+def action_page(store: Store, actor: str, proof: Session, mode: str, hidden: frozenset[str]) -> dict[str, object] | None:
+    """Return a classified page that leaves out the window's hidden actions."""
     # api_pickup imported first closes a cycle through store_threads; import it after the Store.
     from . import api_pickup
 
-    page = store.wait_page(actor, needs_me=mode == "needs_me", proof=proof, shown=shown)
+    page = store.wait_page(actor, needs_me=mode == "needs_me", proof=proof, shown=hidden)
     if not page:
         return None
     result = api_pickup.wait_payload(store, actor, [item.event for item in page])
     for value, item in zip(cast(list[dict[str, object]], result["entries"]), page, strict=True):
         value["delivery"] = item.delivery
-    return result, [item.event.id for item in page if item.delivery == "action"]
+    return result
 
 
 def wait_timeout(query: dict[str, str]) -> float:

@@ -248,7 +248,8 @@ def test_wait_timeout_defaults_to_cap_and_clamps_larger_requests(http_board, mon
         assert 0.18 <= monotonic() - before < 1
 
 
-# Shown-once delivery for the classified wait (one window sees an action once).
+# Shown-once delivery for the classified wait: a window reports the action ids it
+# received, and only those stay hidden from that window.
 
 @dataclass
 class Waits:
@@ -265,14 +266,19 @@ class Waits:
             owned_files=["context/clear.py"],
         ).task_id
 
-    def ask(self, task, text="Which file?"):
-        return self.store.ask(COORDINATOR, task, "@" + REVIEWER, text)
+    def ask(self, task, text="Which file?", target=REVIEWER):
+        return self.store.ask(COORDINATOR, task, "@" + target, text)
 
-    def page(self, actor=REVIEWER, *, mode="all", timeout=0, service=None, session=None):
-        result = (service or self.service).wait(session or self.sessions[actor], timeout, mode=mode)
+    def page(self, actor=REVIEWER, *, mode="all", timeout=0, seen=(), service=None, session=None):
+        result = (service or self.service).wait(session or self.sessions[actor], timeout, mode=mode, seen=seen)
         if "entries" not in result:
             return result
         return [(entry["delivery"], entry["id"]) for entry in result["entries"]]
+
+    def claim(self, task):
+        checkout = self.root / "checkout"
+        init_git(checkout)
+        return self.store.claim(BUILDER, task, worktree=checkout)
 
 
 @pytest.fixture
@@ -295,53 +301,63 @@ def waits(tmp_path):
             yield Waits(service, store, clock, sessions, serve, tmp_path)
 
 
-def test_action_is_returned_once_per_window_and_peek_still_lists_it(waits):
+def _pending(waits, actor=REVIEWER):
+    return [event.id for event in waits.store.pending_actions(actor)]
+
+
+def test_reported_action_is_hidden_from_that_window_and_peek_still_lists_it(waits):
     task = waits.task()
     waits.store.ack_all(REVIEWER)
     first = waits.ask(task)
     assert waits.page() == [("action", first.id)]
+    assert waits.page(seen=[first.id]) == {"timeout": True}
     assert waits.page() == {"timeout": True}
     assert waits.page(mode="needs_me") == {"timeout": True}
-    assert [event.id for event in waits.store.pending_actions(REVIEWER)] == [first.id]
+    assert _pending(waits) == [first.id]
     second = waits.ask(task, "And the test?")
     assert waits.page() == [("action", second.id)]
-    assert [event.id for event in waits.store.pending_actions(REVIEWER)] == [first.id, second.id]
+    assert _pending(waits) == [first.id, second.id]
+
+
+def test_lost_response_without_seen_delivers_the_action_again(waits):
+    task = waits.task()
+    waits.store.ack_all(REVIEWER)
+    ask = waits.ask(task)
+    for _ in range(3):
+        assert waits.page(mode="needs_me") == [("action", ask.id)]
 
 
 def test_changed_review_request_is_returned_again(waits):
     task = waits.task()
-    checkout = waits.root / "checkout"
-    init_git(checkout)
-    claim = waits.store.claim(BUILDER, task, worktree=checkout)
+    claim = waits.claim(task)
     waits.store.ack_all(REVIEWER)
     request = waits.store.review_request(BUILDER, task, claim.id, "abcdef0")
     assert ("action", request.id) in waits.page()
-    assert waits.page(mode="needs_me") == {"timeout": True}
+    assert waits.page(mode="needs_me", seen=[request.id]) == {"timeout": True}
     waits.store.verdict(REVIEWER, task, "abcdef0", "findings", "Fix it", cause=request.id)
     again = waits.store.review_request(BUILDER, task, claim.id, "bcdef01")
     assert waits.page(mode="needs_me") == [("action", again.id)]
 
 
-def test_shown_action_returns_after_thirty_minutes(waits):
+def test_reported_action_returns_after_thirty_minutes(waits):
     task = waits.task()
     waits.store.ack_all(REVIEWER)
     ask = waits.ask(task)
-    assert waits.page(mode="needs_me") == [("action", ask.id)]
+    assert waits.page(mode="needs_me", seen=[ask.id]) == {"timeout": True}
     waits.clock.advance(30 * 60 - 1)
     assert waits.page(mode="needs_me") == {"timeout": True}
     waits.clock.advance(1)
     assert waits.page(mode="needs_me") == [("action", ask.id)]
-    assert waits.page(mode="needs_me") == {"timeout": True}
 
 
-def test_session_replace_and_restart_show_actions_again(waits):
+def test_session_replace_and_restart_show_reported_actions_again(waits):
     task = waits.task()
     waits.store.ack_all(REVIEWER)
     ask = waits.ask(task)
-    assert waits.page(mode="needs_me") == [("action", ask.id)]
+    assert waits.page(mode="needs_me", seen=[ask.id]) == {"timeout": True}
     resumed = waits.store.resume(waits.sessions[REVIEWER], "claude")
     assert waits.page(mode="needs_me", session=resumed) == [("action", ask.id)]
-    assert waits.page(mode="needs_me", session=resumed) == {"timeout": True}
+    assert waits.page(mode="needs_me", session=resumed, seen=[ask.id]) == {"timeout": True}
     with waits.serve() as restarted:
         assert waits.page(mode="needs_me", session=resumed, service=restarted) == [("action", ask.id)]
 
@@ -350,24 +366,32 @@ def test_info_is_still_acked_on_delivery_while_actions_are_hidden(waits):
     task = waits.task()
     waits.store.ack_all(REVIEWER)
     ask = waits.ask(task)
-    assert waits.page() == [("action", ask.id)]
     note = waits.store.post(COORDINATOR, task, "progress")
-    assert waits.page() == [("info", note.id)]
+    assert waits.page(seen=[ask.id, note.id]) == [("info", note.id)]
     assert note not in waits.store.inbox(REVIEWER)
     assert waits.page() == {"timeout": True}
-    assert [event.id for event in waits.store.pending_actions(REVIEWER)] == [ask.id]
+    assert _pending(waits) == [ask.id]
+
+
+def test_foreign_and_unknown_seen_ids_hide_nothing(waits):
+    task = waits.task()
+    waits.store.ack_all(REVIEWER)
+    waits.store.ack_all(BUILDER)
+    mine = waits.ask(task)
+    theirs = waits.ask(task, "Builder question?", target=BUILDER)
+    assert waits.page(seen=[theirs.id, "e-999999"]) == [("action", mine.id)]
+    builder_page = waits.page(BUILDER, mode="needs_me", seen=[mine.id])
+    assert ("action", theirs.id) in builder_page and ("action", mine.id) not in builder_page
 
 
 def test_own_stale_claim_action_does_not_hot_loop(waits):
     task = waits.task()
-    checkout = waits.root / "checkout"
-    init_git(checkout)
-    waits.store.claim(BUILDER, task, worktree=checkout)
+    waits.claim(task)
     waits.store.ack_all(BUILDER)
     waits.clock.advance(700)
-    first = waits.page(BUILDER, mode="needs_me")
-    assert [kind for kind, _ in first] == ["action"]
-    assert waits.page(BUILDER, mode="needs_me") == {"timeout": True}
+    ((kind, stale),) = waits.page(BUILDER, mode="needs_me")
+    assert kind == "action"
+    assert waits.page(BUILDER, mode="needs_me", seen=[stale]) == {"timeout": True}
     assert waits.page(BUILDER) == {"timeout": True}
 
 
@@ -375,9 +399,8 @@ def test_blocked_wait_returns_on_the_first_new_action_only(waits):
     task = waits.task()
     waits.store.ack_all(REVIEWER)
     old = waits.ask(task)
-    assert waits.page() == [("action", old.id)]
     with ThreadPoolExecutor(1) as pool:
-        blocked = pool.submit(waits.page, timeout=5)
+        blocked = pool.submit(waits.page, timeout=5, seen=[old.id])
         _until(lambda: waits.service._waits.get(REVIEWER) is not None)
         assert not blocked.done()
         new = waits.ask(task, "One more?")
@@ -387,18 +410,59 @@ def test_blocked_wait_returns_on_the_first_new_action_only(waits):
         assert monotonic() - before < 1
 
 
-def test_second_wait_for_one_identity_replaces_the_first_and_shares_shown(waits):
+def test_second_wait_for_one_identity_replaces_the_first_and_shares_seen(waits):
     task = waits.task()
     waits.store.ack_all(REVIEWER)
     ask = waits.ask(task)
-    assert waits.page() == [("action", ask.id)]
     with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(waits.page, timeout=5)
+        first = pool.submit(waits.page, timeout=5, seen=[ask.id])
         _until(lambda: waits.service._waits.get(REVIEWER) is not None)
         assert waits.page() == {"timeout": True}
         assert first.result(timeout=3) == {"replaced": True}
     later = waits.ask(task, "Later?")
     assert waits.page() == [("action", later.id)]
+
+
+def test_seen_over_http_hides_the_action_and_bad_lists_keep_the_open_wait(http_board, monkeypatch):
+    task = http_board.create()["task_id"]
+    http_board.drain(REVIEWER)
+    mention = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR,
+                            body={"text": "@" + REVIEWER + " please look"})["id"]
+
+    def wait(**body):
+        return http_board.call("POST", "/wait", as_agent=REVIEWER, body={"mode": "all", "timeout": 0, **body})
+
+    assert [e["id"] for e in wait().data["entries"]] == [mention]
+    checked = Event()
+    original = Store.wait_page
+
+    def track(store, actor, **kwargs):
+        result = original(store, actor, **kwargs)
+        checked.set()
+        return result
+
+    monkeypatch.setattr(Store, "wait_page", track)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(lambda: wait(timeout=3, seen=[mention]).data)
+        assert checked.wait(2)
+        for bad in ("e-1", ["T1"], [1], [None], [f"e-{n}" for n in range(1, 52)]):
+            reply = wait(seen=bad)
+            assert (reply.status, reply.data["error"]) == (400, "invalid_input")
+        assert not pending.done()
+        assert wait(seen=[]).data == {"timeout": True}
+        assert pending.result(timeout=3) == {"replaced": True}
+
+
+def test_seen_ids_are_validated_before_the_wait():
+    from agent_board.errors import InvalidInput
+    from agent_board.server_wait import seen_ids
+
+    assert seen_ids({"mode": "all"}) == ((), {"mode": "all"})
+    assert seen_ids({"mode": "all", "seen": ["e-3", "e-3", "e-4"]}) == (("e-3", "e-4"), {"mode": "all"})
+    assert len(seen_ids({"seen": [f"e-{n}" for n in range(1, 51)]})[0]) == 50
+    for bad in ("e-1", ["e-01"], ["e-"], [True], [f"e-{n}" for n in range(1, 52)]):
+        with pytest.raises(InvalidInput):
+            seen_ids({"seen": bad})
 
 
 def test_shown_set_is_bounded_per_window_and_expires():
