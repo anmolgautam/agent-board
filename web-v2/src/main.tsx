@@ -15,8 +15,7 @@ createRoot(root).render(
     {showGallery && window.location.pathname === "/gallery" ? (
       <Gallery />
     ) : (
-      // Live stays off until the SSE track adds a stream endpoint; without one the client only probes a 404.
-      <DataProvider adapter={adapter}>
+      <DataProvider adapter={adapter} live>
         <App />
       </DataProvider>
     )}

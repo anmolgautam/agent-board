@@ -20,6 +20,7 @@ from ..server_presence import snapshot_activity
 from ..store_presence import PresenceActivity
 from ..store_threads import AllBoards, BoardScope
 from .errors import ApiError
+from .live_feed import LiveFeed
 from .pagination import CursorCodec
 from .reader import ReadPool
 
@@ -88,6 +89,10 @@ class ApiContext:
     _validate: Callable[[], None]
     _service: "BoardService | None" = None
 
+    def validate(self) -> None:
+        """Recheck the admitted cookie and visibility against in-memory owner state."""
+        self._validate()
+
     async def compute[T](self, work: Callable[[], T]) -> T:
         """Run bounded computation outside the reader snapshot."""
         if self._service is None:
@@ -112,6 +117,7 @@ class ApiState:
     def __init__(self, service: "BoardService", path: Path) -> None:
         self._service = service
         self.readers = ReadPool(path)
+        self.live = LiveFeed(path)
         self._generation = secrets.token_hex(16)
         self._principal_key = secrets.token_bytes(32)
         self._cursors = CursorCodec(secrets.token_bytes(32), self._generation)

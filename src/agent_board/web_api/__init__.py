@@ -1,5 +1,6 @@
 """Versioned, read-only resources for the local owner UI."""
 
+import asyncio
 import logging
 from typing import Literal
 
@@ -84,7 +85,11 @@ def dispatch(legacy: ASGIApp, api: ASGIApp) -> ASGIApp:
 
     async def application(scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] == "http" and (path == "/api/v1" or path.startswith("/api/v1/")):
+        if scope["type"] == "lifespan" and isinstance(api, FastAPI) and isinstance(api.state.read_api, ApiState):
+            closing = scope.get("board.closing", asyncio.Event())
+            async with api.state.read_api.live.running(closing):
+                await legacy(scope, receive, send)
+        elif scope["type"] == "http" and (path == "/api/v1" or path.startswith("/api/v1/")):
             await api(scope, receive, send)
         else:
             await legacy(scope, receive, send)
@@ -94,7 +99,7 @@ def dispatch(legacy: ASGIApp, api: ASGIApp) -> ASGIApp:
 
 def create_api_app(state: ApiState | None = None) -> FastAPI:
     """Build the public API, with its schema available to the offline generator."""
-    from . import boards, docs, tasks
+    from . import boards, docs, live, tasks
 
     app = FastAPI(
         telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
@@ -122,6 +127,7 @@ def create_api_app(state: ApiState | None = None) -> FastAPI:
     async def session(context: OwnerContext) -> SessionStatus:
         return SessionStatus(authenticated=True, generation=context.generation)
 
+    router.include_router(live.router)
     router.include_router(boards.router)
     router.include_router(tasks.router)
     router.include_router(docs.router)

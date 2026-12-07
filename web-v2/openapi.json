@@ -1216,6 +1216,55 @@
         "title": "IdRun",
         "type": "object"
       },
+      "Invalidate": {
+        "description": "Public resource keys affected by a committed board event.",
+        "properties": {
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "enum": [
+                "overview",
+                "tasks",
+                "task",
+                "thread",
+                "activity",
+                "presence",
+                "agents"
+              ],
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "board",
+          "task",
+          "kinds"
+        ],
+        "title": "Invalidate",
+        "type": "object"
+      },
       "Kind": {
         "enum": [
           "heading",
@@ -1226,6 +1275,25 @@
           "table"
         ],
         "type": "string"
+      },
+      "Limit": {
+        "description": "Fall back to visible polling before another admission attempt.",
+        "properties": {
+          "retry_after_s": {
+            "const": 30,
+            "default": 30,
+            "title": "Retry After S",
+            "type": "integer"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "title": "Limit",
+        "type": "object"
       },
       "ListItem": {
         "description": "One ordered or bulleted item at a one-based depth.",
@@ -2084,6 +2152,25 @@
         "title": "RawCard",
         "type": "object"
       },
+      "Reset": {
+        "description": "Discard the cursor and bootstrap a fresh snapshot.",
+        "properties": {
+          "reason": {
+            "const": "cursor",
+            "default": "cursor",
+            "title": "Reason",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "title": "Reset",
+        "type": "object"
+      },
       "ReviewAcceptEvent": {
         "description": "A review request settled by the lead's acceptance.",
         "properties": {
@@ -2405,6 +2492,21 @@
         ],
         "title": "Source",
         "type": "object"
+      },
+      "StreamPayload": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Invalidate"
+          },
+          {
+            "$ref": "#/components/schemas/Reset"
+          },
+          {
+            "$ref": "#/components/schemas/Limit"
+          }
+        ],
+        "description": "JSON data of an invalidate, reset or limit SSE frame.",
+        "title": "StreamPayload"
       },
       "SystemEvent": {
         "description": "Other event types carry an empty public payload.",
@@ -5470,6 +5572,194 @@
           }
         },
         "summary": "Get Raw"
+      }
+    },
+    "/api/v1/events/live": {
+      "get": {
+        "description": "Replay scoped changes and continue from the same dispatch fence.",
+        "operationId": "streamEvents",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "generation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Generation"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bootstrap",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Bootstrap"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last-Event-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-event-data-schema": {
+                  "$ref": "#/components/schemas/StreamPayload"
+                }
+              }
+            },
+            "description": "SSE events with JSON data from StreamPayload. Control frames omit the event ID."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Method Not Allowed"
+          },
+          "406": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Live"
       }
     },
     "/api/v1/overview": {
