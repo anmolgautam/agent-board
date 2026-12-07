@@ -227,3 +227,56 @@ def test_owner_batch_hides_archived_helpers_too(board):
     board.clock.advance(7 * HOUR)
     page = board.store.who_owner([CHANNEL])[CHANNEL]
     assert "idle-helper" not in [a.name for a in page.agents] and page.archived_hidden == 1
+
+
+def _archive_refused(board, name):
+    with pytest.raises(InvalidInput):
+        store_archive.check_may_archive(board.store._db, "owner", name)
+
+
+def test_named_reviewer_stays_protected_while_the_review_waits_on_the_owner(board):
+    from agent_board import store_review
+
+    _helper(board, "rev", kind="claude")
+    task, claim = board.start()
+    store_review.set_pool(board.store, COORDINATOR, task, ["rev"])
+    board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    decision = board.question(task, claim)
+    assert board.store.handoff(COORDINATOR, task).state == "blocked_owner"
+    board.clock.advance(7 * HOUR)
+    assert "rev" in _names(board)
+    _archive_refused(board, "rev")
+    board.store.decision_answer(COORDINATOR, decision.data["decision_id"], "overall")
+    assert "rev" in _names(board)
+    _archive_refused(board, "rev")
+
+
+def test_current_pool_members_stay_protected_until_the_pool_replaces_them(board):
+    from agent_board import store_review
+
+    for name in ("rev", "alt", "next"):
+        _helper(board, name, kind="claude")
+    task, claim = board.start()
+    store_review.set_pool(board.store, COORDINATOR, task, ["rev", "alt"])
+    board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    board.clock.advance(7 * HOUR)
+    assert {"rev", "alt"} <= set(_names(board))
+    _archive_refused(board, "alt")
+    store_review.set_pool(board.store, COORDINATOR, task, ["next", "alt"])
+    names = set(_names(board))
+    assert {"next", "alt"} <= names and "rev" not in names
+    _archive_refused(board, "alt")
+    store_archive.check_may_archive(board.store._db, "owner", "rev")
+
+
+def test_slot_holder_stays_protected(board):
+    _helper(board, "holder")
+    task = board.create()
+    with board.store._write():
+        board.store._db.execute(
+            "INSERT INTO slot_tickets(name,agent,room,ttl,held,expires_at) VALUES ('gpu','holder',?,60,1,?)",
+            (int(task.lstrip("T")), board.clock.now() + 60),
+        )
+    board.clock.advance(7 * HOUR)
+    assert "holder" in _names(board)
+    _archive_refused(board, "holder")

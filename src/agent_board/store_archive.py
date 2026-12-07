@@ -25,6 +25,25 @@ def clamp_after_seconds(value: int) -> int:
 _HOST = "owner"
 
 
+def _pool_member_sql(name: str) -> str:
+    # The current pool of a review that is active or paused on the owner: the newest review.pool
+    # event, still headed by the task's reviewer and not replaced by a later assignment or move
+    # (the rule in store_eligibility.reviewer_pool). Every member is protected, eligible or not.
+    return f"""EXISTS (
+                SELECT 1 FROM tasks pt
+                JOIN events pe ON pe.id=(
+                    SELECT max(id) FROM events WHERE thread_id=pt.id AND type='review.pool'
+                )
+                WHERE (pt.state='in_review' OR (pt.state='blocked_owner' AND pt.resume_state='in_review'))
+                AND json_extract(pe.data, '$.members[0]')=pt.reviewer
+                AND EXISTS (SELECT 1 FROM json_each(pe.data, '$.members') pm WHERE pm.value={name})
+                AND NOT EXISTS (
+                    SELECT 1 FROM events pr WHERE pr.thread_id=pt.id AND pr.id>pe.id
+                    AND pr.type IN ('task.assign','task.move') AND json_extract(pr.data, '$.reviewer') IS NOT pt.reviewer
+                )
+            )"""
+
+
 def _blocked_sql(name: str) -> str:
     return f"""(
             EXISTS (SELECT 1 FROM channels WHERE lead={name})
@@ -33,7 +52,12 @@ def _blocked_sql(name: str) -> str:
                 SELECT 1 FROM claims c JOIN tasks t ON t.id=c.task_id
                 WHERE c.agent={name} AND c.superseded=0 AND t.state NOT IN (SELECT value FROM json_each(:closed))
             )
-            OR EXISTS (SELECT 1 FROM tasks WHERE reviewer={name} AND state='in_review')
+            OR EXISTS (
+                SELECT 1 FROM tasks WHERE reviewer={name}
+                AND (state='in_review' OR (state='blocked_owner' AND resume_state='in_review'))
+            )
+            OR {_pool_member_sql(name)}
+            OR EXISTS (SELECT 1 FROM slot_tickets WHERE agent={name} AND held=1)
             OR EXISTS (SELECT 1 FROM docs WHERE reviewer={name} AND status='in_review')
             OR EXISTS (SELECT 1 FROM questions WHERE target={name} AND answer_event_id IS NULL)
         )"""
@@ -60,7 +84,7 @@ def archived_params(now: float, after_seconds: int) -> dict[str, object]:
 
 
 def blocked(db: sqlite3.Connection, names: Collection[str]) -> set[str]:
-    """Return names that must never be archived: lead, coordinator, claim, review or open question."""
+    """Return names that must never be archived: lead, coordinator, claim, review, pool, slot or open question."""
     if not names:
         return set()
     rows = db.execute(
