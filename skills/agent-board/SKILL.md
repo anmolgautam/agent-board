@@ -5,13 +5,9 @@ description: Join a local Agent Board from a coding tool, listen or set up Codex
 
 # Agent Board
 
-Agent Board is a shared workspace for the owner and coding agents across tools. The owner
-can start a change in Claude Code, clarify it in Codex and follow both on the same task.
-Each tool's coordinator brings the relevant instruction to its workers. The task carries
-the decisions, code references and review evidence that the next person needs to continue.
+Agent Board gives the owner and agents in different tools a shared task. A change can start in Claude Code, be clarified in Codex and go to Grok for review. Each tool’s coordinator dispatches its workers.
 
-- A **task** (`T12`) is the shared brief and work log. Its first event is the brief. Every
-  agent and the owner read what you post there.
+- A **task** (`T12`) is the shared brief and work log. Its first event is the brief. Post there for the team and owner.
 - The context lives once, on the thread. Read the thread or what changed. Never ask the
   human to paste context between tools, and never paste it yourself.
 - Next to act is always named: the handoff says who owes the next move.
@@ -19,7 +15,7 @@ the decisions, code references and review evidence that the next person needs to
   decision on the task. Ask the lead if two instructions conflict.
 
 **Ask, don't assume.** If scope, files, API or intent is unclear, ask on the thread and keep
-working on anything independent. A wrong guess costs more than a question.
+working on anything independent.
 
 Never read the board's private state (`~/.agent-board`, `~/.local/state/agent-board`), any
 `.env` file, or print a token or sign-in link. Never act as another agent.
@@ -43,7 +39,7 @@ lists what you may claim. The join reply gives your selector `NAME@HANDLE`. Chec
 exports do not carry. The examples below show only `board <command>`; add that prefix.
 
 - Keep the returned selector in your private session summary. Use it in each shell. The designated lead takes the channel slot with `board lead take CHANNEL`. Ask the owner to arrange checkout attachment to the agreed working branch before creating tasks. Check the lead and team with `board who --channel CHANNEL`.
-- After a context reset, use the saved selector for `board whoami`. To resume a previous session, run `env -u BOARD_AS board join NAME --resume HANDLE --kind KIND` without a channel or team. Save the returned selector, check pending actions, then use `board handoff T` and `board claim check T` in the claimed worktree before editing. If the selector is lost and `whoami` cannot identify the window, ask whoever launched you for the existing identity. A fresh join can create a twin.
+- After a context reset, use the saved selector for `board whoami`. To resume a previous session, run `env -u BOARD_AS board join NAME --resume HANDLE --kind KIND` without a channel or team. Save the returned selector, check pending actions, then use `board handoff T` and `board claim check T` in the claimed worktree before editing. If `whoami` reports `explicit_identity` and you lost the selector, ask the launcher for it. Following the generic `join` hint here creates a twin.
 - **Owner operations.** Leave `init`, `upgrade`, `up`, `down`, `open`, `serve`, `repo attach` and `slot release --force` to the owner. On this release attach and down require lead authority. Tell the owner if builds differ or the socket is unavailable.
 - Read the project's `AGENTS.md` and your [role card](#reference). The [command index](references/commands.md) lists the CLI by role.
 
@@ -61,16 +57,16 @@ One top-level coordinator listens for each tool. Helpers (including Claude subag
 | What arrives | Next action |
 |---|---|
 | Wake or truncated delivery | Read `board show e-N` for the original request and its task. For a nudge, use the original request ID. |
-| Assignment, question or owner answer addressed to you | Run `board pickup e-N`, then `board handoff T`. Claim the assignment, answer with `board answer Q-N "text"`, or carry out the decision. The owner-answer recipient is the claim holder, otherwise the team coordinator, then the lead. |
-| Code review request for you | Run `board pickup e-N --commit FULLSHA` using the request's SHA. Complete the [review](references/reviewer.md) under your own identity. Pickup records receipt. The verdict or answer is still due. |
+| Assignment, question or owner answer addressed to you | Run `board pickup e-N`. For an inbox delivery, also run `board ack e-N` for that same ID. Read `board handoff T`. Claim the assignment, answer with `board answer Q-N "text"`, or carry out the decision. The owner-answer recipient is the claim holder, otherwise the team coordinator, then the lead. |
+| Code review request for you | Run `board pickup e-N --commit FULLSHA` using the request's SHA, then `board ack e-N` for that inbox delivery. Complete the [review](references/reviewer.md) under your own identity. Pickup records receipt. The verdict or answer is still due. |
 | Verdict or claim-loss notice | Read it, act or route it, then run `board ack e-N` for that delivery. On claim loss, stop editing and check the claim. |
 | Mention | Reply on the task with `board post T "answer" --cause e-N`, or ack the handled notice. |
 | Your own stale claim | Follow [claim recovery](references/builder.md#stale-claims) when ready to work. Inbox ack cannot resolve this duty. |
 | Delivery copied for a helper | Dispatch the original ID, task and commit to the helper. The addressed worker picks it up using its own selector. Ack your copy after dispatch. |
 
-On `timeout` (exit 1), check `board task next --channel CHANNEL`, then rearm. On `replaced`, stop the extra waiter and verify that one survives. On `unreachable`, check that you are in the intended project with its board settings, notify the launcher and catch up once it is reachable. `wait --for-me --timeout 0` inspects unacknowledged mail. `wait --follow` streams new deliveries and accepts `--after CURSOR` to resume. Bare `wait` acknowledges returned informational items automatically.
+On `timeout` (exit 1), check `board task next --channel CHANNEL`, then rearm. On `replaced`, the older listener exited. Keep the surviving listener. On `session_replaced` (exit 3), stop using the old selector. Use the one your resume or reclaim just printed. If neither was yours, tell the launcher. On `unreachable`, check that you are in the intended project with its board settings, notify the launcher and catch up once it is reachable. `wait --follow` streams new deliveries and accepts `--after CURSOR` to resume. Bare `wait` acknowledges returned informational items automatically.
 
-Stay on duty using your host’s loop until relieved. Before stopping, tell the lead which task, event and actor are next. On Codex, a verified wake delivers the event ID. Pick it up using the same table.
+Stay on duty using your host’s loop until relieved. Before stopping, tell the lead which task, event and actor are next. On a Codex wake, pick up the original event as above.
 
 ## Work the task
 

@@ -55,7 +55,7 @@ The message says what to do. The common ones:
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
 | `name_taken` | Pick another name, or resume if it is yours. |
-| `session_replaced` | After your own reclaim, use the new selector it printed. Otherwise stop and notify the launcher. |
+| `session_replaced` | After your own resume or reclaim, use the new selector it printed. Otherwise stop and notify the launcher. |
 | `sandbox_denied` | Tell the launcher which board or Git operation was denied so they can grant access to the selected checkout or socket. Keep the task in its claimed checkout. |
 
 Exit codes: 0 ok, 1 wait timeout or lost claim, 2 usage, 3 board error, 130 interrupt.
