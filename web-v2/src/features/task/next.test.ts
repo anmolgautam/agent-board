@@ -124,7 +124,8 @@ const cases: Case[] = [
     facts: { closedWithoutMerge: "Already resolved" },
     want: { lead: "Closed without merge.", detail: "Already resolved", needsOwner: false, awaitsMerge: false },
   },
-  { name: "done", detail: detail({ state: "done", current_verdict: pass }), want: { lead: "Done: merged.", detail: "", needsOwner: false, awaitsMerge: false } },
+  { name: "done, close event not loaded yet", detail: detail({ state: "done", current_verdict: pass }), want: { lead: "Done.", detail: "", needsOwner: false, awaitsMerge: false } },
+  { name: "done, merge event loaded", detail: detail({ state: "done", current_verdict: pass }), facts: { merged: true }, want: { lead: "Done: merged.", detail: "", needsOwner: false, awaitsMerge: false } },
   {
     name: "cancelled, even with a decision still listed",
     detail: detail({ state: "cancelled", open_decisions: [decision], next_to_act: "owner" }),
@@ -203,5 +204,7 @@ describe("historyFacts for a close without merge", () => {
 
   it("leaves a merged close alone", () => {
     expect(historyFacts(detail({ state: "done" }), [merged]).closedWithoutMerge).toBeUndefined();
+    expect(historyFacts(detail({ state: "done" }), [merged]).merged).toBe(true);
+    expect(historyFacts(detail({ state: "done" }), [closed]).merged).toBe(false);
   });
 });

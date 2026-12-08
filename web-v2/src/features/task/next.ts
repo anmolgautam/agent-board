@@ -22,6 +22,8 @@ export interface HistoryFacts {
   cancelReason?: string;
   /** The close reason (possibly empty) when a loaded merge entry is a close without merge. */
   closedWithoutMerge?: string;
+  /** True when a loaded merge entry carries a SHA. */
+  merged?: boolean;
 }
 
 function clamp(text: string, max = 260): string {
@@ -37,7 +39,8 @@ export function historyFacts(detail: TaskDetail, events: readonly BoardEvent[]):
   const commit = id === null ? undefined : events.find((event) => event.id === id)?.sha;
   const cancel = detail.state === "cancelled" ? [...events].reverse().find((event) => event.type === "cancel") : undefined;
   const closed = detail.state === "done" ? events.find(isCloseWithoutMerge) : undefined;
-  return { commit, cancelReason: cancel?.reason, closedWithoutMerge: closed?.reason };
+  const merged = detail.state === "done" && events.some((event) => event.type === "merge" && !isCloseWithoutMerge(event));
+  return { commit, cancelReason: cancel?.reason, closedWithoutMerge: closed?.reason, merged };
 }
 
 /**
@@ -96,7 +99,8 @@ function stateStep(detail: TaskDetail, facts: HistoryFacts): { lead: string; det
       return { lead: `${result} ${next}`, detail: verdict?.payload.text };
     }
     case "done":
-      return facts.closedWithoutMerge === undefined ? { lead: "Done: merged." } : { lead: "Closed without merge.", detail: facts.closedWithoutMerge };
+      if (facts.closedWithoutMerge !== undefined) return { lead: "Closed without merge.", detail: facts.closedWithoutMerge };
+      return { lead: facts.merged === true ? "Done: merged." : "Done." };
     case "cancelled":
       return { lead: "Cancelled: nothing left to do.", detail: facts.cancelReason };
   }

@@ -214,6 +214,11 @@ describe("a close without merge", () => {
     expect(verbOf(closed)).toBe("closed");
   });
 
+  it("labels the Merge chip as a close, not a merge", () => {
+    expect(buildStory([closed]).chips.find((chip) => chip.stage === "merge")?.label).toBe("Closed without merge");
+    expect(buildStory([merged]).chips.find((chip) => chip.stage === "merge")?.label).toBeUndefined();
+  });
+
   it("keeps the merge wording when there is a SHA", () => {
     expect(group("merge", buildStory([merged])).title).toBe("Merged");
     expect(verbOf(merged)).toBe("merged");

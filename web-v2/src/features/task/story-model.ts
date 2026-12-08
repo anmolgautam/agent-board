@@ -36,6 +36,8 @@ export interface Chip {
   state: ChipState;
   anchor?: string;
   count?: number;
+  /** Replaces the stage's usual label, for a close without merge. */
+  label?: string;
 }
 
 export interface Story {
@@ -238,7 +240,10 @@ function chipsFor(groups: StoryGroup[], holders: Map<string, Holder>): Pick<Stor
     const group = has(stage);
     const anchor = group?.anchor;
     if (stage === "findings" && group !== undefined && unfixed > 0) return { stage, state: "open", anchor, count: unfixed };
-    if (group !== undefined) return { stage, state: "done", anchor };
+    if (group !== undefined) {
+      const closed = stage === "merge" && group.entries.some((entry) => entry.type === "message" && isCloseWithoutMerge(entry.event));
+      return closed ? { stage, state: "done", anchor, label: "Closed without merge" } : { stage, state: "done", anchor };
+    }
     if ((stage === "findings" || stage === "fix") && has("findings") === undefined && has("fix") === undefined) {
       return { stage, state: "skipped" };
     }
