@@ -44,8 +44,7 @@ def test_other_channel_can_start_and_gets_a_hint_for_global_operations(http_boar
     again = invoke("up", identity=selected, cwd=root)
     assert again.returncode == 0 and secondary["login_hint"] in again.stdout
     stop = invoke("down", identity=selected, cwd=root)
-    assert stop.returncode != 0 and stop.stderr.startswith("not_allowed")
-    assert f"control channel {first}" in stop.stderr
+    assert stop.returncode == 3 and stop.stderr.startswith("owner_terminal_only")
     control_again = invoke("--json", "up", identity=f"codex-lead-first@{control['handle']}", cwd=root)
     assert control_again.returncode == 0 and "login_url" not in json.loads(control_again.stdout)
 

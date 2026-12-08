@@ -25,6 +25,8 @@ _NOT_ALLOWED_LINES = {
                      "Fix: Assign a builder of a different kind from the reviewer",
 }
 
+_OWNER_COMMANDS = {"repo": "board --as LEAD@HANDLE repo attach (add --branch BRANCH the first time)", "down": "board down"}
+
 _RECOVERY_REASONS = {
     "active_elsewhere": "This identity is active elsewhere.",
     "many_bindings": "This window has several bindings for that identity.",
@@ -43,6 +45,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):
             return f"invalid_input (vague_name). Try {suggestion} with matching role and focus. Reserved tool prefixes and slugs over 27 characters use other."
+    if error.code == "owner_terminal_only" and args is not None and args.command in _OWNER_COMMANDS:
+        return f"owner_terminal_only: Ask the owner to run {_OWNER_COMMANDS[args.command]} in their own terminal."
     reason = error_reason(error.code, error.details.get("reason"))
     if reason in _RECOVERY_REASONS:
         return f"{error.code}: {_RECOVERY_REASONS[reason]} Fix: Ask the person who launched you for your selector."
