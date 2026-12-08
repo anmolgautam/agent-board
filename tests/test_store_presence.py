@@ -290,3 +290,97 @@ def test_foreign_unread_scan_cost_keeps_foreign_rows_out_of_output(presence, boa
     unread = _agent(projected, BUILDER).unread
     assert (unread.count, unread.capped, unread.oldest_event, unread.oldest_at) == (0, False, None, None)
     print(f"Presence with 100k foreign inbox rows: {elapsed:.2f} ms")
+
+
+def _listening(presence, board, *, waits=None, recent=None, mono=1000.0, started=0.0, actor=BUILDER, **kwargs):
+    activity = presence.PresenceActivity({}, waits or {}, recent or {}, mono, started)
+    return _who(presence, board, actor=actor, activity=activity, **kwargs)
+
+
+def _pend_for_lead(board):
+    task, claim = board.start()
+    return board.question(task, claim)
+
+
+def _episode(handle, ended_mono):
+    from agent_board.presence import WaitEpisode
+    return WaitEpisode(handle, ended_mono, 0.0)
+
+
+def _handle(board, name):
+    return board.store._db.execute("SELECT handle FROM sessions WHERE name=?", (name,)).fetchone()[0]
+
+
+@pytest.mark.parametrize(("idle", "shown"), [(599, False), (600, True), (601, True)])
+def test_pending_agent_without_wait_is_not_listening_at_the_threshold(presence, board, idle, shown):
+    _pend_for_lead(board)
+    recent = {COORDINATOR: _episode(_handle(board, COORDINATOR), 1000 - idle)}
+    row = _agent(_listening(presence, board, recent=recent), COORDINATOR)
+    assert (row.not_listening is not None) is shown
+    if shown:
+        assert row.not_listening.idle_seconds == idle
+        assert row.not_listening.oldest_event == "e-3"
+        assert row.not_listening.oldest_task is not None
+        assert row.not_listening.oldest_at == 100.0
+
+
+def test_open_wait_is_never_not_listening(presence, board):
+    from agent_board.presence import WaitTicket
+    _pend_for_lead(board)
+    handle = _handle(board, COORDINATOR)
+    recent = {COORDINATOR: _episode(handle, 0)}
+    for ticket in (WaitTicket(handle), WaitTicket(handle, blocked_since=5.0)):
+        row = _agent(_listening(presence, board, waits={COORDINATOR: ticket}, recent=recent), COORDINATOR)
+        assert row.not_listening is None
+
+
+def test_agent_without_pending_actions_is_not_flagged(presence, board):
+    recent = {BUILDER: _episode(_handle(board, BUILDER), 0)}
+    assert _agent(_listening(presence, board, recent=recent), BUILDER).not_listening is None
+
+
+def test_unobserved_wait_counts_from_the_later_of_server_start_and_oldest_action(presence, board):
+    _pend_for_lead(board)  # oldest pending event is stamped at wall time 100
+    assert _agent(_listening(presence, board, started=0.0), COORDINATOR).not_listening is None
+    board.clock.advance(600)
+    row = _agent(_listening(presence, board, started=0.0), COORDINATOR)
+    assert row.not_listening is not None and row.not_listening.idle_seconds == 600
+    assert _agent(_listening(presence, board, started=250.0), COORDINATOR).not_listening is None
+
+
+def test_no_activity_or_ended_session_is_never_flagged(presence, board):
+    _pend_for_lead(board)
+    board.clock.advance(5000)
+    assert _agent(_who(presence, board), COORDINATOR).not_listening is None
+    with board.store._write():
+        board.store._db.execute("UPDATE sessions SET ended_at=110 WHERE name=?", (COORDINATOR,))
+    assert _agent(_listening(presence, board, started=0.0), COORDINATOR).not_listening is None
+
+
+def test_helper_is_flagged_like_any_agent_and_exposes_its_parent(presence, board):
+    board.store.join("claude-helper", "claude", channels=[CHANNEL], team="claude")
+    with board.store._write():
+        board.store._db.execute("UPDATE agents SET joined_by=? WHERE name='claude-helper'", (BUILDER,))
+    task = board.create()
+    board.store.post(COORDINATOR, task, "@claude-helper please look")
+    board.clock.advance(700)
+    row = _agent(_listening(presence, board, started=0.0), "claude-helper")
+    assert row.helper_of == BUILDER and row.not_listening is not None
+
+
+def test_owner_batch_flags_per_channel(presence, board):
+    _pend_for_lead(board)
+    board.clock.advance(700)
+    activity = presence.PresenceActivity({}, {}, {}, 1000.0, 0.0)
+    with board.store._read() as now:
+        pages = presence.who_owner(board.store._db, [CHANNEL], now=now, activity=activity)
+    assert _agent(pages[CHANNEL], COORDINATOR).not_listening is not None
+
+
+def test_threshold_is_configurable(presence, board):
+    _pend_for_lead(board)
+    recent = {COORDINATOR: _episode(_handle(board, COORDINATOR), 1000 - 120)}
+    activity = presence.PresenceActivity({}, {}, recent, 1000.0, 0.0)
+    with board.store._read() as now:
+        page = presence.who(board.store._db, BUILDER, CHANNEL, now=now, activity=activity, not_listening_after_seconds=60)
+    assert _agent(page, COORDINATOR).not_listening is not None

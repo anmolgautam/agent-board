@@ -2,7 +2,9 @@
 
 from dataclasses import replace
 
-from agent_board.store_presence import AgentPresence, ClaimPresence, LeadPresence, ReviewOwed, UnreadPresence, WhoPage
+from agent_board.store_presence import (
+    AgentPresence, ClaimPresence, LeadPresence, NotListening, ReviewOwed, UnreadPresence, WhoPage,
+)
 from agent_board.web_presence import PRESENCE_STYLE, render_presence
 
 
@@ -129,3 +131,32 @@ def test_rendered_fields_are_escaped_and_task_links_stay_local():
         assert escaped in html
     assert "<img" not in html
     assert 'href="/tasks/../other"' not in html
+
+
+def test_not_listening_agent_shows_status_and_owner_notice_with_oldest_action():
+    quiet_one = NotListening(720, "e-41", "T7", 400.0)
+    page = _page(_agent("ada", not_listening=quiet_one), _agent("bob"))
+
+    html = render_presence(page, now=1200)
+
+    assert "Not listening · 12 min" in html
+    notice = html[html.index("bp-notice"):]
+    assert "ada" in notice and "e-41" in notice and "13 min" in notice
+    assert '<a href="/tasks/T7">T7</a>' in notice
+    assert "bob" not in notice
+
+
+def test_notice_names_a_roomless_action_and_caps_the_agent_list():
+    flagged = [_agent(f"agent{index}", not_listening=NotListening(600, f"e-{index}", None, 100.0)) for index in range(7)]
+
+    html = render_presence(_page(*flagged), now=1200)
+
+    notice = html[html.index("bp-notice"):]
+    assert notice.count("<li>") == 5
+    assert "2 more" in notice
+    assert "<a href=\"/tasks/" not in notice
+
+
+def test_no_notice_without_a_not_listening_agent():
+    assert "bp-notice" not in render_presence(_page(_agent("ada")), now=1200)
+    assert "Not listening" not in render_presence(_page(_agent("ada")), now=1200)

@@ -2,7 +2,7 @@
 
 import pytest
 
-from agent_board.presence import WaitEpisode, WaitTicket, status, waiting_since
+from agent_board.presence import WaitEpisode, WaitTicket, idle_without_wait, status, waiting_since
 
 
 def test_ended_overrides_seen_and_waiting():
@@ -63,3 +63,71 @@ def test_recent_episode_preserves_first_wall_time():
 
 def test_replaced_ticket_keeps_object_identity():
     assert WaitTicket("current") != WaitTicket("current")
+
+
+def test_open_wait_is_never_idle_even_before_it_blocks():
+    assert idle_without_wait(
+        live_handle="current", monotonic_now=5000, wall_now=5000, floor=0,
+        ticket=WaitTicket("current"), last_wait=WaitEpisode("current", 1, 1),
+    ) is None
+    assert idle_without_wait(
+        live_handle="current", monotonic_now=5000, wall_now=5000, floor=0,
+        ticket=WaitTicket("current", blocked_since=10),
+    ) is None
+
+
+def test_idle_counts_from_the_last_wait_end_on_the_monotonic_clock():
+    assert idle_without_wait(
+        live_handle="current", monotonic_now=700, wall_now=9999, floor=9999,
+        last_wait=WaitEpisode("current", 100, 50),
+    ) == 600
+
+
+def test_ticket_or_episode_of_another_window_does_not_count():
+    assert idle_without_wait(
+        live_handle="current", monotonic_now=700, wall_now=1000, floor=400,
+        ticket=WaitTicket("previous", blocked_since=1), last_wait=WaitEpisode("previous", 699, 1),
+    ) == 600
+
+
+def test_no_known_wait_counts_from_the_wall_clock_floor():
+    assert idle_without_wait(live_handle="current", monotonic_now=1, wall_now=1000, floor=400) == 600
+    assert idle_without_wait(live_handle="current", monotonic_now=1, wall_now=1000, floor=None) is None
+
+
+def test_ended_window_has_no_idle_time():
+    assert idle_without_wait(live_handle=None, monotonic_now=700, wall_now=1000, floor=0) is None
+
+
+def _who_reply(**changes):
+    agent = {
+        "name": "ada", "kind": "codex", "team": "claude", "roles": [], "helper_of": None, "session": "open",
+        "ended_at": None, "last_seen_at": 990.0, "status": "active", "status_since": 990.0, "waiting_since": None,
+        "claims": [], "claims_more": False, "reviews_owed": [],
+        "unread": {"count": 0, "capped": False, "oldest_event": None, "oldest_at": None},
+        "pickup": {"source": "w2"}, "archived": False, **changes,
+    }
+    return {
+        "channel": "#c", "now": 1000.0, "quiet_after_seconds": 600, "server_started_at": 0.0,
+        "lead": {"holder": None, "generation": 0, "status": None}, "coordinators": [],
+        "agents": [agent], "next_before": None, "archived_hidden": 0,
+    }
+
+
+def _rendered(reply):
+    from agent_board.cli_presence import project_who, render_who
+    return render_who(project_who(reply), clean=str)
+
+
+def test_who_shows_not_listening_with_oldest_action():
+    alert = {"idle_seconds": 720, "oldest_event": "e-41", "oldest_task": "T7", "oldest_at": 100.0}
+    text = _rendered(_who_reply(not_listening=alert))
+    row = next(line for line in text.splitlines() if line.startswith("ada"))
+    assert "not listening 12m" in row
+    assert "active" not in row
+
+
+def test_who_without_the_field_or_with_none_keeps_the_old_status():
+    for reply in (_who_reply(), _who_reply(not_listening=None)):
+        row = next(line for line in _rendered(reply).splitlines() if line.startswith("ada"))
+        assert "active, seen 10s ago" in row and "not listening" not in row

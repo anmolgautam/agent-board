@@ -12,6 +12,7 @@ from .store_presence import AgentPresence, WhoPage
 _TASK = re.compile(r"T[1-9][0-9]*")
 _STATUS = {"active": "Active", "waiting": "Waiting", "quiet": "Quiet", "ended": "Ended", "not seen": "Not seen"}
 _INACTIVE_AFTER = 24 * 60 * 60
+_NOTICE_LIMIT = 5
 _DIMMED = frozenset({"quiet", "ended", "not seen"})
 
 
@@ -83,6 +84,8 @@ def _details(row: AgentPresence, now: float, label: str) -> str:
 
 
 def _status(row: AgentPresence, now: float) -> tuple[str, str]:
+    if row.not_listening is not None:
+        return f"Not listening · {_age(row.not_listening.idle_seconds, 0)}", "quiet"
     label = _STATUS.get(row.status, "Unknown")
     if row.status == "waiting" and row.waiting_since is not None:
         label = f"{label} · {_age(now, row.waiting_since)}"
@@ -132,6 +135,26 @@ def _lead_note(page: WhoPage, now: float, *, control_channel: bool) -> str:
     return f'<p class="bp-lead">Lead quiet{duration}: session open{protected}.</p>'
 
 
+def _listening_notice(page: WhoPage, now: float) -> str:
+    flagged = [row for row in sorted(page.agents, key=_order) if row.not_listening is not None]
+    if not flagged:
+        return ""
+    items = []
+    for row in flagged[:_NOTICE_LIMIT]:
+        alert = row.not_listening
+        if alert is None:
+            continue
+        action = escape(alert.oldest_event)
+        if alert.oldest_task is not None and _TASK.fullmatch(alert.oldest_task):
+            action += f' on <a href="/tasks/{alert.oldest_task}">{alert.oldest_task}</a>'
+        items.append(
+            f"<li>{escape(row.name)} is not listening. Oldest pending action: {action},"
+            f" {_age(now, alert.oldest_at)} old.</li>"
+        )
+    more = f"<p>{len(flagged) - _NOTICE_LIMIT} more not listening</p>" if len(flagged) > _NOTICE_LIMIT else ""
+    return f'<div class="bp-notice bp-lead"><ul>{"".join(items)}</ul>{more}</div>'
+
+
 def render_presence(page: WhoPage, *, now: float, control_channel: bool = False) -> str:
     """Render one channel's presence from the supplied projection and time.
 
@@ -156,7 +179,7 @@ def render_presence(page: WhoPage, *, now: float, control_channel: bool = False)
     return (
         f'<section class="board-presence" aria-label="Who’s here in {escape(page.channel)}">'
         f'<header class="bp-header"><h2>Who’s here</h2><span>{active} active</span></header>'
-        f'<p class="bp-channel">{escape(page.channel)}</p>{body}{more}{_lead_note(page, now, control_channel=control_channel)}'
+        f'<p class="bp-channel">{escape(page.channel)}</p>{body}{more}{_lead_note(page, now, control_channel=control_channel)}{_listening_notice(page, now)}'
         f'<p class="bp-note">Quiet means no board request for over {quiet}. Credit status is unknown.</p>'
         '</section>'
     )

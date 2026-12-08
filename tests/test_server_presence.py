@@ -277,3 +277,19 @@ def test_first_check_delivery_does_not_start_wait_episode(presence_board, monkey
     assert status == 200
     assert event.id in {delivery["id"] for delivery in payload["entries"]}
     assert session.name not in board._last_wait
+
+
+def test_owner_batch_flags_agent_with_pending_action_and_no_wait(presence_board):
+    from agent_board import server_presence
+    board, store, clock, session = presence_board
+    channel = store._agent(session.name).channels[0]
+    store.join("second", "codex", channels=[channel])
+    store.post("first", "R1", "@second please look")
+    assert server_presence.snapshot_activity(board).started_at == board._started_at
+    clock.advance(30)
+    quiet = server_presence.who_owner(board, [channel])[channel]
+    assert all(row.not_listening is None for row in quiet.agents)
+    clock.advance(600)
+    flagged = {row.name: row for row in server_presence.who_owner(board, [channel])[channel].agents}
+    assert flagged["second"].not_listening is not None
+    assert flagged["first"].not_listening is None

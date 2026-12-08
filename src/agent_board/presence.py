@@ -5,6 +5,7 @@ from typing import Literal
 
 PresenceStatus = Literal["ended", "waiting", "not seen", "active", "quiet"]
 _WAIT_GAP_SECONDS = 10
+NOT_LISTENING_AFTER_SECONDS = 600
 
 
 @dataclass(slots=True, eq=False)
@@ -40,6 +41,32 @@ def waiting_since(
         if 0 <= monotonic_now - last_wait.ended_mono <= _WAIT_GAP_SECONDS:
             return last_wait.since
     return None
+
+
+def idle_without_wait(
+    *,
+    live_handle: str | None,
+    monotonic_now: float,
+    wall_now: float,
+    floor: float | None,
+    ticket: WaitTicket | None = None,
+    last_wait: WaitEpisode | None = None,
+) -> float | None:
+    """Return seconds the live window has had no open wait, or None when it is in one.
+
+    A ticket of the live window counts as an open wait even before it blocks.
+    Without a recorded episode the idle time runs from the wall-clock floor
+    (None means unknown, so no idle time is claimed).
+    """
+    if live_handle is None:
+        return None
+    if ticket is not None and ticket.handle == live_handle:
+        return None
+    if last_wait is not None and last_wait.handle == live_handle:
+        return max(0.0, monotonic_now - last_wait.ended_mono)
+    if floor is None:
+        return None
+    return max(0.0, wall_now - floor)
 
 
 def status(

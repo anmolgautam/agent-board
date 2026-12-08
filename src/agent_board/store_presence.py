@@ -6,14 +6,16 @@ from dataclasses import dataclass, replace
 import json
 import sqlite3
 
-from . import store_archive, store_pickup
+from . import store_actions, store_archive, store_pickup
 from .board_policy import BoardPolicyContext, resolve_board_policy
 from .errors import NotAllowed
-from .presence import SeenObservation, WaitEpisode, WaitTicket, status, waiting_since
+from .presence import (
+    NOT_LISTENING_AFTER_SECONDS, SeenObservation, WaitEpisode, WaitTicket, idle_without_wait, status, waiting_since,
+)
 from .states import closed_states_json
 from .store_common import MAX_PAGE_SIZE, _limit
 from .store_identity import canonical_name
-from .store_records import PickupRow
+from .store_records import PickupRow, read_events
 from .store_roles import membership
 from .store_threads import AllBoards, BoardScope, scoped_channels
 
@@ -66,6 +68,19 @@ class PickupPresence:
 
 
 @dataclass(frozen=True, slots=True)
+class NotListening:
+    """A live agent with pending actions that has had no open wait for the threshold.
+
+    Helpers are flagged like any agent; AgentPresence.helper_of names the parent.
+    """
+
+    idle_seconds: int
+    oldest_event: str
+    oldest_task: str | None
+    oldest_at: float
+
+
+@dataclass(frozen=True, slots=True)
 class AgentPresence:
     """A member's channel roles, persisted status and bounded open work."""
 
@@ -87,6 +102,7 @@ class AgentPresence:
     pickup: PickupPresence = PickupPresence()
     tool_name: str | None = None
     archived: bool = False
+    not_listening: NotListening | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +148,34 @@ class PresenceActivity:
     waits: Mapping[str, WaitTicket]
     recent: Mapping[str, WaitEpisode]
     monotonic_now: float
+    started_at: float | None = None
+
+
+def _not_listening(
+    db: sqlite3.Connection, channel: str, name: str, handle: str | None, now: float, threshold: int,
+    activity: PresenceActivity | None,
+) -> NotListening | None:
+    """Flag a live agent with pending actions and no open wait for the threshold."""
+    if activity is None or handle is None:
+        return None
+    idle = idle_without_wait(
+        live_handle=handle, monotonic_now=activity.monotonic_now, wall_now=now, floor=activity.started_at,
+        ticket=activity.waits.get(name), last_wait=activity.recent.get(name),
+    )
+    if idle is None or idle < threshold:
+        return None
+    params = {"actor": name, "channels": json.dumps([channel]), "size": 1, "include_answered": 0}
+    oldest = store_actions._actions(db, params)
+    if not oldest:
+        return None
+    event = read_events(db, oldest)[0]
+    episode = activity.recent.get(name)
+    if episode is None or episode.handle != handle:
+        # No observed wait: the action cannot have gone unheard before it existed.
+        idle = max(0.0, now - max(activity.started_at or 0.0, event.created_at))
+        if idle < threshold:
+            return None
+    return NotListening(int(idle), event.id, event.task_id, event.created_at)
 
 
 def _status(
@@ -328,6 +372,7 @@ def _pickup_presence(
 def _pages(
     db: sqlite3.Connection, channels: Sequence[str], before: str, size: int, now: float, quiet_after_seconds: int,
     activity: PresenceActivity | None, archive_after: int | None = None, include_archived: bool = False,
+    not_listening_after: int = NOT_LISTENING_AFTER_SECONDS,
 ) -> dict[str, WhoPage]:
     after = store_archive.clamp_after_seconds(archive_after if archive_after is not None else
             resolve_board_policy(BoardPolicyContext()).helper_archive_after_seconds)
@@ -379,6 +424,7 @@ def _pages(
                 name, row["kind"], row["team"], roles, row["helper_of"], session, ended, seen,
                 word, since, waiting, tuple(current[:_CLAIM_LIMIT]), len(current) > _CLAIM_LIMIT,
                 owed, unread[key], pickup, tool_name=row["tool_name"], archived=bool(row["archived"]),
+                not_listening=_not_listening(db, channel, name, row["live_handle"], now, not_listening_after, activity),
             ))
         cursor = agents[0].name if len(rows) > size and agents else None
         hidden = first["archived_total"]
@@ -392,6 +438,7 @@ def who(
     db: sqlite3.Connection, actor: str, channel: str, *, before: str | None = None,
     now: float, limit: int = MAX_PAGE_SIZE, activity: PresenceActivity | None = None,
     include_archived: bool = False, archive_after_seconds: int | None = None,
+    not_listening_after_seconds: int = NOT_LISTENING_AFTER_SECONDS,
 ) -> WhoPage:
     """Read one member page inside the caller's read transaction."""
     if membership(db, channel, actor) is None:
@@ -401,6 +448,7 @@ def who(
     quiet = resolve_board_policy(BoardPolicyContext()).quiet_after_seconds
     return _pages(
         db, [channel], cursor, size, now, quiet, activity, archive_after_seconds, include_archived,
+        not_listening_after_seconds,
     )[channel]
 
 
@@ -415,9 +463,10 @@ def who_owner(
 def presence(
     db: sqlite3.Connection, scope: BoardScope, channels: Sequence[str], *,
     per_channel: int = _OWNER_PAGE_SIZE, now: float, activity: PresenceActivity | None = None,
+    not_listening_after_seconds: int = NOT_LISTENING_AFTER_SECONDS,
 ) -> dict[str, WhoPage]:
     """Read authorized channel presence in the caller's read snapshot."""
     selected = scoped_channels(scope, channels)
     size = min(_limit(per_channel), _OWNER_PAGE_SIZE)
     quiet = resolve_board_policy(BoardPolicyContext()).quiet_after_seconds
-    return _pages(db, selected, "\uffff", size, now, quiet, activity)
+    return _pages(db, selected, "\uffff", size, now, quiet, activity, None, False, not_listening_after_seconds)
