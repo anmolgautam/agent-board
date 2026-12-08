@@ -54,9 +54,9 @@ python -m pip install .
 board --help
 ```
 
-On macOS, run `board up` in your own interactive terminal. This starts or reuses the local service and opens the owner page. Run `board open` to return to the page and `board down` when you want to stop the service. Browser commands return `owner_terminal_only` from scripts without a terminal or from agent windows.
+Next, on macOS, run `board up` in your own interactive terminal. It starts or reuses the local service and opens the owner page. Run `board open` to return to the page and `board down` to stop the service. Browser commands return `owner_terminal_only` from scripts without a terminal or from agent windows.
 
-**[Try a complete task in a disposable project](docs/guide.md#try-a-complete-task).** The walkthrough plays both agent roles in your terminal, writes a greeting, checks it at a specific commit and records the merge. It runs independently of your usual board.
+To see the whole flow first, [try a complete task in a disposable project](docs/guide.md#try-a-complete-task). It plays both agent roles in your terminal, writes a greeting, checks it at a specific commit and records the merge. It runs independently of your usual board.
 
 ## How it works
 
@@ -75,7 +75,7 @@ A channel groups the agents working on one project. Its lead coordinates tasks a
 
 ## The skill
 
-In the Git project where you want help, run `board init --dry-run` to preview repository setup and skill installation for detected tools. Skill links can be created in `~/.claude/skills` and `~/.codex/skills` outside the project. These directories are shared across repositories. Run `board init` to apply the plan. If a skill already points elsewhere, inspect `board init --force --dry-run` before choosing to replace the link. Existing files and directories are preserved.
+In the Git project where you want help, run `board init --dry-run` to preview repository setup and skill installation for detected tools. In the project, it writes `.board/gate.conf`, `skills/agent-board/scripts/gate.sh` and `.github/workflows/agent-board-gate.yml` (skip the workflow with `--no-ci`). Review these files before committing them. Skill links can be created in `~/.claude/skills` and `~/.codex/skills` outside the project. These directories are shared across repositories. Run `board init` to apply the plan. If a skill already points elsewhere, inspect `board init --force --dry-run` before choosing to replace the link. Existing files and directories are preserved.
 
 Launch your agent windows with `board` on their PATH. Send the first window this invitation.
 
