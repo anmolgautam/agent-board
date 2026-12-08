@@ -265,3 +265,30 @@ def test_presence_item_carries_not_listening_for_a_live_agent_with_pending_actio
     assert items[COORDINATOR].status == "quiet"
     quiet = read_presence(board.store._db, AllBoards(), board="#ctx-fix", before=None, limit=20, now=board.clock.now())
     assert all(item.not_listening is None for item in quiet)
+
+
+def test_presence_route_reads_pending_actions_on_the_real_read_pool(board):
+    from agent_board.presence import WaitEpisode
+    from conftest import COORDINATOR
+    task, claim = board.start()
+    board.question(task, claim)
+    board.clock.advance(700)
+    handle = board.store._db.execute("SELECT handle FROM sessions WHERE name=?", (COORDINATOR,)).fetchone()[0]
+    activity = PresenceActivity({}, {}, {COORDINATOR: WaitEpisode(handle, 0.0, 0.0)}, 1000.0, 0.0)
+    pool = ReadPool(board.path)
+    pool.start()
+
+    async def check():
+        context = ApiContext(
+            AllBoards(), "test-generation", CursorCodec(b"x" * 32, "test-generation"),
+            board.clock.now(), BootstrapCache().bind(b"principal"), lambda: activity, pool, lambda: None,
+        )
+        page = await list_presence(context, BoardPageQuery(board="#ctx-fix", limit=20))
+        return {item.name: item for item in page.items}
+
+    try:
+        items = asyncio.run(check())
+    finally:
+        pool.close()
+        pool.wait_closed()
+    assert items[COORDINATOR].not_listening is not None

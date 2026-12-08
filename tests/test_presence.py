@@ -131,3 +131,20 @@ def test_who_without_the_field_or_with_none_keeps_the_old_status():
     for reply in (_who_reply(), _who_reply(not_listening=None)):
         row = next(line for line in _rendered(reply).splitlines() if line.startswith("ada"))
         assert "active, seen 10s ago" in row and "not listening" not in row
+
+
+def test_accepted_wait_end_counts_even_when_the_wait_never_blocked():
+    assert idle_without_wait(
+        live_handle="current", monotonic_now=700, wall_now=9999, floor=0,
+        last_wait=WaitEpisode("current", 100, 50), listened=WaitEpisode("current", 650, 650),
+    ) == 50
+    assert idle_without_wait(
+        live_handle="current", monotonic_now=700, wall_now=9999, floor=0, listened=WaitEpisode("current", 650, 650),
+    ) == 50
+
+
+def test_accepted_wait_of_another_window_is_ignored():
+    assert idle_without_wait(
+        live_handle="current", monotonic_now=700, wall_now=1000, floor=400,
+        listened=WaitEpisode("previous", 699, 699),
+    ) == 600

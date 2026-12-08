@@ -51,19 +51,26 @@ def idle_without_wait(
     floor: float | None,
     ticket: WaitTicket | None = None,
     last_wait: WaitEpisode | None = None,
+    listened: WaitEpisode | None = None,
 ) -> float | None:
     """Return seconds the live window has had no open wait, or None when it is in one.
 
     A ticket of the live window counts as an open wait even before it blocks.
-    Without a recorded episode the idle time runs from the wall-clock floor
-    (None means unknown, so no idle time is claimed).
+    The latest end of a blocking episode or of an accepted wait (even one that
+    returned at once) of this window starts the idle time. Without either, it
+    runs from the wall-clock floor, the later of server start and the window's
+    first observation (None means unknown, so no idle time is claimed).
     """
     if live_handle is None:
         return None
     if ticket is not None and ticket.handle == live_handle:
         return None
-    if last_wait is not None and last_wait.handle == live_handle:
-        return max(0.0, monotonic_now - last_wait.ended_mono)
+    ends = [
+        episode.ended_mono for episode in (last_wait, listened)
+        if episode is not None and episode.handle == live_handle
+    ]
+    if ends:
+        return max(0.0, monotonic_now - max(ends))
     if floor is None:
         return None
     return max(0.0, wall_now - floor)
