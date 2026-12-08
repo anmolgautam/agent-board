@@ -129,6 +129,9 @@ def assign(session: _Session, args: argparse.Namespace) -> dict[str, object]:
     from .cli import _text
 
     if args.reviewer is not None and "," in args.reviewer:
+        if args.cause is not None:
+            # The pool route does not replay causes yet, so a retry would write a second pool.
+            raise InvalidInput("A reviewer pool takes no cause", why="pool_cause")
         members = [canonical_name(name.strip()) for name in args.reviewer.split(",") if name.strip()]
         return {**session.task_request("POST", args.task, "reviewer-pool", members=members), "action": "assigned"}
     if args.restart and args.team is not None:

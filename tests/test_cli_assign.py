@@ -297,3 +297,13 @@ def test_assign_reports_a_changed_snapshot_with_the_handoff_fix(cli, http_board)
     from agent_board.errors import ClaimChanged
     line = fix_line(ClaimChanged(), Namespace(command="task", action="assign"))
     assert "board handoff T" in line
+
+
+def test_reviewer_pool_with_a_cause_refuses_pool_cause(cli, http_board):
+    # The pool route does not replay causes, so a retried caused command would add a second pool.
+    created = http_board.create()
+    task = created["task_id"]
+    text = refused(cli.call(COORDINATOR, "task", "assign", task, "--reviewer", f"{REVIEWER},{OBSERVER}",
+                            "--cause", created["id"]), "invalid_input: A reviewer pool takes no cause.")
+    assert "Fix: Drop --cause. Set the pool with board task assign T --reviewer A,B." in text
+    assert "review.pool" not in events(cli, task)

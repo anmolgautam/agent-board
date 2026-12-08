@@ -43,6 +43,7 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Pass one task id, or --channel for the oldest ready task.",
         ),
         "checkout_required": ("A fresh claim needs a checkout.", "board task claim T --new-worktree --cause e-N."),
+        "pool_cause": ("A reviewer pool takes no cause.", "Drop --cause. Set the pool with board task assign T --reviewer A,B."),
     },
     "invalid_transition": {
         "builder_active": ("The builder holds a live claim.", "Wait until the claim is stale, or board task cancel T --reason R."),
