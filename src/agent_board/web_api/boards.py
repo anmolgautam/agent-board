@@ -82,6 +82,7 @@ class NotListeningItem(_Projection):
     oldest_event: str
     oldest_task: str | None
     oldest_at: datetime
+    reason: Literal["action", "inbox_backlog"]
 
 
 class PresenceItem(_Projection):
@@ -487,7 +488,7 @@ def read_presence(
             unread=_count(unread[name]), pickup=_count(pickup.get(name, 0)),
             not_listening=None if alert is None else NotListeningItem(
                 idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
-                oldest_at=cast(datetime, _utc(alert.oldest_at)),
+                oldest_at=cast(datetime, _utc(alert.oldest_at)), reason=alert.reason,
             ),
         ))
     return result

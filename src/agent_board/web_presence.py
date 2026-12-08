@@ -144,8 +144,10 @@ def _listening_notice(page: WhoPage, now: float) -> str:
         action = escape(alert.oldest_event)
         if alert.oldest_task is not None and _TASK.fullmatch(alert.oldest_task):
             action += f' on <a href="/tasks/{alert.oldest_task}">{alert.oldest_task}</a>'
+        what = ("Unread backlog too large to check; oldest unread" if alert.reason == "inbox_backlog"
+                else "Oldest pending action")
         items.append(
-            f"<li>{escape(entry.name)} is not listening. Oldest pending action: {action},"
+            f"<li>{escape(entry.name)} is not listening. {what}: {action},"
             f" {_age(now, alert.oldest_at)} old.</li>"
         )
     hidden = page.alerts_more + max(0, len(page.alerts) - _NOTICE_LIMIT)

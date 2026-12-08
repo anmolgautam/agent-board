@@ -148,3 +148,10 @@ def test_accepted_wait_of_another_window_is_ignored():
         live_handle="current", monotonic_now=700, wall_now=1000, floor=400,
         listened=WaitEpisode("previous", 699, 699),
     ) == 600
+
+
+def test_who_marks_an_inbox_backlog_alert():
+    alert = {"idle_seconds": 720, "oldest_event": "e-41", "oldest_task": None, "oldest_at": 100.0,
+             "reason": "inbox_backlog"}
+    row = next(line for line in _rendered(_who_reply(not_listening=alert)).splitlines() if line.startswith("ada"))
+    assert "not listening 12m (unread backlog)" in row

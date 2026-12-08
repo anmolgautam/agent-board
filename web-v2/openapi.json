@@ -1386,13 +1386,22 @@
               }
             ],
             "title": "Oldest Task"
+          },
+          "reason": {
+            "enum": [
+              "action",
+              "inbox_backlog"
+            ],
+            "title": "Reason",
+            "type": "string"
           }
         },
         "required": [
           "idle_seconds",
           "oldest_event",
           "oldest_task",
-          "oldest_at"
+          "oldest_at",
+          "reason"
         ],
         "title": "NotListeningItem",
         "type": "object"

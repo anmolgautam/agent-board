@@ -231,3 +231,14 @@ def test_all_boards_presence_answers_with_large_shared_inboxes(board):
     assert {item.name: item.not_listening.oldest_event for item in page.items if item.not_listening} == {
         name: f"e-{oldest}" for name in names
     }
+
+
+def test_inbox_backlog_notice_says_the_unread_backlog_hid_the_action():
+    backlog = NotListening(900, "e-9", None, 100.0, "inbox_backlog")
+    page = _page(_agent("ada", not_listening=backlog))
+
+    html = render_presence(page, now=1200)
+
+    notice = html[html.index("bp-notice"):]
+    assert "ada is not listening. Unread backlog too large to check; oldest unread: e-9" in notice
+    assert "Oldest pending action" not in notice

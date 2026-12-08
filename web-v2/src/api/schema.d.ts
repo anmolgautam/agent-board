@@ -1038,6 +1038,11 @@ export interface components {
             oldest_event: string;
             /** Oldest Task */
             oldest_task: string | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "action" | "inbox_backlog";
         };
         /**
          * PresenceItem

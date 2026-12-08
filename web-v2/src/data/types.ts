@@ -130,6 +130,7 @@ export interface NotListening {
   oldest_at: string;
   oldest_event: string;
   oldest_task: string | null;
+  reason: "action" | "inbox_backlog";
 }
 
 export interface PresenceItem {

@@ -67,7 +67,9 @@ function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["t
         </p>
         {agent.not_listening && (
           <p className="agent-meta agent-alert">
-            Oldest pending action {agent.not_listening.oldest_event}
+            {agent.not_listening.reason === "inbox_backlog"
+              ? "Unread backlog too large to check; oldest unread"
+              : "Oldest pending action"} {agent.not_listening.oldest_event}
             {agent.not_listening.oldest_task && <> on <TaskId id={agent.not_listening.oldest_task} taskHref={taskHref} /></>}
           </p>
         )}
