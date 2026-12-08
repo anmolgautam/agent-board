@@ -173,3 +173,61 @@ def test_notice_comes_from_the_page_alert_list_not_the_rendered_roster():
     notice = html[html.index("bp-notice"):]
     assert "zed" in notice and "e-9" in notice
     assert "2 more not listening" in notice
+
+
+def test_all_boards_presence_answers_with_large_shared_inboxes(board):
+    import asyncio
+    import json
+    from time import perf_counter
+
+    from agent_board.store_presence import PresenceActivity
+    from agent_board.store_threads import AllBoards
+    from agent_board.web_api.boards import list_presence
+    from agent_board.web_api.context import ApiContext, BootstrapCache
+    from agent_board.web_api.pagination import BoardPageQuery, CursorCodec
+    from agent_board.web_api.reader import ReadPool
+    from conftest import COORDINATOR, legacy_channels
+    from helpers_server import CHANNEL
+
+    channels = [CHANNEL, *(f"board-{i}" for i in range(39))]
+    names = [f"reader-{i}" for i in range(12)]
+    for name in names:
+        board.store.join(name, "codex", channels=[CHANNEL], team="claude")
+        legacy_channels(board.store, name, channels, team="claude")
+    db = board.store._db
+    with board.store._write() as now:
+        room = db.execute("SELECT id FROM threads WHERE channel=? AND kind='room'", (CHANNEL,)).fetchone()[0]
+        post = (room, "post", COORDINATOR, "ready", now, json.dumps({"mentions": names}))
+        db.executemany(
+            "INSERT INTO events(thread_id,type,author,state,created_at,data) VALUES (?,?,?,?,?,?)",
+            [post] * 10_000,
+        )
+        db.execute(
+            "INSERT INTO inbox(agent,event_id) SELECT value,e.id FROM json_each(?) CROSS JOIN events e "
+            "WHERE e.thread_id=? AND e.type=?",
+            (json.dumps(names), room, "post"),
+        )
+        oldest = db.execute("SELECT min(id) FROM events WHERE thread_id=? AND type=?", (room, "post")).fetchone()[0]
+    board.clock.advance(700)
+    activity = PresenceActivity({}, {}, {}, 1000.0, 0.0)
+    pool = ReadPool(board.path)
+    pool.start()
+
+    async def check():
+        context = ApiContext(
+            AllBoards(), "test-generation", CursorCodec(b"x" * 32, "test-generation"),
+            board.clock.now(), BootstrapCache().bind(b"principal"), lambda: activity, pool, lambda: None,
+        )
+        return await list_presence(context, BoardPageQuery(board=None, limit=50))
+
+    start = perf_counter()
+    try:
+        page = asyncio.run(check())
+    finally:
+        elapsed = (perf_counter() - start) * 1000
+        pool.close()
+        pool.wait_closed()
+    print(f"All boards with 12 idle agents, 40 boards and 10000 posts took {elapsed:.1f} ms")
+    assert {item.name: item.not_listening.oldest_event for item in page.items if item.not_listening} == {
+        name: f"e-{oldest}" for name in names
+    }

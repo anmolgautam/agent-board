@@ -429,6 +429,12 @@ def _assert_oldest_matches_per_agent(presence, store):
             "actor": agent, "channels": json.dumps([channel]), "size": 1, "include_answered": 0,
         })
         assert grouped.get((channel, agent)) == (f"e-{single[0]}" if single else None), (channel, agent)
+    channels = sorted({channel for channel, _ in pairs})
+    now = store._clock.now()
+    activity = presence.PresenceActivity({}, {}, {}, 0.0, now)
+    flagged = presence._flag_channels(db, channels, now, 0, activity)
+    assert {(channel, name): alert.oldest_event for channel, agents in flagged.items()
+            for name, alert in agents.items()} == grouped
     return grouped
 
 
@@ -485,7 +491,7 @@ def test_fifty_agent_page_flags_with_a_fixed_statement_count(presence, board):
     flagged = [row for row in page.agents if row.not_listening is not None]
     assert len(flagged) >= 46
     reads = _read_statements(statements)
-    assert len(reads) <= 8
+    assert len(reads) <= 7
     assert not any(sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE")) for sql in statements)
 
 
@@ -576,16 +582,26 @@ def test_open_duties_on_an_unrelated_board_leave_the_page_cost_flat(presence, bo
     assert flooded_steps <= quiet_steps + 20_000
 
 
-def test_duty_query_plan_is_channel_scoped(presence, board):
+@pytest.mark.parametrize("scope", ["page", "channel"])
+def test_duty_query_plan_is_channel_scoped(presence, board, scope):
     from agent_board import store_actions
     store_actions.install(board.store._db)
-    sql, params = presence._oldest_actions_statement([(CHANNEL, BUILDER)])
+    if scope == "page":
+        sql, params = presence._oldest_actions_statement([(CHANNEL, BUILDER)])
+    else:
+        sql, params = presence._CHANNEL_ACTIONS, {"channels": json.dumps([CHANNEL]), "include_answered": 0}
     plan = [row[3] for row in board.store._db.execute("EXPLAIN QUERY PLAN " + sql, params)]
     print("\n".join(plan))
     assert not any("questions_open_by_event" in detail or "pickups_one_open" in detail for detail in plan)
     assert any("USING INDEX questions_open (thread_id=?" in detail for detail in plan)
     assert any("USING INDEX pickups_open_thread (thread_id=?" in detail for detail in plan)
-    ctes = {"cand", "chans", "task_review", "doc_review", "routed", "current_verdict", "stale", "duties", "duty", "oldest"}
+    inbox = [i for i, detail in enumerate(plan) if "USING INDEX inbox_unacked" in detail]
+    assert len(inbox) == 1 and plan[inbox[0] - 1] == "SCAN recipients"
+    if scope == "channel":
+        assert any("one_live_session (name=?)" in detail for detail in plan)
+        assert any("sqlite_autoindex_team_members_1 (channel=? AND agent=?)" in detail for detail in plan)
+    ctes = {"cand", "chans", "recipients", "task_review", "doc_review", "routed",
+            "current_verdict", "stale", "duties", "notices", "duty", "oldest"}
     scans = [detail.split()[1] for detail in plan if detail.startswith("SCAN") and "VIRTUAL TABLE" not in detail]
     assert set(scans) <= ctes
 
@@ -622,3 +638,21 @@ def test_resumed_window_counts_idle_from_its_issue_time(presence, board):
     board.clock.advance(1)
     row = _agent(_listening(presence, board, recent=recent, started=0.0), "late")
     assert row.not_listening is not None and row.not_listening.idle_seconds == 600
+
+
+def test_owner_finds_the_only_overdue_agent_among_1050_members(presence, board):
+    # The fixture starts with five members. The recipient is beyond 1000 in ascending
+    # order and outside the first 30 in descending roster order.
+    names = [f"member-{index:04}" for index in range(1045)]
+    for name in names:
+        board.store.join(name, "codex", channels=[CHANNEL], team="claude")
+    recipient = names[1010]
+    event = board.store.post(COORDINATOR, "R1", f"@{recipient} please look")
+    board.clock.advance(700)
+    activity = presence.PresenceActivity({}, {}, {}, 1000.0, 0.0)
+    start = perf_counter()
+    page = board.store.who_owner([CHANNEL], activity=activity)[CHANNEL]
+    print(f"Owner notice for 1050 members took {(perf_counter() - start) * 1000:.1f} ms")
+    assert recipient not in {row.name for row in page.agents}
+    assert [(entry.name, entry.alert.oldest_event) for entry in page.alerts] == [(recipient, event.id)]
+    assert page.alerts_more == 0

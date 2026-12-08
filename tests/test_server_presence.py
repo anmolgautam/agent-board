@@ -345,3 +345,27 @@ def test_resume_after_an_accepted_wait_is_not_flagged_until_the_threshold_after_
     assert "second" not in _flagged(board, channel)
     clock.advance(1)
     assert "second" in _flagged(board, channel)
+
+
+def test_restart_preserves_the_issue_time_of_a_resumed_window(tmp_path):
+    from agent_board import server_presence
+    clock = FakeClock(100)
+    path = tmp_path / "board.db"
+    with closing(Store(path, clock=clock)) as store:
+        token = store.bootstrap_owner()
+    with create_server(path, port=0, owner_token=token, clock=clock) as board:
+        board.store.join("author", "codex")
+        board.store.join("first", "codex")
+        session = board.store.join("resumed", "codex")
+        board.store.post("author", "R1", "@resumed @first please look")
+        clock.advance(100)
+        board.store.resume(session, "codex")
+        clock.advance(700)
+        assert _flagged(board, "general") == {"resumed", "first"}
+
+    with create_server(path, port=0, owner_token=token, clock=clock) as restarted:
+        page = server_presence.who_owner(restarted, ["general"])["general"]
+        assert [(entry.name, entry.alert.idle_seconds) for entry in page.alerts] == [("resumed", 700)]
+        rows = {row.name: row for row in page.agents}
+        assert rows["resumed"].not_listening == page.alerts[0].alert
+        assert rows["first"].not_listening is None

@@ -58,8 +58,8 @@ def idle_without_wait(
     A ticket of the live window counts as an open wait even before it blocks.
     The latest end of a blocking episode or of an accepted wait (even one that
     returned at once) of this window starts the idle time. Without either, it
-    runs from the wall-clock floor, the later of server start and the window's
-    issue time (None means unknown, so no idle time is claimed).
+    runs from the window's issue time, or from server start for its first window.
+    An unknown floor leaves idle time unknown.
     """
     if live_handle is None:
         return None
