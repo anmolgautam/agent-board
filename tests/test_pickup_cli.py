@@ -110,9 +110,8 @@ def test_ambiguous_confirm_explains_recovery_without_echoing_token(command):
     assert (status, output.out, output.err) == (3, "", "busy Run board wake show before retrying.\n")
 
 
-@pytest.mark.parametrize("args", [["wait", "--for-me", "--timeout", "0", "--type", "pickup,pickup.nudge"],
-                                  ["listen", "--timeout", "0"]])
-def test_wait_and_listen_render_pickup_and_routing(command, args):
+@pytest.mark.parametrize("args", [["wait", "--for-me", "--timeout", "0", "--type", "pickup,pickup.nudge"]])
+def test_raw_wait_renders_pickup_and_routing(command, args):
     reply = {"entries": [NUDGE, RECEIPT], "routed": {"e-108": ["sec-rev"]}}
     status, output, calls = command(args, reply)
     assert status == 0 and not output.err
@@ -120,8 +119,7 @@ def test_wait_and_listen_render_pickup_and_routing(command, args):
         "e-108 T5 for sec-rev: system pickup.nudge stage 1: e-107 review request for codex-rev, waiting 10 min (late)\n"
         "e-109 T5 codex-rev pickup e-107 at def5678\n"
     )
-    fields = {"timeout": 0, "type": "pickup,pickup.nudge"} if args[0] == "wait" else {"timeout": 0}
-    assert calls == [("GET", "/wait", fields)]
+    assert calls == [("GET", "/wait", {"timeout": 0, "type": "pickup,pickup.nudge"})]
     _, json_output, _ = command(["--json", *args], reply)
     assert json.loads(json_output.out) == reply
 

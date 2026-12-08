@@ -200,14 +200,14 @@ def test_ten_short_timeouts_and_ten_reconnects_keep_cursor_and_retry_pacing(monk
     ["wait"], ["wait", "--needs-me"], ["wait", "--for-me"], ["listen"],
 ])
 def test_legacy_wait_cli_retries_admission_once_per_streak(argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    from agent_board import cli, client
+    from agent_board import cli, cli_wait, client
     from agent_board.clock import FakeClock
     from agent_board.errors import TooManyWaiters
     from agent_board.store_identity import Session
 
     clock = FakeClock()
     monkeypatch.setattr(client, "monotonic", clock.now)
-    monkeypatch.setattr(cli, "monotonic", clock.now)
+    monkeypatch.setattr(cli_wait, "monotonic", clock.now)
     monkeypatch.setattr(client, "sleep", clock.advance)
     monkeypatch.setattr(Paths, "read_session", lambda *args: Session("worker", "abc", "unused"))
     attempts: list[float] = []
