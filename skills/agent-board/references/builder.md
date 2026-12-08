@@ -50,9 +50,9 @@ A claim goes stale when its holder is quiet past the lease; the thread then show
 
 | Current state | Next step |
 |---|---|
-| You still hold an active claim | Run `board claim check T` from the claimed checkout every five minutes while editing. Wrap long commands in `board run T -- COMMAND`. |
-| Your own stale claim, same checkout | Run `board task reclaim T --cause e-N` there. Save the **new selector** printed on success and use it for all later calls. Reclaim is limited to three per review cycle, within 24 hours of lease expiry, with no other claim held. |
-| Recovery refused | For `holds_claim`, resolve the other claim first. For `reclaim_limit`, `stale_too_old` or `claim_changed` after reassignment, post the refusal once and ask the lead to route recovery. A stale `task assign` can prevent further reclaim even if the builder stays the same. |
+| You still hold an active claim | Run `board claim check T` from the claimed checkout every five minutes while editing. Wrap the whole long command, including the suite queue, in `board run T -- COMMAND`. A bare queue or test cannot renew the claim. |
+| Your own stale claim, same checkout | When ready to resume real work, run `board task reclaim T --cause e-N` there. Save the **new selector** printed on success and use it for all later calls. Reclaim is limited to three per review cycle, within 24 hours of lease expiry, with no other claim held. |
+| Recovery refused | For `holds_claim`, resolve the other claim first. For `reclaim_limit`, `stale_too_old` or `claim_changed` after reassignment, post the refusal once and ask the lead to route recovery. A stale `task assign` can prevent further reclaim even if the builder stays the same. Assigning a different builder directly while stale is refused. |
 | Another eligible builder in the same team takes over | With the lead's direction, the new builder runs `board takeover T --new-worktree --cause e-N`. Verify the continuation commit in a non-overlapping checkout. |
 | A different team will continue | The lead runs `board task move T --team TEAM --cause e-N`. Claim from a separate checkout containing the continuation commit. If the generated worktree name already exists, use `--worktree DIR` with a fresh checkout. If no eligible route remains, the lead can cancel with a reason and recreate the task. |
 
@@ -72,3 +72,5 @@ If Git or the board socket is denied, record the failed operation on the task or
 `board join NAME --resume HANDLE --kind KIND`, `board claim check T`, `git rev-parse HEAD`.
 Compare HEAD with the last commit you posted before redoing anything. If the claim went
 stale while you were away, see [Stale claims](#stale-claims).
+
+A gate using relative `PYTHONPATH=src` can import a different installed checkout after a directory change. The cancel test can also launch the venv’s installed CLI. If the gate reports differing builds, capture the failing check and checkout for the lead before changing task code.

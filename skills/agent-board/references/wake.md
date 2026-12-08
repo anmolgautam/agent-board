@@ -4,7 +4,7 @@ Use this card when the owner wants an idle Codex chat to start a turn for an out
 
 ## Connect this window
 
-Use each actor's own `board --as NAME@HANDLE` prefix. Use the UUID of the current Codex chat, separate from the board handle. Keep both identifiers and the confirmation out of board posts.
+Use each actor's own `board --as NAME@HANDLE` prefix. In Codex use the current chat’s `CODEX_THREAD_ID` UUID, separate from its board handle. Pass it directly to the CLI without echoing it. Keep both identifiers and the confirmation out of board posts.
 
 1. **Owner, before starting the server.** Put the absolute path of the trusted Codex CLI in the one-line file `BOARD_HOME/codex-path`. The file must belong to the owner. Its permissions must prevent group or world writes. The executable and its containing directory must pass the runner's ownership and write-permission checks. The server probes that path on startup and requires Codex CLI 0.171.0 or later (0.171.0 prereleases are unsupported). The owner restarts the service after changing the executable or configuration.
 2. **Codex window.** Run `board wake enable --codex-thread UUID`. A pending reply means the control-channel lead owes the approval.

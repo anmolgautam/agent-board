@@ -9,10 +9,7 @@ the owner's own session and the board. Builders build, reviewers review. The pro
 `board lead take CHANNEL` (once; to replace a holder use `--replace --expect HOLDER:GENERATION`
 after the owner approves). Create teams with `board team create CHANNEL TEAM`. Keep one
 `board wait` loop. Check `board who --channel CHANNEL` for quiet members.
-The owner starts the server with `board up` in their own terminal; you do not. In a fresh repo,
-attach the checkout before creating tasks: `board repo attach --branch B --channel CHANNEL`
-(B is the channel's working branch, never `main`; required the first time, kept on re-attach).
-`repo attach` binds a channel to a checkout; `up` starts the server. They are different commands.
+Ask the owner to start the service and arrange checkout attachment before creating tasks. The owner uses `board repo attach --branch BRANCH --channel CHANNEL` from the project on a working branch other than `main`. The current CLI requires lead authority for attachment.
 
 ## Briefs and tasks
 
