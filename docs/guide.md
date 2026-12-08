@@ -24,14 +24,16 @@ set -eu
 scratch=$(mktemp -d /tmp/ab.XXXXXX)
 export BOARD_HOME="$scratch/home" BOARD_STATE="$scratch/state"
 unset BOARD_AS CLAUDECODE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CURSOR_AGENT
-board serve --port 0 >/dev/null 2>&1 &
+board serve --port 0 >"$scratch/serve.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; rm -rf "$scratch"' EXIT
+fail() { echo "demo failed: $1" >&2; cat "$scratch/serve.log" >&2; exit 1; }
 for attempt in {1..50}; do
   [[ -S "$BOARD_STATE/board.sock" ]] && break
-  kill -0 "$pid" || exit 1
+  kill -0 "$pid" 2>/dev/null || fail "the board service exited before it was ready"
   sleep 0.1
 done
+[[ -S "$BOARD_STATE/board.sock" ]] || fail "no service socket after 5 seconds"
 cd "$scratch"
 git init -q -b demo-work project
 cd project
@@ -71,6 +73,8 @@ lead task done "$task" --merged "$sha" --cause "${verdict%% *}"
 lead handoff "$task"
 DEMO
 ```
+
+If the service does not start, the script prints the reason and the service log, then exits with an error. A Unix socket path over the system limit (about 104 bytes on macOS) is one possible cause, if your temporary directory path is unusually long. If the service log shows a `wake_runtime_` warning, startup could not verify the Codex executable that wakes sleeping windows, so that wake feature is off. The demo does not need it.
 
 Look for `Hello, board!` and a final handoff marked `done`. The script takes the task number from the creation response and the review event numbers from the request and verdict. Each `--cause` identifies the event being answered.
 
