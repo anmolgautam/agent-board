@@ -19,7 +19,7 @@ from .client import Client, InvalidResponse, Unreachable
 from .errors import AlreadyClaimed, BoardError, CauseReused, InvalidInput, InvalidTransition, NotAllowed, WorktreeMismatch
 from .paths import LocalFiles, Paths
 from .store_identity import Session, canonical_name, window
-from .store_common import MAX_PAGE_SIZE, _canonical, _id_number, worktree_contains
+from .store_common import MAX_PAGE_SIZE, _id_number, worktree_contains
 
 if TYPE_CHECKING:
     from .cli import _Output, _Session
@@ -109,7 +109,7 @@ def _replayed(
     claim_id = _text(data, "claim_id")
     held = handoff.get("claim_id")
     same_checkout = (args.new_worktree if data.get("generated")
-                     else args.worktree is not None and _canonical(args.worktree) == root)
+                     else args.worktree is not None and _same_directory(args.worktree, root))
     fresh = event.get("type") == "claim" and handoff.get("reclaimed_from") is None and handoff.get("previous_claim") is None
     if fresh and held in (None, claim_id) and same_checkout:
         return {"id": claim_id, "task_id": _text(event, "task_id"), "agent": _text(data, "agent"),
@@ -117,6 +117,14 @@ def _replayed(
     if held is not None and not worktree_contains(_text(handoff, "worktree"), Path.cwd()):
         raise WorktreeMismatch()
     raise CauseReused()
+
+
+def _same_directory(path: str, root: str) -> bool:
+    """Match the recorded root itself by file identity, so a case-only spelling difference still matches."""
+    try:
+        return os.path.samefile(path, root)
+    except OSError:
+        return False
 
 
 def _check(args: argparse.Namespace, session: _Session, held: str) -> dict[str, object]:

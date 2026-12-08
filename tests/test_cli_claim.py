@@ -723,3 +723,47 @@ def test_reclaim_prints_and_rebinds_the_new_selector_when_the_claim_file_fails(
     assert status == 3
     assert "The claim is yours, but its local file was not saved." in err
     assert f"board --as {new} task claim T1" in err and "c" * 64 not in out + err
+
+
+# --- exact named replay matches the recorded root by file identity -----------------------------
+
+
+class _ReplaySession:
+    def __init__(self, root):
+        self.event = {
+            "id": "e-2", "author": BUILDER, "cause": "e-1", "type": "claim", "task_id": "T1",
+            "data": {"worktree": root, "claim_id": "c-1", "agent": BUILDER, "generated": False, "lease_until": 700},
+        }
+
+    def task_request(self, method, task, action, **fields):
+        assert (method, action) == ("GET", "thread")
+        return {"events": [self.event]}
+
+
+@pytest.mark.parametrize("named", ["case_variant", "descendant"])
+def test_named_replay_matches_the_same_directory_whatever_its_spelling(tmp_path, monkeypatch, named):
+    import os
+    from argparse import Namespace
+
+    from agent_board import cli_claim
+    from agent_board.errors import CauseReused
+
+    root = tmp_path.resolve() / "Checkout"
+    (root / "sub").mkdir(parents=True)
+    variant = root.parent / "checkout"
+    if not variant.exists():
+        # A case-sensitive filesystem: stand in for one that folds case when it compares files.
+        real = os.path.samefile
+        monkeypatch.setattr(cli_claim.os.path, "samefile", lambda a, b: (
+            str(Path(a).absolute()).casefold() == str(Path(b).absolute()).casefold() or real(a, b)))
+    monkeypatch.chdir(root)  # Inside the held checkout, so only the path decides.
+    path = variant if named == "case_variant" else root / "sub"
+    args = Namespace(task="T1", cause="e-1", worktree=str(path), new_worktree=False)
+    handoff = {"task_id": "T1", "state": "building", "builder": BUILDER, "claim_id": "c-1", "worktree": str(root)}
+    session = _ReplaySession(str(root))
+    if named == "case_variant":
+        replay = cli_claim._replayed(args, session, handoff, BUILDER)
+        assert replay == {"id": "c-1", "task_id": "T1", "agent": BUILDER, "worktree": str(root), "lease_until": 700}
+    else:
+        with pytest.raises(CauseReused):
+            cli_claim._replayed(args, session, handoff, BUILDER)
