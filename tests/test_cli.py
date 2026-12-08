@@ -167,8 +167,8 @@ def test_wait_outputs_timeout_and_returns_entries_without_acking(cli, http_board
     entries = cli.data(BUILDER, "wait", "--for-me", "--timeout", "1")["entries"]
     event, = entries
     assert printed == f"{event['id']} {event['task_id']} {COORDINATOR} task.create Clear old tool results"
-    assert cli.data(BUILDER, "ack", event["id"]) == {"acked": 1}
-    assert cli.data(BUILDER, "ack", event["id"]) == {"acked": 0}
+    assert cli.data(BUILDER, "ack", event["id"])["results"][0]["acked"] == 1
+    assert cli.data(BUILDER, "ack", event["id"])["results"][0]["acked"] == 0
 
 
 def test_wait_type_selects_multiple_event_types_without_acking(cli, http_board):

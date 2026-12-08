@@ -18,6 +18,7 @@ from time import monotonic, sleep
 from typing import TYPE_CHECKING
 from urllib.error import URLError
 
+from . import cli_ack
 from .cli_identity import resolve_acting
 from .client import Client, InvalidResponse, Unreachable
 from .errors import IdentityConflict
@@ -28,7 +29,7 @@ from .store_identity import Session, window
 if TYPE_CHECKING:
     from .cli import _Output, _Session
 
-COMMANDS = frozenset({"wait", "listen"})
+COMMANDS = frozenset({"wait", "listen", "ack", "pickup"})
 EXIT_TIMEOUT = 1
 EXIT_REPLACED = 4
 _TIMEOUT: dict[str, object] = {"timeout": True}
@@ -50,6 +51,8 @@ _STALE = frozenset({"state.stale", "claim.stale"})
 
 def dispatch(args: Namespace, session: _Session, proof: Session, output: _Output) -> int:
     """Run one of ``COMMANDS`` for the selected window and return its exit status."""
+    if args.command in {"ack", "pickup"}:
+        return cli_ack.run(args, session.client, output)
     total = float(args.timeout_total if args.command == "wait" else args.timeout)
     mode = "needs_me" if getattr(args, "needs_me", False) else "all"
     return wait(session.client, _SeenFile(session.paths, proof), output, total=total, mode=mode)

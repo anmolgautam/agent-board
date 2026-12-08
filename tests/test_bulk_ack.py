@@ -84,15 +84,66 @@ def test_invalid_id_batch_still_fails_atomically_and_respects_page_limit(board):
     assert store.inbox(BUILDER) == [item]
 
 
-def test_partial_ack_counts_missing_ids_once_and_preserves_replay_shape(cli, http_board):
+def _review_request(http_board):
+    task, claim = http_board.start()
+    request = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER,
+                            body={"claim_id": claim, "commit": "a1b2c30"})
+    return task, request["id"]
+
+
+def _thread_types(http_board, task):
+    events = http_board.ok("GET", f"/tasks/{task}/thread", as_agent=COORDINATOR)["events"]
+    return [event["type"] for event in events]
+
+
+def test_mixed_batch_reports_each_id_and_applies_the_valid_ones(cli, http_board):
+    task, request = _review_request(http_board)
+    mention = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": f"@{REVIEWER} look"})["id"]
+    assignment = http_board.create()["id"]  # a task.create for another agent's assignment
+    result = cli.call(REVIEWER, "ack", request, mention, assignment, "e-0", "e-99999")
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.splitlines() == [
+        f"{request} picked up (review request {task} at a1b2c30); still owed: verdict",
+        f"{mention} acked",
+        f"{assignment} acked; not yours to pick up",
+        "e-0 refused: invalid_input",
+        "e-99999 refused: not_found",
+    ]
+    assert _thread_types(http_board, task).count("pickup") == 1
+    unread = [entry["id"] for entry in cli.data(REVIEWER, "wait", "--for-me", "--timeout", "0").get("entries", [])]
+    assert request not in unread and mention not in unread
+    # The review is still owed after the receipt; a second ack replays it and adds nothing.
+    assert cli.call(REVIEWER, "ack", request).returncode == 0
+    assert _thread_types(http_board, task).count("pickup") == 1
+
+
+def test_repeated_ids_and_already_acked_ids_stay_successful(cli, http_board):
     first = http_board.create()["id"]
-    second = http_board.create()["id"]
-    args = (first, first, "e-9999", "e-9999")
-    assert cli.data(BUILDER, "ack", *args) == {"acked": 1, "skipped": 1}
-    assert cli.ok(BUILDER, "ack", second, *args) == "acked 1, skipped 1"
-    assert cli.data(BUILDER, "ack", first) == {"acked": 0}
-    assert cli.data(BUILDER, "ack", "e-9999") == {"acked": 0, "skipped": 1}
-    assert cli.data(REVIEWER, "ack", first) == {"acked": 1}
+    results = cli.data(BUILDER, "ack", first, first)["results"]
+    assert [(result["id"], result["result"], result["acked"]) for result in results] == [(first, "picked_up", 1)]
+    again = cli.data(BUILDER, "ack", first)["results"]
+    assert [(result["result"], result["acked"]) for result in again] == [("picked_up", 0)]
+
+
+def test_ack_all_never_writes_a_pickup(cli, http_board):
+    task, request = _review_request(http_board)
+    assert cli.ok(REVIEWER, "ack", "--all").startswith("acked ")
+    assert "pickup" not in _thread_types(http_board, task)
+    assert http_board.ok("GET", f"/tasks/{task}/handoff", as_agent=REVIEWER)["review_request_id"] == request
+
+
+def test_own_stale_claim_is_not_cleared_by_ack(cli, http_board):
+    task, _ = http_board.start()
+    http_board.drain(BUILDER)
+    http_board.clock.advance(601)
+    pending = http_board.ok("GET", "/pending", as_agent=BUILDER)["entries"]
+    stale = [entry["id"] for entry in pending if entry["type"] == "state.stale"]
+    assert stale, pending
+    result = cli.call(BUILDER, "ack", stale[0])
+    assert result.returncode == 1
+    assert result.stdout.strip() == (f"{stale[0]} not cleared: your claim on {task} is stale. "
+                                     f"Fix: board task claim {task} from your worktree")
+    assert stale[0] in [entry["id"] for entry in http_board.ok("GET", "/pending", as_agent=BUILDER)["entries"]]
 
 
 def test_cli_bulk_filters_and_plain_count(cli, http_board):

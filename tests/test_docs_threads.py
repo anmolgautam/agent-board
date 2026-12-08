@@ -128,7 +128,7 @@ def test_generic_doc_cli(cli, tmp_path):
     cli.ok(BUILDER, "doc", "comment", key, "--text", "A comment")
     event = cli.data(BUILDER, "doc", "review", "request", key, "--version", "1", "--reviewer", REVIEWER)
     assert f"{key} at v1" in cli.ok(REVIEWER, "pickup", event["id"])
-    assert cli.data(REVIEWER, "pickup", event["id"])["receipt"]["subject"] == key
+    assert cli.data(REVIEWER, "pickup", event["id"])["results"][0]["receipt"]["subject"] == key
     cli.ok(REVIEWER, "doc", "review", "verdict", key, "--version", "1", "pass", "Reviewed")
     page = cli.data(BUILDER, "read", key, "--all")
     assert [e["type"] for e in page["events"]] == ["doc.create", "doc.comment", "doc.review.request", "pickup", "doc.review.verdict"]

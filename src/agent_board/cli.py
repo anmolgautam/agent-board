@@ -795,20 +795,10 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         case "wait":
             filters = {k: v for k, v in (("type", args.type), ("task", args.task)) if v is not None}
             return _show_wait(client.request("GET", "/wait", timeout=args.timeout, **filters), output)
-        case "pickup":
-            result, request, text = cli_pickup.pickup(args, client)
-            output.show(result, f"{text}\n{_event(request, short=True)}")
         case "wake":
             result, text, exit_status = cli_pickup.wake(args, client, output.hide)
             output.show(result, text)
             return exit_status
-        case "ack":
-            if args.all:
-                result = client.request("POST", "/ack", all=True, type=args.type, task=args.task)
-            else:
-                result = client.request("POST", "/ack", event_ids=args.ids)
-            suffix = f", skipped {result['skipped']}" if result.get("skipped") else ""
-            output.show(result, f"acked {_field(result, 'acked')}{suffix}")
         case "post" | "review" | "decision" | "ask" | "answer":
             event = _action(args, session)
             output.show(event, cli_review.line(event) or _event(event) + _undelivered(event))
