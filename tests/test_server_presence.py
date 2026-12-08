@@ -311,7 +311,7 @@ def test_wait_that_returns_at_once_records_its_end(presence_board):
     assert "second" in _flagged(board, channel)
     reply = board.wait(second, 0)
     assert reply.get("entries") or reply.get("actions") or reply.get("timeout") is not None
-    assert "second" in server_presence.snapshot_activity(board).listened.keys()
+    assert "second" in server_presence.snapshot_activity(board).listened
     assert "second" not in _flagged(board, channel)
 
 
