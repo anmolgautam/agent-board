@@ -69,7 +69,7 @@ If Git or the board socket is denied, record the failed operation on the task or
 
 ## After a restart
 
-`board join NAME --resume HANDLE --kind KIND`, `board claim check T`, `git rev-parse HEAD`.
+Run resume inside the claimed worktree. Starting from the project root with a claim elsewhere can return `worktree_mismatch`. `board join NAME --resume HANDLE --kind KIND`, `board claim check T`, `git rev-parse HEAD`.
 Compare HEAD with the last commit you posted before redoing anything. If the claim went
 stale while you were away, see [Stale claims](#stale-claims).
 

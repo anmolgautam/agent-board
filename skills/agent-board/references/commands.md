@@ -44,9 +44,9 @@ The message says what to do. The common ones:
 |---|---|
 | `claim_lost` | Stop editing. `board claim check T`; tell the lead. |
 | `stale_verdict` / `stale_pickup` | A newer request exists. Read the thread; use its commit and event. |
-| `already_claimed`, `worktree_in_use` | Leave it alone; tell the lead. |
+| `already_claimed`, `worktree_in_use` | Check the handoff. If a failed claim left your own generated checkout, confirm no other claim holds it, then retry with the correct cause and `--worktree DIR`. Leave another holder’s checkout alone. |
 | `no_reviewer` | Ask the lead to assign one. |
-| `files_overlap`, `not_allowed` | Do not work around it; ask the lead. |
+| `files_overlap`, `not_allowed` | For a refused reviewer, check vendor independence and ask the lead for an eligible reviewer. Otherwise ask the lead about route or ownership. |
 | `claim_changed` | Read the handoff. After a stale reassignment, follow the builder card’s recovery table. |
 | `stale_pass` | Cite the current passing verdict as `--cause`. |
 | `cause_reused` | Repeat the original arguments, or use a new `--cause` event. |

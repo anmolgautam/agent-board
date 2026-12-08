@@ -13,6 +13,9 @@ Ask the owner to start the service and arrange checkout attachment before creati
 
 ## Briefs and tasks
 
+Use a named reviewer from a different vendor than the builder. If only one vendor is available, arrange another with the owner and hold the review. A same-vendor assignment can return `not_allowed`. A creation with `--builder NAME` already routes the work. The builder picks up that creation event. An unchanged repeat assignment can create an inbox event with no pickup obligation. On `stale_pickup`, read the handoff and original event, ack the handled duplicate, and pick up the current addressed request.
+
+
 - `board task create CHANNEL --brief FILE --builder X --reviewer Y --owned-file PATH`.
   Point the brief at specs instead of pasting the conversation; state what done looks like
   and how it will be checked. One builder per task. Owned files never overlap.
@@ -56,6 +59,7 @@ requirement and request verification against it before presenting the change for
 - After merge: `board task done T --merged FULLSHA --cause <pass event>`. For a pull
   request, record it first with `board task pr T --url URL --head FULLSHA`, then close with
   `board task merged T --merge-sha FULLSHA` (it checks the reviewed commit is an ancestor).
+- Use the GitHub pull-request URL in the form `https://github.com/ORG/REPO/pull/NUMBER` for `task pr`. Other URLs return `invalid_input`. For `task merged`, the server verifies integration against the first resolvable ref in this order: `origin/HEAD`, local `main`, local `master`. A merge into another attached working branch alone will not satisfy that check.
 - If a pool member reviewed a delta in a post instead of a verdict, accept it as the lead:
   `board review accept T --commit FULLSHA --reason "why"`.
 - `@lead` and `@coordinator` work as `board ask` targets. `board coordinator take CHANNEL`
