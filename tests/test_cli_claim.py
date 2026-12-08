@@ -420,7 +420,9 @@ def test_race_handover_against_the_holders_reclaim_leaves_one_live_claim(cli, ht
         assert handover.stderr.startswith("claim_changed")
         assert (handoff["state"], handoff["builder"]) == ("building", BUILDER)
     else:
-        assert reclaim.stderr.startswith(("claim_changed", "not_allowed"))
+        # The holder either lost at the server (claim_changed) or read the handoff after the
+        # handover and saw a ready task with no claim of its own (checkout_required).
+        assert reclaim.stderr.startswith(("claim_changed", "not_allowed", "invalid_input: A fresh claim")), reclaim.stderr
         assert (handoff["state"], handoff["builder"], handoff["claim_id"]) == ("ready", REPLACEMENT, None)
 
 
