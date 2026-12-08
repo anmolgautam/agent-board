@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from heapq import nsmallest
 import json
 import sqlite3
+from typing import Literal
 
 from . import store_actions, store_archive, store_pickup
 from .board_policy import BoardPolicyContext, resolve_board_policy
@@ -70,17 +71,24 @@ class PickupPresence:
     capped: bool = False
 
 
+NotListeningReason = Literal["action", "inbox_backlog"]
+
+
 @dataclass(frozen=True, slots=True)
 class NotListening:
     """A live agent with pending actions that has had no open wait for the threshold.
 
     Helpers are flagged like any agent; AgentPresence.helper_of names the parent.
+    reason "action" points at the oldest pending action. "inbox_backlog" means the
+    bounded inbox scan was capped before an action was found (or the one found is
+    still too fresh), and points at the oldest unacked event scanned in this channel.
     """
 
     idle_seconds: int
     oldest_event: str
     oldest_task: str | None
     oldest_at: float
+    reason: NotListeningReason = "action"
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,7 +216,10 @@ def idle_agents(
 # The oldest pending action of many agents at once: the duty kinds of
 # store_actions._PENDING, each resolved once per channel and grouped by recipient
 # through channel-scoped indexes, so open duties on other boards are never read.
-# Only notices are per agent, through that agent's own unacked inbox.
+# Only notices are per agent, through that agent's own unacked inbox, and read at
+# most its oldest _UNREAD_MATCH_LIMIT rows (all boards together). A capped scan adds an
+# inbox_backlog row pointing at the oldest unacked event scanned in that channel; an
+# agent whose scanned rows all sit on other boards is flagged on those boards, not here.
 # test_oldest_actions_match_the_per_agent_query keeps the two in step.
 _PAGE_SCOPE = """
 WITH cand(channel, agent) AS MATERIALIZED (
@@ -302,26 +313,33 @@ duties AS (
     SELECT channel, current_target AS agent, min(request_id) AS id FROM open_targets
     WHERE current_target IS NOT NULL GROUP BY channel, current_target
 ),
-notices AS (
-    SELECT th.channel, i.agent, min(i.event_id) AS id
-    FROM recipients CROSS JOIN inbox i INDEXED BY inbox_unacked ON i.agent=recipients.agent AND i.acked_at IS NULL
+inbox_window AS MATERIALIZED (
+    SELECT r.agent, (
+        SELECT i.event_id FROM inbox i INDEXED BY inbox_unacked
+        WHERE i.agent=r.agent AND i.acked_at IS NULL ORDER BY i.event_id LIMIT 1 OFFSET :inbox_cap
+    ) AS cutoff FROM recipients r
+),
+scanned AS (
+    SELECT th.channel, i.agent, max(w.cutoff IS NOT NULL) AS capped, min(i.event_id) AS first,
+           min(CASE WHEN e.type='claim.lost' THEN CASE WHEN EXISTS (
+               SELECT 1 FROM claims c WHERE c.id=CAST(substr(json_extract(e.data,'$.claim_id'),3) AS INTEGER)
+               AND json_extract(e.data,'$.claim_id')='c-'||c.id AND c.agent=i.agent AND c.task_id=th.id
+           ) THEN i.event_id END
+           WHEN e.type='post' AND e.author IS NOT i.agent AND """ + store_actions._ADDRESSED.replace(":actor", "i.agent") + """
+             AND NOT EXISTS (
+                 SELECT 1 FROM events reply INDEXED BY thread_posters
+                 WHERE reply.thread_id=th.id AND reply.author=i.agent AND reply.id>e.id
+                   AND reply.type IN ('task.create','post') AND reply.type='post'
+             ) THEN i.event_id END) AS action
+    FROM inbox_window w
+    CROSS JOIN inbox i INDEXED BY inbox_unacked
+      ON i.agent=w.agent AND i.acked_at IS NULL AND i.event_id < coalesce(w.cutoff, 9223372036854775807)
     CROSS JOIN events e ON e.id=i.event_id
     CROSS JOIN threads th ON th.id=e.thread_id
-    WHERE e.type IN ('claim.lost','post') AND th.channel IN (SELECT channel FROM chans)
-      AND CASE WHEN e.type='claim.lost' THEN EXISTS (
-          SELECT 1 FROM claims c WHERE c.id=CAST(substr(json_extract(e.data,'$.claim_id'),3) AS INTEGER)
-          AND json_extract(e.data,'$.claim_id')='c-'||c.id AND c.agent=i.agent AND c.task_id=th.id
-      ) ELSE e.author IS NOT i.agent AND """
-    + store_actions._ADDRESSED.replace(":actor", "i.agent")
-    + """
-          AND NOT EXISTS (
-              SELECT 1 FROM events reply INDEXED BY thread_posters
-              WHERE reply.thread_id=th.id AND reply.author=i.agent AND reply.id>e.id
-                AND reply.type IN ('task.create','post') AND reply.type='post'
-          )
-      END
+    WHERE th.channel IN (SELECT channel FROM chans)
     GROUP BY th.channel, i.agent
 ),
+notices AS (SELECT channel, agent, action AS id FROM scanned WHERE action IS NOT NULL),
 duty(channel, agent, id) AS (
     SELECT channel, agent, id FROM task_review UNION ALL SELECT channel, agent, id FROM doc_review
     UNION ALL SELECT channel, agent, id FROM routed UNION ALL SELECT channel, agent, id FROM current_verdict
@@ -331,9 +349,13 @@ duty(channel, agent, id) AS (
 oldest AS (
     SELECT channel, agent, min(id) AS id FROM duty GROUP BY channel, agent
 ),
+picked(channel, agent, id, reason) AS (
+    SELECT channel, agent, id, 'action' FROM oldest
+    UNION ALL SELECT channel, agent, first, 'inbox_backlog' FROM scanned WHERE capped
+),
 actions AS (
-    SELECT oldest.channel, oldest.agent, e.id, e.created_at, th.id AS thread_id, th.kind
-    FROM oldest CROSS JOIN events e ON e.id=oldest.id CROSS JOIN threads th ON th.id=e.thread_id
+    SELECT picked.channel, picked.agent, picked.reason, e.id, e.created_at, th.id AS thread_id, th.kind
+    FROM picked CROSS JOIN events e ON e.id=picked.id CROSS JOIN threads th ON th.id=e.thread_id
 )
 """
 )
@@ -356,22 +378,33 @@ class _Oldest:
     created_at: float
     thread_id: int
     thread_kind: str
+    reason: NotListeningReason = "action"
+
+
+def _oldest(row: sqlite3.Row) -> _Oldest:
+    reason: NotListeningReason = "inbox_backlog" if row["reason"] == "inbox_backlog" else "action"
+    return _Oldest(row["id"], row["created_at"], row["thread_id"], row["kind"], reason)
 
 
 def _oldest_actions_statement(pairs: Sequence[tuple[str, str]]) -> tuple[str, dict[str, object]]:
-    return _OLDEST_ACTIONS, {"pairs": json.dumps(sorted(set(pairs))), "include_answered": 0}
+    return _OLDEST_ACTIONS, {
+        "pairs": json.dumps(sorted(set(pairs))), "include_answered": 0, "inbox_cap": _UNREAD_MATCH_LIMIT,
+    }
 
 
-def oldest_actions(db: sqlite3.Connection, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], _Oldest]:
-    """Return each (channel, agent) pair's oldest pending action in one statement."""
+def oldest_actions(
+    db: sqlite3.Connection, pairs: Sequence[tuple[str, str]],
+) -> dict[tuple[str, str], tuple[_Oldest, ...]]:
+    """Return each (channel, agent) pair's oldest pending action and, when its inbox scan was capped,
+    the oldest unacked event scanned in that channel, in one statement (action first)."""
     if not pairs:
         return {}
     store_actions.install(db)
     sql, params = _oldest_actions_statement(pairs)
-    return {
-        (row["channel"], row["agent"]): _Oldest(row["id"], row["created_at"], row["thread_id"], row["kind"])
-        for row in db.execute(sql, params)
-    }
+    found: dict[tuple[str, str], list[_Oldest]] = defaultdict(list)
+    for row in db.execute(sql, params):
+        found[row["channel"], row["agent"]].append(_oldest(row))
+    return {pair: tuple(sorted(items, key=lambda item: item.reason != "action")) for pair, items in found.items()}
 
 
 def _alert(oldest: _Oldest, idle: float, now: float, threshold: int) -> NotListening | None:
@@ -379,7 +412,16 @@ def _alert(oldest: _Oldest, idle: float, now: float, threshold: int) -> NotListe
     if age < threshold:
         return None
     task = f"T{oldest.thread_id}" if oldest.thread_kind == "task" else None
-    return NotListening(int(age), f"e-{oldest.id}", task, oldest.created_at)
+    return NotListening(int(age), f"e-{oldest.id}", task, oldest.created_at, oldest.reason)
+
+
+def _first_alert(found: Sequence[_Oldest], idle: float, now: float, threshold: int) -> NotListening | None:
+    """The action's alert when it is old enough, else the inbox backlog's, so a capped scan drops nothing."""
+    for oldest in found:
+        alert = _alert(oldest, idle, now, threshold)
+        if alert is not None:
+            return alert
+    return None
 
 
 def flag_not_listening(
@@ -392,13 +434,12 @@ def flag_not_listening(
     found = oldest_actions(db, [(channel, agent.name) for agent in candidates for channel in agent.channels])
     flagged = {}
     for agent in candidates:
-        oldest = min(
-            (found[channel, agent.name] for channel in agent.channels if (channel, agent.name) in found),
-            key=lambda action: action.id, default=None,
-        )
-        if oldest is None:
-            continue
-        alert = _alert(oldest, agent.idle, now, threshold)
+        items = [item for channel in agent.channels for item in found.get((channel, agent.name), ())]
+        picks = [
+            min(kind, key=lambda item: item.id)
+            for kind in ([i for i in items if i.reason == "action"], [i for i in items if i.reason != "action"]) if kind
+        ]
+        alert = _first_alert(picks, agent.idle, now, threshold)
         if alert is not None:
             flagged[agent.key] = alert
     return flagged
@@ -433,17 +474,21 @@ def _flag_channels(
     flagged: dict[str, dict[str, NotListening]] = defaultdict(dict)
     params = {
         "channels": json.dumps(channels), "listening": json.dumps(sorted(_listening(activity, threshold))),
-        "include_answered": 0,
+        "include_answered": 0, "inbox_cap": _UNREAD_MATCH_LIMIT,
     }
+    found: dict[tuple[str, str], list[_Oldest]] = defaultdict(list)
+    idle: dict[tuple[str, str], float | None] = {}
     for row in db.execute(_CHANNEL_ACTIONS, params):
-        name = row["agent"]
-        idle = _idle_seconds(row["handle"], row["issued_at"], now, name, activity)
-        if idle is None:
+        key = (row["channel"], row["agent"])
+        found[key].append(_oldest(row))
+        idle[key] = _idle_seconds(row["handle"], row["issued_at"], now, row["agent"], activity)
+    for (channel, name), items in found.items():
+        seconds = idle[channel, name]
+        if seconds is None:
             continue
-        oldest = _Oldest(row["id"], row["created_at"], row["thread_id"], row["kind"])
-        alert = _alert(oldest, idle, now, threshold)
+        alert = _first_alert(sorted(items, key=lambda item: item.reason != "action"), seconds, now, threshold)
         if alert is not None:
-            flagged[row["channel"]][name] = alert
+            flagged[channel][name] = alert
     return flagged
 
 
