@@ -482,7 +482,11 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
             target = f"{name}@{args.resume}"
         else:
             # Without a handle: this host window's own binding names the session (spec 3.9).
-            target = cli_identity.recover_selector(os.environ, paths, name, args.kind)
+            try:
+                target = cli_identity.recover_selector(os.environ, paths, name, args.kind)
+            except cli_identity.NoWindow as error:
+                # A host without a window key has no binding to read: only the launcher has the selector.
+                raise cli_identity.NoWindow(reason="no_binding") from error
             fields["kind"] = detect_window(os.environ, args.kind).kind
             fields["recover"] = True
         if selected is not None and selected != target:

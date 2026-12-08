@@ -315,7 +315,8 @@ def test_resume_without_handle_on_a_host_without_a_window_key_refuses(cli, http_
     env = _codex()
     selector = _join(cli, http_board, env)
     http_board.clock.advance(200)
-    refused(cli.call(None, "join", _name(selector), "--resume", cwd=http_board.repo, extra=host), "no_window")
+    text = refused(cli.call(None, "join", _name(selector), "--resume", cwd=http_board.repo, extra=host), "no_window")
+    assert "Ask the person who launched you for your selector." in text and "board join" not in text
     assert cli.data(None, "--as", selector, "whoami", extra=env)["name"] == _name(selector)
 
 
