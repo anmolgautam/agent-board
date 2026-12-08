@@ -470,18 +470,25 @@ def _serve(paths: Paths, port: int, selected: str | None, output: _Output) -> No
 
 
 def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: _Output) -> None:
-    name = canonical_name(args.name) if args.name is not None and args.resume else args.name
+    name = canonical_name(args.name) if args.name is not None and args.resume is not None else args.name
     fields: dict[str, object] = {"name": name, "kind": args.kind, "tool": args.tool, "role": args.role, "focus": args.focus}
     join_window = None
     binding_skip = None
+    resumed = None
     if args.resume is not None:
         if name is None or args.channel is not None or args.team is not None:
             raise InvalidInput()
-        target = f"{name}@{args.resume}"
+        if args.resume:
+            target = f"{name}@{args.resume}"
+        else:
+            # Without a handle: this host window's own binding names the session (spec 3.9).
+            target = cli_identity.recover_selector(os.environ, paths, name, args.kind)
+            fields["kind"] = detect_window(os.environ, args.kind).kind
+            fields["recover"] = True
         if selected is not None and selected != target:
             raise IdentityConflict()
-        selected = target
-        fields["resume"] = args.resume
+        selected = resumed = target
+        fields["resume"] = window(target)[1]
         fields["cwd"] = str(Path.cwd())
     else:
         if args.helper != (selected is not None):
@@ -528,6 +535,8 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
             binding_skip = LocalFiles.code
     prefix = f"board --as {session.name}@{session.handle}"
     output.show({"name": session.name, "handle": session.handle, "prefix": prefix}, prefix)
+    if resumed is not None:
+        cli_claim.rebind(output, paths, resumed, session)
     if binding_skip is not None:
         _JOIN_LOG.warning("join_binding_skipped %s", binding_skip)
         warning = f"Window binding skipped ({binding_skip}). Use the selector printed by join."
@@ -831,8 +840,16 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             output.show(result, f"acked {_field(result, 'acked')}{suffix}")
         case "post" | "review" | "decision" | "ask" | "answer":
             event = _action(args, session)
-            output.show(event, cli_review.line(event) or _event(event))
+            output.show(event, cli_review.line(event) or _event(event) + _undelivered(event))
     return 0
+
+
+def _undelivered(reply: dict[str, object]) -> str:
+    """List the post's mentions that reached nobody, one line each."""
+    unmatched = reply.get("unmatched_mentions", [])
+    if not isinstance(unmatched, list):
+        raise InvalidResponse()
+    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched)
 
 
 def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:

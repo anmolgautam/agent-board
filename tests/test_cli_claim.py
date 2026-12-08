@@ -1,7 +1,12 @@
-"""`task claim` picks its action by the visible task state (spec 3.2), over a real CLI and server."""
+"""`task claim` picks its action by the visible task state (spec 3.2), over a real CLI and server.
+
+Also covers `join NAME --resume` without a handle (3.9) and the post reply's unmatched mentions,
+because both close the same recovery loop: reclaim rebinds the window, and recovery reads it back.
+"""
 
 from contextlib import closing
 import shutil
+import uuid
 
 import pytest
 
@@ -247,6 +252,124 @@ def test_closed_task_refuses_invalid_transition(cli, http_board):
     cli.ok(COORDINATOR, "task", "cancel", task, "--reason", "not needed")
     for extra in ((), ("--worktree", ".")):
         refused(cli.call(BUILDER, "task", "claim", task, *extra), "invalid_transition")
+
+
+# --- join NAME --resume without a handle (3.9) and window rebinding ----------------------------
+
+
+def _codex():
+    return {"CODEX_THREAD_ID": str(uuid.uuid4())}
+
+
+_BOARD = "alpha"  # Window bindings need a board name without the legacy "#" prefix.
+
+
+def _lead(cli, board):
+    """Join a lead for the bindable board, take the lead slot and create its team."""
+    lead = cli.ok(None, "join", "--kind", "claude", "--role", "lead", "--channel", _BOARD,
+                  cwd=board.repo).removeprefix("board --as ")
+    cli.ok(None, "--as", lead, "lead", "take", _BOARD)
+    cli.ok(None, "--as", lead, "team", "create", _BOARD, "core")
+    return lead
+
+
+def _join(cli, board, env):
+    _lead(cli, board)
+    line = cli.ok(None, "join", "--kind", "codex", "--role", "builder", "--team", "core",
+                  "--channel", _BOARD, cwd=board.repo, extra=env)
+    return line.removeprefix("board --as ")
+
+
+def _name(selector):
+    return selector.partition("@")[0]
+
+
+def test_resume_without_handle_finds_the_window_binding(cli, http_board):
+    env = _codex()
+    selector = _join(cli, http_board, env)
+    http_board.clock.advance(200)
+    line = cli.ok(None, "join", _name(selector), "--resume", cwd=http_board.repo, extra=env)
+    resumed = line.removeprefix("board --as ")
+    assert line.startswith("board --as ") and _name(resumed) == _name(selector) and resumed != selector
+    assert cli.data(None, "--as", resumed, "whoami", extra=env)["name"] == _name(selector)
+    refused(cli.call(None, "--as", selector, "whoami", extra=env), "session_replaced")
+    # The binding moved with the session, so a second recovery finds the new selector.
+    http_board.clock.advance(200)
+    again = cli.ok(None, "join", _name(selector), "--resume", cwd=http_board.repo, extra=env)
+    assert again.removeprefix("board --as ") not in (selector, resumed)
+
+
+def test_resume_without_handle_refuses_an_identity_active_elsewhere(cli, http_board):
+    env = _codex()
+    selector = _join(cli, http_board, env)
+    http_board.clock.advance(200)
+    cli.call(None, "--as", selector, "wait", "--timeout", "0", extra=env)
+    text = refused(cli.call(None, "join", _name(selector), "--resume", cwd=http_board.repo, extra=env),
+                   "identity_conflict: This identity is active elsewhere.", status=2)
+    assert "Ask the person who launched you for your selector." in text
+    assert cli.data(None, "--as", selector, "whoami", extra=env)["name"] == _name(selector)
+
+
+@pytest.mark.parametrize("host", [{"CURSOR_AGENT": "1"}, {}])
+def test_resume_without_handle_on_a_host_without_a_window_key_refuses(cli, http_board, host):
+    env = _codex()
+    selector = _join(cli, http_board, env)
+    http_board.clock.advance(200)
+    refused(cli.call(None, "join", _name(selector), "--resume", cwd=http_board.repo, extra=host), "no_window")
+    assert cli.data(None, "--as", selector, "whoami", extra=env)["name"] == _name(selector)
+
+
+def test_resume_without_handle_refuses_a_name_this_window_never_bound(cli, http_board):
+    _join(cli, http_board, _codex())
+    other = _codex()
+    text = refused(cli.call(None, "join", BUILDER, "--resume", cwd=http_board.repo, extra=other), "no_window")
+    assert "Ask the person who launched you for your selector." in text
+
+
+def test_resume_with_handle_rebinds_the_window(cli, http_board):
+    env = _codex()
+    selector = _join(cli, http_board, env)
+    handle = selector.partition("@")[2]
+    line = cli.ok(None, "join", _name(selector), "--resume", handle, "--kind", "codex",
+                  cwd=http_board.repo, extra=env)
+    resumed = line.removeprefix("board --as ")
+    http_board.clock.advance(200)
+    again = cli.ok(None, "join", _name(selector), "--resume", cwd=http_board.repo, extra=env)
+    assert again.removeprefix("board --as ") != resumed
+
+
+def test_reclaim_rebinds_the_window_so_recovery_finds_the_new_selector(cli, http_board):
+    env = _codex()
+    lead = _lead(cli, http_board)
+    selector = cli.ok(None, "join", "--kind", "codex", "--role", "builder", "--team", "core", "--channel", _BOARD,
+                      cwd=http_board.repo, extra=env).removeprefix("board --as ")
+    name = _name(selector)
+    brief = http_board.replacement.parent / "brief.md"
+    brief.write_text("# Recover\n")
+    task = cli.data(None, "--as", lead, "task", "create", _BOARD, "--brief", str(brief), "--builder", name,
+                    "--team", "core")["task_id"]
+    cli.ok(None, "--as", selector, "task", "claim", task, "--worktree", ".", extra=env)
+    go_stale(http_board)
+    reclaimed = cli.data(None, "--as", selector, "task", "claim", task, extra=env)
+    new = f"{name}@{reclaimed['session']['handle']}"
+    assert reclaimed["action"] == "reclaimed" and "warning" not in reclaimed
+    http_board.clock.advance(200)
+    recovered = cli.ok(None, "join", name, "--resume", cwd=cli.worktree, extra=env).removeprefix("board --as ")
+    assert recovered not in (selector, new)
+    refused(cli.call(None, "--as", new, "whoami", extra=env), "session_replaced")
+    assert cli.data(None, "--as", recovered, "task", "claim", task, extra=env)["action"] == "checked"
+
+
+# --- post replies ------------------------------------------------------------------------------
+
+
+def test_post_prints_unmatched_mentions(cli, http_board):
+    task = http_board.create()["task_id"]
+    out = cli.ok(BUILDER, "post", task, f"ping @{REVIEWER} and @nobody-here and @pytest.fixture")
+    assert "not delivered: @nobody-here" in out.splitlines()
+    assert f"not delivered: @{REVIEWER}" not in out
+    clean = cli.ok(BUILDER, "post", task, f"ping @{OBSERVER}")
+    assert "not delivered" not in clean
 
 
 # --- races over the real CLI -------------------------------------------------------------------

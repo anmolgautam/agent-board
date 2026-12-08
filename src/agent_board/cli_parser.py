@@ -334,7 +334,8 @@ def parser() -> argparse.ArgumentParser:
         command_parser.add_argument("--role", help="role in a new agent name")
         command_parser.add_argument("--focus", help="optional 2–20 letters in a new agent name")
     mode = join.add_mutually_exclusive_group()
-    mode.add_argument("--resume", metavar="HANDLE")
+    mode.add_argument("--resume", metavar="HANDLE", nargs="?", const="",
+                      help="resume your window; without HANDLE, recover it from this host window")
     mode.add_argument("--helper", action="store_true")
     _command(commands, "whoami", "show window identity and saved claims")
     who = _command(commands, "who", "show who is present and what each member holds")
@@ -436,8 +437,10 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         if not argv:
             parser.error("missing command")
         args.argv = argv
-    if args.command == "join" and (args.helper or args.resume is not None) and args.kind is None:
-        parser.error("helper creation and resume require --kind")
+    if args.command == "join" and (args.helper or args.resume) and args.kind is None:
+        parser.error("helper creation and resume with a handle require --kind")
+    if args.command == "join" and args.resume == "" and args.name is None:
+        parser.error("join --resume without a handle needs the agent name")
     if args.command == "serve" and not 0 <= args.port <= 65535:
         parser.error("invalid port")
     if args.command == "task" and args.action == "assign":
