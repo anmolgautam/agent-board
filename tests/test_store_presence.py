@@ -410,3 +410,60 @@ def test_default_threshold_comes_from_the_board_policy(presence, board, monkeypa
     with board.store._read() as now:
         pages = presence.who_owner(board.store._db, [CHANNEL], now=now, activity=activity)
     assert _agent(pages[CHANNEL], COORDINATOR).not_listening is not None
+
+
+def _mention_all(board, names):
+    task = board.create()
+    for start in range(0, len(names), 10):
+        board.store.post(COORDINATOR, task, " ".join(f"@{name}" for name in names[start:start + 10]))
+
+
+def test_batched_oldest_action_query_matches_the_per_agent_query(presence, board):
+    from agent_board import store_actions
+    _pend_for_lead(board)
+    board.store.post(COORDINATOR, board.create(), f"@{BUILDER} look")
+    names = [COORDINATOR, BUILDER, REVIEWER, OBSERVER]
+    store_actions.install(board.store._db)
+    rows = board.store._db.execute(presence._BATCH_PENDING, {
+        "agents": json.dumps([[name, name, json.dumps([CHANNEL])] for name in names]), "size": 1, "include_answered": 0,
+    }).fetchall()
+    batched = {row["key"]: f"e-{row['id']}" for row in rows}
+    for name in names:
+        single = store_actions._actions(board.store._db, {
+            "actor": name, "channels": json.dumps([CHANNEL]), "size": 1, "include_answered": 0,
+        })
+        assert batched.get(name) == (f"e-{single[0]}" if single else None)
+    assert BUILDER in batched
+
+
+def test_fifty_agent_page_flags_with_a_fixed_statement_count(presence, board):
+    names = [f"a{index:02}" for index in range(46)]
+    for name in names:
+        board.store.join(name, "codex", channels=[CHANNEL], team="claude")
+    _mention_all(board, names)
+    board.clock.advance(700)
+    statements = _queries(board)
+    try:
+        page = _listening(presence, board, started=0.0)
+    finally:
+        board.store._db.set_trace_callback(None)
+    assert len(page.agents) == 50
+    flagged = [row for row in page.agents if row.not_listening is not None]
+    assert len(flagged) >= 46
+    reads = _read_statements(statements)
+    assert len(reads) <= 8
+    assert not any(sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE")) for sql in statements)
+
+
+def test_alerts_are_bounded_and_independent_of_roster_paging(presence, board):
+    for index in range(46):
+        board.store.join(f"a{index:02}", "codex", channels=[CHANNEL], team="claude")
+    board.store.post(COORDINATOR, board.create(), "@a00 please look")  # a00 sorts outside the first roster page
+    board.clock.advance(700)
+    page = _listening(presence, board, started=0.0, before="a01")
+    assert [agent.name for agent in page.agents] == ["a00"]
+    assert "a00" in [alert.name for alert in page.alerts]
+    _mention_all(board, [f"a{index:02}" for index in range(1, 11)])
+    board.clock.advance(700)
+    page = _listening(presence, board, started=0.0)
+    assert len(page.alerts) == 5 and page.alerts_more >= 5

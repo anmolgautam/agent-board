@@ -1,8 +1,8 @@
 """Public board, overview, pending, and presence resources."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
-from functools import partial
 import json
 import sqlite3
 from typing import Annotated, Literal, cast
@@ -15,7 +15,7 @@ from .. import store_archive
 from ..states import STATES
 from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOPE
 from ..store_pickup_read import _RESOLVE_TARGETS
-from ..store_presence import PresenceActivity, _status, not_listening_for
+from ..store_presence import PresenceActivity, _status, NotListening, flag_not_listening, idle_agents
 from ..store_threads import AllBoards, BoardScope, scoped_channels
 from .context import ApiContext, OwnerContext
 from .errors import ApiError
@@ -469,16 +469,14 @@ def read_presence(
     pickup = _presence_pickup(db, visible, params)
     policy = resolve_board_policy(BoardPolicyContext())
     quiet = policy.quiet_after_seconds
+    flagged = _flag_rows(db, scope, board, rows, now, policy.not_listening_after_seconds, activity)
     result = []
     for row in rows:
         name = row["agent"]
         _, status, since, seen, _ = _status(name, row["handle"], row["ended_at"], row["last_seen"], now, quiet, activity)
         current = claims.get(name, [])
         owed = reviews.get(name, [])
-        alert = not_listening_for(
-            db, partial(_member_channels, db, scope, board, name), name, row["handle"], now,
-            policy.not_listening_after_seconds, activity,
-        )
+        alert = flagged.get(name)
         result.append(PresenceItem(
             name=name, kind=row["kind"], tool_name=row["tool_name"], team=row["team"],
             roles=[role for role in _ROLES if row[role]],
@@ -494,11 +492,26 @@ def read_presence(
     return result
 
 
-def _member_channels(db: sqlite3.Connection, scope: BoardScope, board: str | None, name: str) -> list[str]:
+def _flag_rows(
+    db: sqlite3.Connection, scope: BoardScope, board: str | None, rows: list[sqlite3.Row], now: float,
+    threshold: int, activity: PresenceActivity | None,
+) -> dict[str, NotListening]:
+    """Flag the page's idle live agents with one membership read and one pending-action read."""
+    idle = idle_agents([(r["agent"], r["agent"], r["handle"], ()) for r in rows if r["handle"] is not None], now, threshold, activity)
+    if not idle:
+        return {}
+    channels: dict[str, list[str]] = {agent.name: [] for agent in idle}
     if board is not None:
-        return [board]
-    rows = db.execute("SELECT channel FROM team_members WHERE agent=? ORDER BY channel", (name,))
-    return list(scoped_channels(scope, [row[0] for row in rows]))
+        channels = {agent.name: [board] for agent in idle}
+    else:
+        members = db.execute(
+            "SELECT agent, channel FROM team_members WHERE agent IN (SELECT value FROM json_each(?)) ORDER BY agent, channel",
+            (json.dumps(sorted(channels)),),
+        )
+        for member in members:
+            channels[member["agent"]].append(member["channel"])
+    candidates = [replace(agent, channels=tuple(scoped_channels(scope, channels[agent.name]))) for agent in idle]
+    return flag_not_listening(db, [agent for agent in candidates if agent.channels], now, threshold)
 
 
 def _page[Key: (int, str), Item, Model: BaseModel](

@@ -1,9 +1,8 @@
 """Channel-scoped, read-only projections of persisted board presence."""
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
-from functools import partial
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 import json
 import sqlite3
 
@@ -16,7 +15,7 @@ from .presence import (
 from .states import closed_states_json
 from .store_common import MAX_PAGE_SIZE, _limit
 from .store_identity import canonical_name
-from .store_records import PickupRow, read_events
+from .store_records import PickupRow
 from .store_roles import membership
 from .store_threads import AllBoards, BoardScope, scoped_channels
 
@@ -25,6 +24,9 @@ _CLAIM_LIMIT = 5
 _REVIEW_LIMIT = 5
 _UNREAD_LIMIT = 50
 _UNREAD_MATCH_LIMIT = 500
+_SCAN_LIMIT = 1000
+_CANDIDATE_LIMIT = 100
+_ALERT_LIMIT = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +84,14 @@ class NotListening:
 
 
 @dataclass(frozen=True, slots=True)
+class NotListeningAgent:
+    """One entry of a channel's bounded not-listening list, independent of roster paging."""
+
+    name: str
+    alert: NotListening
+
+
+@dataclass(frozen=True, slots=True)
 class AgentPresence:
     """A member's channel roles, persisted status and bounded open work."""
 
@@ -136,6 +146,8 @@ class WhoPage:
     agents: tuple[AgentPresence, ...]
     next_before: str | None
     archived_hidden: int = 0
+    alerts: tuple["NotListeningAgent", ...] = ()
+    alerts_more: int = 0
 
 
 _MembersKey = tuple[str, str]
@@ -150,34 +162,96 @@ class PresenceActivity:
     recent: Mapping[str, WaitEpisode]
     monotonic_now: float
     started_at: float | None = None
+    listened: Mapping[str, WaitEpisode] = field(default_factory=dict)
+    window_since: Mapping[str, tuple[str, float]] = field(default_factory=dict)
 
 
-def not_listening_for(
-    db: sqlite3.Connection, channels: Callable[[], Sequence[str]], name: str, handle: str | None, now: float,
-    threshold: int, activity: PresenceActivity | None,
-) -> NotListening | None:
-    """Flag a live agent with pending actions and no open wait for the threshold.
-
-    The channel list is resolved only for agents already idle past the threshold.
-    """
-    if activity is None or handle is None:
-        return None
-    idle = idle_without_wait(
-        live_handle=handle, monotonic_now=activity.monotonic_now, wall_now=now, floor=activity.started_at,
-        ticket=activity.waits.get(name), last_wait=activity.recent.get(name),
+def _idle_seconds(name: str, handle: str, now: float, activity: PresenceActivity) -> float | None:
+    since = activity.window_since.get(name)
+    floors = [value for value in (activity.started_at, since[1] if since and since[0] == handle else None)
+              if value is not None]
+    return idle_without_wait(
+        live_handle=handle, monotonic_now=activity.monotonic_now, wall_now=now,
+        floor=max(floors) if floors else None, ticket=activity.waits.get(name),
+        last_wait=activity.recent.get(name), listened=activity.listened.get(name),
     )
-    if idle is None or idle < threshold:
-        return None
-    params: dict[str, str | int] = {"actor": name, "channels": json.dumps(list(channels())), "size": 1, "include_answered": 0}
-    oldest = store_actions._actions(db, params)
-    if not oldest:
-        return None
-    event = read_events(db, oldest)[0]
-    # An action cannot have gone unheard for longer than it has existed.
-    idle = min(idle, max(0.0, now - event.created_at))
-    if idle < threshold:
-        return None
-    return NotListening(int(idle), event.id, event.task_id, event.created_at)
+
+
+@dataclass(frozen=True, slots=True)
+class IdleAgent:
+    """A live agent without an open wait for at least the threshold, awaiting a pending-action check."""
+
+    key: str
+    name: str
+    channels: tuple[str, ...]
+    idle: float
+
+
+def idle_agents(
+    members: Sequence[tuple[str, str, str, Sequence[str]]], now: float, threshold: int,
+    activity: PresenceActivity | None, *, limit: int = _CANDIDATE_LIMIT,
+) -> list[IdleAgent]:
+    """Pick the longest-idle live agents from (key, name, handle, channels) rows, in memory only."""
+    if activity is None:
+        return []
+    found = []
+    for key, name, handle, channels in members:
+        idle = _idle_seconds(name, handle, now, activity)
+        if idle is not None and idle >= threshold:
+            found.append(IdleAgent(key, name, tuple(channels), idle))
+    found.sort(key=lambda agent: (-agent.idle, agent.key))
+    return found[:limit]
+
+
+# The per-agent duty query in store_actions, run for many agents in one statement by
+# pointing its actor and channel parameters at the driving rows. test_batched_query_matches
+# keeps the two in step.
+_BATCH_PENDING = (
+    "SELECT x.key, x.actor, e.id, e.created_at, th.id AS thread_id, th.kind FROM ("
+    "SELECT a.key, a.actor, (" + store_actions._PENDING.replace(":actor", "a.actor").replace(":channels", "a.channels")
+    + ") AS oldest FROM (SELECT json_extract(value,'$[0]') AS key, json_extract(value,'$[1]') AS actor,"
+    " json_extract(value,'$[2]') AS channels FROM json_each(:agents)) a"
+    ") x JOIN events e ON e.id=x.oldest JOIN threads th ON th.id=e.thread_id"
+)
+
+
+def flag_not_listening(
+    db: sqlite3.Connection, candidates: Sequence[IdleAgent], now: float, threshold: int,
+) -> dict[str, NotListening]:
+    """Resolve each candidate's oldest pending action in one statement and keep those old enough.
+
+    The alert age is capped by the action's age, so a fresh action is never flagged.
+    """
+    if not candidates:
+        return {}
+    store_actions.install(db)
+    agents = json.dumps([[agent.key, agent.name, json.dumps(list(agent.channels))] for agent in candidates])
+    idle = {agent.key: agent.idle for agent in candidates}
+    flagged = {}
+    for row in db.execute(_BATCH_PENDING, {"agents": agents, "size": 1, "include_answered": 0}):
+        age = min(idle[row["key"]], max(0.0, now - row["created_at"]))
+        if age >= threshold:
+            task = f"T{row['thread_id']}" if row["kind"] == "task" else None
+            flagged[row["key"]] = NotListening(int(age), f"e-{row['id']}", task, row["created_at"])
+    return flagged
+
+
+def _flag_channels(
+    db: sqlite3.Connection, channels: Sequence[str], now: float, threshold: int, activity: PresenceActivity | None,
+) -> dict[tuple[str, str], NotListening]:
+    """Flag live members of the channels, scanning a bounded set and checking the longest idle first."""
+    if activity is None or not channels:
+        return {}
+    rows = db.execute(
+        """SELECT m.channel, m.agent, s.handle FROM json_each(?) c
+           JOIN team_members m ON m.channel=c.value
+           JOIN sessions s ON s.name=m.agent AND s.ended_at IS NULL
+           ORDER BY m.channel, m.agent LIMIT ?""",
+        (json.dumps(list(channels)), _SCAN_LIMIT),
+    ).fetchall()
+    members = [(f"{row['channel']}\0{row['agent']}", row["agent"], row["handle"], (row["channel"],)) for row in rows]
+    found = flag_not_listening(db, idle_agents(members, now, threshold, activity), now, threshold)
+    return {(key.partition("\0")[0], key.partition("\0")[2]): alert for key, alert in found.items()}
 
 
 def _status(
@@ -392,6 +466,7 @@ def _pages(
     claims = _claims(db, members, now)
     unread = _unread(db, members)
     reviews = _reviews(db, members)
+    flagged = _flag_channels(db, list(grouped), now, not_listening_after, activity)
     result = {}
     for channel, rows in grouped.items():
         window = store_pickup.open_pickups(db, channel, MAX_PAGE_SIZE)
@@ -426,14 +501,18 @@ def _pages(
                 name, row["kind"], row["team"], roles, row["helper_of"], session, ended, seen,
                 word, since, waiting, tuple(current[:_CLAIM_LIMIT]), len(current) > _CLAIM_LIMIT,
                 owed, unread[key], pickup, tool_name=row["tool_name"], archived=bool(row["archived"]),
-                not_listening=not_listening_for(
-                    db, partial(list, (channel,)), name, row["live_handle"], now, not_listening_after, activity,
-                ),
+                not_listening=flagged.get((channel, name)),
             ))
         cursor = agents[0].name if len(rows) > size and agents else None
         hidden = first["archived_total"]
+        alerts = sorted(
+            ((alert.idle_seconds, name, alert) for (where, name), alert in flagged.items() if where == channel),
+            key=lambda item: (-item[0], item[1]),
+        )
         result[channel] = WhoPage(
             channel, now, quiet_after_seconds, lead, coordinators, tuple(agents), cursor, hidden,
+            tuple(NotListeningAgent(name, alert) for _, name, alert in alerts[:_ALERT_LIMIT]),
+            max(0, len(alerts) - _ALERT_LIMIT),
         )
     return result
 
