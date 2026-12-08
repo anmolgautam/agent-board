@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from threading import Event
+from unittest.mock import Mock
 
 import pytest
 
@@ -95,9 +96,12 @@ def test_wait_renews_on_admission_and_coalesces_rechecks(active, monkeypatch):
 
     monkeypatch.setattr(server, "monotonic", clock.now)
     monkeypatch.setattr(board._changed, "wait", wake)
+    probe = Mock(wraps=renew_due)
+    monkeypatch.setattr(lease_presence, "renew_due", probe)
     expected = clock.now() + 630
-    assert _request(board, "GET", "/wait?timeout=3&type=verdict", session) == (200, {"timeout": True})
-    assert seen == [expected] * 3 and deadline(s, claim) == expected
+    assert _request(board, "GET", "/wait?timeout=30&type=verdict", session) == (200, {"timeout": True})
+    probe.assert_called_once_with(s, session)
+    assert seen == [expected] * 30 and deadline(s, claim) == expected
 
 
 def test_heartbeat_seeks_by_holder_then_probed_claim_id(recovery):
@@ -138,6 +142,15 @@ def test_open_wait_keeps_editing_claim_until_wait_ends(active, monkeypatch, phas
     assert actual is not None and actual > clock.now()
     assert s.handoff(session.name, claim.task_id).state == phase
     clock.advance(actual - clock.now())
+    assert s.expire_due() == 1
+
+
+def test_wait_waking_at_its_deadline_leaves_claim_untouched(active, monkeypatch):
+    board, s, clock, session, claim = active
+    # The first poll wakes exactly at timeout. The claim is still eligible to renew.
+    assert park(board, clock, session, monkeypatch, timeout=90) == {"timeout": True}
+    assert deadline(s, claim) == claim.lease_until
+    clock.advance(claim.lease_until - clock.now())
     assert s.expire_due() == 1
 
 
@@ -270,6 +283,20 @@ def test_expired_claim_is_left_for_normal_expiry(recovery, delay):
     before = r.store._db.total_changes
     renew_due(r.store, r.proof)
     assert r.store._db.total_changes == before and r.handoff().state == "stale"
+
+
+def test_late_suite_pulse_renews_ticket_and_leaves_expired_claim_for_sweep(recovery):
+    r = recovery
+    grant = store_slots.take(r.store, BUILDER, "suite", ttl=1800)
+    store_slots.renew(r.store, BUILDER, "suite", grant.ticket, proof=r.proof)
+    until = deadline(r.store, r.claim)
+    r.clock.advance(until - r.clock.now() + 1)
+    assert r.clock.now() < grant.expires_at
+
+    pulse = store_slots.renew(r.store, BUILDER, "suite", grant.ticket, proof=r.proof)
+    assert pulse.status == "held" and pulse.expires_at == r.clock.now() + grant.ttl
+    assert deadline(r.store, r.claim) == until
+    assert r.store.expire_due() == 1
 
 
 def test_pause_and_findings_grace_survive_presence(recovery):

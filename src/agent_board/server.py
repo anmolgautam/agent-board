@@ -668,7 +668,7 @@ class BoardService:
         if task_id is not None:
             _id_number(task_id, "T")  # Reject an invalid filter before replacing a pending wait.
         deadline = monotonic() + timeout
-        next_heartbeat = self._episode_clock() + _WAIT_RECHECK_SECONDS
+        next_heartbeat = self._episode_clock() + lease_presence.COALESCE_SECONDS
         ticket = WaitTicket(session.handle)
         inherited_since = None
         with self._changed:
