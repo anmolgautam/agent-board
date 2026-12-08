@@ -763,7 +763,7 @@ def _now_line(card: Handoff) -> tuple[str | None, str]:
         case "stale":
             return card.builder, f"{builder}'s editing lease ended · a replacement builder must take over"
         case "done":
-            return None, f"Done · merged at {card.merged_commit or '—'}"
+            return None, f"Done · merged at {card.merged_commit}" if card.merged_commit else "Done · Closed without merge"
         case "ready":
             return card.builder, f"Ready for {builder}" if card.builder else "Ready for a builder"
         case _:

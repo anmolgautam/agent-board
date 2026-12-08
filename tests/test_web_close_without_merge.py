@@ -25,3 +25,24 @@ def test_done_without_merge_shows_reason():
 def test_done_without_merge_or_reason_still_says_so():
     _, html = _system_summary(_done({"merged_commit": None}), "T1")
     assert "Closed without merge" in html and "<code>" not in html
+
+
+def _card(merged_commit):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        state="done", builder="b", reviewer="r", review_commit="abc1234", current_verdict=None,
+        review_request_id=None, open_decisions=(), merged_commit=merged_commit,
+    )
+
+
+def test_legacy_header_for_a_close_without_merge_does_not_claim_a_merge():
+    from agent_board.web import _now_line
+
+    assert _now_line(_card(None))[1] == "Done · Closed without merge"
+
+
+def test_legacy_header_for_a_merged_close_names_the_commit():
+    from agent_board.web import _now_line
+
+    assert _now_line(_card("def5678"))[1] == "Done · merged at def5678"
