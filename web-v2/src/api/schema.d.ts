@@ -1023,6 +1023,28 @@ export interface components {
             count: number;
         };
         /**
+         * NotListeningItem
+         * @description A live agent with pending actions and no open wait past the threshold.
+         */
+        NotListeningItem: {
+            /** Idle Seconds */
+            idle_seconds: number;
+            /**
+             * Oldest At
+             * Format: date-time
+             */
+            oldest_at: string;
+            /** Oldest Event */
+            oldest_event: string;
+            /** Oldest Task */
+            oldest_task: string | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "action" | "inbox_backlog";
+        };
+        /**
          * PresenceItem
          * @description One agent's authorized role, status and open work.
          */
@@ -1040,6 +1062,7 @@ export interface components {
             last_seen_at: string | null;
             /** Name */
             name: string;
+            not_listening?: components["schemas"]["NotListeningItem"] | null;
             pickup: components["schemas"]["PresenceCount"];
             /** Reviews More */
             reviews_more: boolean;

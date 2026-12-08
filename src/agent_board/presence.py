@@ -5,6 +5,7 @@ from typing import Literal
 
 PresenceStatus = Literal["ended", "waiting", "not seen", "active", "quiet"]
 _WAIT_GAP_SECONDS = 10
+NOT_LISTENING_AFTER_SECONDS = 600
 
 
 @dataclass(slots=True, eq=False)
@@ -40,6 +41,41 @@ def waiting_since(
         if 0 <= monotonic_now - last_wait.ended_mono <= _WAIT_GAP_SECONDS:
             return last_wait.since
     return None
+
+
+def idle_without_wait(
+    *,
+    live_handle: str | None,
+    monotonic_now: float,
+    wall_now: float,
+    floor: float | None,
+    ticket: WaitTicket | None = None,
+    last_wait: WaitEpisode | None = None,
+    listened: WaitEpisode | None = None,
+) -> float | None:
+    """Return seconds the live window has had no open wait, or None when it is in one.
+
+    A ticket of the live window counts as an open wait even before it blocks.
+    The latest end of a blocking episode or of an accepted wait (even one that
+    returned at once) of this window starts the idle time. Without either, it
+    runs from the window's issue time, or from server start for its first window.
+    An unknown floor leaves idle time unknown.
+    After a server restart, waits from before it are unknown, so only agents not
+    back in a wait are flagged.
+    """
+    if live_handle is None:
+        return None
+    if ticket is not None and ticket.handle == live_handle:
+        return None
+    ends = [
+        episode.ended_mono for episode in (last_wait, listened)
+        if episode is not None and episode.handle == live_handle
+    ]
+    if ends:
+        return max(0.0, monotonic_now - max(ends))
+    if floor is None:
+        return None
+    return max(0.0, wall_now - floor)
 
 
 def status(

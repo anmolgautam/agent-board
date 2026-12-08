@@ -467,6 +467,7 @@ class BoardService:
         self._max_waiters = server_wait.waiter_limit(_MAX_CONNECTIONS)
         self._waits: dict[str, WaitTicket] = {}
         self._last_wait: dict[str, WaitEpisode] = {}
+        self._listened: dict[str, WaitEpisode] = {}
         self._episode_clock = clock.now if clock is not None else monotonic
         self._shown = server_wait.ShownActions(self._episode_clock)
         self._seen_lock = Lock()
@@ -723,6 +724,7 @@ class BoardService:
             with self._changed:
                 if self._waits.get(actor) is ticket:
                     del self._waits[actor]
+                    self._listened[actor] = WaitEpisode(ticket.handle, self._episode_clock(), 0.0)
                     if ticket.blocked_since is not None:
                         self._last_wait[actor] = WaitEpisode(ticket.handle, self._episode_clock(), ticket.blocked_since)
 
@@ -757,6 +759,7 @@ class BoardService:
             self._closing = True
             self._waits.clear()
             self._last_wait.clear()
+            self._listened.clear()
             self._shown.clear()
             self._changed.notify_all()
         with self._seen_lock:

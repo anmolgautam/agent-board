@@ -22,6 +22,8 @@ _AGENT: dict[str, _Field] = {
     "unread": {"count": int, "capped": bool, "oldest_event": _OptionalText, "oldest_at": _OptionalTime},
     "pickup": {"source": str}, "archived": bool,
 }
+_NOT_LISTENING: dict[str, _Field] = {"idle_seconds": int, "oldest_event": str, "oldest_task": _OptionalText, "oldest_at": _Time}
+_NOT_LISTENING_REASONS = frozenset({"action", "inbox_backlog"})
 _PAGE: dict[str, _Field] = {
     "channel": str, "now": _Time, "quiet_after_seconds": int, "server_started_at": _Time,
     "lead": {**_Position, "status": _OptionalText}, "coordinators": [{**_Position, "team": str}],
@@ -55,6 +57,12 @@ def project_who(reply: dict[str, object]) -> dict[str, object]:
     for raw, row in zip(cast(list[_Object], reply["agents"]), page["agents"], strict=True):
         if raw.get("tool_name") is not None:
             row["tool_name"] = _project(raw["tool_name"], str)
+        if raw.get("not_listening") is not None:
+            alert = cast(_Object, _project(raw["not_listening"], _NOT_LISTENING))
+            reason = cast(_Object, raw["not_listening"]).get("reason", "action")
+            if not isinstance(reason, str) or reason not in _NOT_LISTENING_REASONS:
+                raise InvalidResponse()
+            row["not_listening"] = {**alert, "reason": reason}
     return page
 
 
@@ -68,6 +76,9 @@ def _duration(seconds: float) -> str:
 
 def _status(row: _Object, now: float) -> str:
     status = str(row["status"])
+    if row.get("not_listening") is not None:
+        backlog = " (unread backlog)" if row["not_listening"].get("reason") == "inbox_backlog" else ""
+        return f"not listening {_duration(row['not_listening']['idle_seconds'])}{backlog}"
     if row["archived"]:
         return f"archived, {_duration(now - row['last_seen_at'])} idle" if row["last_seen_at"] is not None else "archived"
     if status == "active" and row["last_seen_at"] is not None:
