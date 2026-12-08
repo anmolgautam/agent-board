@@ -85,6 +85,14 @@
   background: var(--owner);
 }
 
+.agent-status[data-status="not-listening"]::before {
+  background: var(--risk);
+}
+
+.agent-alert {
+  color: var(--risk);
+}
+
 .agent-unread {
   justify-self: end;
 }

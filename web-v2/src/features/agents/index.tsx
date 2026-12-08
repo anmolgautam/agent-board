@@ -12,11 +12,26 @@ type AgentsProps = {
   taskHref?: (taskId: string) => string;
 };
 
-const statuses = ["active", "waiting", "quiet", "ended", "not seen"] as const;
+const statuses = ["active", "waiting", "not listening", "quiet", "ended", "not seen"] as const;
 const statusOrder = new Map<string, number>(statuses.map((status, index) => [status, index]));
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function kindLabel(agent: PresenceItem): string {
+/** Pending-action alert the API adds for an agent with no open wait. */
+type NotListening = { idle_seconds: number; oldest_event: string; oldest_task: string | null; oldest_at: number };
+type Agent = PresenceItem & { not_listening?: NotListening | null };
+
+/** The status shown for an agent: "not listening" overrides the persisted status. */
+function shownStatus(agent: Agent): string {
+  return agent.not_listening ? "not listening" : agent.status;
+}
+
+function idleLabel(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes >= 60) return `${Math.floor(minutes / 60)} hr`;
+  return minutes >= 1 ? `${minutes} min` : `${seconds} s`;
+}
+
+function kindLabel(agent: Agent): string {
   if (agent.kind === "other") return agent.tool_name?.trim() ? agent.tool_name : "Other agent";
   return agent.kind === "cursor" ? "Grok Build" : agent.kind;
 }
@@ -25,7 +40,7 @@ function statusLabel(status: string): string {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
-function inactive(agent: PresenceItem): boolean {
+function inactive(agent: Agent): boolean {
   return agent.status === "ended" || agent.status === "not seen";
 }
 
@@ -33,7 +48,7 @@ function TaskId({ id, taskHref }: { id: string; taskHref?: AgentsProps["taskHref
   return <TaskLink id={id} href={taskHref?.(id)} />;
 }
 
-function AgentRow({ agent, taskHref }: { agent: PresenceItem; taskHref?: AgentsProps["taskHref"] }): ReactElement {
+function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["taskHref"] }): ReactElement {
   const lastSeen = agent.last_seen_at ? new Date(agent.last_seen_at) : null;
   return (
     <li className="agent-row">
@@ -47,7 +62,17 @@ function AgentRow({ agent, taskHref }: { agent: PresenceItem; taskHref?: AgentsP
         </div>
       </div>
       <div className="agent-state">
-        <p className="agent-status" data-status={agent.status}>{statusLabel(agent.status)}</p>
+        <p className="agent-status" data-status={shownStatus(agent).replace(" ", "-")}>
+          {agent.not_listening
+            ? `Not listening · ${idleLabel(agent.not_listening.idle_seconds)}`
+            : statusLabel(agent.status)}
+        </p>
+        {agent.not_listening && (
+          <p className="agent-meta agent-alert">
+            Oldest pending action {agent.not_listening.oldest_event}
+            {agent.not_listening.oldest_task && <> on <TaskId id={agent.not_listening.oldest_task} taskHref={taskHref} /></>}
+          </p>
+        )}
         <p className="agent-meta">
           Last seen {lastSeen && Number.isFinite(lastSeen.valueOf())
             ? <time dateTime={agent.last_seen_at ?? undefined}>{dateFormat.format(lastSeen)}</time>
@@ -78,7 +103,7 @@ function AgentRow({ agent, taskHref }: { agent: PresenceItem; taskHref?: AgentsP
 
 function AgentGroup({ name, rows, taskHref }: {
   name: "Current" | "Inactive";
-  rows: PresenceItem[];
+  rows: Agent[];
   taskHref?: AgentsProps["taskHref"];
 }): ReactElement | null {
   if (!rows.length) return null;
@@ -130,7 +155,7 @@ function AgentsRoster({ board, taskHref }: AgentsProps): ReactElement {
 
 function Roster({ agents, board, taskHref, team, setTeam, status, setStatus, sort, setSort,
   presenceStatus, refresh, loadMore, focusLoadedView }: AgentsProps & {
-  agents: PresenceItem[];
+  agents: Agent[];
   team: string;
   status: string;
   sort: string;
@@ -144,14 +169,14 @@ function Roster({ agents, board, taskHref, team, setTeam, status, setStatus, sor
 }): ReactElement {
   const controlsId = useId();
   const teams = Array.from(new Set(agents.flatMap((agent) => agent.team === null ? [] : [agent.team]))).sort();
-  const availableStatuses = new Set<string>(agents.map((agent) => agent.status));
+  const availableStatuses = new Set<string>(agents.map(shownStatus));
   const selectedStatus = availableStatuses.has(status) ? status : "";
   const rows = agents.filter((agent) =>
-    (!selectedStatus || selectedStatus === agent.status) && (!team || team === agent.team)
+    (!selectedStatus || selectedStatus === shownStatus(agent)) && (!team || team === agent.team)
   );
   rows.sort((a, b) => {
     if (sort === "status") {
-      const difference = (statusOrder.get(a.status) ?? statuses.length) - (statusOrder.get(b.status) ?? statuses.length);
+      const difference = (statusOrder.get(shownStatus(a)) ?? statuses.length) - (statusOrder.get(shownStatus(b)) ?? statuses.length);
       if (difference) return difference;
     }
     if (sort === "team") {
