@@ -164,7 +164,7 @@ def _not_listening(
     )
     if idle is None or idle < threshold:
         return None
-    params = {"actor": name, "channels": json.dumps([channel]), "size": 1, "include_answered": 0}
+    params: dict[str, str | int] = {"actor": name, "channels": json.dumps([channel]), "size": 1, "include_answered": 0}
     oldest = store_actions._actions(db, params)
     if not oldest:
         return None
