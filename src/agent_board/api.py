@@ -129,8 +129,11 @@ def up(store: Store, values: dict[str, object], proof: Session | None, *,
     return result
 
 
-def join(store: Store, values: dict[str, object], proof: Session | None) -> dict[str, object]:
+def join(store: Store, values: dict[str, object], proof: Session | None, *, observed: float | None = None) -> dict[str, object]:
     """Create, resume or parent a window on the Unix listener."""
+    if "recover" in values and "resume" not in values:
+        raise InvalidInput()
+    recover, values = _flag(values, "recover")
     helper = values.get("helper", False)
     if not isinstance(helper, bool):
         raise InvalidInput()
@@ -145,7 +148,10 @@ def join(store: Store, values: dict[str, object], proof: Session | None) -> dict
         if (proof is None or (name, fields.text("resume")) != (proof.name, proof.handle)
                 or values.keys() != {"name", "kind", "resume", "cwd"} or fields.optional("cwd") is None):
             raise InvalidInput()
-        session = store.resume(proof, kind, cwd=fields.text("cwd"))
+        if recover:
+            session = store.recover(proof, kind, cwd=fields.text("cwd"), observed=observed)
+        else:
+            session = store.resume(proof, kind, cwd=fields.text("cwd"))
     else:
         if (proof is not None) != helper or "cwd" in values:
             raise InvalidInput()
@@ -175,6 +181,11 @@ def dispatch(
         case ("GET", "events", event_id):
             _Fields(values)
             return asdict(store.show_event(actor, event_id))
+        case ("GET", "pending"):
+            from .api_pickup import wait_payload
+
+            _Fields(values)
+            return wait_payload(store, actor, store.pending_actions(actor), actions=True)
         case ("GET", "whoami"):
             _Fields(values)
             return asdict(agent)
@@ -234,34 +245,39 @@ def dispatch(
             fields = _Fields(values, optional=("channel",))
             return {"tasks": [asdict(task) for task in store.task_next(actor, channel=fields.optional("channel"))]}
         case ("POST", "tasks", task, "move"):
+            restart, values = _flag(values, "restart")
             fields = _Fields(values, required=("team", "cause", "expected_state"),
                              optional=("builder", "reviewer", "expected_claim", "expected_team", "expected_move"))
             expected = MoveSnapshot(fields.text("expected_state"), fields.optional("expected_claim"),
                                     fields.optional("expected_team"), fields.optional("expected_move"))
             return asdict(store.task_move(actor, task, team=fields.text("team"), cause=fields.text("cause"),
                                           builder=fields.optional("builder"), reviewer=fields.optional("reviewer"),
-                                          expected=expected, proof=proof))
+                                          expected=expected, proof=proof, restart=restart))
         case ("POST", "tasks", task, "assign"):
-            fields = _Fields(values, optional=("builder", "reviewer", "team", "claim_id"))
+            restart, values = _flag(values, "restart")
+            fields = _Fields(values, optional=("builder", "reviewer", "team", "claim_id", "cause",
+                                               "expected_state", "expected_claim"))
             return asdict(store.task_assign(actor, task, builder=fields.optional("builder"),
                                              reviewer=fields.optional("reviewer"), team=fields.optional("team"),
-                                             claim_id=fields.optional("claim_id")))
+                                             claim_id=fields.optional("claim_id"), cause=fields.optional("cause"),
+                                             restart=restart, expected_state=fields.optional("expected_state"),
+                                             expected_claim=fields.optional("expected_claim")))
         case _:
             return _workflow(store, actor, method, path, values, proof=proof)
 
 
-def _generated(values: dict[str, object]) -> tuple[bool, dict[str, object]]:
-    value = values.get("generated", False)
+def _flag(values: dict[str, object], name: str) -> tuple[bool, dict[str, object]]:
+    value = values.get(name, False)
     if not isinstance(value, bool):
         raise InvalidInput()
-    return value, {k: v for k, v in values.items() if k != "generated"}
+    return value, {k: v for k, v in values.items() if k != name}
 
 
 def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str, object], *,
               proof: Session | None = None) -> dict[str, object]:
     match (method, *path.split("/")[1:]):
         case ("POST", "claim"):
-            generated, values = _generated(values)
+            generated, values = _flag(values, "generated")
             fields = _Fields(values, required=("worktree",), optional=("task_id", "ready_channel", "cause"))
             return asdict(store.claim(actor, fields.optional("task_id"), worktree=fields.text("worktree"),
                                       ready_channel=fields.optional("ready_channel"), cause=fields.optional("cause"), public=True, generated=generated, proof=proof))
@@ -276,8 +292,12 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             return asdict(store.renew(actor, task, fields.text("claim_id")))
         case ("POST", "tasks", task, "post"):
             fields = _Fields(values, required=("text",), optional=("cause", "claim_id"))
-            return asdict(store.post(actor, task, fields.text("text"), cause=fields.optional("cause"),
-                                     claim_id=fields.optional("claim_id")))
+            event = store.post(actor, task, fields.text("text"), cause=fields.optional("cause"),
+                               claim_id=fields.optional("claim_id"))
+            result = asdict(event)
+            if unmatched := event.data.get("unmatched_mentions"):
+                result["unmatched_mentions"] = unmatched
+            return result
         case ("POST", "tasks", task, "own"):
             fields = _Fields(values, required=("path", "claim_id", "cause"))
             return asdict(store_grants.own(store, actor, task, fields.text("claim_id"), fields.text("path"), cause=fields.text("cause")))
@@ -319,7 +339,7 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             )
             return {"claim": asdict(recovered), "session": asdict(replacement)}
         case ("POST", "tasks", task, "takeover"):
-            generated, values = _generated(values)
+            generated, values = _flag(values, "generated")
             fields = _Fields(values, required=("worktree",), optional=("cause", "from_claim", "base", "target_head"))
             return asdict(store.takeover(actor, task, fields.text("worktree"), cause=fields.optional("cause"),
                                          from_claim=fields.optional("from_claim"), base=fields.optional("base"),
@@ -328,6 +348,9 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "cancel"):
             fields = _Fields(values, required=("reason",), optional=("cause",))
             return asdict(store.task_cancel(actor, task, fields.text("reason"), cause=fields.optional("cause")))
+        case ("POST", "tasks", task, "close"):
+            fields = _Fields(values, required=("reason",))
+            return asdict(store.close_unmerged(actor, task, fields.text("reason")))
         case ("POST", "tasks", task, "done"):
             fields = _Fields(values, required=("merged", "cause"))
             return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause"), proof=proof))
@@ -499,19 +522,6 @@ def wait_options(values: dict[str, object]) -> tuple[str, float]:
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout < float("inf"):
         raise InvalidInput()
     return mode, float(min(timeout, 30))
-
-
-def action_wait_payload(store: Store, actor: str, proof: Session, mode: str) -> dict[str, object] | None:
-    """Return the classified page with existing parent labels, or continue polling."""
-    from .api_pickup import wait_payload
-
-    page = store.wait_page(actor, needs_me=mode == "needs_me", proof=proof)
-    if not page:
-        return None
-    result = wait_payload(store, actor, [item.event for item in page])
-    for value, item in zip(cast(list[dict[str, object]], result["entries"]), page, strict=True):
-        value["delivery"] = item.delivery
-    return result
 
 
 def _slots(store: Store, actor: str, method: str, path: str, values: dict[str, object]) -> dict[str, object]:

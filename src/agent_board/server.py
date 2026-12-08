@@ -289,7 +289,7 @@ class _Handler(BaseHTTPRequestHandler):
             values: dict[str, object] = self._body(size) if write else dict(query)
             if write and path == "/join":
                 proof = session_proof(self.headers) if "Authorization" in self.headers else None
-                result = join(self.board.store, values, proof)
+                result = self.board.join(values, proof)
             elif write and path == "/up":
                 result = self._up(values)
             elif write and path == "/owner-login":
@@ -587,6 +587,22 @@ class BoardService:
     def read_owner_presence(self, channels: Sequence[str]) -> dict[str, "WhoPage"]:
         """Return presence for channels authorized by the owner page."""
         return server_presence.who_owner(self, channels)
+
+    def join(self, values: dict[str, object], proof: Session | None) -> dict[str, object]:
+        """Order quiet-window recovery with admission of waits for the same session."""
+        if values.get("recover") is not True or proof is None:
+            return join(self.store, values, proof)
+        with self._changed:
+            observed: float | None
+            ticket = self._waits.get(proof.name)
+            if ticket is not None and ticket.handle == proof.handle:
+                observed = self.store._clock.now()
+            else:
+                with self._seen_lock:
+                    entry = self._seen.get(proof.name)
+                    observed = (entry.observation.seen if entry and entry.observation.handle == proof.handle
+                                else None)
+            return join(self.store, values, proof, observed=observed)
 
     def capture_seen(self, name: str, handle: str) -> SeenObservation:
         """Capture an ordered observation inside the caller's authentication lock."""
