@@ -5,6 +5,7 @@ because both close the same recovery loop: reclaim rebinds the window, and recov
 """
 
 from contextlib import closing
+from pathlib import Path
 import shutil
 import uuid
 
@@ -119,6 +120,35 @@ def test_own_live_claim_with_a_checkout_flag_is_checked_without_a_new_checkout(c
         fresh = cli.data(BUILDER, "task", "claim", task, flag, "--cause", note)
         assert (fresh["action"], fresh["id"]) == ("checked", first["id"])
     assert _generated_checkouts(http_board, task) == []
+
+
+def test_own_live_claim_with_the_same_cause_in_another_mode_is_checked_and_creates_nothing(cli, http_board):
+    bind_branch(http_board)
+    created = http_board.create()
+    task = created["task_id"]
+    first = cli.data(BUILDER, "task", "claim", task, "--worktree", ".", "--cause", created["id"])
+    again = cli.data(BUILDER, "task", "claim", task, "--new-worktree", "--cause", created["id"])
+    assert (again["action"], again["id"]) == ("checked", first["id"])
+    assert _generated_checkouts(http_board, task) == []
+
+
+def test_own_live_claim_from_a_subdirectory_with_a_new_cause_is_checked(cli, http_board):
+    task = http_board.create()["task_id"]
+    first = cli.data(BUILDER, "task", "claim", task, "--worktree", ".")
+    note = cli.data(BUILDER, "post", task, "next step")["id"]
+    (cli.worktree / "sub").mkdir()
+    again = cli.data(BUILDER, "task", "claim", task, "--worktree", ".", "--cause", note, cwd=cli.worktree / "sub")
+    assert (again["action"], again["id"]) == ("checked", first["id"])
+
+
+def test_exact_generated_replay_from_outside_prints_the_claim_and_creates_nothing(cli, http_board):
+    bind_branch(http_board)
+    created = http_board.create()
+    task = created["task_id"]
+    first = cli.data(BUILDER, "task", "claim", task, "--new-worktree", "--cause", created["id"])
+    again = cli.data(BUILDER, "task", "claim", task, "--new-worktree", "--cause", created["id"])
+    assert again == first
+    assert _generated_checkouts(http_board, task) == [Path(first["worktree"])]
 
 
 def test_own_live_claim_with_another_worktree_refuses_worktree_mismatch(cli, http_board):

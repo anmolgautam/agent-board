@@ -237,7 +237,13 @@ def test_replayed_claim_does_not_replace_a_newer_saved_takeover(cli, http_board,
     add_worktree(http_board.repo, newer_tree)
     newest = cli.data(BUILDER, "takeover", task, "--from", second["id"], "--worktree", str(newer_tree), cwd=newer_tree)
 
-    assert cli.data(BUILDER, *original_args) == first
+    # A historical replay from the old checkout is now a check of the live claim there, which refuses.
+    saved = Path(os.environ["BOARD_STATE"]) / "claims" / BUILDER / f"{task}.json"
+    before = saved.read_text()
+    replay = cli.call(BUILDER, *original_args)
+    assert replay.returncode == 3 and replay.stderr.startswith("worktree_mismatch"), replay.stderr
+    assert saved.read_text() == before
+    assert cli.data(COORDINATOR, "handoff", task)["claim_id"] == newest["id"]
     assert cli.data(BUILDER, "claim", "check", task, cwd=newer_tree)["id"] == newest["id"]
 
 

@@ -33,7 +33,8 @@ def claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
     """Run the one claim action the visible state allows, or refuse with its reason."""
     from .cli import _claim_line, _text
 
-    handoff = session.task_request("GET", args.task, "handoff", claim_id=session.claim_id(args.task))
+    # Read without the saved claim id: that would renew the lease before the checkout is checked.
+    handoff = session.task_request("GET", args.task, "handoff")
     if handoff.get("task_id") != args.task:
         raise InvalidResponse()
     state = _text(handoff, "state")
@@ -48,40 +49,54 @@ def claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
     checkout = args.worktree is not None or args.new_worktree
     if held is not None and not mine:
         raise AlreadyClaimed()
-    if held is None and state != "ready" and checkout:
-        # Nothing to claim or check (for example blocked on the owner), and no checkout is made.
-        raise InvalidTransition()
-    # A replay with the same cause returns the claim it made the first time, so it reads the same.
-    replay = held is not None and args.cause is not None and handoff.get("claim_cause") == args.cause
-    if state == "ready" or (checkout and replay):
-        if not checkout:
-            raise InvalidInput("A fresh claim needs a checkout", why="checkout_required")
-        recorded, action = _acquire(args, session), "claimed"
-    elif args.worktree is not None and args.cause is not None:
-        # An older claim's cause can still replay at the server, and only the server knows it.
-        # A named checkout creates nothing locally, so ask, and check the live claim on a refusal.
-        try:
-            recorded, action = _acquire(args, session), "claimed"
-        except AlreadyClaimed:
+    if isinstance(held, str):
+        # A claim you hold is never acquired again and no checkout is made, whatever the cause.
+        recorded = _replayed(args, session, handoff, held)
+        action = "claimed"
+        if recorded is None:
             recorded, action = _check(args, session, held), "checked"
+    elif state != "ready":
+        if checkout:
+            # Nothing to claim or check (for example blocked on the owner), and no checkout is made.
+            raise InvalidTransition()
+        recorded, action = session.check_claim(args.task), "checked"
+    elif not checkout:
+        raise InvalidInput("A fresh claim needs a checkout", why="checkout_required")
     else:
-        recorded, action = _check(args, session, held), "checked"
+        recorded, action = cli_worktrees.acquire(args, session), "claimed"
+        session.save(recorded)
     output.show({**recorded, "action": action}, f"{action} {_claim_line(recorded)}")
     return 0
 
 
-def _acquire(args: argparse.Namespace, session: _Session) -> dict[str, object]:
-    recorded = cli_worktrees.acquire(args, session)
-    session.save(recorded)
-    return recorded
+def _replayed(
+    args: argparse.Namespace, session: _Session, handoff: dict[str, object], held: str,
+) -> dict[str, object] | None:
+    """Return the held claim read-only when this request repeats the one that made it, else None.
+
+    A repeat has the claim's cause, its checkout mode and, for a named checkout, a path inside it.
+    It prints the original claim without renewing it, so a retry reads the same as the first reply.
+    """
+    from .cli import _text
+
+    if args.cause is None or handoff.get("claim_cause") != args.cause:
+        return None
+    if bool(handoff.get("claim_generated")) != bool(args.new_worktree):
+        return None
+    status = session.task_request("POST", args.task, "claim/status", claim_id=held)
+    if args.worktree is not None and not worktree_contains(_text(status, "worktree"), Path(args.worktree).absolute()):
+        return None
+    if session.saved_claim(args.task) is None:
+        session.save(status)
+    return status
 
 
-def _check(args: argparse.Namespace, session: _Session, held: object) -> dict[str, object]:
+def _check(args: argparse.Namespace, session: _Session, held: str) -> dict[str, object]:
     """Check and renew the caller's own claim without creating a checkout; restore a lost claim file."""
     from .cli import _text
 
     unsaved = session.saved_claim(args.task) is None
-    if isinstance(held, str) and (unsaved or args.worktree is not None):
+    if unsaved or args.worktree is not None:
         status = session.task_request("POST", args.task, "claim/status", claim_id=held)
         named = [Path(args.worktree).absolute()] if args.worktree is not None else []
         if not all(worktree_contains(_text(status, "worktree"), path) for path in [Path.cwd(), *named]):
