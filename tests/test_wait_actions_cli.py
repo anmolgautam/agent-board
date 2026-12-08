@@ -201,3 +201,42 @@ def test_socket_disconnect_after_commit_keeps_duties_and_thread(http_board, cli,
     entries = cli.data(REVIEWER, "wait", "--timeout", "0")["entries"]
     assert [(entry["id"], entry["delivery"]) for entry in entries] == [(action, "action")]
     assert info in cli.ok(REVIEWER, "read", task)
+
+
+def test_whoami_lists_every_pending_action_with_its_clear_line(cli, http_board):
+    task, info, action = populate(http_board)
+    assert action in cli.ok(REVIEWER, "wait", "--timeout", "0")
+    # Shown already, so wait hides it; whoami still lists it.
+    lines = cli.ok(REVIEWER, "whoami").splitlines()
+    assert lines[0].startswith(f"{REVIEWER}@")
+    assert lines[1].startswith(f"{action} action {task} ")
+    assert lines[2] == f'{action} clear: reply with board post {task} "..." --cause {action}, or board ack {action}'
+    assert len(lines) == 3 and info not in "\n".join(lines)
+    data = cli.data(REVIEWER, "whoami")
+    assert [(entry["id"], entry["clear"]) for entry in data["pending"]] == [(action, lines[2].split(" clear: ")[1])]
+    assert data["saved_claims"] == {}
+    cli.ok(REVIEWER, "ack", action)
+    assert cli.ok(REVIEWER, "whoami").splitlines()[1:] == ["no pending actions"]
+
+
+def test_whoami_does_not_replace_a_running_wait(cli, http_board, monkeypatch):
+    checks = Queue()
+    original = Store.wait_page
+
+    def tracked(store, actor, **kwargs):
+        if actor == REVIEWER:
+            checks.put(actor)
+        return original(store, actor, **kwargs)
+
+    monkeypatch.setattr(Store, "wait_page", tracked)
+    env = dict(cli.env, BOARD_AS=cli.tokens[REVIEWER].partition(".")[0])
+    with subprocess.Popen([BOARD, "wait", "--timeout", "2s"], env=env, cwd=cli.worktree,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
+        try:
+            assert checks.get(timeout=5) == REVIEWER
+            assert cli.call(REVIEWER, "whoami").returncode == 0
+            result = subprocess.CompletedProcess(first.args, first.wait(timeout=5), *first.communicate())
+        finally:
+            if first.poll() is None:
+                first.kill()
+    assert (result.returncode, result.stdout.strip()) == (1, "timeout")

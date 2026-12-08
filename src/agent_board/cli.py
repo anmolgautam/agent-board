@@ -754,9 +754,6 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         case "repo":
             result = cli_lifecycle.attach(paths, selected, branch=args.branch, channel=args.channel)
             output.show(result, cli_lifecycle.format_attach(result))
-        case "whoami":
-            agent = session.with_saved_claims()
-            output.show(agent, _identity_line(agent))
         case "who":
             from .cli_presence import project_who, render_who
 

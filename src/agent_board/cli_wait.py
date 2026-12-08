@@ -1,4 +1,4 @@
-"""CLI for `wait`: chained polls with shown-once actions, and the `wait --follow` stream.
+"""CLI for `wait` (chained polls, shown-once actions), the `whoami` pending list and `wait --follow`.
 
 `wait` chains server polls of at most 30 s up to `--timeout` and returns on the first page
 that brings an action or info line (spec 3.3). Each printed line starts with its event id;
@@ -29,7 +29,7 @@ from .store_identity import Session, window
 if TYPE_CHECKING:
     from .cli import _Output, _Session
 
-COMMANDS = frozenset({"wait", "listen", "ack", "pickup"})
+COMMANDS = frozenset({"wait", "listen", "ack", "pickup", "whoami"})
 EXIT_TIMEOUT = 1
 EXIT_REPLACED = 4
 _TIMEOUT: dict[str, object] = {"timeout": True}
@@ -53,6 +53,8 @@ def dispatch(args: Namespace, session: _Session, proof: Session, output: _Output
     """Run one of ``COMMANDS`` for the selected window and return its exit status."""
     if args.command in {"ack", "pickup"}:
         return cli_ack.run(args, session.client, output)
+    if args.command == "whoami":
+        return whoami(session, output)
     total = float(args.timeout_total if args.command == "wait" else args.timeout)
     mode = "needs_me" if getattr(args, "needs_me", False) else "all"
     return wait(session.client, _SeenFile(session.paths, proof), output, total=total, mode=mode)
@@ -99,6 +101,20 @@ def wait(client: Client, seen: _SeenFile, output: _Output, *, total: float, mode
             break
     output.show(_TIMEOUT, "timeout")
     return EXIT_TIMEOUT
+
+
+def whoami(session: _Session, output: _Output) -> int:
+    """Show the identity, saved claims and every pending action with its clear line.
+
+    Reads ``GET /pending``, which is not a wait: it never replaces a running wait and never acks.
+    """
+    from .cli import _identity_line
+
+    agent = session.with_saved_claims()
+    pending = session.client.request("GET", "/pending")
+    text, _ = render(pending)
+    output.show({**agent, "pending": pending.get("entries")}, f"{_identity_line(agent)}\n{text or 'no pending actions'}")
+    return 0
 
 
 def render(result: dict[str, object]) -> tuple[str, list[str]]:
