@@ -16,10 +16,10 @@ from typing import TYPE_CHECKING
 
 from . import cli_identity, cli_review, cli_worktrees
 from .client import Client, InvalidResponse, Unreachable
-from .errors import AlreadyClaimed, BoardError, InvalidInput, InvalidTransition, NotAllowed, WorktreeMismatch
+from .errors import AlreadyClaimed, BoardError, CauseReused, InvalidInput, InvalidTransition, NotAllowed, WorktreeMismatch
 from .paths import LocalFiles, Paths
 from .store_identity import Session, canonical_name, window
-from .store_common import worktree_contains
+from .store_common import MAX_PAGE_SIZE, _canonical, _id_number, worktree_contains
 
 if TYPE_CHECKING:
     from .cli import _Output, _Session
@@ -33,28 +33,28 @@ def claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
     """Run the one claim action the visible state allows, or refuse with its reason."""
     from .cli import _claim_line, _text
 
-    # Read without the saved claim id: that would renew the lease before the checkout is checked.
-    handoff = session.task_request("GET", args.task, "handoff")
-    if handoff.get("task_id") != args.task:
-        raise InvalidResponse()
+    handoff = cli_worktrees.read_handoff(session, args.task)
+    actor = _text(session.identity(), "name")
+    if args.new_worktree and handoff.get("state") == "ready" and handoff.get("claim_id") is None:
+        # A named claim may have won since the first read. Route the newest snapshot before Git.
+        handoff = cli_worktrees.read_handoff(session, args.task)
     state = _text(handoff, "state")
-    mine = handoff.get("builder") == _text(session.identity(), "name")
+    mine = handoff.get("builder") == actor
     if state in _CLOSED:
         raise InvalidTransition()
-    if state == "stale":
-        if not mine:
-            raise NotAllowed("Another builder's claim is stale", why="stale_other")
-        return _reclaim(args, session, output, handoff)
+    if state == "stale" and not mine:
+        raise NotAllowed("Another builder's claim is stale", why="stale_other")
     held = handoff.get("claim_id")
     checkout = args.worktree is not None or args.new_worktree
     if held is not None and not mine:
         raise AlreadyClaimed()
-    if isinstance(held, str):
-        # A claim you hold is never acquired again and no checkout is made, whatever the cause.
-        recorded = _replayed(args, session, handoff, held)
+    recorded = _replayed(args, session, handoff, actor)
+    if recorded is not None:
         action = "claimed"
-        if recorded is None:
-            recorded, action = _check(args, session, held), "checked"
+    elif state == "stale":
+        return _reclaim(args, session, output, handoff)
+    elif isinstance(held, str):
+        recorded, action = _check(args, session, held), "checked"
     elif state != "ready":
         if checkout:
             # Nothing to claim or check (for example blocked on the owner), and no checkout is made.
@@ -63,32 +63,60 @@ def claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
     elif not checkout:
         raise InvalidInput("A fresh claim needs a checkout", why="checkout_required")
     else:
-        recorded, action = cli_worktrees.acquire(args, session), "claimed"
+        recorded, action = cli_worktrees.acquire(args, session, handoff=handoff), "claimed"
         session.save(recorded)
     output.show({**recorded, "action": action}, f"{action} {_claim_line(recorded)}")
     return 0
 
 
+def _acquisition_event(session: _Session, task: str, actor: str, cause: str) -> dict[str, object] | None:
+    """Find the caller's acquisition receipt, paging back only as far as the cause."""
+    from .cli import _records, _text
+
+    cause_number = _id_number(cause, "e-")
+    before = None
+    while True:
+        page = session.task_request("GET", task, "thread", limit=MAX_PAGE_SIZE, before=before)
+        events = _records(page.get("events"))
+        for event in reversed(events):
+            if (event.get("author") == actor and event.get("cause") == cause
+                    and event.get("type") in ("claim", "takeover", "claim.reclaimed")):
+                return event
+        if len(events) < MAX_PAGE_SIZE:
+            return None
+        cursor = _text(events[0], "id")
+        number = _id_number(cursor, "e-")
+        if before is not None and number >= _id_number(before, "e-"):
+            raise InvalidResponse()
+        if number <= cause_number:
+            return None
+        before = cursor
+
+
 def _replayed(
-    args: argparse.Namespace, session: _Session, handoff: dict[str, object], held: str,
+    args: argparse.Namespace, session: _Session, handoff: dict[str, object], actor: str,
 ) -> dict[str, object] | None:
-    """Return the held claim read-only when this request repeats the one that made it, else None.
+    """Return an exact fresh acquisition receipt, refuse a different use, or return None for an unused cause."""
+    from .cli import _field, _record, _text
 
-    A repeat has the claim's cause, its checkout mode and, for a named checkout, a path inside it.
-    It prints the original claim without renewing it, so a retry reads the same as the first reply.
-    """
-    from .cli import _text
-
-    if args.cause is None or handoff.get("claim_cause") != args.cause:
+    if args.cause is None:
         return None
-    if bool(handoff.get("claim_generated")) != bool(args.new_worktree):
+    event = _acquisition_event(session, args.task, actor, args.cause)
+    if event is None:
         return None
-    status = session.task_request("POST", args.task, "claim/status", claim_id=held)
-    if args.worktree is not None and not worktree_contains(_text(status, "worktree"), Path(args.worktree).absolute()):
-        return None
-    if session.saved_claim(args.task) is None:
-        session.save(status)
-    return status
+    data = _record(event.get("data"))
+    root = _text(data, "worktree")
+    claim_id = _text(data, "claim_id")
+    held = handoff.get("claim_id")
+    same_checkout = (args.new_worktree if data.get("generated")
+                     else args.worktree is not None and _canonical(args.worktree) == root)
+    fresh = event.get("type") == "claim" and handoff.get("reclaimed_from") is None and handoff.get("previous_claim") is None
+    if fresh and held in (None, claim_id) and same_checkout:
+        return {"id": claim_id, "task_id": _text(event, "task_id"), "agent": _text(data, "agent"),
+                "worktree": root, "lease_until": _field(data, "lease_until")}
+    if held is not None and not worktree_contains(_text(handoff, "worktree"), Path.cwd()):
+        raise WorktreeMismatch()
+    raise CauseReused()
 
 
 def _check(args: argparse.Namespace, session: _Session, held: str) -> dict[str, object]:

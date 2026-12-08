@@ -5,8 +5,10 @@ because both close the same recovery loop: reclaim rebinds the window, and recov
 """
 
 from contextlib import closing
+import errno
 from pathlib import Path
 import shutil
+import sys
 import uuid
 
 import pytest
@@ -122,14 +124,100 @@ def test_own_live_claim_with_a_checkout_flag_is_checked_without_a_new_checkout(c
     assert _generated_checkouts(http_board, task) == []
 
 
-def test_own_live_claim_with_the_same_cause_in_another_mode_is_checked_and_creates_nothing(cli, http_board):
+def test_own_live_claim_with_the_same_cause_in_another_mode_refuses_and_creates_nothing(cli, http_board):
     bind_branch(http_board)
     created = http_board.create()
     task = created["task_id"]
-    first = cli.data(BUILDER, "task", "claim", task, "--worktree", ".", "--cause", created["id"])
-    again = cli.data(BUILDER, "task", "claim", task, "--new-worktree", "--cause", created["id"])
-    assert (again["action"], again["id"]) == ("checked", first["id"])
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".", "--cause", created["id"])
+    refused(cli.call(BUILDER, "task", "claim", task, "--new-worktree", "--cause", created["id"]), "cause_reused")
     assert _generated_checkouts(http_board, task) == []
+
+
+def test_named_replay_requires_the_exact_resolved_path(cli, http_board, tmp_path):
+    created = http_board.create()
+    request = ("task", "claim", created["task_id"], "--cause", created["id"])
+    first = cli.ok(BUILDER, *request, "--worktree", ".")
+    alias = tmp_path / "alias"
+    alias.symlink_to(cli.worktree, target_is_directory=True)
+    outside = http_board.replacement
+    sub = cli.worktree / "sub"
+    sub.mkdir()
+    retries = [cli.call(BUILDER, *request, *flags, cwd=outside) for flags in ((), ("--worktree", str(sub)))]
+    assert [result.returncode for result in retries] == [3, 3], [result.stdout for result in retries]
+    for result in retries:
+        refused(result, ("worktree_mismatch", "cause_reused"))
+    assert cli.ok(BUILDER, *request, "--worktree", str(alias), cwd=outside) == first
+
+
+def test_generated_claim_checks_the_named_claim_that_won_between_handoffs(cli, http_board, monkeypatch, capsys):
+    from agent_board import cli as cli_module
+
+    bind_branch(http_board)
+    created = http_board.create()
+    task = created["task_id"]
+    reads = []
+    request = cli_module._Session.task_request
+
+    def inject_winner(session, method, task, action, **fields):
+        if action == "handoff" and reads == ["ready"]:
+            cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+        result = request(session, method, task, action, **fields)
+        if action == "handoff":
+            reads.append(result["state"])
+        return result
+
+    monkeypatch.setattr(cli_module._Session, "task_request", inject_winner)
+    monkeypatch.chdir(cli.worktree)
+    selector = cli.tokens[BUILDER].partition(".")[0]
+    monkeypatch.setattr(sys, "argv", ["board", "--as", selector, "task", "claim", task, "--new-worktree",
+                                     "--cause", created["id"]])
+    code = cli_module.main()
+    out, err = capsys.readouterr()
+    assert reads == ["ready", "building"]
+    assert _generated_checkouts(http_board, task) == []
+    assert store_repo.git(http_board.repo, "branch", "--list", f"board/{task}-*") == ""
+    assert code == 0 and out.startswith(f"checked {task} "), (out, err)
+
+
+def test_reclaim_of_generated_checkout_cannot_replay_as_fresh_acquisition(cli, http_board):
+    bind_branch(http_board)
+    created = http_board.create()
+    task = created["task_id"]
+    first = cli.data(BUILDER, "task", "claim", task, "--new-worktree", "--cause", created["id"])
+    root = Path(first["worktree"])
+    cause = cli.data(BUILDER, "post", task, "progress", cwd=root)["id"]
+    go_stale(http_board)
+    reclaim = cli.data(BUILDER, "task", "claim", task, "--cause", cause, cwd=root)
+    selector = f"{BUILDER}@{reclaim['session']['handle']}"
+    result = cli.call(None, "--as", selector, "task", "claim", task, "--new-worktree", "--cause", cause)
+    refused(result, ("worktree_mismatch", "cause_reused"))
+    assert _generated_checkouts(http_board, task) == [root]
+
+
+def test_exact_replay_prints_receipt_when_local_claim_cannot_be_saved(cli, http_board, monkeypatch, capsys):
+    from agent_board import cli as cli_module
+    from agent_board.paths import Paths
+
+    created = http_board.create()
+    task = created["task_id"]
+    request = ("task", "claim", task, "--worktree", ".", "--cause", created["id"])
+    first = cli.ok(BUILDER, *request)
+    http_board.clock.advance(100)
+    cli.ok(BUILDER, "task", "claim", task)
+    saved = Paths().claims / BUILDER / f"{task}.json"
+    saved.unlink()
+
+    def disk_full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Paths, "save_claim", disk_full)
+    monkeypatch.chdir(cli.worktree)
+    selector = cli.tokens[BUILDER].partition(".")[0]
+    monkeypatch.setattr(sys, "argv", ["board", "--as", selector, *request])
+    code = cli_module.main()
+    out, err = capsys.readouterr()
+    assert (code, out.strip(), err) == (0, first, "")
+    assert not saved.exists()
 
 
 def test_own_live_claim_from_a_subdirectory_with_a_new_cause_is_checked(cli, http_board):
