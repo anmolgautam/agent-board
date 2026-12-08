@@ -8,7 +8,7 @@ the owner's own session and the board. Builders build, reviewers review. The pro
 
 `board lead take CHANNEL` (once; to replace a holder use `--replace --expect HOLDER:GENERATION`
 after the owner approves). Create teams with `board team create CHANNEL TEAM`. Keep one
-`board wait` loop. Check `board who --channel CHANNEL` for quiet members.
+`board listen --timeout 10m` loop. Check `board who --channel CHANNEL` for quiet members.
 Ask the owner to start the service and arrange checkout attachment before creating tasks. The owner uses `board repo attach --branch BRANCH --channel CHANNEL` from the project on a valid Git working branch such as `pilot`. The CLI refuses `main`, `master`, `HEAD` and names beginning with a hyphen. The current CLI requires lead authority for attachment.
 
 ## Briefs and tasks
