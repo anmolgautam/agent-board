@@ -17,7 +17,7 @@ from agent_board.paths import Paths
 from agent_board.server import create_server
 from agent_board.store_repo import Repository
 from conftest import init_committed_git
-from test_cli import BOARD, CLI, _env
+from test_cli import CLI, _env
 
 
 @pytest.fixture
@@ -83,8 +83,10 @@ def _start_waiting_child(cli, task, *, ignore_term=False):
               "ready = pathlib.Path(sys.argv[1]); temp = ready.with_suffix('.tmp'); "
               "temp.write_text(str(os.getpid())); temp.replace(ready); "
               "time.sleep(20); pathlib.Path(sys.argv[2]).touch()")
-    env = dict(cli.env, BOARD_AS=cli.tokens["builder"].partition(".")[0])
-    process = subprocess.Popen([BOARD, "run", task, "--", sys.executable, "-c",
+    # The CLI runs from the temp worktree and must use the same package as the test server.
+    sources = Path(store.__file__).resolve().parents[1]
+    env = dict(cli.env, BOARD_AS=cli.tokens["builder"].partition(".")[0], PYTHONPATH=str(sources))
+    process = subprocess.Popen([sys.executable, "-m", "agent_board.cli", "run", task, "--", sys.executable, "-c",
                                 script, str(started), str(finished)], cwd=cli.worktree, env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     deadline = time.monotonic() + 3
@@ -159,6 +161,7 @@ def test_run_reports_already_lost_claim_without_starting_child(run_session):
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
 def test_run_stops_and_reaps_child_after_process_signal(run_session, sig):
     cli, task, _, _, _ = run_session
+    cli.env.pop("PYTHONPATH", None)
     process, started, _ = _start_waiting_child(cli, task)
     try:
         pid = _child_pid(started)
