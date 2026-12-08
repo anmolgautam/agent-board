@@ -242,3 +242,26 @@ def test_presence_emits_cursor_and_rejects_unrecognized_kind(board_db, tmp_path)
     assert alice.kind == "cursor"
     with pytest.raises(ValidationError):
         type(alice).model_validate({**alice.model_dump(), "kind": "unregistered"})
+
+
+def test_presence_item_carries_not_listening_for_a_live_agent_with_pending_action(board):
+    from agent_board.presence import WaitEpisode
+    from conftest import BUILDER, COORDINATOR
+    task, claim = board.start()
+    board.question(task, claim)
+    board.clock.advance(700)
+    handle = board.store._db.execute("SELECT handle FROM sessions WHERE name=?", (COORDINATOR,)).fetchone()[0]
+    activity = PresenceActivity({}, {}, {COORDINATOR: WaitEpisode(handle, 0.0, 0.0)}, 1000.0, 0.0)
+
+    items = {item.name: item for item in read_presence(
+        board.store._db, AllBoards(), board="#ctx-fix", before=None, limit=20, now=board.clock.now(), activity=activity,
+    )}
+
+    alert = items[COORDINATOR].not_listening
+    assert alert is not None
+    assert (alert.idle_seconds, alert.oldest_event, alert.oldest_task) == (700, "e-3", "T2")
+    assert alert.oldest_at.timestamp() == 100.0
+    assert items[BUILDER].not_listening is None
+    assert items[COORDINATOR].status == "quiet"
+    quiet = read_presence(board.store._db, AllBoards(), board="#ctx-fix", before=None, limit=20, now=board.clock.now())
+    assert all(item.not_listening is None for item in quiet)

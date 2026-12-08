@@ -1,8 +1,9 @@
 """Channel-scoped, read-only projections of persisted board presence."""
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 import json
 import sqlite3
 
@@ -151,11 +152,14 @@ class PresenceActivity:
     started_at: float | None = None
 
 
-def _not_listening(
-    db: sqlite3.Connection, channel: str, name: str, handle: str | None, now: float, threshold: int,
-    activity: PresenceActivity | None,
+def not_listening_for(
+    db: sqlite3.Connection, channels: Callable[[], Sequence[str]], name: str, handle: str | None, now: float,
+    threshold: int, activity: PresenceActivity | None,
 ) -> NotListening | None:
-    """Flag a live agent with pending actions and no open wait for the threshold."""
+    """Flag a live agent with pending actions and no open wait for the threshold.
+
+    The channel list is resolved only for agents already idle past the threshold.
+    """
     if activity is None or handle is None:
         return None
     idle = idle_without_wait(
@@ -164,7 +168,7 @@ def _not_listening(
     )
     if idle is None or idle < threshold:
         return None
-    params: dict[str, str | int] = {"actor": name, "channels": json.dumps([channel]), "size": 1, "include_answered": 0}
+    params: dict[str, str | int] = {"actor": name, "channels": json.dumps(list(channels())), "size": 1, "include_answered": 0}
     oldest = store_actions._actions(db, params)
     if not oldest:
         return None
@@ -422,7 +426,9 @@ def _pages(
                 name, row["kind"], row["team"], roles, row["helper_of"], session, ended, seen,
                 word, since, waiting, tuple(current[:_CLAIM_LIMIT]), len(current) > _CLAIM_LIMIT,
                 owed, unread[key], pickup, tool_name=row["tool_name"], archived=bool(row["archived"]),
-                not_listening=_not_listening(db, channel, name, row["live_handle"], now, not_listening_after, activity),
+                not_listening=not_listening_for(
+                    db, partial(list, (channel,)), name, row["live_handle"], now, not_listening_after, activity,
+                ),
             ))
         cursor = agents[0].name if len(rows) > size and agents else None
         hidden = first["archived_total"]

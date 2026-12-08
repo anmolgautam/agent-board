@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 import json
 import sqlite3
 from typing import Annotated, Literal, cast
@@ -14,8 +15,8 @@ from .. import store_archive
 from ..states import STATES
 from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOPE
 from ..store_pickup_read import _RESOLVE_TARGETS
-from ..store_presence import PresenceActivity, _status
-from ..store_threads import AllBoards, BoardScope
+from ..store_presence import PresenceActivity, _status, not_listening_for
+from ..store_threads import AllBoards, BoardScope, scoped_channels
 from .context import ApiContext, OwnerContext
 from .errors import ApiError
 from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
@@ -74,6 +75,15 @@ class PresenceCount(_Projection):
     capped: bool
 
 
+class NotListeningItem(_Projection):
+    """A live agent with pending actions and no open wait past the threshold."""
+
+    idle_seconds: int
+    oldest_event: str
+    oldest_task: str | None
+    oldest_at: datetime
+
+
 class PresenceItem(_Projection):
     """One agent's authorized role, status and open work."""
 
@@ -91,6 +101,7 @@ class PresenceItem(_Projection):
     reviews_more: bool
     unread: PresenceCount
     pickup: PresenceCount
+    not_listening: NotListeningItem | None = None
 
 
 class TaskCounts(_Projection):
@@ -456,13 +467,18 @@ def read_presence(
     reviews = _presence_reviews(db, visible, params)
     unread = _presence_unread(db, visible, params)
     pickup = _presence_pickup(db, visible, params)
-    quiet = resolve_board_policy(BoardPolicyContext()).quiet_after_seconds
+    policy = resolve_board_policy(BoardPolicyContext())
+    quiet = policy.quiet_after_seconds
     result = []
     for row in rows:
         name = row["agent"]
         _, status, since, seen, _ = _status(name, row["handle"], row["ended_at"], row["last_seen"], now, quiet, activity)
         current = claims.get(name, [])
         owed = reviews.get(name, [])
+        alert = not_listening_for(
+            db, partial(_member_channels, db, scope, board, name), name, row["handle"], now,
+            policy.not_listening_after_seconds, activity,
+        )
         result.append(PresenceItem(
             name=name, kind=row["kind"], tool_name=row["tool_name"], team=row["team"],
             roles=[role for role in _ROLES if row[role]],
@@ -470,8 +486,19 @@ def read_presence(
             claims=current[:_PRESENCE_WORK_CAP], claims_more=len(current) > _PRESENCE_WORK_CAP,
             reviews_owed=owed[:_PRESENCE_WORK_CAP], reviews_more=len(owed) > _PRESENCE_WORK_CAP,
             unread=_count(unread[name]), pickup=_count(pickup.get(name, 0)),
+            not_listening=None if alert is None else NotListeningItem(
+                idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
+                oldest_at=cast(datetime, _utc(alert.oldest_at)),
+            ),
         ))
     return result
+
+
+def _member_channels(db: sqlite3.Connection, scope: BoardScope, board: str | None, name: str) -> list[str]:
+    if board is not None:
+        return [board]
+    rows = db.execute("SELECT channel FROM team_members WHERE agent=? ORDER BY channel", (name,))
+    return list(scoped_channels(scope, [row[0] for row in rows]))
 
 
 def _page[Key: (int, str), Item, Model: BaseModel](
