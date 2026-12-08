@@ -314,6 +314,7 @@ def _handle(board, name):
 @pytest.mark.parametrize(("idle", "shown"), [(599, False), (600, True), (601, True)])
 def test_pending_agent_without_wait_is_not_listening_at_the_threshold(presence, board, idle, shown):
     _pend_for_lead(board)
+    board.clock.advance(700)
     recent = {COORDINATOR: _episode(_handle(board, COORDINATOR), 1000 - idle)}
     row = _agent(_listening(presence, board, recent=recent), COORDINATOR)
     assert (row.not_listening is not None) is shown
@@ -379,8 +380,19 @@ def test_owner_batch_flags_per_channel(presence, board):
 
 def test_threshold_is_configurable(presence, board):
     _pend_for_lead(board)
+    board.clock.advance(700)
     recent = {COORDINATOR: _episode(_handle(board, COORDINATOR), 1000 - 120)}
     activity = presence.PresenceActivity({}, {}, recent, 1000.0, 0.0)
     with board.store._read() as now:
         page = presence.who(board.store._db, BUILDER, CHANNEL, now=now, activity=activity, not_listening_after_seconds=60)
     assert _agent(page, COORDINATOR).not_listening is not None
+
+
+def test_fresh_action_is_not_flagged_even_after_a_long_gap_since_the_last_wait(presence, board):
+    _pend_for_lead(board)  # oldest pending action stamped at wall time 100
+    recent = {COORDINATOR: _episode(_handle(board, COORDINATOR), 1000 - 1200)}
+    board.clock.advance(60)
+    assert _agent(_listening(presence, board, recent=recent), COORDINATOR).not_listening is None
+    board.clock.advance(600)
+    row = _agent(_listening(presence, board, recent=recent), COORDINATOR)
+    assert row.not_listening is not None and row.not_listening.idle_seconds == 660

@@ -169,12 +169,10 @@ def _not_listening(
     if not oldest:
         return None
     event = read_events(db, oldest)[0]
-    episode = activity.recent.get(name)
-    if episode is None or episode.handle != handle:
-        # No observed wait: the action cannot have gone unheard before it existed.
-        idle = max(0.0, now - max(activity.started_at or 0.0, event.created_at))
-        if idle < threshold:
-            return None
+    # An action cannot have gone unheard for longer than it has existed.
+    idle = min(idle, max(0.0, now - event.created_at))
+    if idle < threshold:
+        return None
     return NotListening(int(idle), event.id, event.task_id, event.created_at)
 
 
