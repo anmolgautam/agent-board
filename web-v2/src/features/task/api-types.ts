@@ -44,7 +44,7 @@ export type PublicEvent =
   | components["schemas"]["ReviewAcceptEvent"]
   | components["schemas"]["TaskGrantEvent"]
   | components["schemas"]["TeamMemberEvent"]
-  | (Base & { type: "task.done"; payload: { merged_commit: string } })
+  | (Base & { type: "task.done"; payload: { merged_commit: string | null; reason?: string } })
   | (Base & { type: SystemEventType; payload: Record<string, never> });
 
 export type VerdictEvent = Base & { type: "verdict"; payload: { commit: string; result: "findings" | "pass"; text: string } };

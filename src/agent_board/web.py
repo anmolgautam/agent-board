@@ -661,7 +661,11 @@ def _system_summary(event: Event, task: str) -> tuple[str, str]:
         case "state.stale":
             return "stale", f"{task} went stale · the editing lease expired"
         case "task.done":
-            return "done", f"{author} marked {task} done at <code>{escape(_text(event, 'merged_commit'))}</code>"
+            commit = _text(event, "merged_commit")
+            if commit:
+                return "done", f"{author} marked {task} done at <code>{escape(commit)}</code>"
+            reason = _text(event, "reason")
+            return "done", f"{author} closed {task} · Closed without merge" + (f": {escape(reason)}" if reason else "")
         case "task.cancel":
             return "cancelled", f"{author} cancelled {task} · {escape(_text(event, 'reason'))}"
         case "task.assign":

@@ -69,7 +69,12 @@ export function eventsFromApi(items: PublicEvent[]): BoardEvent[] {
         out.push({ ...base, type: "pr", sha: item.payload.head, text: item.payload.url });
         break;
       case "task.done":
-        out.push({ ...base, type: "merge", sha: item.payload.merged_commit, text: "Merged." });
+        if (item.payload.merged_commit === null) {
+          const reason = item.payload.reason;
+          out.push({ ...base, type: "merge", text: reason ? `Closed without merge: ${reason}` : "Closed without merge" });
+        } else {
+          out.push({ ...base, type: "merge", sha: item.payload.merged_commit, text: "Merged." });
+        }
         break;
       case "claim":
         out.push({ ...base, type: "claim", text: "Claimed the task." });
