@@ -22,14 +22,17 @@ from urllib.parse import quote
 from .cli_parser import parser as _parser, validate as _validate
 from .client import Client, InvalidResponse, StorageError, Unreachable, check_server_build
 from .errors import (
-    BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, NotFound, TooLarge, WorktreeMismatch,
+    BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, TooLarge, WorktreeMismatch,
 )
 from .paths import LocalFiles, Paths, SavedClaim
 from .server import serve
 from .store import MAX_BRIEF_BYTES, MAX_PAGE_SIZE
 from .store_common import worktree_contains
 from .store_repo import Repository
-from . import cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks, cli_worktrees
+from . import (
+    cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
+    cli_worktrees,
+)
 from .store_identity import Session, canonical_name, window
 from .window import detect_window
 
@@ -167,7 +170,7 @@ class _Output:
         if error.code in {"no_window", "explicit_identity"}:
             hint = _HINTS[error.code]
             if error.details.get("reason") == "reclaim_requires_selector":
-                hint = "Select the prior window with board --as NAME@HANDLE task reclaim T."
+                hint = "Select the prior window with board --as NAME@HANDLE task claim T."
             self._print(f"{error.code}: {hint}", sys.stderr)
             return
         if error.code == "not_in_team":
@@ -467,18 +470,29 @@ def _serve(paths: Paths, port: int, selected: str | None, output: _Output) -> No
 
 
 def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: _Output) -> None:
-    name = canonical_name(args.name) if args.name is not None and args.resume else args.name
+    name = canonical_name(args.name) if args.name is not None and args.resume is not None else args.name
     fields: dict[str, object] = {"name": name, "kind": args.kind, "tool": args.tool, "role": args.role, "focus": args.focus}
     join_window = None
     binding_skip = None
+    resumed = None
     if args.resume is not None:
         if name is None or args.channel is not None or args.team is not None:
             raise InvalidInput()
-        target = f"{name}@{args.resume}"
+        if args.resume:
+            target = f"{name}@{args.resume}"
+        else:
+            # Without a handle: this host window's own binding names the session (spec 3.9).
+            try:
+                target = cli_identity.recover_selector(os.environ, paths, name, args.kind)
+            except cli_identity.NoWindow as error:
+                # A host without a window key has no binding to read: only the launcher has the selector.
+                raise cli_identity.NoWindow(reason="no_binding") from error
+            fields["kind"] = detect_window(os.environ, args.kind).kind
+            fields["recover"] = True
         if selected is not None and selected != target:
             raise IdentityConflict()
-        selected = target
-        fields["resume"] = args.resume
+        selected = resumed = target
+        fields["resume"] = window(target)[1]
         fields["cwd"] = str(Path.cwd())
     else:
         if args.helper != (selected is not None):
@@ -525,6 +539,8 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
             binding_skip = LocalFiles.code
     prefix = f"board --as {session.name}@{session.handle}"
     output.show({"name": session.name, "handle": session.handle, "prefix": prefix}, prefix)
+    if resumed is not None:
+        cli_claim.rebind(output, paths, resumed, session)
     if binding_skip is not None:
         _JOIN_LOG.warning("join_binding_skipped %s", binding_skip)
         warning = f"Window binding skipped ({binding_skip}). Use the selector printed by join."
@@ -640,23 +656,10 @@ def _listen(client: Client, timeout: float, output: _Output) -> int:
     return _show_wait({"timeout": True}, output)
 
 
-def _claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
-    try:
-        claim = cli_worktrees.acquire(args, session)
-    except NotFound:
-        if args.ready is None:
-            raise
-        output.show({"nothing_ready": True}, "nothing ready")
-        return 1
-    session.save(claim)
-    output.show(claim, _claim_line(claim))
-    return 0
-
-
 def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
     match args.action:
         case "claim":
-            return _claim(args, session, output)
+            return cli_claim.claim(args, session, output)
         case "create":
             event = session.client.request("POST", "/tasks", channel=args.channel, brief=_brief(args.brief),
                                            builder=args.builder, reviewer=args.reviewer, owned_files=args.owned_file,
@@ -668,8 +671,8 @@ def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
             output.show(result, "\n".join(f"{_text(task, 'id')} {_line(_text(task, 'title'))}" for task in tasks)
                         or "nothing ready")
         case "assign":
-            event = cli_review.assign(session, args)
-            output.show(event, cli_review.line(event) or _event(event))
+            event = cli_claim.assign(session, args)
+            output.show(event, cli_claim.assign_line(event))
         case "move":
             event = cli_tasks.move(session, args)
             output.show(event, _event(event))
@@ -740,13 +743,15 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         return _startup_command(args, paths, selected, output)
     if command == "task" and args.action == "reclaim" and selected is None:
         raise cli_identity.ExplicitIdentity(reason="reclaim_requires_selector")
+    if command == "task" and args.action == "claim":
+        args.explicit_selector = selected is not None  # Recovery of a stale claim never acts implicitly.
     selected = cli_identity.resolve_acting(os.environ, paths, selected, board=getattr(args, "board" if command == "doc" else "channel", None))
     if selected is None:
         raise NoSession()
     if command == "task" and args.action in {"create", "assign"}:
         if args.builder is not None:
             args.builder = canonical_name(args.builder)
-        if args.reviewer is not None:
+        if args.reviewer is not None and "," not in args.reviewer:  # A pool is split by cli_claim.
             args.reviewer = canonical_name(args.reviewer)
     proof = paths.read_session(selected)
     output.actor = proof.name
@@ -839,8 +844,16 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             output.show(result, f"acked {_field(result, 'acked')}{suffix}")
         case "post" | "review" | "decision" | "ask" | "answer":
             event = _action(args, session)
-            output.show(event, cli_review.line(event) or _event(event))
+            output.show(event, cli_review.line(event) or _event(event) + _undelivered(event))
     return 0
+
+
+def _undelivered(reply: dict[str, object]) -> str:
+    """List the post's mentions that reached nobody, one line each."""
+    unmatched = reply.get("unmatched_mentions", [])
+    if not isinstance(unmatched, list):
+        raise InvalidResponse()
+    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched)
 
 
 def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:

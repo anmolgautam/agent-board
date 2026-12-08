@@ -42,6 +42,8 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Name either a task or a ready channel, not both and not neither.",
             "Pass one task id, or --channel for the oldest ready task.",
         ),
+        "checkout_required": ("A fresh claim needs a checkout.", "board task claim T --new-worktree --cause e-N."),
+        "pool_cause": ("A reviewer pool takes no cause.", "Drop --cause. Set the pool with board task assign T --reviewer A,B."),
     },
     "invalid_transition": {
         "builder_active": ("The builder holds a live claim.", "Wait until the claim is stale, or board task cancel T --reason R."),
@@ -58,6 +60,14 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "builds_elsewhere": (
             "The agent still builds an open task on its current team.",
             "Finish, move or reassign that task first, then assign the agent here.",
+        ),
+        "reclaim_same_checkout": (
+            "Recover from the checkout you used.",
+            "Run it from that worktree, or ask the lead for board task assign T --builder YOU --restart --cause e-N.",
+        ),
+        "stale_other": (
+            "Another builder's claim on this task is stale.",
+            "Ask the lead for board task assign T --builder YOU --cause e-N.",
         ),
     },
     "not_found": {

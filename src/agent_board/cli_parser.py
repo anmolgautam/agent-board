@@ -154,13 +154,11 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     tasks.add_argument("--all", action="store_true", help="include completed tasks")
 
     task = _group(commands, "task", "create, assign, discover, claim or complete tasks")
-    claim = _command(task, "claim", "claim an assigned task")
-    target = claim.add_mutually_exclusive_group(required=True)
-    target.add_argument("task", nargs="?")
-    target.add_argument("--ready", metavar="CHANNEL")
-    checkout = claim.add_mutually_exclusive_group(required=True)
-    checkout.add_argument("--worktree")
-    checkout.add_argument("--new-worktree", action="store_true")
+    claim = _command(task, "claim", "claim, check, or recover your own stale claim")
+    claim.add_argument("task")
+    checkout = claim.add_mutually_exclusive_group()
+    checkout.add_argument("--worktree", help="a fresh claim in this checkout")
+    checkout.add_argument("--new-worktree", action="store_true", help="a fresh claim in a generated checkout")
     claim.add_argument("--cause")
     create = _command(task, "create", "create a ready task")
     create.add_argument("channel")
@@ -172,14 +170,14 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     create.add_argument("--owned-file", action="append", default=[])
     upcoming = _command(task, "next", _HIDDEN)
     upcoming.add_argument("--channel")
-    assign = _command(task, "assign", "set the task's builder or reviewer")
+    assign = _command(task, "assign", "route a task by its state (builder, team or reviewer)")
     assign.add_argument("task")
     assign.add_argument("--builder")
-    assign.add_argument("--team")
-    assign.add_argument("--claim")
-    assign.add_argument("--reviewer")
-    assign.add_argument("--reviewer-pool", metavar="A,B,...",
-                        help="any eligible member may give the verdict; the first is the assigned reviewer")
+    assign.add_argument("--team", help="move to this team (needs --cause)")
+    assign.add_argument("--reviewer", metavar="NAME or A,B,...",
+                        help="a comma list sets a pool: any eligible member may give the verdict; the first is assigned")
+    assign.add_argument("--restart", action="store_true", help="stale task: the same builder starts a new checkout")
+    assign.add_argument("--cause", help="event on this task that prompted a stale or team change")
     move = _command(task, "move", _HIDDEN)
     move.add_argument("task")
     move.add_argument("--team", required=True, help="existing destination team")
@@ -336,7 +334,8 @@ def parser() -> argparse.ArgumentParser:
         command_parser.add_argument("--role", help="role in a new agent name")
         command_parser.add_argument("--focus", help="optional 2–20 letters in a new agent name")
     mode = join.add_mutually_exclusive_group()
-    mode.add_argument("--resume", metavar="HANDLE")
+    mode.add_argument("--resume", metavar="HANDLE", nargs="?", const="",
+                      help="resume your window; without HANDLE, recover it from this host window")
     mode.add_argument("--helper", action="store_true")
     _command(commands, "whoami", "show window identity and saved claims")
     who = _command(commands, "who", "show who is present and what each member holds")
@@ -438,16 +437,19 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         if not argv:
             parser.error("missing command")
         args.argv = argv
-    if args.command == "join" and (args.helper or args.resume is not None) and args.kind is None:
-        parser.error("helper creation and resume require --kind")
+    if args.command == "join" and (args.helper or args.resume) and args.kind is None:
+        parser.error("helper creation and resume with a handle require --kind")
+    if args.command == "join" and args.resume == "" and args.name is None:
+        parser.error("join --resume without a handle needs the agent name")
     if args.command == "serve" and not 0 <= args.port <= 65535:
         parser.error("invalid port")
-    if args.command == "task" and args.action == "claim" and args.ready is not None and args.cause is not None:
-        parser.error("a caused claim must name its task")
-    if args.command == "task" and args.action == "assign" and args.reviewer_pool is not None and any(
-        value is not None for value in (args.builder, args.reviewer, args.team, args.claim)
-    ):
-        parser.error("--reviewer-pool is set on its own; assign the builder or team separately")
+    if args.command == "task" and args.action == "assign":
+        if args.builder is None and args.team is None and args.reviewer is None and not args.restart:
+            parser.error("name --builder, --team or --reviewer")
+        if args.reviewer is not None and "," in args.reviewer and (
+            args.builder is not None or args.team is not None or args.restart
+        ):
+            parser.error("a reviewer pool is set on its own; assign the builder or team separately")
     if getattr(args, "new_worktree", False) and (not args.task or not args.cause):
         parser.error("--new-worktree needs a named task and a cause")
     if args.command == "ack":

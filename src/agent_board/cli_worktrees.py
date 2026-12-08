@@ -215,9 +215,10 @@ def _generated(
     candidates = _candidates(repo.root, args.task, actor)
     path = candidates[0][0]
     try:
-        replayed = _replay(args, session, handoff, actor, repo, candidates)
-        if replayed is not None:
-            return replayed
+        if handoff.get("claim_id") is not None:
+            replayed = _replay(args, session, handoff, actor, repo, candidates)
+            if replayed is not None:
+                return replayed
         path, branch = _free_candidate(handoff, repo, candidates)
         from_claim, base = (
             _takeover_source(args, handoff, repo.git_dir) if args.command == "takeover" else (None, None)
@@ -232,22 +233,34 @@ def _generated(
         if base is not None and head(path) != base:
             raise ClaimChanged()
         claim = _request(args, session, path, from_claim=from_claim, base=base)
-        return _status(session, {"claim_id": claim.get("id")}, args.task, actor, path)
+        status = _status(session, {"claim_id": claim.get("id")}, args.task, actor, path)
+        return status if args.command == "takeover" else claim
     except BoardError as error:
         error.details.setdefault("checkout", str(path))
         raise
 
 
-def acquire(args: Namespace, session: "_Session") -> dict[str, object]:
-    """Claim or take over a task using a supplied or freshly created Git checkout."""
+def read_handoff(session: "_Session", task: str) -> dict[str, object]:
+    """Read the checkout routing snapshot without sending a claim ID to renew."""
+    handoff = session.task_request("GET", task, "handoff")
+    if handoff.get("task_id") != task:
+        raise InvalidResponse()
+    return handoff
+
+
+def acquire(
+    args: Namespace, session: "_Session", *, handoff: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Use the handoff already routed by task claim when creating its checkout."""
     actor = _text(session.identity(), "name")
     generated = bool(getattr(args, "new_worktree", False))
     if not generated and args.command != "takeover":
         path = Path(Repository.inspect(Path(args.worktree)).root)
         return _request(args, session, path)
-    handoff = session.task_request("GET", args.task, "handoff")
-    if handoff.get("task_id") != args.task:
-        raise InvalidResponse()
+    if handoff is None:
+        handoff = read_handoff(session, args.task)
+    if args.command != "takeover" and handoff.get("state") != "ready":
+        raise ClaimChanged()
     repo = _repo(handoff)
     if generated:
         return _generated(args, session, handoff, actor, repo)

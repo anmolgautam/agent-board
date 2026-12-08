@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 
 PREFLIGHT_SECONDS = 2.0
 FENCE_SECONDS = 0.75
+# Generated checkouts are T{task}-{actor}, then T{task}-{actor}-2 up to this suffix (the CLI picks the first free).
+MAX_GENERATED_SUFFIX = 9
 _COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
@@ -170,9 +172,10 @@ def check_generated(db: sqlite3.Connection, channel: str, task: int, actor: str,
     row = db.execute("SELECT repo,branch FROM channels WHERE channel=?", (channel,)).fetchone()
     if not row["repo"] or not row["branch"]:
         raise BranchRequired()
-    name = f"T{task}-{actor}"
-    expected = Path(row["repo"]) / ".board/worktrees" / name
-    if checkout is None or str(expected) != path or checkout.branch != f"board/{name}":
+    base = f"T{task}-{actor}"
+    names = (base, *(f"{base}-{index}" for index in range(2, MAX_GENERATED_SUFFIX + 1)))
+    name = next((name for name in names if str(Path(row["repo"]) / ".board/worktrees" / name) == path), None)
+    if checkout is None or name is None or checkout.branch != f"board/{name}":
         raise WorktreeMismatch()
     if not takeover:
         release = db.execute(

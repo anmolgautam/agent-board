@@ -1,9 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 import json
 from pathlib import Path
 import socket
+import sqlite3
 from tempfile import TemporaryDirectory
 
 import pytest
@@ -147,8 +148,16 @@ def test_git_root_and_claim_race_over_socket(http_board, tmp_path):
                 lambda _: invoke("task", "claim", task, "--worktree", ".", identity=worker, cwd=root),
                 range(8),
             ))
-        assert sum(result.returncode == 0 for result in attempts) == 1
-        assert sum(result.stderr.startswith("already_claimed") for result in attempts) == 7
+        # Same builder and checkout: a loser that reads the winner's claim is checked against it.
+        [winner] = [result for result in attempts if result.stdout.startswith("claimed ")]
+        claim_id = winner.stdout.split("claim_id=")[1].split()[0]
+        for result in attempts:
+            if result is not winner:
+                assert (result.stderr.startswith("already_claimed")
+                        or result.stdout.startswith(f"checked {task} claim_id={claim_id} ")), result
+        with closing(sqlite3.connect(http_board.database)) as db:
+            assert db.execute("SELECT COUNT(*) FROM claims WHERE task_id = ?", (int(task[1:]),)).fetchone() == (1,)
+        assert list((http_board.repo / ".board" / "worktrees").glob("*")) == []
 
 
 def test_post_cannot_forge_owner_source(http_board, tmp_path):
