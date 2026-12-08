@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 import json
+import re
 import sqlite3
 from typing import TYPE_CHECKING
 
@@ -277,3 +278,42 @@ def route_holder(store: "Store", channel: str, question: sqlite3.Row) -> str | N
         "SELECT coordinator FROM teams WHERE channel=? AND name=?", (channel, question["route_name"])
     ).fetchone()
     return row[0] if row else None
+
+
+# The task reading of a mention: Unicode-aware boundary like TASK_MENTION, plus the team:NAME form.
+_TASK_MENTION = re.compile(r"(?<![\w@])@(team:[A-Za-z0-9_-]+|[A-Za-z0-9][A-Za-z0-9_-]*)")
+
+
+def _team_coordinator(db: sqlite3.Connection, channel: str, team: str) -> str | None:
+    row = db.execute("SELECT coordinator FROM teams WHERE channel=? AND name=?", (channel, team)).fetchone()
+    return row[0] if row else None
+
+
+def resolve_mentions(
+    store: "Store", task: sqlite3.Row, author: str | None, text: Sequence[str],
+) -> dict[str, set[str | None]]:
+    """Resolve each mention of a task message to the agents it names, empty when it matches nothing.
+
+    `@lead` is the channel lead, `@coordinator` the task team's coordinator (else the lead, as for questions),
+    `@team:NAME` that team's coordinator, anything else an agent name.
+    """
+    db, channel = store._db, task["channel"]
+    mentions = sorted({found.lower() for value in text for found in _TASK_MENTION.findall(value)})
+    resolved: dict[str, set[str | None]] = {mention: set() for mention in mentions}
+    lead = store._coordinator(channel)
+    for mention in mentions:
+        if mention == "lead":
+            resolved[mention] = {lead}
+        elif mention == "coordinator":
+            coordinator = _team_coordinator(db, channel, task["team"]) if task["team"] else None
+            resolved[mention] = {coordinator if coordinator not in (None, author) else lead}
+        elif mention.startswith("team:"):
+            resolved[mention] = {_team_coordinator(db, channel, mention[5:])}
+    names = [t for t in mentions if t not in ("lead", "coordinator") and not t.startswith("team:")]
+    batch_size = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+    for start in range(0, len(names), batch_size):
+        batch = names[start:start + batch_size]
+        placeholders = ", ".join("?" for _ in batch)
+        for row in db.execute(f"SELECT name FROM agents WHERE name IN ({placeholders})", batch):
+            resolved[row["name"]] = {row["name"]}
+    return resolved

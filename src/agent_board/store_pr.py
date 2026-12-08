@@ -6,12 +6,14 @@ from pathlib import Path
 import re
 import sqlite3
 from time import monotonic
+from unicodedata import category
 from typing import TYPE_CHECKING
 
 from . import store_repo
-from .errors import BranchRequired, InvalidInput, InvalidTransition, NotAllowed, NotGitRoot, StalePass, WrongBranch, WrongRepo
-from .states import transition
-from .store_common import REVIEW_COMMIT_SHA
+from .errors import BranchRequired, InvalidInput, InvalidTransition, NotAllowed, NotGitRoot, StalePass, TooLarge, WrongBranch, WrongRepo
+from .states import is_closed, transition
+from .store_common import REVIEW_COMMIT_SHA, _check_message
+from .store_task_close import close_obligations
 from .store_identity import Session
 from .store_records import Event, EventValue, same_commit
 
@@ -172,3 +174,47 @@ def _close_merged_task(store: "Store", task: sqlite3.Row, actor: str, merged: st
     if claim is not None:
         store._ended_claims.append(store._claim_record(claim))
     return store._record_result(actor, event, cause_number)
+
+
+def _clean_reason(reason: str) -> str:
+    # Local import: store_tasks reaches store_pr's package through store_threads at import time.
+    from .store_tasks import _BIDI_CONTROLS, _DISALLOWED_REASON_CATEGORIES, _MAX_CANCEL_REASON
+
+    if any(category(c) in _DISALLOWED_REASON_CATEGORIES or c in _BIDI_CONTROLS for c in reason):
+        raise InvalidInput("Reason cannot contain control characters or line separators")
+    reason = reason.strip()
+    if not reason:
+        raise InvalidInput("Closing without a merge needs a reason")
+    if len(reason) > _MAX_CANCEL_REASON:
+        raise TooLarge("Reason exceeds 500 characters", limit=_MAX_CANCEL_REASON)
+    _check_message(reason)
+    return reason
+
+
+def close_unmerged(store: "Store", actor: str, task_id: str, reason: str) -> Event:
+    """Close an open task as done with no merge, when no commit is waiting for a merge."""
+    reason = _clean_reason(reason)
+    with store._thread_write(actor, task_id) as (task, now):
+        _require_merge_authority(store, actor, task)
+        payload: dict[str, EventValue] = {"text": "closed without merge", "merged_commit": None, "reason": reason}
+        if task["state"] == "done":
+            previous = store._db.execute(
+                "SELECT id FROM events WHERE thread_id=? AND type='task.done' ORDER BY id DESC LIMIT 1", (task["id"],),
+            ).fetchone()
+            if previous is not None:
+                event = store._event(previous["id"])
+                if all(event.data.get(key) == value for key, value in payload.items()):
+                    return event
+        if is_closed(task["state"]):
+            raise InvalidTransition(state=task["state"], action="close_unmerged")
+        if task["review_commit"] is not None:
+            raise InvalidTransition(
+                "A reviewed commit is waiting. Fix: merge it and run `board task close T --merge-sha SHA`, "
+                "or `board task cancel T --reason R`.", why="has_reviewed_commit",
+            )
+        task = store._set_state(task, "done")
+        row = store._current_claim(task)
+        if row is not None:
+            store._retire_claim(task, row, now)
+        close_obligations(store, task["id"], now)
+        return store._append(task, "task.done", actor, now, payload)
