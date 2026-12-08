@@ -62,3 +62,21 @@ it("builds the header summary from task detail", () => {
   const detail = { id: "T71", title: "t", builder: "a", reviewer: null, coordinator: null, state: "in_review", board: "web", brief: "", latest_event_at: null, latest_event_id: null, next_to_act: null, current_verdict: null, open_decisions: [], open_findings: [], review_request_id: null } satisfies TaskDetail;
   expect(summaryFromDetail(detail)).toEqual({ id: "T71", title: "t" });
 });
+
+const done = (payload: { merged_commit: string | null; reason?: string }): PublicEvent => ({
+  ...base, id: "e-20", type: "task.done", author: "lead", cause_id: null, created_at: at(8), payload,
+});
+
+it("renders a merged close with its SHA", () => {
+  const [event] = eventsFromApi([done({ merged_commit: "abc1234" })]);
+  expect(event).toMatchObject({ type: "merge", sha: "abc1234", text: "Merged." });
+});
+
+it("renders a close without merge, with the reason when present", () => {
+  const [bare] = eventsFromApi([done({ merged_commit: null })]);
+  expect(bare).toMatchObject({ type: "merge", text: "Closed without merge", reason: "" });
+  expect(bare.type === "merge" && bare.sha).toBeFalsy();
+  const [why] = eventsFromApi([done({ merged_commit: null, reason: "Already resolved" })]);
+  expect(why.text).toBe("Closed without merge: Already resolved");
+  expect(why.reason).toBe("Already resolved");
+});

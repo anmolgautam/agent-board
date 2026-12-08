@@ -28,7 +28,8 @@ vi.mock("../../data", () => ({
       pending: { items: [{ id: "D-3", kind: "decision.ask", thread_id: "T8", question: "<b>Release now?</b>" }], next_cursor: null },
       activity: { items: [
         { id: "e-2", type: "post", task_id: "T8", created_at: "2026-12-06T08:30:00Z" },
-        { id: "e-1", type: "task.done", task_id: "T8", created_at: "2026-12-06T08:00:00Z" },
+        { id: "e-1", type: "task.done", task_id: "T8", created_at: "2026-12-06T08:00:00Z", payload: { merged_commit: "abc1234" } },
+        { id: "e-3", type: "task.done", task_id: "T8", created_at: "2026-12-06T07:00:00Z", payload: { merged_commit: null } },
       ], next_cursor: null },
       tasks: { items: [{ id: "T8", title: "Ship the board" }], next_cursor: null },
     },
@@ -72,8 +73,9 @@ it("uses board counts independently of the task preview and labels incomplete pr
 it("shows milestones and excludes ordinary posts", () => {
   render(<DashboardTab />);
   const milestones = screen.getByRole("region", { name: "Recent milestones" });
-  expect(within(milestones).getAllByRole("listitem")).toHaveLength(1);
+  expect(within(milestones).getAllByRole("listitem")).toHaveLength(2);
   expect(within(milestones).getByText("Merged")).toBeTruthy();
+  expect(within(milestones).getByText("Closed without merge")).toBeTruthy();
 });
 
 it("shows the exact online count once the presence cursor ends", () => {

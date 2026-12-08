@@ -19,6 +19,11 @@ const milestoneLabels: Readonly<Record<string, string>> = {
   "decision.answer": "Owner decision",
 };
 
+/** A close without a merge carries a null `merged_commit`. */
+function doneLabel(payload: { merged_commit?: string | null } | undefined): string {
+  return payload?.merged_commit === null ? "Closed without merge" : "Merged";
+}
+
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 function MilestoneDate({ value }: { value: string }): ReactElement | null {
@@ -90,7 +95,7 @@ export function DashboardTab({ board, taskHref }: DashboardProps = {}): ReactEle
     if (event.type === "verdict" && "result" in event.payload) {
       return [{ event, label: event.payload.result === "pass" ? "Review passed" : "Review findings" }];
     }
-    const label = milestoneLabels[event.type];
+    const label = event.type === "task.done" ? doneLabel(event.payload) : milestoneLabels[event.type];
     return typeof label === "string" ? [{ event, label }] : [];
   }) ?? [];
   const pending = overview.data?.pending.items ?? [];
