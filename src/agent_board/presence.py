@@ -60,6 +60,8 @@ def idle_without_wait(
     returned at once) of this window starts the idle time. Without either, it
     runs from the window's issue time, or from server start for its first window.
     An unknown floor leaves idle time unknown.
+    After a server restart, waits from before it are unknown, so only agents not
+    back in a wait are flagged.
     """
     if live_handle is None:
         return None

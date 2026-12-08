@@ -589,7 +589,9 @@ def test_duty_query_plan_is_channel_scoped(presence, board, scope):
     if scope == "page":
         sql, params = presence._oldest_actions_statement([(CHANNEL, BUILDER)])
     else:
-        sql, params = presence._CHANNEL_ACTIONS, {"channels": json.dumps([CHANNEL]), "include_answered": 0}
+        sql, params = presence._CHANNEL_ACTIONS, {
+            "channels": json.dumps([CHANNEL]), "listening": json.dumps([[BUILDER, "abc"]]), "include_answered": 0,
+        }
     plan = [row[3] for row in board.store._db.execute("EXPLAIN QUERY PLAN " + sql, params)]
     print("\n".join(plan))
     assert not any("questions_open_by_event" in detail or "pickups_one_open" in detail for detail in plan)
@@ -600,7 +602,7 @@ def test_duty_query_plan_is_channel_scoped(presence, board, scope):
     if scope == "channel":
         assert any("one_live_session (name=?)" in detail for detail in plan)
         assert any("sqlite_autoindex_team_members_1 (channel=? AND agent=?)" in detail for detail in plan)
-    ctes = {"cand", "chans", "recipients", "task_review", "doc_review", "routed",
+    ctes = {"cand", "chans", "listening", "recipients", "task_review", "doc_review", "routed",
             "current_verdict", "stale", "duties", "notices", "duty", "oldest"}
     scans = [detail.split()[1] for detail in plan if detail.startswith("SCAN") and "VIRTUAL TABLE" not in detail]
     assert set(scans) <= ctes
@@ -656,3 +658,34 @@ def test_owner_finds_the_only_overdue_agent_among_1050_members(presence, board):
     assert recipient not in {row.name for row in page.agents}
     assert [(entry.name, entry.alert.oldest_event) for entry in page.alerts] == [(recipient, event.id)]
     assert page.alerts_more == 0
+
+
+def test_open_waits_keep_large_inboxes_out_of_the_notice_lookup(presence, board):
+    """Agents in open waits are not duty recipients, so their unacked inboxes are never read."""
+    from agent_board.presence import WaitTicket
+    names = [f"a{index:02}" for index in range(45)]
+    for name in names:
+        board.store.join(name, "codex", channels=[CHANNEL], team="claude")
+    members = [row[0] for row in board.store._db.execute("SELECT agent FROM team_members WHERE channel=?", (CHANNEL,))]
+    assert len(members) == 50
+    with board.store._write() as now:
+        db = board.store._db
+        room = db.execute("SELECT id FROM threads WHERE channel=? AND kind='room'", (CHANNEL,)).fetchone()[0]
+        db.executemany(
+            "INSERT INTO events(thread_id,type,author,state,created_at,data) VALUES (?,?,?,?,?,?)",
+            [(room, "post", COORDINATOR, "ready", now, json.dumps({"mentions": []}))] * 2000,
+        )
+        db.execute(
+            "INSERT INTO inbox(agent,event_id) SELECT value,e.id FROM json_each(?) CROSS JOIN events e "
+            "WHERE e.thread_id=? AND e.type='post'",
+            (json.dumps(members), room),
+        )
+    board.clock.advance(700)
+    handles = dict(board.store._db.execute("SELECT name, handle FROM sessions WHERE ended_at IS NULL").fetchall())
+    waiting = presence.PresenceActivity({}, {name: WaitTicket(handles[name]) for name in members}, {}, 1000.0, 0.0)
+    _, baseline, _ = _vm_steps(board.store._db, lambda: _who(presence, board))
+    page, steps, _ = _vm_steps(board.store._db, lambda: _who(presence, board, activity=waiting))
+    print(f"50 members x 2000 unacked, all waiting: {steps} VM steps vs {baseline} without activity")
+    assert page.alerts == () and page.alerts_more == 0
+    assert all(row.not_listening is None for row in page.agents)
+    assert steps <= 2 * baseline

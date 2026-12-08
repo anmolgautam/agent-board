@@ -218,10 +218,17 @@ chans AS MATERIALIZED (SELECT DISTINCT channel FROM cand),
 recipients AS MATERIALIZED (SELECT DISTINCT agent FROM cand),
 """
 
+# Recipients are the live members whose window is not known to be listening, so
+# the unacked inboxes of agents in (or just back from) a wait are never read.
 _CHANNEL_SCOPE = """
 WITH chans(channel) AS MATERIALIZED (SELECT DISTINCT value FROM json_each(:channels)),
+listening(agent, handle) AS MATERIALIZED (
+    SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(:listening)
+),
 recipients AS MATERIALIZED (
     SELECT DISTINCT m.agent FROM chans CROSS JOIN team_members m ON m.channel=chans.channel
+    CROSS JOIN sessions s ON s.name=m.agent AND s.ended_at IS NULL
+    WHERE (m.agent, s.handle) NOT IN (SELECT agent, handle FROM listening)
 ),
 """
 
@@ -339,6 +346,7 @@ _CHANNEL_ACTIONS = _CHANNEL_SCOPE + _DUTY_ACTIONS + f"""
 SELECT actions.*, s.handle, {ISSUED_AT_SQL.format(name="s.name")} AS issued_at
 FROM actions CROSS JOIN team_members m ON m.channel=actions.channel AND m.agent=actions.agent
 CROSS JOIN sessions s ON s.name=m.agent AND s.ended_at IS NULL
+WHERE actions.agent IN (SELECT agent FROM recipients)
 """
 
 
@@ -396,15 +404,38 @@ def flag_not_listening(
     return flagged
 
 
+def _listening(activity: PresenceActivity, threshold: int) -> set[tuple[str, str]]:
+    """Return (agent, handle) windows that idle_without_wait would put under the threshold.
+
+    An open ticket is never idle; a wait of that window that ended less than the
+    threshold ago keeps its idle time below it. Everything else stays a recipient.
+    """
+    windows = {(name, ticket.handle) for name, ticket in activity.waits.items()}
+    for episodes in (activity.recent, activity.listened):
+        windows.update(
+            (name, episode.handle) for name, episode in episodes.items()
+            if max(0.0, activity.monotonic_now - episode.ended_mono) < threshold
+        )
+    return windows
+
+
 def _flag_channels(
     db: sqlite3.Connection, channels: Sequence[str], now: float, threshold: int, activity: PresenceActivity | None,
 ) -> dict[str, dict[str, NotListening]]:
-    """Evaluate live duty recipients across the selected channels, including those off the roster page."""
+    """Evaluate live duty recipients across the selected channels, including those off the roster page.
+
+    Windows known to be listening are left out in SQL; every other live member is a
+    recipient, and its exact idle time is checked here.
+    """
     if activity is None or not channels:
         return {}
     store_actions.install(db)
     flagged: dict[str, dict[str, NotListening]] = defaultdict(dict)
-    for row in db.execute(_CHANNEL_ACTIONS, {"channels": json.dumps(channels), "include_answered": 0}):
+    params = {
+        "channels": json.dumps(channels), "listening": json.dumps(sorted(_listening(activity, threshold))),
+        "include_answered": 0,
+    }
+    for row in db.execute(_CHANNEL_ACTIONS, params):
         name = row["agent"]
         idle = _idle_seconds(row["handle"], row["issued_at"], now, name, activity)
         if idle is None:
