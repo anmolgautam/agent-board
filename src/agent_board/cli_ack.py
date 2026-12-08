@@ -5,6 +5,11 @@ receipt; then acknowledge the inbox entry. A refusal for one id never stops the 
 later failure never hides an earlier success: a pickup is its own committed write, and running
 `board ack e-N` again replays the receipt. `ack --all` acknowledges the inbox only and never
 records a pickup, because a pickup is a deliberate receipt.
+
+One `GET /pending` per batch settles what an inbox ack alone cannot tell: a stale-claim notice
+that is still pending, an id that was never in the caller's inbox but is still pending (an
+inherited duty), and whether a picked-up request still owes its reply. A malformed argument is
+named by its position and never echoed, since a pasted secret must not reach the transcript.
 """
 from __future__ import annotations
 
@@ -26,9 +31,11 @@ _TASK = re.compile(r"T[1-9][0-9]{0,18}")
 _REQUESTS = frozenset({
     "review.request", "doc.review.request", "question.ask", "decision.answer", "task.create", "task.assign", "task.move",
 })
-# A pickup is only a receipt; these duties stay listed by whoami until done.
+# A pickup is only a receipt; these duties stay pending (and listed by whoami) until done.
 _STILL_OWED = {"review.request": "verdict", "doc.review.request": "doc verdict", "question.ask": "answer"}
 _STALE = frozenset({"state.stale", "claim.stale"})
+# Markers `_clear` leaves for `_settle`; none of them reaches the output.
+_CHECKS = frozenset({"owed", "stale", "skipped"})
 
 
 def run(args: argparse.Namespace, client: Client, output: _Output) -> int:
@@ -37,22 +44,24 @@ def run(args: argparse.Namespace, client: Client, output: _Output) -> int:
         result = client.request("POST", "/ack", all=True, type=args.type, task=args.task)
         output.show(result, f"acked {_count(result)}")
         return 0
-    ids = list(dict.fromkeys([args.event] if args.command == "pickup" else args.ids))
-    if len(ids) > MAX_PAGE_SIZE:
+    supplied: list[str] = [args.event] if args.command == "pickup" else args.ids
+    if len(supplied) > MAX_PAGE_SIZE:
         raise TooLarge()
-    results = [_clear(client, event_id) for event_id in ids]
-    stale = [result for result in results if result.get("stale")]
-    if stale:
-        _check_stale(client, stale)
+    first: dict[str, int] = {}
+    for position, value in enumerate(supplied, 1):
+        first.setdefault(value, position)
+    results = [_clear(client, value, position) for value, position in first.items()]
+    _settle(client, [result for result in results if _CHECKS & result.keys()])
     output.show({"results": results}, "\n".join(str(result["line"]) for result in results))
     return 0 if all(result["result"] in {"picked_up", "acked"} for result in results) else 1
 
 
-def _clear(client: Client, event_id: str) -> dict[str, object]:
-    from .cli import _line, _text
+def _clear(client: Client, event_id: str, position: int) -> dict[str, object]:
+    from .cli import _text
 
     if not _EVENT.fullmatch(event_id):
-        return _refused(_line(event_id) or "-", "invalid_input")
+        line = f"argument {position} refused: invalid_input (not an event id like e-12)"
+        return {"id": None, "argument": position, "result": "refused", "code": "invalid_input", "line": line}
     try:
         event = client.request("GET", f"/events/{quote(event_id, safe='')}")
         kind = _text(event, "type")
@@ -71,7 +80,8 @@ def _clear(client: Client, event_id: str) -> dict[str, object]:
         except BoardError as error:
             return _refused(event_id, error.code)
     try:
-        acked = _count(client.request("POST", "/ack", event_ids=[event_id]))
+        reply = client.request("POST", "/ack", event_ids=[event_id])
+        acked, skipped = _count(reply), _skipped(reply)
     except BoardError as error:
         if receipt is None:
             return _refused(event_id, error.code)
@@ -79,32 +89,63 @@ def _clear(client: Client, event_id: str) -> dict[str, object]:
                 f"Fix: run board ack {event_id} again (the pickup replays)")
         return {"id": event_id, "result": "not_cleared", "code": error.code, "receipt": receipt["receipt"], "line": line}
     if receipt is not None:
-        return {"id": event_id, "result": "picked_up", "acked": acked, "receipt": receipt["receipt"], "line": receipt["line"]}
-    result: dict[str, object] = {"id": event_id, "result": "acked", "acked": acked, "line": f"{event_id} acked{note}"}
+        result: dict[str, object] = {
+            "id": event_id, "result": "picked_up", "acked": acked, "receipt": receipt["receipt"], "line": receipt["line"],
+        }
+        if kind in _STILL_OWED:
+            result["owed"] = _STILL_OWED[kind]
+        return result
+    result = {"id": event_id, "result": "acked", "acked": acked, "line": f"{event_id} acked{note}"}
     subject = event.get("subject")
     if kind in _STALE and isinstance(subject, str) and _TASK.fullmatch(subject):
         result["stale"] = subject
+    elif skipped:
+        result["skipped"] = True
     return result
 
 
-def _check_stale(client: Client, results: list[dict[str, object]]) -> None:
-    """Mark stale-claim ids that are still pending: an inbox ack cannot clear them."""
+def _settle(client: Client, results: list[dict[str, object]]) -> None:
+    """Settle the markers `_clear` left with one pending read, then drop the markers.
+
+    A stale notice or an id missing from the inbox that is still pending is not cleared. A
+    still-owed note is shown only while the request is pending, and dropped if the read fails.
+    """
     from .cli import _records
 
+    if not results:
+        return
     try:
         pending = {entry.get("id") for entry in _records(client.request("GET", "/pending").get("entries"))}
     except BoardError as error:
         # The acks already happened; report them with the failed check instead of hiding them.
         for result in results:
-            result.pop("stale")
-            result.update(result="not_cleared", code=error.code,
-                          line=f"{result['id']} acked; stale check refused: {error.code}. Fix: board whoami lists it if it is still pending")
+            result.pop("owed", None)
+            if result.pop("stale", None) or result.pop("skipped", None):
+                result.update(result="not_cleared", code=error.code, line=(
+                    f"{result['id']} acked; pending check refused: {error.code}. "
+                    "Fix: board whoami lists it if it is still pending"))
         return
     for result in results:
-        task = result.pop("stale")
-        if result["id"] in pending:
-            result["result"] = "not_cleared"
-            result["line"] = f"{result['id']} not cleared: your claim on {task} is stale. Fix: board task claim {task} from your worktree"
+        event_id, owed = result["id"], result.pop("owed", None)
+        task, skipped = result.pop("stale", None), result.pop("skipped", None)
+        if owed and event_id in pending:
+            result["line"] = f"{result['line']}; still owed: {owed}"
+        elif task and event_id in pending:
+            result.update(result="not_cleared", line=(
+                f"{event_id} not cleared: your claim on {task} is stale. Fix: board task claim {task} from your worktree"))
+        elif skipped and event_id in pending:
+            result.update(result="not_cleared", line=(
+                f"{event_id} not cleared: it is not in your inbox yet. "
+                f"Fix: run board wait to receive it, then board ack {event_id}"))
+        elif skipped:
+            result["line"] = f"{event_id} acked; not in your inbox"
+
+
+def _skipped(result: dict[str, object]) -> int:
+    skipped = result.get("skipped", 0)
+    if type(skipped) is not int or skipped < 0:
+        raise InvalidResponse()
+    return skipped
 
 
 def _refused(event_id: str, code: str) -> dict[str, object]:
@@ -147,6 +188,4 @@ def pickup(client: Client, event_id: str) -> dict[str, object]:
     request_id = _text(request, "id")
     if request_id != event_id or _text(receipt, "type") != "pickup" or _text(receipt, "cause") != request_id:
         raise InvalidResponse()
-    owed = _STILL_OWED.get(kind)
-    line = f"{event_id} picked up ({label})" + (f"; still owed: {owed}" if owed else "")
-    return {"receipt": receipt, "line": line}
+    return {"receipt": receipt, "line": f"{event_id} picked up ({label})"}

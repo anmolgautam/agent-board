@@ -106,7 +106,7 @@ def test_mixed_batch_reports_each_id_and_applies_the_valid_ones(cli, http_board)
         f"{request} picked up (review request {task} at a1b2c30); still owed: verdict",
         f"{mention} acked",
         f"{assignment} acked; not yours to pick up",
-        "e-0 refused: invalid_input",
+        "argument 4 refused: invalid_input (not an event id like e-12)",
         "e-99999 refused: not_found",
     ]
     assert _thread_types(http_board, task).count("pickup") == 1

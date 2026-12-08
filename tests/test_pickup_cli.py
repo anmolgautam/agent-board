@@ -211,7 +211,7 @@ def acker(monkeypatch, capsys):
     """Run ack against routes: GET /events, POST pickup, POST /ack and GET /pending, each overridable."""
     monkeypatch.setattr(cli.Paths, "read_session", lambda *args: Session(AGENT, "abc", "fixture-session-proof"))
 
-    def run(args, *, pickups=None, acks=None, pending=()):
+    def run(args, *, pickups=None, acks=None, pending=("e-107",)):
         calls = []
         pickups = pickups if pickups is not None else {"e-107": {"request": REVIEW, "receipt": RECEIPT}}
         acks = list(acks or [])
@@ -250,7 +250,7 @@ def test_mixed_batch_reports_each_id_and_applies_the_valid_ones(acker):
         "e-110 acked",
         "e-111 acked; not yours to pick up",
         "e-999 refused: not_found",
-        "bogus refused: invalid_input",
+        "argument 5 refused: invalid_input (not an event id like e-12)",
     ]
     assert [path for method, path, _ in calls if method == "POST"] == [
         "/events/e-107/pickup", "/ack", "/ack", "/events/e-111/pickup", "/ack",
@@ -271,7 +271,7 @@ def test_every_id_cleared_exits_zero_and_json_lists_each_result(acker):
 def test_pickup_then_failed_inbox_ack_keeps_the_receipt_and_replays(acker):
     status, output, calls = acker(["ack", "e-107"], acks=[InvalidInput()])
     assert status == 1
-    assert output.out == ("e-107 picked up (review request T5 at def5678); still owed: verdict; inbox ack refused: "
+    assert output.out == ("e-107 picked up (review request T5 at def5678); inbox ack refused: "
                           "invalid_input. Fix: run board ack e-107 again (the pickup replays)\n")
     assert [path for method, path, _ in calls if method == "POST"] == ["/events/e-107/pickup", "/ack"]
     status, output, _ = acker(["ack", "e-107"])
@@ -350,6 +350,50 @@ def test_a_failed_stale_check_still_reports_every_id(acker):
     status, output, _ = acker(["ack", "e-112", "e-110"], pending=Busy())
     assert status == 1 and not output.err
     assert output.out.splitlines() == [
-        "e-112 acked; stale check refused: busy. Fix: board whoami lists it if it is still pending",
+        "e-112 acked; pending check refused: busy. Fix: board whoami lists it if it is still pending",
         "e-110 acked",
     ]
+
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_a_malformed_id_is_named_by_position_and_never_echoed(acker, flags):
+    pasted = "worker@abc.0123456789abcdef0123456789abcdef"
+    status, output, calls = acker([*flags, "ack", "e-110", pasted])
+    assert status == 1 and pasted not in output.out + output.err
+    assert all(pasted not in path for _, path, _ in calls)
+    if flags:
+        assert json.loads(output.out)["results"][1] == {
+            "id": None, "argument": 2, "result": "refused", "code": "invalid_input",
+            "line": "argument 2 refused: invalid_input (not an event id like e-12)",
+        }
+
+
+def test_an_id_missing_from_the_inbox_that_is_still_pending_is_not_cleared(acker):
+    # An inherited verdict is pending for the new builder but was never delivered to its inbox.
+    status, output, _ = acker(["ack", "e-110"], acks=[{"acked": 0, "skipped": 1}], pending=["e-110"])
+    assert status == 1
+    assert output.out == ("e-110 not cleared: it is not in your inbox yet. "
+                          "Fix: run board wait to receive it, then board ack e-110\n")
+
+
+def test_an_id_missing_from_the_inbox_and_not_pending_is_acked(acker):
+    status, output, _ = acker(["ack", "e-110"], acks=[{"acked": 0, "skipped": 1}], pending=[])
+    assert (status, output.out) == (0, "e-110 acked; not in your inbox\n")
+
+
+def test_fifty_one_copies_of_one_id_are_refused_before_any_request(acker):
+    status, output, calls = acker(["ack", *(["e-107"] * 51)])
+    assert (status, calls) == (3, [])
+    assert output.err.startswith("too_large")
+
+
+def test_a_replayed_receipt_does_not_claim_a_finished_duty(acker):
+    # The verdict is already in: the review request is no longer pending.
+    status, output, _ = acker(["ack", "e-107"], pending=[])
+    assert (status, output.out) == (0, "e-107 picked up (review request T5 at def5678)\n")
+
+
+def test_a_failed_pending_check_drops_the_still_owed_note(acker):
+    status, output, _ = acker(["ack", "e-107"], pending=Busy())
+    assert (status, output.out) == (0, "e-107 picked up (review request T5 at def5678)\n")
