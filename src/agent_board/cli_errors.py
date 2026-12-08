@@ -25,7 +25,7 @@ _NOT_ALLOWED_LINES = {
                      "Fix: Assign a builder of a different kind from the reviewer",
 }
 
-_OWNER_COMMANDS = {"repo": "board repo attach", "down": "board down"}
+_OWNER_COMMANDS = {"repo": "board --as LEAD@HANDLE repo attach (add --branch BRANCH the first time)", "down": "board down"}
 
 _RECOVERY_REASONS = {
     "active_elsewhere": "This identity is active elsewhere.",
