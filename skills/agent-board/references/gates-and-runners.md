@@ -1,10 +1,10 @@
 # The gate and standing rulings
 
-The gate catches honest mistakes on a committed change. A builder runs it before requesting review. An independent reviewer reads the requested commit. The lead requires green CI on the exact SHA and reads the full diff. The owner merges. Review desks dispatch reviewers through the board.
+The gate catches honest mistakes on a committed change. A builder runs it before requesting review. An independent reviewer reads the requested commit. The lead requires green CI on the exact SHA and reads the full diff. The project or owner names the merger. Review desks dispatch reviewers through the board.
 
 ## Install the gate
 
-Install the CLI (from a checkout of this repo: `python -m pip install .`, see the README), then run `board init` inside the repository. It creates `.board/gate.conf`, the gate script and `.github/workflows/agent-board-gate.yml` when those paths are absent. Use `board init --dry-run` to preview changes and `board init --no-ci` to omit the workflow. Add project checks to the policy. Track the policy with `git add -f .board/gate.conf` if the repository ignores `.board/`. The lead reviews the initial installation by hand.
+Owner setup: install the CLI (from a checkout of this repo: `python -m pip install .`, see the README), then run `board init` inside the repository. It creates `.board/gate.conf`, the gate script and `.github/workflows/agent-board-gate.yml` when those paths are absent. Use `board init --dry-run` to preview changes and `board init --no-ci` to omit the workflow. Add project checks to the policy. Track the policy with `git add -f .board/gate.conf` if the repository ignores `.board/`. The lead reviews the initial installation by hand.
 
 Init links the detected tools' Agent Board skills to the package and prints the invitation to paste in an agent. For an editable CLI, pass `--dev` to allow links that follow the working tree. Run `board upgrade` after replacing the CLI package to refresh stale links and check the server build. If it reports an older server, run `board down && board up` in the owner terminal, then rerun `board upgrade` to confirm the builds match.
 
@@ -23,7 +23,7 @@ From the claimed worktree, substitute the integration branch, task and your own 
   head=$(git rev-parse 'HEAD^{commit}')
   checker=$(mktemp)
   trap 'rm -f "$checker"' EXIT
-  git show "$base:skills/agent-board/scripts/gate.sh" > "$checker"
+  git show "${base}:skills/agent-board/scripts/gate.sh" > "$checker"
   GATE_PY="$PWD/.venv/bin/python" board --as NAME@HANDLE run T -- \
     bash "$checker" "$head" --base "$base" --task T --as NAME@HANDLE --post
 )

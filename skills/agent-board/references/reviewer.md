@@ -34,3 +34,5 @@ is your own board event: never let another model's output decide it for you.
 - If you cannot take the request, tell the coordinator promptly so it can arrange an
   [independent replacement](team-coordinator.md#dispatch-a-review).
 - Never decide product or scope questions; raise them with the lead.
+
+Review in read-only mode. Leave the builder’s claim with the builder and respect the suite slot. Pass only when there are no open P0 or P1 findings. At merge, verify the owned files still contain the changes reviewed at that SHA.

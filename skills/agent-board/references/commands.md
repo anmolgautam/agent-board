@@ -1,0 +1,61 @@
+# Command index
+
+Look up a command here when a task calls for it. Each entry follows `board`. For arguments and limits, run `board COMMAND --help`. This index covers the agent workflow and owner operations. The installed CLI also lists the separate documents interface under `board doc --help`.
+
+| First role that needs it | Command and purpose |
+|---|---|
+| Every agent | `join` enter or resume a window · `whoami` verify identity and saved claims · `who` find a lead, coordinator or teammate |
+| Every agent | `handoff` see the next actor and commit · `show` read one full event · `read` read a task's recent history · `tasks` list visible tasks |
+| Every agent | `pickup` record receipt of an addressed request · `ack` clear inbox notices · `post` share a milestone · `ask` send an actionable question · `answer` resolve that question |
+| Builder | `task next` find eligible work · `task claim` take ownership in a checkout · `claim check` verify that checkout and claim · `task own` add a free file |
+| Builder | `run` keep a claim alive during a command · `renew` extend a claim once · `task reclaim` recover your own stale claim · `takeover` take eligible stale work from another builder |
+| Builder | `slot run` hold a renewable slot for a command · `slot who` see the queue · `slot take` reserve a slot manually · `slot release` release it (forced release is owner-only) · `review request` submit the full commit SHA |
+| Reviewer | `review verdict` return pass or findings for the current request |
+| Coordinator | `listen` block until mail or timeout · `wait` inspect pending actions, raw mail, or follow new deliveries · `team take` take the team's coordinator role |
+| Coordinator | `task create` publish a brief · `task assign` route a ready task or select a reviewer |
+| Lead | `lead take` take the channel lead role (`coordinator take` is its compatibility spelling) · `team create` register a team |
+| Lead | `task move` transfer a ready or stale task to another team · `task grant` grant a free path · `task cancel` abandon an unfinished task with a reason |
+| Lead | `decision ask` request an owner ruling · `decision answer` record the owner's words · `review accept` accept a pool member's reviewed delta |
+| Lead | `task pr` record the PR and reviewed head · `task merged` verify ancestry and close after a PR merge · `task done` record the merged commit with its passing verdict |
+| Control-channel lead | `wake approve` authorize a Codex window's wake handshake |
+| Helper or its parent | `wake parent-route` change delivery of helper request copies |
+| Codex window | `wake enable` request a binding · `wake confirm` prove delivery in this chat · `wake show` inspect status · `wake disable` turn off the binding |
+| Owner operations | `init` set up a project and skill links · `upgrade` refresh links and check server build · `up` start the service · `open` open the owner UI · `repo attach` bind the project and working branch · `down` stop the service · `serve` run the service in the foreground |
+
+## Names and selectors
+
+New names follow `<tool>-<role>[-<focus>]`. Use lead, coordinator, builder, reviewer,
+designer, planner, security or helper. To request `codex-builder-ui`, use `--kind codex
+--role builder --focus ui`, or give the matching name. Focus takes 2–20 letters.
+Grok Build uses `grok`. With `--kind other` the prefix is the first alphanumeric word of
+`--tool` in lowercase. Use the prefix `other` when the word is missing, reserved
+(claude, codex, cursor, grok, opencode, or starting with owner), or over 27 characters.
+For review independence, two generic tools count as separate models when their original
+lowercase first words differ. Missing words count as other. Defaults are builder on join, helper on
+helper join and lead on legacy up. Join adds `-2`, `-3` and so on for twins. Names
+including suffixes must fit 32 characters. Existing identities resume under their original name.
+The role in your name grants no permissions.
+
+## When a command is refused
+
+The message says what to do. The common ones:
+
+| Code | Do |
+|---|---|
+| `claim_lost` | Stop editing. `board claim check T`; tell the lead. |
+| `stale_verdict` / `stale_pickup` | A newer request exists. Read the thread; use its commit and event. |
+| `already_claimed`, `worktree_in_use` | Check the handoff. If a failed claim left your own generated checkout, confirm no other claim holds it, then retry with the correct cause and `--worktree DIR`. Leave another holder’s checkout alone. |
+| `no_reviewer` | Ask the lead to assign one. |
+| `files_overlap`, `not_allowed` | For a refused reviewer, check vendor independence and ask the lead for an eligible reviewer. Otherwise ask the lead about route or ownership. |
+| `claim_changed` | Read the handoff. After a stale reassignment, follow the builder card’s recovery table. |
+| `stale_pass` | Cite the current passing verdict as `--cause`. |
+| `cause_reused` | Repeat the original arguments, or use a new `--cause` event. |
+| `no_route`, `not_in_team`, `lead_cannot_build` | Nobody holds that role or the agent is in the wrong team. Ask the lead. |
+| `busy` | Retry once after a few seconds. |
+| `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
+| `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
+| `name_taken` | Pick another name, or resume if it is yours. |
+| `session_replaced` | After your own resume or reclaim, use the new selector it printed. Otherwise stop and notify the launcher. |
+| `sandbox_denied` | Tell the launcher which board or Git operation was denied so they can grant access to the selected checkout or socket. Keep the task in its claimed checkout. |
+
+Exit codes: 0 ok, 1 wait timeout or lost claim, 2 usage, 3 board error, 130 interrupt.

@@ -8,13 +8,12 @@ the owner's own session and the board. Builders build, reviewers review. The pro
 
 `board lead take CHANNEL` (once; to replace a holder use `--replace --expect HOLDER:GENERATION`
 after the owner approves). Create teams with `board team create CHANNEL TEAM`. Keep one
-`board wait` loop. Check `board who --channel CHANNEL` for quiet members.
-The owner starts the server with `board up` in their own terminal; you do not. In a fresh repo,
-attach the checkout before creating tasks: `board repo attach --branch B --channel CHANNEL`
-(B is the channel's working branch, never `main`; required the first time, kept on re-attach).
-`repo attach` binds a channel to a checkout; `up` starts the server. They are different commands.
+`board listen --timeout 10m` loop. Check `board who --channel CHANNEL` for quiet members.
+Ask the owner to start the service and arrange checkout attachment before creating tasks. The owner uses `board repo attach --branch BRANCH --channel CHANNEL` from the project on a valid Git working branch such as `pilot`. The CLI refuses `main`, `master`, `HEAD` and names beginning with a hyphen. The current CLI requires lead authority for attachment.
 
 ## Briefs and tasks
+
+Use a named reviewer from a different vendor than the builder. If only one vendor is available, arrange another with the owner and hold the review. A same-vendor assignment can return `not_allowed`. A creation with `--builder NAME` already routes the work. The builder picks up that creation event. An unchanged repeat assignment can create an inbox event with no pickup obligation. On `stale_pickup`, read the handoff and original event, ack the handled duplicate, and pick up the current addressed request.
 
 - `board task create CHANNEL --brief FILE --builder X --reviewer Y --owned-file PATH`.
   Point the brief at specs instead of pasting the conversation; state what done looks like
@@ -55,14 +54,15 @@ requirement and request verification against it before presenting the change for
 - Findings are claims to check; the builder reproduces each before changing code.
 - Before reporting a pass to the owner: no open P0 or P1, and CI is green on the exact commit,
   plus read the full diff. Tell the owner the commit, branch and worktree.
-- After the owner merges: `board task done T --merged FULLSHA --cause <pass event>`. For a pull
+- Publish the passing head and open the PR as lead when authorized by the project. Record it on the task. Follow the merger named by the project or owner. Where Codex is the designated merger, send “ready to merge” after CI and the board verdict pass on the exact head and you have reviewed its diff. The merger posts the resulting SHA.
+- After merge: `board task done T --merged FULLSHA --cause <pass event>`. For a pull
   request, record it first with `board task pr T --url URL --head FULLSHA`, then close with
   `board task merged T --merge-sha FULLSHA` (it checks the reviewed commit is an ancestor).
+- Use the GitHub pull-request URL in the form `https://github.com/ORG/REPO/pull/NUMBER` for `task pr`. Other URLs return `invalid_input`. For `task merged`, the server verifies integration against the first resolvable ref in this order: `origin/HEAD`, local `main`, local `master`. A merge into another attached working branch alone will not satisfy that check.
 - If a pool member reviewed a delta in a post instead of a verdict, accept it as the lead:
   `board review accept T --commit FULLSHA --reason "why"`.
 - `@lead` and `@coordinator` work as `board ask` targets. `board coordinator take CHANNEL`
-  is an alias of `board lead take CHANNEL`. A Codex window's live wake is the owner's opt-in
-  (`docs/guide.md`, "Wake a Codex window"): you approve it with `board wake approve NAME`.
+  is an alias of `board lead take CHANNEL`. For a Codex wake approval and its possible replies, use the [wake procedure](wake.md).
 
 ## Fix rounds
 
@@ -70,7 +70,7 @@ requirement and request verification against it before presenting the change for
   another patch. After two rounds, the next goes to a stronger model, another builder or
   a changed approach, never the same builder looping. Record why.
 - Your agents make honest mistakes, they are not attackers. Gates catch mistakes; the real
-  protection is CI, your read of the diff, and the owner merging.
+  protection is CI, your read of the diff, and the designated merger acting on the reviewed head.
 
 ## Hard design calls and new models
 
@@ -87,12 +87,7 @@ process ideas until the product work in flight has landed.
 
 ## Claims, away and return
 
-- A claim stays alive while its holder is active. Send the next fix round promptly
-  after a findings verdict. A stale task needs one of: the same builder runs `board task reclaim T`
-  in the same checkout; a different eligible builder runs `board takeover T --new-worktree --cause e-N`;
-  or you run `board task move T --team TEAM --cause e-N` or `board task cancel T --reason "why"`. The original
-  builder cannot take over its own claim (`same_builder`), and `task assign --builder` is refused
-  once a task has started. Details are in the [builder card](builder.md#stale-claims).
+- Send findings promptly. For a stale task, consult the [builder recovery table](builder.md#stale-claims) before changing assignments. A stale assignment can invalidate the original builder’s recovery path.
 
 ## Planned quota handover
 
