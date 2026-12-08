@@ -24,7 +24,7 @@ from .errors import (
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
     NoRoute, NoTeam, NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, error_reason, error_why,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
-    InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound, SandboxDenied, SessionReplaced,
+    InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound, SandboxDenied, SessionReplaced, IdentityConflict,
     StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
 )
 from .paths import LocalFiles, OwnerFilePermissions, Paths
@@ -103,7 +103,7 @@ _ERRORS = {
     error.code: error for error in (
         LocalFiles, OwnerFilePermissions, RotationFailed, RotationPending,
         AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
-        InvalidTransition, MethodNotAllowed, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
+        IdentityConflict, InvalidTransition, MethodNotAllowed, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
         NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, NoRoute, NoTeam, WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
         LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
         SessionReplaced, StalePass, StalePickup, StaleVerdict, StorageError, TooLarge, TooManyQuestions, Unauthorized, WorktreeInUse, WorktreeMismatch,
@@ -392,6 +392,8 @@ class Client:
                 details["control_channel"] = channel
             if (reason := error_reason(NotAllowed.code, payload.get("reason"))) is not None:
                 details["reason"] = reason
+            if (why := error_why(code, payload.get("why"))) is not None:
+                details["why"] = why
             return NotAllowed(**details)
         if code == ClaimLost.code:
             return ClaimLost(**{
@@ -411,6 +413,8 @@ class Client:
         if not isinstance(code, str):
             return InvalidResponse()
         error = _ERRORS.get(code, InvalidResponse)()
+        if (reason := error_reason(code, payload.get("reason"))) is not None:
+            error.details["reason"] = reason
         if (why := error_why(code, payload.get("why"))) is not None:
             error.details["why"] = why
         return error

@@ -7,7 +7,7 @@ from .auth import Unauthorized
 from .errors import (
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
-    NoRoute, NoTeam, NotATask, UseDocCommand,
+    NoRoute, NoTeam, NotATask, UseDocCommand, IdentityConflict,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, InvalidInput,
     CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
     SlotFull, SlotExpired, SlotLost, TooManyWaiters,
@@ -37,7 +37,7 @@ STATUS_BY_CODE: dict[str, HTTPStatus] = {
     Busy.code: HTTPStatus.SERVICE_UNAVAILABLE,
     **{error.code: HTTPStatus.CONFLICT for error in (
         AlreadyClaimed, AlreadyExists, CauseReused, ClaimLost, CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer,
-        NoRoute, NotATask, UseDocCommand, LeadTaken, TeamTaken, RoleChanged, HoldsClaim, FilesOverlap, ClaimChanged,
+        NoRoute, NotATask, UseDocCommand, IdentityConflict, LeadTaken, TeamTaken, RoleChanged, HoldsClaim, FilesOverlap, ClaimChanged,
         SessionReplaced, StalePass, StalePickup, StaleVerdict, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
     )},
     TooManyWaiters.code: HTTPStatus.SERVICE_UNAVAILABLE,

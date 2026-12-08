@@ -53,7 +53,7 @@ def test_reclaim_is_not_retried_on_lost_reply_even_with_cause(monkeypatch):
     with pytest.raises(Busy) as error:
         Client().request("POST", "/tasks/T1/reclaim", cause="e-3", from_claim="c-1", worktree=".")
     assert len(calls) == 1
-    assert "lead" in fix_line(error.value, None)
+    assert "board join NAME --resume" in fix_line(error.value, None)
 
 
 @pytest.mark.parametrize("reason", ["reclaim_limit", "stale_too_old", "holds_claim"])
