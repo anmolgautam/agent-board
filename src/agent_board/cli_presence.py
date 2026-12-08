@@ -60,7 +60,7 @@ def project_who(reply: dict[str, object]) -> dict[str, object]:
         if raw.get("not_listening") is not None:
             alert = cast(_Object, _project(raw["not_listening"], _NOT_LISTENING))
             reason = cast(_Object, raw["not_listening"]).get("reason", "action")
-            if reason not in _NOT_LISTENING_REASONS:
+            if not isinstance(reason, str) or reason not in _NOT_LISTENING_REASONS:
                 raise InvalidResponse()
             row["not_listening"] = {**alert, "reason": reason}
     return page

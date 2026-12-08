@@ -80,8 +80,8 @@ class NotListening:
 
     Helpers are flagged like any agent; AgentPresence.helper_of names the parent.
     reason "action" points at the oldest pending action. "inbox_backlog" means the
-    bounded inbox scan was capped before an action was found (or the one found is
-    still too fresh), and points at the oldest unacked event scanned in this channel.
+    bounded inbox scan reached its cap with no action found in this channel; it points
+    at the oldest unacked event scanned there and its age is the window's idle time.
     """
 
     idle_seconds: int
@@ -316,7 +316,7 @@ duties AS (
 inbox_window AS MATERIALIZED (
     SELECT r.agent, (
         SELECT i.event_id FROM inbox i INDEXED BY inbox_unacked
-        WHERE i.agent=r.agent AND i.acked_at IS NULL ORDER BY i.event_id LIMIT 1 OFFSET :inbox_cap
+        WHERE i.agent=r.agent AND i.acked_at IS NULL ORDER BY i.event_id LIMIT 1 OFFSET :inbox_cap - 1
     ) AS cutoff FROM recipients r
 ),
 scanned AS (
@@ -333,7 +333,7 @@ scanned AS (
              ) THEN i.event_id END) AS action
     FROM inbox_window w
     CROSS JOIN inbox i INDEXED BY inbox_unacked
-      ON i.agent=w.agent AND i.acked_at IS NULL AND i.event_id < coalesce(w.cutoff, 9223372036854775807)
+      ON i.agent=w.agent AND i.acked_at IS NULL AND i.event_id <= coalesce(w.cutoff, 9223372036854775807)
     CROSS JOIN events e ON e.id=i.event_id
     CROSS JOIN threads th ON th.id=e.thread_id
     WHERE th.channel IN (SELECT channel FROM chans)
@@ -351,7 +351,8 @@ oldest AS (
 ),
 picked(channel, agent, id, reason) AS (
     SELECT channel, agent, id, 'action' FROM oldest
-    UNION ALL SELECT channel, agent, first, 'inbox_backlog' FROM scanned WHERE capped
+    UNION ALL SELECT s.channel, s.agent, s.first, 'inbox_backlog' FROM scanned s
+    WHERE s.capped AND NOT EXISTS (SELECT 1 FROM oldest o WHERE o.channel=s.channel AND o.agent=s.agent)
 ),
 actions AS (
     SELECT picked.channel, picked.agent, picked.reason, e.id, e.created_at, th.id AS thread_id, th.kind
@@ -408,7 +409,9 @@ def oldest_actions(
 
 
 def _alert(oldest: _Oldest, idle: float, now: float, threshold: int) -> NotListening | None:
-    age = min(idle, max(0.0, now - oldest.created_at))
+    # An action's alert is capped by its age, so a fresh action is never flagged. A backlog
+    # (the cap reached with no action found) means not listening once the window is idle past N.
+    age = min(idle, max(0.0, now - oldest.created_at)) if oldest.reason == "action" else idle
     if age < threshold:
         return None
     task = f"T{oldest.thread_id}" if oldest.thread_kind == "task" else None
@@ -416,7 +419,12 @@ def _alert(oldest: _Oldest, idle: float, now: float, threshold: int) -> NotListe
 
 
 def _first_alert(found: Sequence[_Oldest], idle: float, now: float, threshold: int) -> NotListening | None:
-    """The action's alert when it is old enough, else the inbox backlog's, so a capped scan drops nothing."""
+    """The first alert among the candidates, actions before backlogs.
+
+    A pair has an action or a backlog, never both: the scan is oldest first, so an
+    action past the cap is newer than one it found. Across an agent's channels, a
+    backlog on one board still flags it when another board's action is too fresh.
+    """
     for oldest in found:
         alert = _alert(oldest, idle, now, threshold)
         if alert is not None:

@@ -602,7 +602,7 @@ def test_duty_query_plan_is_channel_scoped(presence, board, scope):
     assert any("USING INDEX questions_open (thread_id=?" in detail for detail in plan)
     assert any("USING INDEX pickups_open_thread (thread_id=?" in detail for detail in plan)
     inbox = [detail for detail in plan if "USING INDEX inbox_unacked" in detail]
-    # The per-recipient cutoff (LIMIT 1 OFFSET cap) and the scan bounded below it.
+    # The per-recipient cutoff (the cap-th row, LIMIT 1 OFFSET cap - 1) and the scan bounded by it.
     assert inbox == ["SEARCH i USING INDEX inbox_unacked (agent=?)",
                      "SEARCH i USING INDEX inbox_unacked (agent=? AND event_id<?)"]
     assert plan[plan.index("SCAN w") + 1] == inbox[1]  # w is inbox_window, one row per recipient
@@ -610,7 +610,7 @@ def test_duty_query_plan_is_channel_scoped(presence, board, scope):
         assert any("one_live_session (name=?)" in detail for detail in plan)
         assert any("sqlite_autoindex_team_members_1 (channel=? AND agent=?)" in detail for detail in plan)
     ctes = {"cand", "chans", "listening", "recipients", "task_review", "doc_review", "routed",
-            "current_verdict", "stale", "duties", "inbox_window", "scanned", "notices", "duty", "oldest", "picked", "r", "w"}
+            "current_verdict", "stale", "duties", "inbox_window", "scanned", "notices", "duty", "oldest", "picked", "r", "s", "w"}
     scans = [detail.split()[1] for detail in plan if detail.startswith("SCAN") and "VIRTUAL TABLE" not in detail]
     assert set(scans) <= ctes
 
@@ -771,3 +771,35 @@ def test_agent_capped_by_another_boards_rows_is_flagged_there_not_here(presence,
     assert _agent(pages[CHANNEL], BUILDER).not_listening is None
     there = _agent(pages["other"], BUILDER).not_listening
     assert there is not None and (there.reason, there.oldest_event) == ("inbox_backlog", f"e-{first}")
+
+
+def test_exactly_the_cap_of_unread_rows_counts_as_capped(presence, board):
+    first = _unread_posts(board.store, [BUILDER], presence._UNREAD_MATCH_LIMIT)
+    board.clock.advance(700)
+    row = _agent(_listening(presence, board, started=0.0), BUILDER)
+    assert row.not_listening is not None
+    assert (row.not_listening.reason, row.not_listening.oldest_event) == ("inbox_backlog", f"e-{first}")
+
+
+def test_one_row_under_the_cap_is_not_a_backlog(presence, board):
+    _unread_posts(board.store, [BUILDER], presence._UNREAD_MATCH_LIMIT - 1)
+    board.clock.advance(700)
+    assert _agent(_listening(presence, board, started=0.0), BUILDER).not_listening is None
+
+
+def test_backlog_alert_uses_the_window_idle_time_not_the_unread_age(presence, board):
+    board.clock.advance(700)
+    _unread_posts(board.store, [BUILDER], 601)  # fresh posts, idle 700 s
+    row = _agent(_listening(presence, board, started=0.0), BUILDER)
+    assert row.not_listening is not None
+    assert (row.not_listening.reason, row.not_listening.idle_seconds) == ("inbox_backlog", 800)
+
+
+def test_a_found_fresh_action_is_not_replaced_by_a_backlog_alert(presence, board):
+    _unread_posts(board.store, [BUILDER], 1)  # old info at row 1
+    board.clock.advance(700)
+    board.store.post(COORDINATOR, "R1", f"@{BUILDER} please look")  # fresh mention at row 2
+    _unread_posts(board.store, [BUILDER], 500)
+    page = _listening(presence, board, started=0.0)
+    assert _agent(page, BUILDER).not_listening is None
+    assert BUILDER not in {entry.name for entry in page.alerts}

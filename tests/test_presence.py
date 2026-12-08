@@ -155,3 +155,12 @@ def test_who_marks_an_inbox_backlog_alert():
              "reason": "inbox_backlog"}
     row = next(line for line in _rendered(_who_reply(not_listening=alert)).splitlines() if line.startswith("ada"))
     assert "not listening 12m (unread backlog)" in row
+
+
+@pytest.mark.parametrize("reason", [["action"], {"a": 1}, 3, "other"])
+def test_who_rejects_a_malformed_not_listening_reason(reason):
+    from agent_board.cli_presence import project_who
+    from agent_board.client import InvalidResponse
+    alert = {"idle_seconds": 720, "oldest_event": "e-41", "oldest_task": None, "oldest_at": 100.0, "reason": reason}
+    with pytest.raises(InvalidResponse):
+        project_who(_who_reply(not_listening=alert))
