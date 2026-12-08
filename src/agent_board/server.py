@@ -434,7 +434,6 @@ class _UnixServer(_BoundedThreads, UnixStreamServer):
 class _SeenEntry:
     observation: SeenObservation
     attempted: float | None = None
-    since: float = 0.0
 
 
 class WebRuntimeStopped(BoardError):
@@ -618,7 +617,7 @@ class BoardService:
                 return
             entry = self._seen.get(observation.name)
             if entry is None:
-                self._seen[observation.name] = _SeenEntry(observation, since=observation.seen)
+                self._seen[observation.name] = _SeenEntry(observation)
                 return
             latest = entry.observation
             if observation.order <= latest.order:
@@ -626,7 +625,7 @@ class BoardService:
             if observation.handle == latest.handle:
                 entry.observation = replace(observation, seen=max(observation.seen, latest.seen))
             else:
-                self._seen[observation.name] = _SeenEntry(observation, since=observation.seen)
+                self._seen[observation.name] = _SeenEntry(observation)
 
     def flush_seen(self, observation: SeenObservation) -> None:
         """Attempt a bounded update after sending the response, outside request locks."""

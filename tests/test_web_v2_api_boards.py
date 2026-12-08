@@ -292,3 +292,38 @@ def test_presence_route_reads_pending_actions_on_the_real_read_pool(board):
         pool.close()
         pool.wait_closed()
     assert items[COORDINATOR].not_listening is not None
+
+
+@pytest.mark.parametrize("board_filter", ["#ctx-fix", None])
+def test_presence_route_stays_within_the_read_budget_with_foreign_duties(board, board_filter):
+    from time import perf_counter
+    from test_store_presence import _flood_other_board
+    names = [f"a{index:02}" for index in range(46)]
+    for name in names:
+        board.store.join(name, "codex", channels=["#ctx-fix"], team="claude")
+    task = board.create()
+    for start in range(0, len(names), 10):
+        board.store.post("ctx-lead", task, " ".join(f"@{name}" for name in names[start:start + 10]))
+    _flood_other_board(board)
+    board.clock.advance(700)
+    activity = PresenceActivity({}, {}, {}, 1000.0, 0.0)
+    pool = ReadPool(board.path)
+    pool.start()
+
+    async def check():
+        context = ApiContext(
+            AllBoards(), "test-generation", CursorCodec(b"x" * 32, "test-generation"),
+            board.clock.now(), BootstrapCache().bind(b"principal"), lambda: activity, pool, lambda: None,
+        )
+        started = perf_counter()
+        page = await list_presence(context, BoardPageQuery(board=board_filter, limit=50))
+        return page.items, (perf_counter() - started) * 1000
+
+    try:
+        items, elapsed = asyncio.run(check())
+    finally:
+        pool.close()
+        pool.wait_closed()
+    print(f"Presence route, 50 idle agents, 10k foreign duties, board={board_filter}: {elapsed:.1f} ms")
+    mentioned = [item for item in items if item.name in names]
+    assert len(mentioned) >= 40 and all(item.not_listening is not None for item in mentioned)

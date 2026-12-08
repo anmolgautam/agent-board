@@ -15,7 +15,7 @@ from .. import store_archive
 from ..states import STATES
 from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOPE
 from ..store_pickup_read import _RESOLVE_TARGETS
-from ..store_presence import PresenceActivity, _status, NotListening, flag_not_listening, idle_agents
+from ..store_presence import ISSUED_AT_SQL, NotListening, PresenceActivity, _status, flag_not_listening, idle_agents
 from ..store_threads import AllBoards, BoardScope, scoped_channels
 from .context import ApiContext, OwnerContext
 from .errors import ApiError
@@ -323,7 +323,8 @@ def _presence_members(
             GROUP BY m.agent ORDER BY m.agent COLLATE BINARY DESC LIMIT :limit
         )
         SELECT page.*, a.kind, a.tool_name, a.joined_by IS NOT NULL AS helper, s.handle, s.last_seen,
-               CASE WHEN s.handle IS NULL THEN (SELECT max(ended_at) FROM sessions WHERE name=page.agent) END AS ended_at
+               CASE WHEN s.handle IS NULL THEN (SELECT max(ended_at) FROM sessions WHERE name=page.agent) END AS ended_at,
+               CASE WHEN s.handle IS NOT NULL THEN """ + ISSUED_AT_SQL.format(name="page.agent") + """ END AS issued_at
         FROM page JOIN agents a ON a.name=page.agent
         LEFT JOIN sessions s ON s.name=page.agent AND s.ended_at IS NULL
         ORDER BY page.agent COLLATE BINARY DESC
@@ -497,7 +498,10 @@ def _flag_rows(
     threshold: int, activity: PresenceActivity | None,
 ) -> dict[str, NotListening]:
     """Flag the page's idle live agents with one membership read and one pending-action read."""
-    idle = idle_agents([(r["agent"], r["agent"], r["handle"], ()) for r in rows if r["handle"] is not None], now, threshold, activity)
+    idle = idle_agents(
+        [(r["agent"], r["agent"], r["handle"], (), r["issued_at"]) for r in rows if r["handle"] is not None],
+        now, threshold, activity,
+    )
     if not idle:
         return {}
     channels: dict[str, list[str]] = {agent.name: [] for agent in idle}

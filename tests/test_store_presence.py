@@ -418,22 +418,56 @@ def _mention_all(board, names):
         board.store.post(COORDINATOR, task, " ".join(f"@{name}" for name in names[start:start + 10]))
 
 
-def test_batched_oldest_action_query_matches_the_per_agent_query(presence, board):
+def _assert_oldest_matches_per_agent(presence, store):
     from agent_board import store_actions
+    db = store._db
+    pairs = [tuple(row) for row in db.execute("SELECT channel, agent FROM team_members")]
+    grouped = {pair: f"e-{oldest.id}" for pair, oldest in presence.oldest_actions(db, pairs).items()}
+    store_actions.install(db)
+    for channel, agent in pairs:
+        single = store_actions._actions(db, {
+            "actor": agent, "channels": json.dumps([channel]), "size": 1, "include_answered": 0,
+        })
+        assert grouped.get((channel, agent)) == (f"e-{single[0]}" if single else None), (channel, agent)
+    return grouped
+
+
+def test_oldest_actions_match_the_per_agent_query(presence, board):
     _pend_for_lead(board)
     board.store.post(COORDINATOR, board.create(), f"@{BUILDER} look")
-    names = [COORDINATOR, BUILDER, REVIEWER, OBSERVER]
-    store_actions.install(board.store._db)
-    rows = board.store._db.execute(presence._BATCH_PENDING, {
-        "agents": json.dumps([[name, name, json.dumps([CHANNEL])] for name in names]), "size": 1, "include_answered": 0,
-    }).fetchall()
-    batched = {row["key"]: f"e-{row['id']}" for row in rows}
-    for name in names:
-        single = store_actions._actions(board.store._db, {
-            "actor": name, "channels": json.dumps([CHANNEL]), "size": 1, "include_answered": 0,
-        })
-        assert batched.get(name) == (f"e-{single[0]}" if single else None)
-    assert BUILDER in batched
+    grouped = _assert_oldest_matches_per_agent(presence, board.store)
+    assert (CHANNEL, BUILDER) in grouped and (CHANNEL, COORDINATOR) in grouped
+
+
+_DUTY_SCENARIOS = [
+    "test_review_survives_ack_and_pickup_moves_with_reviewer_and_pauses_when_blocked",
+    "test_superseded_review_and_current_verdict_end_on_new_request_ack_or_closure",
+    "test_document_request_survives_pickup_then_retires_on_update_or_verdict",
+    "test_question_follows_current_role_even_when_original_delivery_acked",
+    "test_new_post_mentions_frozen_through_handover_and_clear_on_ack_or_reply",
+    "test_legacy_tokenizer_exact_boundaries_and_lead_role",
+    "test_stale_exact_current_claim_and_loss_to_former_agent",
+    "test_pickup_assignment_targets_named_builder_or_current_team_and_receipt_clears",
+    "test_decision_priority_claim_team_then_lead_and_related_post_closes",
+    "test_scopes_apply_to_every_domain_and_before_limit",
+    "test_takeover_verdict_without_original_delivery_can_be_acked",
+]
+
+
+@pytest.mark.parametrize("scenario", _DUTY_SCENARIOS)
+def test_oldest_actions_match_the_per_agent_query_through_every_duty_scenario(presence, board, monkeypatch, scenario):
+    """Replay the pending-action scenarios and compare both queries for every member at each check."""
+    import test_wait_actions
+    checks = []
+    original = test_wait_actions.ids
+
+    def checked(store, actor, **kwargs):
+        checks.append(_assert_oldest_matches_per_agent(presence, store))
+        return original(store, actor, **kwargs)
+
+    monkeypatch.setattr(test_wait_actions, "ids", checked)
+    getattr(test_wait_actions, scenario)(board)
+    assert checks and any(checks)
 
 
 def test_fifty_agent_page_flags_with_a_fixed_statement_count(presence, board):
@@ -467,3 +501,124 @@ def test_alerts_are_bounded_and_independent_of_roster_paging(presence, board):
     board.clock.advance(700)
     page = _listening(presence, board, started=0.0)
     assert len(page.alerts) == 5 and page.alerts_more >= 5
+
+
+def _flood_other_board(board, count=10_000):
+    """Open `count` questions, each with an open pickup, on a board none of the page's agents belong to."""
+    from test_store_rooms import room
+    store = board.store
+    store.join("other-asker", "codex", channels=["other"])
+    store.join("other-target", "codex", channels=["other"])
+    seed = store.ask("other-asker", room(store, "other"), "@other-target", "Which one?")
+    seed_id = int(seed.id[2:])
+    with store._write():
+        db = store._db
+        first = db.execute("SELECT max(id) FROM events").fetchone()[0] + 1
+        db.execute(
+            """WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<:count)
+               INSERT INTO events(thread_id,type,author,state,created_at,data)
+               SELECT thread_id,type,author,state,created_at,data FROM events, n WHERE events.id=:seed""",
+            {"count": count, "seed": seed_id},
+        )
+        db.execute(
+            """INSERT INTO questions(thread_id,asker,target,question,ask_event_id,route,route_name)
+               SELECT q.thread_id,q.asker,q.target,q.question,e.id,q.route,q.route_name
+               FROM questions q JOIN events e ON e.id>=:first WHERE q.ask_event_id=:seed""",
+            {"first": first, "seed": seed_id},
+        )
+        db.execute(
+            """INSERT INTO pickups(request_id,thread_id,kind,slot,key,target,armed_at)
+               SELECT e.id,e.thread_id,'assignment',0,'A-'||e.id,'other-target',e.created_at
+               FROM events e WHERE e.id>=:first""",
+            {"first": first},
+        )
+    open_questions = store._db.execute("SELECT count(*) FROM questions WHERE answer_event_id IS NULL").fetchone()[0]
+    assert open_questions > count
+
+
+def _vm_steps(db, read):
+    ticks = [0]
+
+    def tick():
+        ticks[0] += 1
+        return 0
+
+    db.set_progress_handler(tick, 1000)
+    try:
+        started = perf_counter()
+        result = read()
+        elapsed = (perf_counter() - started) * 1000
+    finally:
+        db.set_progress_handler(None, 0)
+    return result, ticks[0] * 1000, elapsed
+
+
+def _alert_cost(presence, board):
+    """VM steps and ms the not-listening lookup adds to a 50-agent page (page with activity minus without)."""
+    page, with_steps, with_ms = _vm_steps(board.store._db, lambda: _listening(presence, board, started=0.0))
+    _, without_steps, without_ms = _vm_steps(board.store._db, lambda: _who(presence, board))
+    return page, with_steps - without_steps, with_ms - without_ms
+
+
+def test_open_duties_on_an_unrelated_board_leave_the_page_cost_flat(presence, board):
+    names = [f"a{index:02}" for index in range(46)]
+    for name in names:
+        board.store.join(name, "codex", channels=[CHANNEL], team="claude")
+    _mention_all(board, names)
+    board.clock.advance(700)
+    page, quiet_steps, quiet_ms = _alert_cost(presence, board)
+    assert len([row for row in page.agents if row.not_listening is not None]) >= 46
+    _flood_other_board(board)
+    page, flooded_steps, flooded_ms = _alert_cost(presence, board)
+    assert len([row for row in page.agents if row.not_listening is not None]) >= 46
+    print(f"Not-listening lookup for 50 idle agents: {quiet_steps} VM steps {quiet_ms:.1f} ms; "
+          f"with 10k foreign duties: {flooded_steps} VM steps {flooded_ms:.1f} ms")
+    assert flooded_steps <= quiet_steps + 20_000
+
+
+def test_duty_query_plan_is_channel_scoped(presence, board):
+    from agent_board import store_actions
+    store_actions.install(board.store._db)
+    sql, params = presence._oldest_actions_statement([(CHANNEL, BUILDER)])
+    plan = [row[3] for row in board.store._db.execute("EXPLAIN QUERY PLAN " + sql, params)]
+    print("\n".join(plan))
+    assert not any("questions_open_by_event" in detail or "pickups_one_open" in detail for detail in plan)
+    assert any("USING INDEX questions_open (thread_id=?" in detail for detail in plan)
+    assert any("USING INDEX pickups_open_thread (thread_id=?" in detail for detail in plan)
+    ctes = {"cand", "chans", "task_review", "doc_review", "routed", "current_verdict", "stale", "duties", "duty", "oldest"}
+    scans = [detail.split()[1] for detail in plan if detail.startswith("SCAN") and "VIRTUAL TABLE" not in detail]
+    assert set(scans) <= ctes
+
+
+def test_every_displayed_row_is_evaluated_past_a_hundred_longer_idle_agents(presence, board):
+    from agent_board.presence import WaitEpisode
+    names = [f"b{index:03}" for index in range(100)]
+    for name in names:
+        board.store.join(name, "codex", channels=[CHANNEL], team="claude")
+    board.store.join("zz-late", "codex", channels=[CHANNEL], team="claude")
+    board.store.post(COORDINATOR, board.create(), "@zz-late please look")
+    board.clock.advance(700)
+    handles = dict(board.store._db.execute("SELECT name, handle FROM sessions WHERE ended_at IS NULL").fetchall())
+    recent = {name: WaitEpisode(handle, 1000.0, 0.0) for name, handle in handles.items()}
+    recent.update({name: WaitEpisode(handles[name], 1000.0 - 6000, 0.0) for name in names})
+    recent["zz-late"] = WaitEpisode(handles["zz-late"], 1000.0 - 650, 0.0)
+    page = _listening(presence, board, recent=recent, started=0.0)
+    row = _agent(page, "zz-late")
+    assert row.not_listening is not None and row.not_listening.idle_seconds == 650
+    assert [alert.name for alert in page.alerts] == ["zz-late"] and page.alerts_more == 0
+
+
+def test_resumed_window_counts_idle_from_its_issue_time(presence, board):
+    from agent_board.presence import WaitEpisode
+    session = board.store.join("late", "codex", channels=[CHANNEL], team="claude")
+    board.store.post(COORDINATOR, board.create(), "@late please look")
+    board.clock.advance(700)
+    recent = {"late": WaitEpisode(session.handle, 999.0, 0.0)}  # an accepted wait ended one second ago
+    board.clock.advance(1)
+    board.store.resume(session, "codex")
+    assert _agent(_listening(presence, board, recent=recent, started=0.0), "late").not_listening is None
+    board.clock.advance(599)
+    assert _agent(_listening(presence, board, recent=recent, started=0.0), "late").not_listening is None
+    board.clock.advance(1)
+    row = _agent(_listening(presence, board, recent=recent, started=0.0), "late")
+    assert row.not_listening is not None and row.not_listening.idle_seconds == 600

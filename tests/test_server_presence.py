@@ -328,3 +328,20 @@ def test_resumed_window_does_not_inherit_idle_time_from_before_it_existed(presen
     assert "second" not in _flagged(board, channel)
     clock.advance(601)
     assert "second" in _flagged(board, channel)
+
+
+def test_resume_after_an_accepted_wait_is_not_flagged_until_the_threshold_after_issue(presence_board):
+    board, store, clock, session = presence_board
+    channel = store._agent(session.name).channels[0]
+    second = store.join("second", "codex", channels=[channel])
+    store.post("first", "R1", "@second please look")
+    clock.advance(700)
+    board.wait(second, 0)  # accepted, returns at once with the pending action
+    assert "second" not in _flagged(board, channel)
+    clock.advance(1)
+    store.resume(second, "codex")  # the new window makes no request of its own yet
+    assert "second" not in _flagged(board, channel)
+    clock.advance(599)
+    assert "second" not in _flagged(board, channel)
+    clock.advance(1)
+    assert "second" in _flagged(board, channel)

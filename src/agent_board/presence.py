@@ -59,7 +59,7 @@ def idle_without_wait(
     The latest end of a blocking episode or of an accepted wait (even one that
     returned at once) of this window starts the idle time. Without either, it
     runs from the wall-clock floor, the later of server start and the window's
-    first observation (None means unknown, so no idle time is claimed).
+    issue time (None means unknown, so no idle time is claimed).
     """
     if live_handle is None:
         return None

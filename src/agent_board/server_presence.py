@@ -17,13 +17,12 @@ def snapshot_activity(board: "BoardService") -> PresenceActivity:
     """Copy the in-memory presence overlays without observing a caller."""
     with board._seen_lock:
         seen = {name: entry.observation for name, entry in board._seen.items()}
-        since = {name: (entry.observation.handle, entry.since) for name, entry in board._seen.items()}
     with board._changed:
         waits = {name: WaitTicket(ticket.handle, ticket.blocked_since) for name, ticket in board._waits.items()}
         recent = board._last_wait.copy()
         listened = board._listened.copy()
         now = board._episode_clock()
-    return PresenceActivity(seen, waits, recent, now, board._started_at, listened, since)
+    return PresenceActivity(seen, waits, recent, now, board._started_at, listened)
 
 
 def who(board: "BoardService", proof: Session, query: dict[str, str]) -> dict[str, object]:

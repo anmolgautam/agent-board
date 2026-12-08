@@ -15,6 +15,7 @@ from .presence import (
 from .states import closed_states_json
 from .store_common import MAX_PAGE_SIZE, _limit
 from .store_identity import canonical_name
+from .store_pickup_read import _RESOLVE_TARGETS
 from .store_records import PickupRow
 from .store_roles import membership
 from .store_threads import AllBoards, BoardScope, scoped_channels
@@ -25,7 +26,6 @@ _REVIEW_LIMIT = 5
 _UNREAD_LIMIT = 50
 _UNREAD_MATCH_LIMIT = 500
 _SCAN_LIMIT = 1000
-_CANDIDATE_LIMIT = 100
 _ALERT_LIMIT = 5
 
 
@@ -163,13 +163,17 @@ class PresenceActivity:
     monotonic_now: float
     started_at: float | None = None
     listened: Mapping[str, WaitEpisode] = field(default_factory=dict)
-    window_since: Mapping[str, tuple[str, float]] = field(default_factory=dict)
 
 
-def _idle_seconds(name: str, handle: str, now: float, activity: PresenceActivity) -> float | None:
-    since = activity.window_since.get(name)
-    floors = [value for value in (activity.started_at, since[1] if since and since[0] == handle else None)
-              if value is not None]
+# A window is issued only by a join (an agent's first) or by replacing the previous
+# window, which ends that window in the same transaction. The newest end time of an
+# agent's earlier windows is therefore the live window's issue time; a first window
+# has none, and its idle time runs from server start, capped by the action's age.
+ISSUED_AT_SQL = "(SELECT max(ended_at) FROM sessions WHERE name={name})"
+
+
+def _idle_seconds(handle: str, issued_at: float | None, now: float, name: str, activity: PresenceActivity) -> float | None:
+    floors = [value for value in (activity.started_at, issued_at) if value is not None]
     return idle_without_wait(
         live_handle=handle, monotonic_now=activity.monotonic_now, wall_now=now,
         floor=max(floors) if floors else None, ticket=activity.waits.get(name),
@@ -188,69 +192,217 @@ class IdleAgent:
 
 
 def idle_agents(
-    members: Sequence[tuple[str, str, str, Sequence[str]]], now: float, threshold: int,
-    activity: PresenceActivity | None, *, limit: int = _CANDIDATE_LIMIT,
+    members: Sequence[tuple[str, str, str, Sequence[str], float | None]], now: float, threshold: int,
+    activity: PresenceActivity | None,
 ) -> list[IdleAgent]:
-    """Pick the longest-idle live agents from (key, name, handle, channels) rows, in memory only."""
+    """Evaluate every (key, name, handle, channels, issued_at) row in memory; keep those idle past the threshold."""
     if activity is None:
         return []
     found = []
-    for key, name, handle, channels in members:
-        idle = _idle_seconds(name, handle, now, activity)
+    for key, name, handle, channels, issued_at in members:
+        idle = _idle_seconds(handle, issued_at, now, name, activity)
         if idle is not None and idle >= threshold:
             found.append(IdleAgent(key, name, tuple(channels), idle))
-    found.sort(key=lambda agent: (-agent.idle, agent.key))
-    return found[:limit]
+    return found
 
 
-# The per-agent duty query in store_actions, run for many agents in one statement by
-# pointing its actor and channel parameters at the driving rows. test_batched_query_matches
-# keeps the two in step.
-_BATCH_PENDING = (
-    "SELECT x.key, x.actor, e.id, e.created_at, th.id AS thread_id, th.kind FROM ("
-    "SELECT a.key, a.actor, (" + store_actions._PENDING.replace(":actor", "a.actor").replace(":channels", "a.channels")
-    + ") AS oldest FROM (SELECT json_extract(value,'$[0]') AS key, json_extract(value,'$[1]') AS actor,"
-    " json_extract(value,'$[2]') AS channels FROM json_each(:agents)) a"
-    ") x JOIN events e ON e.id=x.oldest JOIN threads th ON th.id=e.thread_id"
+# The oldest pending action of many agents at once: the duty kinds of
+# store_actions._PENDING, each resolved once per channel and grouped by recipient
+# through channel-scoped indexes, so open duties on other boards are never read.
+# Only notices are per agent, through that agent's own unacked inbox.
+# test_oldest_actions_match_the_per_agent_query keeps the two in step.
+_OLDEST_ACTIONS = (
+    """
+WITH cand(channel, agent) AS MATERIALIZED (
+    SELECT DISTINCT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(:pairs)
+),
+chans AS MATERIALIZED (SELECT DISTINCT channel FROM cand),
+task_review AS (
+    SELECT t.channel, t.reviewer AS agent, min(e.id) AS id FROM chans
+    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=chans.channel AND t.state='in_review'
+    CROSS JOIN events e ON e.id=t.review_request_id AND e.thread_id=t.id AND e.type='review.request'
+    WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id)
+    GROUP BY t.channel, t.reviewer
+),
+doc_review AS (
+    SELECT d.channel, d.reviewer AS agent, min(e.id) AS id FROM chans
+    CROSS JOIN docs d INDEXED BY docs_status ON d.channel=chans.channel AND d.status='in_review'
+    CROSS JOIN events e ON e.id=d.review_request_id AND e.thread_id=d.thread_id AND e.type='doc.review.request'
+    WHERE d.current_version=d.review_version
+    GROUP BY d.channel, d.reviewer
+),
+routed AS (
+    SELECT th.channel, CASE q.route
+        WHEN 'agent' THEN q.route_name
+        WHEN 'lead' THEN (SELECT lead FROM channels WHERE channel=th.channel)
+        WHEN 'team' THEN (SELECT coordinator FROM teams WHERE channel=th.channel AND name=q.route_name)
+    END AS agent, min(q.ask_event_id) AS id
+    FROM chans CROSS JOIN threads th ON th.channel=chans.channel
+    CROSS JOIN questions q INDEXED BY questions_open ON q.thread_id=th.id AND q.answer_event_id IS NULL
+    CROSS JOIN events e ON e.id=q.ask_event_id AND e.thread_id=th.id AND e.type='question.ask'
+    LEFT JOIN tasks t ON t.id=th.id
+    WHERE q.ask_event_id>0 AND t.state IS NOT 'cancelled'
+    GROUP BY 1, 2
+),
+building AS (
+    SELECT t.channel, t.builder, t.id, t.review_request_id FROM chans
+    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=chans.channel
+    WHERE t.state IN ('building','fixing','stale','blocked_owner','passed_review','ready')
+      AND t.review_request_id IS NOT NULL
+),
+current_verdict AS (
+    SELECT b.channel, b.builder AS agent, min(v.event_id) AS id FROM building b
+    CROSS JOIN verdicts v ON v.request_id=b.review_request_id
+    CROSS JOIN events e ON e.id=v.event_id AND e.thread_id=b.id AND e.type='verdict'
+    WHERE NOT EXISTS (SELECT 1 FROM inbox WHERE agent=b.builder AND event_id=v.event_id AND acked_at IS NOT NULL)
+    GROUP BY b.channel, b.builder
+),
+stale AS (
+    SELECT t.channel, c.agent, min((
+        SELECT e.id FROM events e INDEXED BY events_by_thread
+        WHERE e.thread_id=t.id AND e.type IN ('claim.stale','state.stale') AND json_extract(e.data,'$.claim_id')='c-'||c.id
+        ORDER BY e.id DESC LIMIT 1
+    )) AS id FROM chans
+    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=chans.channel AND t.state='stale'
+    CROSS JOIN claims c INDEXED BY claims_current ON c.task_id=t.id AND c.superseded=0
+    GROUP BY t.channel, c.agent
+),
+open_targets AS (
+    WITH selected AS (
+        SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,th.channel
+        FROM chans CROSS JOIN threads th ON th.channel=chans.channel
+        CROSS JOIN pickups p INDEXED BY pickups_open_thread ON p.thread_id=th.id AND p.closed_at IS NULL
+        CROSS JOIN events e ON e.id=p.request_id AND e.thread_id=th.id
+        WHERE p.paused_at IS NULL AND p.request_id>0
+          AND (p.kind IN ('decision','assignment') OR p.slot>0)
+          AND e.type NOT IN ('pickup.nudge','pickup')
+    )
+"""
+    + _RESOLVE_TARGETS
+    + """
+),
+duties AS (
+    SELECT channel, current_target AS agent, min(request_id) AS id FROM open_targets
+    WHERE current_target IS NOT NULL GROUP BY channel, current_target
+),
+notices AS (
+    SELECT cand.channel, cand.agent, (
+        SELECT i.event_id FROM inbox i INDEXED BY inbox_unacked
+        CROSS JOIN events e ON e.id=i.event_id
+        CROSS JOIN threads th ON th.id=e.thread_id
+        WHERE i.agent=cand.agent AND i.acked_at IS NULL AND e.type IN ('claim.lost','post')
+          AND th.channel=cand.channel
+          AND CASE WHEN e.type='claim.lost' THEN EXISTS (
+              SELECT 1 FROM claims c WHERE c.id=CAST(substr(json_extract(e.data,'$.claim_id'),3) AS INTEGER)
+              AND json_extract(e.data,'$.claim_id')='c-'||c.id AND c.agent=cand.agent AND c.task_id=th.id
+          ) ELSE e.author IS NOT cand.agent AND """
+    + store_actions._ADDRESSED.replace(":actor", "cand.agent")
+    + """
+              AND NOT EXISTS (
+                  SELECT 1 FROM events reply INDEXED BY thread_posters
+                  WHERE reply.thread_id=th.id AND reply.author=cand.agent AND reply.id>e.id
+                    AND reply.type IN ('task.create','post') AND reply.type='post'
+              )
+          END
+        ORDER BY i.event_id LIMIT 1
+    ) AS id FROM cand
+),
+duty(channel, agent, id) AS (
+    SELECT channel, agent, id FROM task_review UNION ALL SELECT channel, agent, id FROM doc_review
+    UNION ALL SELECT channel, agent, id FROM routed UNION ALL SELECT channel, agent, id FROM current_verdict
+    UNION ALL SELECT channel, agent, id FROM stale UNION ALL SELECT channel, agent, id FROM duties
+    UNION ALL SELECT channel, agent, id FROM notices
 )
+SELECT cand.channel, cand.agent, e.id, e.created_at, th.id AS thread_id, th.kind
+FROM cand
+JOIN (SELECT channel, agent, min(id) AS id FROM duty GROUP BY channel, agent) oldest
+  ON oldest.channel=cand.channel AND oldest.agent=cand.agent
+JOIN events e ON e.id=oldest.id JOIN threads th ON th.id=e.thread_id
+"""
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Oldest:
+    id: int
+    created_at: float
+    thread_id: int
+    thread_kind: str
+
+
+def _oldest_actions_statement(pairs: Sequence[tuple[str, str]]) -> tuple[str, dict[str, object]]:
+    return _OLDEST_ACTIONS, {"pairs": json.dumps(sorted(set(pairs))), "include_answered": 0}
+
+
+def oldest_actions(db: sqlite3.Connection, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], _Oldest]:
+    """Return each (channel, agent) pair's oldest pending action in one statement."""
+    if not pairs:
+        return {}
+    store_actions.install(db)
+    sql, params = _oldest_actions_statement(pairs)
+    return {
+        (row["channel"], row["agent"]): _Oldest(row["id"], row["created_at"], row["thread_id"], row["kind"])
+        for row in db.execute(sql, params)
+    }
 
 
 def flag_not_listening(
     db: sqlite3.Connection, candidates: Sequence[IdleAgent], now: float, threshold: int,
 ) -> dict[str, NotListening]:
-    """Resolve each candidate's oldest pending action in one statement and keep those old enough.
+    """Resolve every candidate's oldest pending action across its channels and keep those old enough.
 
     The alert age is capped by the action's age, so a fresh action is never flagged.
     """
-    if not candidates:
-        return {}
-    store_actions.install(db)
-    agents = json.dumps([[agent.key, agent.name, json.dumps(list(agent.channels))] for agent in candidates])
-    idle = {agent.key: agent.idle for agent in candidates}
+    found = oldest_actions(db, [(channel, agent.name) for agent in candidates for channel in agent.channels])
     flagged = {}
-    for row in db.execute(_BATCH_PENDING, {"agents": agents, "size": 1, "include_answered": 0}):
-        age = min(idle[row["key"]], max(0.0, now - row["created_at"]))
+    for agent in candidates:
+        oldest = min(
+            (found[channel, agent.name] for channel in agent.channels if (channel, agent.name) in found),
+            key=lambda action: action.id, default=None,
+        )
+        if oldest is None:
+            continue
+        age = min(agent.idle, max(0.0, now - oldest.created_at))
         if age >= threshold:
-            task = f"T{row['thread_id']}" if row["kind"] == "task" else None
-            flagged[row["key"]] = NotListening(int(age), f"e-{row['id']}", task, row["created_at"])
+            task = f"T{oldest.thread_id}" if oldest.thread_kind == "task" else None
+            flagged[agent.key] = NotListening(int(age), f"e-{oldest.id}", task, oldest.created_at)
     return flagged
 
 
 def _flag_channels(
-    db: sqlite3.Connection, channels: Sequence[str], now: float, threshold: int, activity: PresenceActivity | None,
+    db: sqlite3.Connection, grouped: Mapping[str, Sequence[sqlite3.Row]], size: int, now: float, threshold: int,
+    activity: PresenceActivity | None,
 ) -> dict[tuple[str, str], NotListening]:
-    """Flag live members of the channels, scanning a bounded set and checking the longest idle first."""
-    if activity is None or not channels:
+    """Flag every displayed roster row and a bounded scan of each channel's live members.
+
+    The scan feeds the owner notice independently of roster paging; it is capped per
+    channel at _SCAN_LIMIT live members, and every member read is evaluated.
+    """
+    if activity is None or not grouped:
         return {}
-    rows = db.execute(
-        """SELECT m.channel, m.agent, s.handle FROM json_each(?) c
-           JOIN team_members m ON m.channel=c.value
-           JOIN sessions s ON s.name=m.agent AND s.ended_at IS NULL
-           ORDER BY m.channel, m.agent LIMIT ?""",
-        (json.dumps(list(channels)), _SCAN_LIMIT),
+    scanned = db.execute(
+        """SELECT channel, agent, handle, issued_at FROM (
+               SELECT m.channel, m.agent, s.handle, """ + ISSUED_AT_SQL.format(name="m.agent") + """ AS issued_at,
+                      row_number() OVER (PARTITION BY m.channel ORDER BY m.agent) AS position
+               FROM json_each(?) c
+               JOIN team_members m ON m.channel=c.value
+               JOIN sessions s ON s.name=m.agent AND s.ended_at IS NULL
+           ) WHERE position <= ?""",
+        (json.dumps(list(grouped)), _SCAN_LIMIT),
     ).fetchall()
-    members = [(f"{row['channel']}\0{row['agent']}", row["agent"], row["handle"], (row["channel"],)) for row in rows]
-    found = flag_not_listening(db, idle_agents(members, now, threshold, activity), now, threshold)
+    members = {
+        (row["channel"], row["agent"]): (row["handle"], row["issued_at"]) for row in scanned
+    }
+    for channel, rows in grouped.items():
+        for row in rows[:size]:
+            if row["name"] is not None and row["live_handle"] is not None:
+                members[channel, row["name"]] = (row["live_handle"], row["issued_at"])
+    candidates = idle_agents(
+        [(f"{channel}\0{name}", name, handle, (channel,), issued)
+         for (channel, name), (handle, issued) in members.items()],
+        now, threshold, activity,
+    )
+    found = flag_not_listening(db, candidates, now, threshold)
     return {(key.partition("\0")[0], key.partition("\0")[2]): alert for key, alert in found.items()}
 
 
@@ -287,6 +439,7 @@ def _members(
         + store_archive.archived_sql("team_members.agent") + ")" if hidden else "0"
     )
     member_archived = store_archive.archived_sql("m.agent")
+    issued_at = ISSUED_AT_SQL.format(name="m.agent")
     return db.execute(
         f"""
         WITH channel_info AS MATERIALIZED (
@@ -312,7 +465,8 @@ def _members(
                parent.agent AS helper_of, {member_archived} AS archived, live.handle AS live_handle, live.last_seen,
                CASE WHEN live.name IS NULL THEN (
                    SELECT max(ended_at) FROM sessions WHERE name=m.agent
-               ) END AS ended_at
+               ) END AS ended_at,
+               CASE WHEN live.name IS NOT NULL THEN {issued_at} END AS issued_at
         FROM channel_info ch
         LEFT JOIN json_each((
             SELECT json_group_array(agent)
@@ -466,7 +620,7 @@ def _pages(
     claims = _claims(db, members, now)
     unread = _unread(db, members)
     reviews = _reviews(db, members)
-    flagged = _flag_channels(db, list(grouped), now, not_listening_after, activity)
+    flagged = _flag_channels(db, grouped, size, now, not_listening_after, activity)
     result = {}
     for channel, rows in grouped.items():
         window = store_pickup.open_pickups(db, channel, MAX_PAGE_SIZE)
