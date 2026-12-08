@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixture from "./fixture/t71.json";
+import { verbOf } from "./entries";
 import { buildStory, workingNow } from "./story-model";
 import type { ActivitySignal, BoardEvent, TaskSnapshot } from "./types";
 
@@ -200,5 +201,21 @@ describe("workingNow", () => {
   it("keeps the newest signal per agent", () => {
     const out = workingNow([signal({ at: "2026-12-04T04:59:20Z" }), signal({ at: "2026-12-04T04:59:55Z" })], "T71", now);
     expect(out).toEqual([{ agent: "codex-a", ageSeconds: 5, kind: "run_heartbeat" }]);
+  });
+});
+
+describe("a close without merge", () => {
+  const base = { at: "2026-12-06T01:00:00Z", author: "lead-a" };
+  const closed: BoardEvent = { ...base, id: "e-90", type: "merge", text: "Closed without merge", reason: "" };
+  const merged: BoardEvent = { ...base, id: "e-91", type: "merge", text: "Merged.", sha: "abc1234" };
+
+  it("is titled and phrased as a close, not a merge", () => {
+    expect(group("merge", buildStory([closed])).title).toBe("Closed without merge");
+    expect(verbOf(closed)).toBe("closed");
+  });
+
+  it("keeps the merge wording when there is a SHA", () => {
+    expect(group("merge", buildStory([merged])).title).toBe("Merged");
+    expect(verbOf(merged)).toBe("merged");
   });
 });

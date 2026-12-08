@@ -71,7 +71,7 @@ export function eventsFromApi(items: PublicEvent[]): BoardEvent[] {
       case "task.done":
         if (item.payload.merged_commit === null) {
           const reason = item.payload.reason;
-          out.push({ ...base, type: "merge", text: reason ? `Closed without merge: ${reason}` : "Closed without merge" });
+          out.push({ ...base, type: "merge", reason: reason ?? "", text: reason ? `Closed without merge: ${reason}` : "Closed without merge" });
         } else {
           out.push({ ...base, type: "merge", sha: item.payload.merged_commit, text: "Merged." });
         }

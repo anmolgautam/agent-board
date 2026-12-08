@@ -74,8 +74,9 @@ it("renders a merged close with its SHA", () => {
 
 it("renders a close without merge, with the reason when present", () => {
   const [bare] = eventsFromApi([done({ merged_commit: null })]);
-  expect(bare).toMatchObject({ type: "merge", text: "Closed without merge" });
+  expect(bare).toMatchObject({ type: "merge", text: "Closed without merge", reason: "" });
   expect(bare.type === "merge" && bare.sha).toBeFalsy();
   const [why] = eventsFromApi([done({ merged_commit: null, reason: "Already resolved" })]);
   expect(why.text).toBe("Closed without merge: Already resolved");
+  expect(why.reason).toBe("Already resolved");
 });

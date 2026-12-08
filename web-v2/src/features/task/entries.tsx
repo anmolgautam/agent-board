@@ -5,7 +5,7 @@ import { formatClock } from "./format";
 import { Chevron, Tick } from "./icons";
 import { Message, Person, RichText } from "./message";
 import { taskHref } from "./route";
-import type { Entry } from "./story-model";
+import { isCloseWithoutMerge, type Entry } from "./story-model";
 import type { BoardEvent, Counts, EventType } from "./types";
 
 /**
@@ -121,11 +121,15 @@ const VERBS: Partial<Record<EventType, string>> = {
   merge: "merged",
 };
 
+export function verbOf(event: BoardEvent): string | undefined {
+  return isCloseWithoutMerge(event) ? "closed" : VERBS[event.type];
+}
+
 export function EntryView({ entry, ctx }: { entry: Entry; ctx: EntryContext }): ReactElement {
   switch (entry.type) {
     case "message":
       return (
-        <Message event={entry.event} verb={VERBS[entry.event.type]} live={ctx.liveIds.has(entry.event.id)} timeZone={ctx.timeZone}>
+        <Message event={entry.event} verb={verbOf(entry.event)} live={ctx.liveIds.has(entry.event.id)} timeZone={ctx.timeZone}>
           <Replies events={entry.replies} ctx={ctx} />
         </Message>
       );

@@ -80,7 +80,12 @@ function stageOf(event: BoardEvent, rounds: ReviewRounds, hasFix: boolean): Stag
   }
 }
 
-function groupTitle(stage: Stage, round: number): string {
+/** A merge entry with no SHA is a close without merge; `reason` is set (possibly empty) only for that. */
+export function isCloseWithoutMerge(event: BoardEvent): boolean {
+  return event.type === "merge" && event.sha === undefined && event.reason !== undefined;
+}
+
+function groupTitle(stage: Stage, round: number, event: BoardEvent): string {
   switch (stage) {
     case "brief":
       return "Brief";
@@ -99,7 +104,7 @@ function groupTitle(stage: Stage, round: number): string {
     case "pr":
       return "Lead gate passed, PR opened";
     case "merge":
-      return "Merged";
+      return isCloseWithoutMerge(event) ? "Closed without merge" : "Merged";
   }
 }
 
@@ -128,7 +133,7 @@ export function buildStory(input: BoardEvent[]): Story {
     const group: StoryGroup = {
       stage,
       anchor: round === 1 ? `m-${stage}` : `m-${stage}-${round}`,
-      title: groupTitle(stage, titleRound ?? round),
+      title: groupTitle(stage, titleRound ?? round, event),
       sha: event.sha,
       startAt: event.at,
       endAt: event.at,
