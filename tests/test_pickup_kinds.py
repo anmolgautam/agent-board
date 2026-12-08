@@ -2,6 +2,7 @@
 
 import pytest
 
+from agent_board.errors import InvalidInput
 from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER
 from test_pickup_kind_targets import _set_team_coordinator
 
@@ -30,7 +31,9 @@ def test_ready_assignment_requires_actual_change_and_semantic_evidence(board):
     assert (first["target"], first["key"], first["closed_at"]) == (BUILDER, task, None)
     store.post(BUILDER, task, "Reading", cause=f'e-{first["request_id"]}')
     store.task_assign(COORDINATOR, task, reviewer=OBSERVER)
-    store.task_assign(COORDINATOR, task, builder=BUILDER)
+    with pytest.raises(InvalidInput) as unchanged:
+        store.task_assign(COORDINATOR, task, builder=BUILDER)
+    assert unchanged.value.details["why"] == "noop_assign"
     assert _rows(store, "assignment") == [first]
     board.clock.advance(5)
     assigned = store.task_assign(COORDINATOR, task, builder=REPLACEMENT)
