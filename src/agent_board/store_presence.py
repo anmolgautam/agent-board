@@ -436,17 +436,19 @@ def who(
     db: sqlite3.Connection, actor: str, channel: str, *, before: str | None = None,
     now: float, limit: int = MAX_PAGE_SIZE, activity: PresenceActivity | None = None,
     include_archived: bool = False, archive_after_seconds: int | None = None,
-    not_listening_after_seconds: int = NOT_LISTENING_AFTER_SECONDS,
+    not_listening_after_seconds: int | None = None,
 ) -> WhoPage:
     """Read one member page inside the caller's read transaction."""
     if membership(db, channel, actor) is None:
         raise NotAllowed()
     size = _limit(limit)
     cursor = canonical_name(before) if before is not None else "\uffff"
-    quiet = resolve_board_policy(BoardPolicyContext()).quiet_after_seconds
+    policy = resolve_board_policy(BoardPolicyContext())
+    quiet = policy.quiet_after_seconds
+    after = policy.not_listening_after_seconds if not_listening_after_seconds is None else not_listening_after_seconds
     return _pages(
         db, [channel], cursor, size, now, quiet, activity, archive_after_seconds, include_archived,
-        not_listening_after_seconds,
+        after,
     )[channel]
 
 
@@ -461,10 +463,12 @@ def who_owner(
 def presence(
     db: sqlite3.Connection, scope: BoardScope, channels: Sequence[str], *,
     per_channel: int = _OWNER_PAGE_SIZE, now: float, activity: PresenceActivity | None = None,
-    not_listening_after_seconds: int = NOT_LISTENING_AFTER_SECONDS,
+    not_listening_after_seconds: int | None = None,
 ) -> dict[str, WhoPage]:
     """Read authorized channel presence in the caller's read snapshot."""
     selected = scoped_channels(scope, channels)
     size = min(_limit(per_channel), _OWNER_PAGE_SIZE)
-    quiet = resolve_board_policy(BoardPolicyContext()).quiet_after_seconds
-    return _pages(db, selected, "\uffff", size, now, quiet, activity, None, False, not_listening_after_seconds)
+    policy = resolve_board_policy(BoardPolicyContext())
+    quiet = policy.quiet_after_seconds
+    after = policy.not_listening_after_seconds if not_listening_after_seconds is None else not_listening_after_seconds
+    return _pages(db, selected, "\uffff", size, now, quiet, activity, None, False, after)

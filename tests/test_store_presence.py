@@ -396,3 +396,17 @@ def test_fresh_action_is_not_flagged_even_after_a_long_gap_since_the_last_wait(p
     board.clock.advance(600)
     row = _agent(_listening(presence, board, recent=recent), COORDINATOR)
     assert row.not_listening is not None and row.not_listening.idle_seconds == 660
+
+
+def test_default_threshold_comes_from_the_board_policy(presence, board, monkeypatch):
+    from dataclasses import replace as _replace
+    real = presence.resolve_board_policy
+    monkeypatch.setattr(presence, "resolve_board_policy", lambda context: _replace(real(context), not_listening_after_seconds=60))
+    _pend_for_lead(board)
+    board.clock.advance(700)
+    recent = {COORDINATOR: _episode(_handle(board, COORDINATOR), 1000 - 120)}
+    assert _agent(_listening(presence, board, recent=recent), COORDINATOR).not_listening is not None
+    activity = presence.PresenceActivity({}, {}, recent, 1000.0, 0.0)
+    with board.store._read() as now:
+        pages = presence.who_owner(board.store._db, [CHANNEL], now=now, activity=activity)
+    assert _agent(pages[CHANNEL], COORDINATOR).not_listening is not None
