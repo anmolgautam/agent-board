@@ -4,6 +4,8 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -19,9 +21,23 @@ def selector(board, agent):
     return board.tokens[agent].split(".", 1)[0]
 
 
+_OWNER_TERMINAL = (
+    "import sys; from agent_board import cli, cli_lifecycle; "
+    "cli_lifecycle.owner_terminal = lambda: True; sys.argv = ['board', *sys.argv[1:]]; sys.exit(cli.main())"
+)
+
+
 def attach(board, agent, *args, cwd=None, as_json=True):
-    return invoke(*(["--json"] if as_json else []), "repo", "attach", *args,
-                  identity=selector(board, agent), cwd=cwd or board.repo)
+    """Run `repo attach` as the owner: an interactive terminal naming the lead with --as."""
+    env = {key: value for key, value in os.environ.items() if key != "BOARD_AS"}
+    command = [sys.executable, "-c", _OWNER_TERMINAL, "--as", selector(board, agent),
+               *(["--json"] if as_json else []), "repo", "attach", *args]
+    return subprocess.run(command, cwd=cwd or board.repo, env=env, capture_output=True, text=True, timeout=10)
+
+
+def agent_attach(board, agent, *args):
+    """Run `repo attach` from an agent window: BOARD_AS set, no terminal."""
+    return invoke("repo", "attach", *args, identity=selector(board, agent), cwd=board.repo)
 
 
 def binding(board):
@@ -93,11 +109,27 @@ def test_attaching_a_different_repo_is_refused(http_board, tmp_path):
     assert binding(http_board)[0] == str(http_board.repo.resolve())
 
 
-def test_attach_needs_a_window(http_board, monkeypatch):
-    for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT"):
-        monkeypatch.delenv(name, raising=False)
-    reply = invoke("repo", "attach", "--branch", "working", cwd=http_board.repo)
+def test_attach_needs_a_window(http_board):
+    command = [sys.executable, "-c", _OWNER_TERMINAL, "repo", "attach", "--branch", "working"]
+    env = {key: value for key, value in os.environ.items() if key != "BOARD_AS"}
+    reply = subprocess.run(command, cwd=http_board.repo, env=env, capture_output=True, text=True, timeout=10)
     assert reply.returncode == 3 and reply.stderr.startswith("no_window")
+
+
+@pytest.mark.parametrize("agent", [COORDINATOR, BUILDER])
+def test_an_agent_window_cannot_attach_even_as_the_lead(http_board, agent):
+    reply = agent_attach(http_board, agent, "--branch", "working")
+    assert reply.returncode == 3 and reply.stderr.startswith("owner_terminal_only")
+    assert binding(http_board)[2] is None
+
+
+def test_attach_without_a_terminal_is_refused_before_any_window_lookup(http_board):
+    env = {key: value for key, value in os.environ.items() if key != "BOARD_AS"}
+    reply = subprocess.run([sys.executable, "-c", "import sys; from agent_board import cli; sys.argv = ['board', *sys.argv[1:]]; sys.exit(cli.main())",
+                            "--as", selector(http_board, COORDINATOR), "repo", "attach", "--branch", "working"],
+                           cwd=http_board.repo, env=env, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    assert reply.returncode == 3 and reply.stderr.startswith("owner_terminal_only")
+    assert binding(http_board)[2] is None
 
 
 def test_first_attach_needs_an_explicit_branch_even_on_a_feature_checkout(http_board):

@@ -76,6 +76,15 @@ def owner_terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def _require_owner_terminal() -> None:
+    """Refuse the owner-only commands from an agent window or a script without a terminal."""
+    if not owner_terminal():
+        # cli_owner imports this module at load time; the error class is only needed on refusal.
+        from .cli_owner import OwnerTerminalOnly
+
+        raise OwnerTerminalOnly()
+
+
 def start(paths: Paths) -> None:
     """Start or confirm the detached local service."""
     _ensure_listener(paths)
@@ -107,7 +116,11 @@ def up(
 
 
 def attach(paths: Paths, selected: str, *, branch: str | None, channel: str | None) -> dict[str, object]:
-    """Bind the lead's channel to the current repository; never issues a window or login key."""
+    """Bind the lead's channel to the current repository; never issues a window or login key.
+
+    Owner only: the owner names the lead window with --as from an interactive terminal.
+    """
+    _require_owner_terminal()
     from .store_repo import Repository, exclude_board
 
     repo = Repository.inspect(Path.cwd())
@@ -152,6 +165,7 @@ def _printable(lines: list[str]) -> str:
 def down(paths: Paths, selected: str | None, *, owner: Client | None = None) -> dict[str, object]:
     """Request an authenticated shutdown and wait for the listener to close."""
     if owner is None:
+        _require_owner_terminal()
         if selected is None:
             raise NoSession()
         owner = Client(paths.socket, paths.read_session(selected))
