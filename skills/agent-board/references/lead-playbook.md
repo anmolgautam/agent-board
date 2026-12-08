@@ -9,12 +9,11 @@ the owner's own session and the board. Builders build, reviewers review. The pro
 `board lead take CHANNEL` (once; to replace a holder use `--replace --expect HOLDER:GENERATION`
 after the owner approves). Create teams with `board team create CHANNEL TEAM`. Keep one
 `board wait` loop. Check `board who --channel CHANNEL` for quiet members.
-Ask the owner to start the service and arrange checkout attachment before creating tasks. The owner uses `board repo attach --branch BRANCH --channel CHANNEL` from the project on a working branch other than `main`. The current CLI requires lead authority for attachment.
+Ask the owner to start the service and arrange checkout attachment before creating tasks. The owner uses `board repo attach --branch BRANCH --channel CHANNEL` from the project on a valid Git working branch such as `pilot`. The CLI refuses `main`, `master`, `HEAD` and names beginning with a hyphen. The current CLI requires lead authority for attachment.
 
 ## Briefs and tasks
 
 Use a named reviewer from a different vendor than the builder. If only one vendor is available, arrange another with the owner and hold the review. A same-vendor assignment can return `not_allowed`. A creation with `--builder NAME` already routes the work. The builder picks up that creation event. An unchanged repeat assignment can create an inbox event with no pickup obligation. On `stale_pickup`, read the handoff and original event, ack the handled duplicate, and pick up the current addressed request.
-
 
 - `board task create CHANNEL --brief FILE --builder X --reviewer Y --owned-file PATH`.
   Point the brief at specs instead of pasting the conversation; state what done looks like
