@@ -334,8 +334,9 @@ class _Handler(BaseHTTPRequestHandler):
                 elif not write and path == "/wait/stream":
                     result = server_wait.wait_stream(self.board, session, query, self.connection, self._wait_seen)
                 elif write and path == "/wait":
-                    mode, timeout = api.wait_options(values)
-                    result = self.board.wait(session, timeout, mode=mode, observe=self._wait_seen)
+                    seen, options = server_wait.seen_ids(values)
+                    mode, timeout = api.wait_options(options)
+                    result = self.board.wait(session, timeout, mode=mode, seen=seen, observe=self._wait_seen)
                 elif not write and path == "/wait":
                     result = self.board.wait(
                         session, server_wait.wait_timeout(query), event_types=api.inbox_types(query.get("type")), task_id=query.get("task"),
@@ -467,6 +468,7 @@ class BoardService:
         self._waits: dict[str, WaitTicket] = {}
         self._last_wait: dict[str, WaitEpisode] = {}
         self._episode_clock = clock.now if clock is not None else monotonic
+        self._shown = server_wait.ShownActions(self._episode_clock)
         self._seen_lock = Lock()
         self._seen: dict[str, _SeenEntry] = {}
         self._seen_order = count()
@@ -634,9 +636,13 @@ class BoardService:
     def wait(
         self, session: Session, timeout: float, *, event_types: list[str] | None = None, task_id: str | None = None,
         observe: Callable[[SeenObservation], None] | None = None, mode: str | None = None, stream: server_wait.StreamPage | None = None,
-        disconnected: Callable[[], bool] | None = None,
+        disconnected: Callable[[], bool] | None = None, seen: Sequence[str] = (),
     ) -> dict[str, object]:
-        """Return a raw or classified page, or a terminal wait marker."""
+        """Return a raw or classified page, or a terminal wait marker.
+
+        ``seen`` lists action ids this window received earlier; a classified wait hides
+        them from this window (see ``server_wait.ShownActions``).
+        """
         if task_id is not None:
             _id_number(task_id, "T")  # Reject an invalid filter before replacing a pending wait.
         deadline = monotonic() + timeout
@@ -657,6 +663,8 @@ class BoardService:
                     self._last_wait[actor] = WaitEpisode(ticket.handle, self._episode_clock(), inherited_since)
                 self._changed.notify_all()
             self._waits[actor] = ticket
+            if seen and mode is not None:
+                self._shown.record(actor, ticket.handle, seen)
         try:
             if observation is not None and observe is not None:
                 observe(observation)
@@ -678,7 +686,8 @@ class BoardService:
                             if entries:
                                 return api_pickup.wait_payload(self.store, actor, entries)
                         else:
-                            page = api.action_wait_payload(self.store, actor, session, mode)
+                            hidden = self._shown.hidden(actor, ticket.handle)
+                            page = server_wait.action_page(self.store, actor, session, mode, hidden)
                             if page is not None:
                                 return page
                     remaining = deadline - monotonic()
@@ -732,6 +741,7 @@ class BoardService:
             self._closing = True
             self._waits.clear()
             self._last_wait.clear()
+            self._shown.clear()
             self._changed.notify_all()
         with self._seen_lock:
             self._seen_closed = True

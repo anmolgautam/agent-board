@@ -1,16 +1,16 @@
 """Resolve post recipients and derive current wait duties from board records."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 import json
 import re
 import sqlite3
 from typing import TYPE_CHECKING, Literal
 
-from .errors import NotAllowed
+from .errors import InvalidInput, NotAllowed
 from .store_identity import Session
 
-from .store_common import MAX_PAGE_SIZE, _limit
+from .store_common import MAX_PAGE_SIZE, _id_number, _limit
 from .store_pickup_read import _RESOLVE_TARGETS
 from .store_records import Event
 
@@ -256,19 +256,33 @@ AND event_id IN (SELECT value FROM json_each(:ids)) AND acked_at IS NULL
 """
 
 
-def wait_page(store: "Store", actor: str, *, needs_me: bool = False, limit: int = MAX_PAGE_SIZE, proof: Session | None = None) -> list[Delivery]:
-    """Select duties and consume only the informational tail of this page atomically."""
+def wait_page(
+    store: "Store", actor: str, *, needs_me: bool = False, limit: int = MAX_PAGE_SIZE, proof: Session | None = None,
+    shown: Collection[str] = (),
+) -> list[Delivery]:
+    """Select duties and consume only the informational tail of this page atomically.
+
+    Action ids in ``shown`` were already returned to the caller's window and are left
+    out of the page. They stay pending: they are never delivered or acked as info.
+    At most one page of ids may be hidden.
+    """
+    if len(shown) > MAX_PAGE_SIZE:
+        raise InvalidInput("Too many shown actions")
+    hidden = {_id_number(event_id, "e-") for event_id in shown}
     store.expire_due()
     with store._write() as now:
         if proof is not None and store.authenticate(proof).name != actor:
             raise NotAllowed()
         params = _params(store, actor, None, limit)
+        size = int(params["size"])
         db = store._db
-        actions = _actions(db, params)
-        remaining = _limit(limit) - len(actions)
+        # Read past the hidden ids so they cannot crowd newer duties off the page.
+        pending = _actions(db, {**params, "size": size + len(hidden)})
+        actions = [number for number in pending if number not in hidden][:size]
+        remaining = size - len(actions)
         info = []
         if remaining and not needs_me:
-            params.update(ids=json.dumps(actions), remaining=remaining)
+            params.update(ids=json.dumps(pending), remaining=remaining)
             info = [r[0] for r in db.execute(_INFO, params)]
         events = store._events(actions + info)
         # A successor can acknowledge the current verdict without changing its original recipients.
