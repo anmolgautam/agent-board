@@ -14,11 +14,11 @@ class BoardPolicy:
     """
 
     quiet_after_seconds: int = 600
-    not_listening_after_seconds: int = 600
     escalation_seconds: tuple[int, int, int] = (600, 1800, 3600)
     wake_after_seconds: int = 120
     parent_copy_default: bool = True
     helper_archive_after_seconds: int = DEFAULT_AFTER_SECONDS
+    not_listening_after_seconds: int = 600
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "helper_archive_after_seconds", clamp_after_seconds(self.helper_archive_after_seconds))

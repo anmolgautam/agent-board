@@ -49,3 +49,11 @@ def test_not_listening_threshold_is_overridable_per_board():
     custom = BoardPolicyContext(override=replace(defaults, not_listening_after_seconds=300))
     assert resolve_board_policy(custom).not_listening_after_seconds == 300
     assert resolve_board_policy(BoardPolicyContext()).not_listening_after_seconds == 600
+
+
+def test_existing_positional_arguments_keep_their_meaning():
+    from agent_board.board_policy import BoardPolicy
+    policy = BoardPolicy(450, (60, 120, 180), 30, False)
+    assert (policy.quiet_after_seconds, policy.escalation_seconds, policy.wake_after_seconds) == (450, (60, 120, 180), 30)
+    assert policy.parent_copy_default is False
+    assert policy.not_listening_after_seconds == 600

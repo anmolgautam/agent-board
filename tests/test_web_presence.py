@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from agent_board.store_presence import (
-    AgentPresence, ClaimPresence, LeadPresence, NotListening, ReviewOwed, UnreadPresence, WhoPage,
+    AgentPresence, ClaimPresence, LeadPresence, NotListening, NotListeningAgent, ReviewOwed, UnreadPresence, WhoPage,
 )
 from agent_board.web_presence import PRESENCE_STYLE, render_presence
 
@@ -16,8 +16,10 @@ def _agent(name="member", **changes):
     return replace(base, **changes)
 
 
-def _page(*agents, lead=None, next_before=None):
-    return WhoPage("general", 1150, 900, lead or LeadPresence(None, 0, None), (), agents, next_before)
+def _page(*agents, lead=None, next_before=None, alerts=None, more=0):
+    if alerts is None:
+        alerts = tuple(NotListeningAgent(row.name, row.not_listening) for row in agents if row.not_listening is not None)
+    return WhoPage("general", 1150, 900, lead or LeadPresence(None, 0, None), (), agents, next_before, 0, alerts, more)
 
 
 def test_lead_then_coordinators_then_members_and_helper_context():
@@ -160,3 +162,14 @@ def test_notice_names_a_roomless_action_and_caps_the_agent_list():
 def test_no_notice_without_a_not_listening_agent():
     assert "bp-notice" not in render_presence(_page(_agent("ada")), now=1200)
     assert "Not listening" not in render_presence(_page(_agent("ada")), now=1200)
+
+
+def test_notice_comes_from_the_page_alert_list_not_the_rendered_roster():
+    alert = NotListening(900, "e-9", "T3", 100.0)
+    page = _page(_agent("ada"), alerts=(NotListeningAgent("zed", alert),), more=2)
+
+    html = render_presence(page, now=1200)
+
+    notice = html[html.index("bp-notice"):]
+    assert "zed" in notice and "e-9" in notice
+    assert "2 more not listening" in notice
