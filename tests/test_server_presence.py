@@ -293,3 +293,38 @@ def test_owner_batch_flags_agent_with_pending_action_and_no_wait(presence_board)
     flagged = {row.name: row for row in server_presence.who_owner(board, [channel])[channel].agents}
     assert flagged["second"].not_listening is not None
     assert flagged["first"].not_listening is None
+
+
+def _flagged(board, channel):
+    from agent_board import server_presence
+    page = server_presence.who_owner(board, [channel])[channel]
+    return {alert.name for alert in page.alerts}
+
+
+def test_wait_that_returns_at_once_records_its_end(presence_board):
+    from agent_board import server_presence
+    board, store, clock, session = presence_board
+    channel = store._agent(session.name).channels[0]
+    second = store.join("second", "codex", channels=[channel])
+    store.post("first", "R1", "@second please look")
+    clock.advance(700)
+    assert "second" in _flagged(board, channel)
+    reply = board.wait(second, 0)
+    assert reply.get("entries") or reply.get("actions") or reply.get("timeout") is not None
+    assert "second" in server_presence.snapshot_activity(board).listened.keys()
+    assert "second" not in _flagged(board, channel)
+
+
+def test_resumed_window_does_not_inherit_idle_time_from_before_it_existed(presence_board):
+    board, store, clock, session = presence_board
+    channel = store._agent(session.name).channels[0]
+    second = store.join("second", "codex", channels=[channel])
+    store.post("first", "R1", "@second please look")
+    board.record_seen(board.capture_seen("second", second.handle))
+    clock.advance(700)
+    assert "second" in _flagged(board, channel)
+    resumed = store.resume(second, "codex")
+    board.record_seen(board.capture_seen("second", resumed.handle))
+    assert "second" not in _flagged(board, channel)
+    clock.advance(601)
+    assert "second" in _flagged(board, channel)
