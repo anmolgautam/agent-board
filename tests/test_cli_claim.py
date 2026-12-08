@@ -104,6 +104,50 @@ def test_own_paused_claim_is_checked_with_the_lease_paused(cli, http_board):
     assert cli.data(BUILDER, "task", "claim", task, cwd=http_board.replacement)["lease_until"] is None
 
 
+def _generated_checkouts(board, task):
+    return sorted((board.repo / ".board" / "worktrees").glob(f"{task}-*"))
+
+
+def test_own_live_claim_with_a_checkout_flag_is_checked_without_a_new_checkout(cli, http_board):
+    bind_branch(http_board)
+    task = http_board.create()["task_id"]
+    first = cli.data(BUILDER, "task", "claim", task, "--worktree", ".")
+    again = cli.data(BUILDER, "task", "claim", task, "--worktree", ".")
+    assert (again["action"], again["id"]) == ("checked", first["id"])
+    note = cli.data(BUILDER, "post", task, "next step")["id"]
+    for flag in ("--new-worktree", "--worktree=."):
+        fresh = cli.data(BUILDER, "task", "claim", task, flag, "--cause", note)
+        assert (fresh["action"], fresh["id"]) == ("checked", first["id"])
+    assert _generated_checkouts(http_board, task) == []
+
+
+def test_own_live_claim_with_another_worktree_refuses_worktree_mismatch(cli, http_board):
+    task = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    refused(cli.call(BUILDER, "task", "claim", task, "--worktree", str(http_board.replacement)), "worktree_mismatch")
+
+
+def test_lost_claim_file_is_saved_again_by_a_check_from_the_worktree(cli, http_board):
+    from agent_board.paths import Paths
+
+    task = http_board.create()["task_id"]
+    first = cli.data(BUILDER, "task", "claim", task, "--worktree", ".")
+    saved = Paths().claims / BUILDER / f"{task}.json"
+    saved.unlink()
+    assert cli.data(BUILDER, "task", "claim", task)["id"] == first["id"]
+    assert saved.is_file()
+
+
+def test_someone_elses_live_claim_with_new_worktree_creates_no_checkout(cli, http_board):
+    bind_branch(http_board)
+    created = http_board.create()
+    task = created["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    refused(cli.call(REPLACEMENT, "task", "claim", task, "--new-worktree", "--cause", created["id"]),
+            "already_claimed")
+    assert _generated_checkouts(http_board, task) == []
+
+
 def test_someone_elses_live_claim_refuses_already_claimed(cli, http_board):
     task = http_board.create()["task_id"]
     cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
@@ -144,6 +188,10 @@ def test_own_stale_claim_from_another_checkout_refuses_reclaim_same_checkout(cli
         text = refused(cli.call(BUILDER, "task", "claim", task, *extra, cwd=http_board.replacement),
                        "not_allowed: Recover from the checkout you used.")
         assert "board task assign T --builder YOU --restart --cause e-N" in text
+    # The caller's own working directory decides, whatever --worktree names.
+    for cwd, named in ((http_board.replacement, cli.worktree), (cli.worktree, http_board.replacement)):
+        refused(cli.call(BUILDER, "task", "claim", task, "--worktree", str(named), cwd=cwd),
+                "not_allowed: Recover from the checkout you used.")
     text = refused(cli.call(BUILDER, "task", "claim", task, "--new-worktree", "--cause", "e-1"),
                    "not_allowed: Recover from the checkout you used.")
     handoff = cli.data(COORDINATOR, "handoff", task)
@@ -391,6 +439,22 @@ def _together(*calls):
         return list(pool.map(run, calls))
 
 
+_LATE_ASSIGN = ("claim_changed", "invalid_transition: The builder holds a live claim.")
+
+
+@pytest.mark.parametrize("builder", [REPLACEMENT, BUILDER])
+def test_assign_that_reads_after_the_reclaim_refuses_builder_active(cli, http_board, builder):
+    # The late-read order of the races below, pinned: the lead sees the holder's live claim.
+    created = http_board.create()
+    task = created["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    go_stale(http_board)
+    assert cli.data(BUILDER, "task", "claim", task)["action"] == "reclaimed"
+    refused(cli.call(COORDINATOR, "task", "assign", task, "--builder", builder, "--cause", created["id"]),
+            _LATE_ASSIGN[1])
+    assert cli.data(COORDINATOR, "handoff", task)["builder"] == BUILDER
+
+
 def test_race_two_builders_claim_one_ready_task(cli, http_board):
     task = task_for(http_board, builder=None)["task_id"]  # Unassigned: either team builder may claim it.
     results = _together(
@@ -418,7 +482,8 @@ def test_race_handover_against_the_holders_reclaim_leaves_one_live_claim(cli, ht
     assert len(winners) == 1, (reclaim.stderr, handover.stderr)
     handoff = cli.data(COORDINATOR, "handoff", task)
     if reclaim.returncode == 0:
-        assert handover.stderr.startswith("claim_changed")
+        # The lead lost at the server (claim_changed) or read the handoff after the reclaim.
+        assert handover.stderr.startswith(_LATE_ASSIGN), handover.stderr
         assert (handoff["state"], handoff["builder"]) == ("building", BUILDER)
     else:
         # The holder either lost at the server (claim_changed) or read the handoff after the
@@ -437,6 +502,94 @@ def test_race_recovery_reset_against_the_holders_reclaim_keeps_the_holder(cli, h
         lambda: cli.call(COORDINATOR, "task", "assign", task, "--builder", BUILDER, "--cause", created["id"]),
     )
     assert reclaim.returncode == 0, reclaim.stderr
-    assert reset.returncode == 0 or reset.stderr.startswith("claim_changed"), reset.stderr
+    assert reset.returncode == 0 or reset.stderr.startswith(_LATE_ASSIGN), reset.stderr
     handoff = cli.data(COORDINATOR, "handoff", task)
     assert (handoff["state"], handoff["builder"]) == ("building", BUILDER)
+
+
+# --- reclaim receipt handling, with a fake board ------------------------------------------------
+
+_OLD_HANDLE = "a" * 12
+_NEW_HANDLE = "b" * 12
+
+
+class _FakePaths:
+    def __init__(self, root):
+        self.socket = root / "board.sock"
+        self.saved = []
+
+    def prepare_sessions(self):
+        pass
+
+    def save_session(self, session):
+        self.saved.append(session)
+
+
+class _FakeSession:
+    def __init__(self, paths, receipt):
+        self.paths = paths
+        self.receipt = receipt
+
+    def identity(self):
+        return {"name": BUILDER, "handle": _OLD_HANDLE}
+
+    def task_request(self, method, task, action, **fields):
+        assert (method, action) == ("POST", "reclaim")
+        return self.receipt
+
+
+def _receipt(root, *, handle=_NEW_HANDLE, secret="c" * 64):
+    return {
+        "session": {"name": BUILDER, "handle": handle, "secret": secret},
+        "claim": {"id": "c-2", "task_id": "T1", "agent": BUILDER, "worktree": root, "lease_until": 700},
+    }
+
+
+def _reclaim_in(tmp_path, monkeypatch, receipt):
+    from argparse import Namespace
+
+    from agent_board import cli as cli_module, cli_claim
+
+    root = str(tmp_path.resolve())
+    monkeypatch.chdir(tmp_path)
+    paths = _FakePaths(tmp_path)
+    session = _FakeSession(paths, receipt(root))
+    args = Namespace(task="T1", worktree=None, new_worktree=False, cause=None, explicit_selector=True)
+    handoff = {"task_id": "T1", "state": "stale", "builder": BUILDER, "claim_id": "c-1", "worktree": root}
+    return cli_claim._reclaim(args, session, cli_module._Output(False), handoff), paths
+
+
+@pytest.mark.parametrize("receipt", [
+    {"handle": _OLD_HANDLE},
+    {"secret": "not-a-secret"},
+    {"secret": "C" * 64},
+])
+def test_reclaim_refuses_a_bad_receipt_before_saving_anything(tmp_path, monkeypatch, receipt):
+    from agent_board.client import InvalidResponse
+
+    with pytest.raises(InvalidResponse):
+        _reclaim_in(tmp_path, monkeypatch, lambda root: _receipt(root, **receipt))
+
+
+@pytest.mark.parametrize("failure", ["unreachable", "os"])
+def test_reclaim_prints_and_rebinds_the_new_selector_when_the_claim_file_fails(
+        tmp_path, monkeypatch, capsys, failure):
+    from agent_board import cli as cli_module, cli_claim
+    from agent_board.client import Unreachable
+
+    def fail(self, claim):
+        raise Unreachable() if failure == "unreachable" else PermissionError("read-only")
+
+    moved = []
+    monkeypatch.setattr(cli_module._Session, "save", fail)
+    monkeypatch.setattr(cli_claim.cli_identity, "rebind_window",
+                        lambda env, paths, old, new: moved.append((old, f"{new.name}@{new.handle}")))
+    status, paths = _reclaim_in(tmp_path, monkeypatch, _receipt)
+    out, err = capsys.readouterr()
+    new = f"{BUILDER}@{_NEW_HANDLE}"
+    assert [f"{s.name}@{s.handle}" for s in paths.saved] == [new]
+    assert out.splitlines() == ["reclaimed T1 claim_id=c-2 lease_until=700", f"board --as {new}"]
+    assert moved == [(f"{BUILDER}@{_OLD_HANDLE}", new)]
+    assert status == 3
+    assert "The claim is yours, but its local file was not saved." in err
+    assert f"board --as {new} task claim T1" in err and "c" * 64 not in out + err

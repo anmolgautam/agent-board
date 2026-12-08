@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from . import cli_identity, cli_review, cli_worktrees
 from .client import Client, InvalidResponse, Unreachable
-from .errors import AlreadyClaimed, BoardError, InvalidInput, InvalidTransition, NotAllowed
+from .errors import AlreadyClaimed, BoardError, InvalidInput, InvalidTransition, NotAllowed, WorktreeMismatch
 from .paths import LocalFiles, Paths
 from .store_identity import Session, canonical_name, window
 from .store_common import worktree_contains
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 _CLOSED = frozenset({"done", "cancelled"})
 _CLAIM_ID = re.compile(r"c-[1-9][0-9]*")
+_SECRET = re.compile(r"[0-9a-f]{64}")  # The format read_session accepts.
 
 
 def claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
@@ -42,34 +43,68 @@ def claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
     if state == "stale":
         if not mine:
             raise NotAllowed("Another builder's claim is stale", why="stale_other")
-        _reclaim(args, session, output, handoff)
-        return 0
+        return _reclaim(args, session, output, handoff)
     held = handoff.get("claim_id")
-    if args.worktree is not None or args.new_worktree:
-        # A replay with the same cause returns the claim it made the first time, so it reads the same.
-        recorded, action = cli_worktrees.acquire(args, session), "claimed"
-        session.save(recorded)
-    elif state == "ready":
-        raise InvalidInput("A fresh claim needs a checkout", why="checkout_required")
-    elif held is not None and not mine:
+    checkout = args.worktree is not None or args.new_worktree
+    if held is not None and not mine:
         raise AlreadyClaimed()
+    # A replay with the same cause returns the claim it made the first time, so it reads the same.
+    replay = held is not None and args.cause is not None and handoff.get("claim_cause") == args.cause
+    if state == "ready" or (checkout and replay):
+        if not checkout:
+            raise InvalidInput("A fresh claim needs a checkout", why="checkout_required")
+        recorded, action = _acquire(args, session), "claimed"
+    elif args.worktree is not None and args.cause is not None:
+        # An older claim's cause can still replay at the server, and only the server knows it.
+        # A named checkout creates nothing locally, so ask, and check the live claim on a refusal.
+        try:
+            recorded, action = _acquire(args, session), "claimed"
+        except AlreadyClaimed:
+            recorded, action = _check(args, session, held), "checked"
     else:
-        recorded, action = session.check_claim(args.task), "checked"
+        recorded, action = _check(args, session, held), "checked"
     output.show({**recorded, "action": action}, f"{action} {_claim_line(recorded)}")
     return 0
+
+
+def _acquire(args: argparse.Namespace, session: _Session) -> dict[str, object]:
+    recorded = cli_worktrees.acquire(args, session)
+    session.save(recorded)
+    return recorded
+
+
+def _check(args: argparse.Namespace, session: _Session, held: object) -> dict[str, object]:
+    """Check and renew the caller's own claim without creating a checkout; restore a lost claim file."""
+    from .cli import _text
+
+    unsaved = session.saved_claim(args.task) is None
+    if isinstance(held, str) and (unsaved or args.worktree is not None):
+        status = session.task_request("POST", args.task, "claim/status", claim_id=held)
+        named = [Path(args.worktree).absolute()] if args.worktree is not None else []
+        if not all(worktree_contains(_text(status, "worktree"), path) for path in [Path.cwd(), *named]):
+            raise WorktreeMismatch()
+        if unsaved:
+            session.save(status)
+    return session.check_claim(args.task)
 
 
 def _recovery_root(args: argparse.Namespace, handoff: dict[str, object]) -> str:
     """Return the old checkout's root when the caller recovers from inside it, else refuse."""
     worktree = handoff.get("worktree")
-    start = Path(args.worktree) if args.worktree is not None else Path.cwd()
-    if not args.new_worktree and isinstance(worktree, str) and worktree_contains(worktree, start):
+    # The caller's own directory decides; a supplied --worktree must name the same checkout too.
+    starts = [Path.cwd()] + ([Path(args.worktree).absolute()] if args.worktree is not None else [])
+    if (not args.new_worktree and isinstance(worktree, str)
+            and all(worktree_contains(worktree, start) for start in starts)):
         return worktree
     raise NotAllowed("Recover from the checkout you used", why="reclaim_same_checkout")
 
 
-def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, handoff: dict[str, object]) -> None:
-    """Recover the observed stale claim once, install its new window and rebind the host window."""
+def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, handoff: dict[str, object]) -> int:
+    """Recover the observed stale claim once, install its new window and rebind the host window.
+
+    Once the new session is saved, its selector is printed and the window rebound before the claim
+    file is written, so a failed claim save never hides the only working selector.
+    """
     from .cli import _Session, _claim_line, _record, _text
 
     previous = handoff.get("claim_id")
@@ -97,13 +132,13 @@ def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, hando
         window(selector)
         recorded = _record(result.get("claim"))
         claimed = {key: recorded.get(key) for key in ("id", "task_id", "agent", "worktree", "lease_until")}
-        if (replacement.name != actor or not replacement.secret or claimed["agent"] != actor
+        if (replacement.name != actor or replacement.handle == _text(identity, "handle")
+                or not _SECRET.fullmatch(replacement.secret) or claimed["agent"] != actor
                 or claimed["task_id"] != args.task or claimed["worktree"] != root or claimed["id"] == previous
                 or not _CLAIM_ID.fullmatch(_text(claimed, "id"))
                 or type(claimed["lease_until"]) not in (float, int)):
             raise InvalidResponse()
         paths.save_session(replacement)
-        _Session(Client(paths.socket, replacement), paths).save(claimed)
     except BoardError as error:
         error.details["reclaim_lost"] = True
         raise
@@ -114,6 +149,15 @@ def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, hando
     output.show({"action": "reclaimed", "claim": claimed, "session": public},
                 f"reclaimed {_claim_line(claimed)}\n{prefix}")
     rebind(output, paths, old, replacement)
+    try:
+        _Session(Client(paths.socket, replacement), paths).save(claimed)
+    except (BoardError, OSError) as error:
+        code = error.code if isinstance(error, BoardError) else LocalFiles.code
+        output.show({"error": code, "claim_saved": False},
+                    f"{code}: The claim is yours, but its local file was not saved. "
+                    f"Fix: Run {prefix} task claim {args.task} from the worktree.", stream=sys.stderr)
+        return 3
+    return 0
 
 
 def rebind(output: _Output, paths: Paths, old: str, new: Session) -> None:
