@@ -147,4 +147,6 @@ def test_cli_down_in_an_agent_window_stops_nothing(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(cli_lifecycle, "Client", lambda *_: pytest.fail("agent down reached the listener"))
     monkeypatch.setattr(sys, "argv", ["board", "--as", "lead-test@abcd", "down"])
     assert cli.main() == 3
-    assert capsys.readouterr().err.startswith("owner_terminal_only")
+    err = capsys.readouterr().err
+    assert err.startswith("owner_terminal_only") and "board down" in err
+    assert "board open" not in err and "board up" not in err

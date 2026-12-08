@@ -120,6 +120,8 @@ def test_attach_needs_a_window(http_board):
 def test_an_agent_window_cannot_attach_even_as_the_lead(http_board, agent):
     reply = agent_attach(http_board, agent, "--branch", "working")
     assert reply.returncode == 3 and reply.stderr.startswith("owner_terminal_only")
+    assert "board repo attach" in reply.stderr
+    assert "board open" not in reply.stderr and "board up" not in reply.stderr
     assert binding(http_board)[2] is None
 
 
