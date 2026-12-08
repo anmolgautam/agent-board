@@ -85,6 +85,11 @@ function short(commit: string): string {
   return commit.slice(0, 7);
 }
 
+/** `merged_commit` is null when the lead closed the task without a merge. */
+function doneText(commit: string | null): string {
+  return commit === null ? "Closed without merge" : `Merged ${short(commit)}`;
+}
+
 function textOf(event: PublicEvent): string {
   switch (event.type) {
     case "task.create":
@@ -105,14 +110,17 @@ function textOf(event: PublicEvent): string {
     case "task.cancel":
       return `Cancelled: ${event.payload.reason}`;
     case "task.done":
-      return `Merged ${short(event.payload.merged_commit)}`;
+      return doneText(event.payload.merged_commit);
     default:
       return event.type.replace(/[._]/g, " ");
   }
 }
 
 function milestoneOf(event: PublicEvent): { kind: Burst["kind"]; milestone: string } | null {
-  if (event.type === "task.done") return { kind: "merge", milestone: "Merged" };
+  if (event.type === "task.done") {
+    const commit: string | null = event.payload.merged_commit;
+    return { kind: "merge", milestone: commit === null ? "Closed without merge" : "Merged" };
+  }
   if (event.type === "verdict" && event.payload.result === "pass") return { kind: "pass", milestone: "Passed" };
   if (event.type === "decision.ask") return { kind: "owner", milestone: "Your decision" };
   return null;
