@@ -1,4 +1,4 @@
-"""Editing leases follow external request admission, with no heartbeat inside waits."""
+"""Editing leases follow authenticated requests and live wait and suite heartbeats."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -6,7 +6,8 @@ from threading import Event
 
 import pytest
 
-from agent_board import server
+from agent_board import api, lease_presence, server, store_slots
+from agent_board.client import UnixConnection
 from agent_board.lease_presence import renew_due
 from agent_board.errors import BoardError, SessionReplaced
 from agent_board.store_repo import head
@@ -83,25 +84,165 @@ def test_admission_precedes_normal_dispatch(active, monkeypatch):
     assert seen == [clock.now() + 630]
 
 
-def test_wait_renews_before_blocking_and_never_on_internal_recheck(active, monkeypatch):
+def test_wait_renews_on_admission_and_coalesces_rechecks(active, monkeypatch):
     board, s, clock, session, claim = active
     clock.advance(599)
     seen = []
-    elapsed = 0
 
     def wake(delay):
-        nonlocal elapsed
         seen.append(deadline(s, claim))
-        elapsed += delay
-        clock.advance(31)
+        clock.advance(delay)
 
-    monkeypatch.setattr(server, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(server, "monotonic", clock.now)
     monkeypatch.setattr(board._changed, "wait", wake)
     expected = clock.now() + 630
     assert _request(board, "GET", "/wait?timeout=3&type=verdict", session) == (200, {"timeout": True})
     assert seen == [expected] * 3 and deadline(s, claim) == expected
-    assert _request(board, "GET", "/wait?timeout=0&type=verdict", session) == (200, {"timeout": True})
-    assert deadline(s, claim) == clock.now() + 630
+
+
+def test_heartbeat_seeks_by_holder_then_probed_claim_id(recovery):
+    db = recovery.store._db
+    params = {"actor": BUILDER, "now": 101, "threshold": 701, "until": 731, "ids": "[1]"}
+    for query, seek in (
+        (lease_presence._PROBE, "claims_by_agent (agent=?)"),
+        (lease_presence._EXTEND, "INTEGER PRIMARY KEY (rowid=?)"),
+        (lease_presence._SLOT_EXTEND, "claims_by_agent (agent=?)"),
+    ):
+        steps = [row[-1] for row in db.execute("EXPLAIN QUERY PLAN " + query, params)]
+        assert any("SEARCH claims" in step and seek in step for step in steps), steps
+
+
+def park(board, clock, session, monkeypatch, *, on_wake=None, timeout=720):
+    """Drive the shared poll loop with virtual time and no client readmissions."""
+    def wake(delay):
+        clock.advance(delay)
+        if on_wake is not None:
+            on_wake()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "monotonic", clock.now)
+        patch.setattr(server, "_WAIT_RECHECK_SECONDS", 90)
+        patch.setattr(board._changed, "wait", wake)
+        return board.wait(session, timeout, event_types=["question.ask"])
+
+
+@pytest.mark.parametrize("phase", ["building", "fixing"])
+def test_open_wait_keeps_editing_claim_until_wait_ends(active, monkeypatch, phase):
+    board, s, clock, session, claim = active
+    if phase == "fixing":
+        review = s.review_request(session.name, claim.task_id, claim.id, "abcdef1")
+        s.verdict("lead-agent", claim.task_id, "abcdef1", "findings", "Fix", cause=review.id)
+        clock.advance(1200)  # The longer findings grace now has 600 seconds left.
+    assert park(board, clock, session, monkeypatch) == {"timeout": True}
+    actual = deadline(s, claim)
+    assert actual is not None and actual > clock.now()
+    assert s.handoff(session.name, claim.task_id).state == phase
+    clock.advance(actual - clock.now())
+    assert s.expire_due() == 1
+
+
+def test_replaced_window_stops_open_wait_heartbeat(active, monkeypatch):
+    board, s, clock, session, claim = active
+    before_replace = []
+
+    def replace_after_pulse():
+        if clock.now() == 280:
+            before_replace.append(deadline(s, claim))
+            s.resume(session, "codex", cwd=claim.worktree)
+
+    with pytest.raises(SessionReplaced):
+        park(board, clock, session, monkeypatch, on_wake=replace_after_pulse)
+    assert before_replace[0] > claim.lease_until
+    assert deadline(s, claim) == before_replace[0]
+    clock.advance(630)
+    assert s.expire_due() == 1
+
+
+@pytest.mark.parametrize("phase", ["in_review", "passed_review"])
+def test_open_wait_only_renews_editable_claims(active, tmp_path, monkeypatch, phase):
+    board, s, clock, session, paused = active
+    review = s.review_request(session.name, paused.task_id, paused.id, "abcdef1")
+    if phase == "passed_review":
+        s.verdict("lead-agent", paused.task_id, "abcdef1", "pass", "OK", cause=review.id)
+    task = s.create_task("lead-agent", "general", "Edit again", builder=session.name, reviewer="lead-agent", team="codex").task_id
+    checkout = tmp_path / "second"
+    init_committed_git(checkout)
+    editing = s.claim(session.name, task, worktree=checkout)
+    assert park(board, clock, session, monkeypatch) == {"timeout": True}
+    assert s.handoff(session.name, editing.task_id).state == "building"
+    assert s.handoff(session.name, paused.task_id).state == phase and deadline(s, paused) is None
+
+
+def test_wait_renews_only_the_waiting_builders_claim(active, tmp_path, monkeypatch):
+    board, s, clock, session, idle = active
+    waiter = s.join("waiting-builder", "codex")
+    task = s.create_task("lead-agent", "general", "Edit too", builder=waiter.name, reviewer="lead-agent", team="codex").task_id
+    checkout = tmp_path / "second"
+    init_committed_git(checkout)
+    editing = s.claim(waiter.name, task, worktree=checkout)
+    assert park(board, clock, waiter, monkeypatch) == {"timeout": True}
+    assert s.handoff(waiter.name, editing.task_id).state == "building"
+    assert s.handoff(session.name, idle.task_id).state == "stale"
+
+
+@pytest.mark.parametrize(("method", "path", "body"), [
+    ("GET", "/wait?timeout=3&type=question.ask", None),
+    ("POST", "/wait", '{"mode":"needs_me","timeout":3}'),
+])
+def test_wait_stops_polling_after_peer_closes(presence_board, monkeypatch, method, path, body):
+    board, _, clock, session = presence_board
+    parked, closed = Event(), Event()
+    wakes = []
+
+    def wake(delay):
+        wakes.append(delay)
+        parked.set()
+        assert closed.wait(3)
+        clock.advance(delay)
+
+    monkeypatch.setattr(board._changed, "wait", wake)
+    monkeypatch.setattr(server, "monotonic", clock.now)
+    headers = {"Authorization": f"Bearer {session.name}@{session.handle}.{session.secret}", "Content-Type": "application/json"}
+    with closing(UnixConnection(board.unix.server_address, timeout=3)) as peer:
+        peer.request(method, path, body=body, headers=headers)
+        assert parked.wait(3)
+    closed.set()
+    with board._requests:
+        assert board._requests.wait_for(lambda: board._active == 0, timeout=3)
+    assert len(wakes) == 1
+
+
+def test_wait_heartbeat_contends_with_expiry_at_deadline(active, tmp_path, monkeypatch):
+    board, s, clock, session, claim = active
+    updating, contending = Event(), Event()
+
+    def hold_heartbeat(sql):
+        if sql.startswith("UPDATE claims") and "SET lease_until=" in sql:
+            updating.set()
+            contending.wait(3)
+
+    with closing(Store(tmp_path / "board.db", clock=clock)) as rival:
+        def expire_at_deadline():
+            if not updating.wait(3):
+                return "no heartbeat"
+            clock.advance(1)
+            return rival.expire_due()
+
+        rival._db.set_trace_callback(lambda sql: contending.set() if sql == "BEGIN IMMEDIATE" else None)
+        # First wake at deadline - 1. Expiry attempts BEGIN IMMEDIATE while
+        # the wait's UPDATE still holds the SQLite writer on another connection.
+        clock.advance(509)
+        s._db.set_trace_callback(hold_heartbeat)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                expiry = worker.submit(expire_at_deadline)
+                assert park(board, clock, session, monkeypatch, timeout=92) == {"timeout": True}
+                assert expiry.result(timeout=5) == 0
+        finally:
+            s._db.set_trace_callback(None)
+    assert updating.is_set() and contending.is_set()
+    assert s.handoff(session.name, claim.task_id).claim_id == claim.id
+    assert deadline(s, claim) == claim.lease_until - 1 + 630
 
 
 def test_renew_all_due_claims_of_holder_only(recovery):
@@ -157,8 +298,8 @@ def outcome(operation):
         return error.code
 
 
-def race(r, other, competitor, presence_first, monkeypatch):
-    """Probe presence at deadline-1. Start the rival at deadline, forcing both writer orders."""
+def race(r, other, competitor, presence_first, monkeypatch, heartbeat=None):
+    """Start a heartbeat at deadline - 1 and its rival at deadline, forcing both writer orders."""
     probed, locked, attempted = Event(), Event(), Event()
     first, second = (r.store, other) if presence_first else (other, r.store)
     first_write, second_write = first._write, second._write
@@ -185,7 +326,10 @@ def race(r, other, competitor, presence_first, monkeypatch):
             attempted.set()
 
     def pulse():
-        renew_due(r.store, r.proof)
+        if heartbeat is None:
+            renew_due(r.store, r.proof)
+        else:
+            heartbeat()
         return "admitted"
 
     r.clock.advance(599)
@@ -238,6 +382,32 @@ def test_renewal_serializes_against_expiry_takeover_and_rotation(recovery, prese
         else:
             assert result == observed.claim_id and result != r.claim.id and presence == "admitted"
             assert deadline(r.store, r.claim) is None and observed.builder == REPLACEMENT
+
+
+@pytest.mark.parametrize("presence_first", [True, False])
+def test_slot_heartbeat_and_reclaim_have_one_winner(recovery, monkeypatch, presence_first):
+    r = recovery
+    agent = r.store.authenticate(r.proof)
+    slot = store_slots.take(r.store, BUILDER, "suite", ttl=1200)
+    with closing(Store(r.database, clock=r.clock)) as other:
+        def pulse():
+            api.dispatch(r.store, agent, "POST", "/slots/renew", {"name": "suite", "ticket": slot.ticket}, proof=r.proof)
+
+        def reclaim():
+            return r.reclaim(other)[0].id
+
+        presence, result, _ = race(r, other, reclaim, presence_first, monkeypatch, pulse)
+
+    current = r.handoff()
+    held, = store_slots.who(r.store, BUILDER).slots
+    if presence_first:
+        assert (presence, result, current.claim_id) == ("admitted", "claim_changed", r.claim.id)
+        assert deadline(r.store, r.claim) == r.clock.now() - 1 + 630
+        assert held.expires_at == r.clock.now() - 1 + slot.ttl
+    else:
+        assert presence == "session_replaced" and result == current.claim_id != r.claim.id
+        assert deadline(r.store, r.claim) is None and held.expires_at == slot.expires_at
+        assert r.store.claim_status(BUILDER, r.task, result).lease_until == r.clock.now() + 600
 
 
 @contextmanager

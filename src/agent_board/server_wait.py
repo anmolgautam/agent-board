@@ -203,6 +203,13 @@ def waiter_limit(max_connections: int) -> int:
     return _bounded_integer(os.environ.get("BOARD_MAX_WAITERS", str(default_waiters)), 1, max_connections - 1)
 
 
+def peer_disconnected(connection: socket.socket) -> Callable[[], bool]:
+    """Check for a closed wait client without consuming its socket data."""
+    peer = select.poll()
+    peer.register(connection, select.POLLHUP | select.POLLERR)
+    return lambda: bool(peer.poll(0))
+
+
 def wait_stream(
     board: "BoardService", session: Session, query: dict[str, str], connection: socket.socket, observe: Callable[[SeenObservation], None],
 ) -> dict[str, object]:
@@ -210,6 +217,4 @@ def wait_stream(
     stream = StreamPage.parse(query)
     if query.keys() - {"timeout"}:
         raise InvalidInput()
-    peer = select.poll()
-    peer.register(connection, select.POLLHUP | select.POLLERR)
-    return board.wait(session, wait_timeout(query), stream=stream, observe=observe, disconnected=lambda: bool(peer.poll(0)))
+    return board.wait(session, wait_timeout(query), stream=stream, observe=observe, disconnected=peer_disconnected(connection))
