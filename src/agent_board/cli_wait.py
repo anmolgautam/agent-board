@@ -235,7 +235,7 @@ class _SeenFile:
 
 
 def execute(args: Namespace, paths: Paths, output: _Output) -> int:
-    """Render and flush one event at a time using the selected agent's proof."""
+    """Stream deliveries one flushed line at a time; exit 4 when another wait replaces this one."""
     from .cli import _event
 
     selectors = {"@".join(window(value)) for value in (args.selector, os.environ.get("BOARD_AS")) if value is not None}
@@ -249,7 +249,8 @@ def execute(args: Namespace, paths: Paths, output: _Output) -> int:
     events = client.wait_stream(after=args.after, page_size=args.page_size or 16, timeout=args.timeout, retry_delay=args.retry_delay or 1)
     for event in events:
         if event == _REPLACED:
-            output.show(event, "replaced")
-            return 1
+            # Same exit as a plain wait, so two follow loops for one identity do not trade places forever.
+            output.show(event, _REPLACED_LINE)
+            return EXIT_REPLACED
         output.show(event, f"{_event(event, short=True)} [cursor {event['cursor']}]")
     return 0
