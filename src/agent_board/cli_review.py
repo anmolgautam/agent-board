@@ -1,22 +1,11 @@
-"""CLI for reviewer pools, verdicts and the lead's acceptance of a reviewed delta."""
+"""CLI for review verdicts, the lead's acceptance of a reviewed delta, and their event lines."""
 from __future__ import annotations
 
 import argparse
 from typing import TYPE_CHECKING
 
-from .store_identity import canonical_name
-
 if TYPE_CHECKING:
     from .cli import _Session
-
-
-def assign(session: _Session, args: argparse.Namespace) -> dict[str, object]:
-    """Set a reviewer pool on its own, or send an ordinary assignment."""
-    if args.reviewer_pool is None:
-        return session.task_request("POST", args.task, "assign", builder=args.builder, reviewer=args.reviewer,
-                                    team=args.team, claim_id=args.claim)
-    members = [canonical_name(name.strip()) for name in args.reviewer_pool.split(",") if name.strip()]
-    return session.task_request("POST", args.task, "reviewer-pool", members=members)
 
 
 def review(session: _Session, args: argparse.Namespace) -> dict[str, object]:

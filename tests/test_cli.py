@@ -110,10 +110,8 @@ def test_whoami_reports_unreachable_without_reflecting_the_request(cli):
 
 
 def test_ready_claim_saves_only_session_metadata(cli, http_board):
-    result = cli.call(BUILDER, "task", "claim", "--ready", CHANNEL, "--worktree", ".")
-    assert result.returncode == 1 and result.stdout.strip() == "nothing ready"
     task = http_board.create()["task_id"]
-    claim = cli.data(BUILDER, "task", "claim", "--ready", CHANNEL, "--worktree", ".")
+    claim = cli.data(BUILDER, "task", "claim", task, "--worktree", ".")
     assert claim["task_id"] == task
     saved = Path(cli.env["BOARD_STATE"]) / "claims" / BUILDER / f"{task}.json"
     assert json.loads(saved.read_text()) == {

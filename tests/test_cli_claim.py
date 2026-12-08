@@ -1,0 +1,316 @@
+"""`task claim` picks its action by the visible task state (spec 3.2), over a real CLI and server."""
+
+from contextlib import closing
+import shutil
+
+import pytest
+
+from agent_board import store_repo
+from agent_board.store import Store
+from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER, add_worktree, init_committed_git
+from helpers_server import CHANNEL, http_board  # noqa: F401
+from test_cli import cli  # noqa: F401
+
+_FRESH_FIX = "Fix: board task claim T --new-worktree --cause e-N."
+
+
+def bind_branch(board):
+    """Bind the channel's working branch so generated checkouts have a start point."""
+    repo = store_repo.Repository.inspect(board.repo)
+    with closing(Store(board.database, clock=board.clock)) as store:
+        store._db.execute("UPDATE channels SET branch=? WHERE channel=?", (repo.branch, CHANNEL))
+
+
+def task_for(board, builder=BUILDER):
+    body = board.task_body()
+    body["builder"] = builder
+    return board.ok("POST", "/tasks", as_agent=COORDINATOR, body=body)
+
+
+def state(cli, task):
+    return cli.data(COORDINATOR, "handoff", task)["state"]
+
+
+def refused(result, start, status=3):
+    assert result.returncode == status, (result.stdout, result.stderr)
+    assert result.stderr.startswith(start), result.stderr
+    return result.stderr
+
+
+def go_stale(board):
+    board.clock.advance(601)
+
+
+# --- ready ----------------------------------------------------------------------------------
+
+
+def test_ready_with_worktree_is_claimed_and_named(cli, http_board):
+    task = http_board.create()["task_id"]
+    line = cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    assert line.startswith(f"claimed {task} claim_id=c-")
+    data = cli.data(BUILDER, "task", "claim", task)
+    assert data["action"] == "checked"
+
+
+def test_ready_with_new_worktree_is_claimed(cli, http_board):
+    bind_branch(http_board)
+    created = http_board.create()
+    task = created["task_id"]
+    claim = cli.data(BUILDER, "task", "claim", task, "--new-worktree", "--cause", created["id"])
+    assert claim["action"] == "claimed" and claim["worktree"].endswith(f"{task}-{BUILDER}")
+    # A replay with the same cause finds its own checkout and names the same claim.
+    again = cli.data(BUILDER, "task", "claim", task, "--new-worktree", "--cause", created["id"])
+    assert again["id"] == claim["id"]
+
+
+def test_ready_without_checkout_flag_refuses_checkout_required(cli, http_board):
+    task = http_board.create()["task_id"]
+    text = refused(cli.call(BUILDER, "task", "claim", task), "invalid_input: A fresh claim needs a checkout.")
+    assert _FRESH_FIX in text
+    assert state(cli, task) == "ready"
+
+
+# --- live claims ------------------------------------------------------------------------------
+
+
+def test_own_live_claim_inside_worktree_is_checked_and_renewed(cli, http_board):
+    task = http_board.create()["task_id"]
+    first = cli.data(BUILDER, "task", "claim", task, "--worktree", ".")
+    http_board.clock.advance(100)
+    line = cli.ok(BUILDER, "task", "claim", task)
+    assert line.startswith(f"checked {task} claim_id={first['id']}")
+    checked = cli.data(BUILDER, "task", "claim", task, cwd=cli.worktree)
+    assert checked["action"] == "checked" and checked["lease_until"] > first["lease_until"]
+
+
+def test_own_live_claim_outside_worktree_refuses_worktree_mismatch(cli, http_board):
+    task = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    refused(cli.call(BUILDER, "task", "claim", task, cwd=http_board.replacement), "worktree_mismatch")
+
+
+def test_own_paused_claim_is_checked_with_the_lease_paused(cli, http_board):
+    task = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    cli.ok(BUILDER, "review", "request", task, "--commit", "a1b2c30")
+    assert state(cli, task) == "in_review"
+    line = cli.ok(BUILDER, "task", "claim", task)
+    assert line.startswith(f"checked {task}") and line.endswith("lease_until=paused")
+    assert cli.data(BUILDER, "task", "claim", task, cwd=http_board.replacement)["lease_until"] is None
+
+
+def test_someone_elses_live_claim_refuses_already_claimed(cli, http_board):
+    task = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    refused(cli.call(REPLACEMENT, "task", "claim", task), "already_claimed")
+    refused(cli.call(REPLACEMENT, "task", "claim", task, "--worktree", str(http_board.replacement)),
+            "already_claimed")
+
+
+# --- stale claims -----------------------------------------------------------------------------
+
+
+def test_own_stale_claim_from_the_old_checkout_is_reclaimed(cli, http_board):
+    task = http_board.create()["task_id"]
+    old = cli.data(BUILDER, "task", "claim", task, "--worktree", ".")
+    go_stale(http_board)
+    lines = cli.ok(BUILDER, "task", "claim", task).splitlines()
+    assert lines[0].startswith(f"reclaimed {task} claim_id=c-") and old["id"] not in lines[0]
+    assert lines[1].startswith(f"board --as {BUILDER}@")
+    selector = lines[1].removeprefix("board --as ")
+    assert cli.data(None, "--as", selector, "task", "claim", task)["action"] == "checked"
+    refused(cli.call(BUILDER, "task", "claim", task), "session_replaced")
+
+
+def test_reclaim_from_a_subdirectory_of_the_old_checkout(cli, http_board):
+    task = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    (cli.worktree / "sub").mkdir()
+    go_stale(http_board)
+    result = cli.data(BUILDER, "task", "claim", task, cwd=cli.worktree / "sub")
+    assert result["action"] == "reclaimed" and result["claim"]["worktree"] == str(cli.worktree.resolve())
+
+
+def test_own_stale_claim_from_another_checkout_refuses_reclaim_same_checkout(cli, http_board):
+    task = http_board.create()["task_id"]
+    old = cli.data(BUILDER, "task", "claim", task, "--worktree", ".")
+    go_stale(http_board)
+    for extra in ((), ("--worktree", str(http_board.replacement))):
+        text = refused(cli.call(BUILDER, "task", "claim", task, *extra, cwd=http_board.replacement),
+                       "not_allowed: Recover from the checkout you used.")
+        assert "board task assign T --builder YOU --restart --cause e-N" in text
+    text = refused(cli.call(BUILDER, "task", "claim", task, "--new-worktree", "--cause", "e-1"),
+                   "not_allowed: Recover from the checkout you used.")
+    handoff = cli.data(COORDINATOR, "handoff", task)
+    assert (handoff["state"], handoff["claim_id"]) == ("stale", old["id"])
+
+
+def test_own_stale_claim_at_the_limit_refuses_with_the_reset_fix(cli, http_board):
+    task = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    selector = None
+    for _ in range(3):
+        go_stale(http_board)
+        args = ("--as", selector) if selector else ()
+        result = cli.data(None if selector else BUILDER, *args, "task", "claim", task)
+        assert result["action"] == "reclaimed"
+        selector = f"{BUILDER}@{result['session']['handle']}"
+    go_stale(http_board)
+    text = refused(cli.call(None, "--as", selector, "task", "claim", task),
+                   "not_allowed: This review cycle used its recoveries.")
+    assert "board task assign T --builder YOU --cause e-N" in text
+
+
+def test_own_stale_claim_while_holding_another_live_claim_refuses_holds_claim(cli, http_board):
+    stale = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", stale, "--worktree", ".")
+    go_stale(http_board)
+    other = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", other, "--worktree", str(http_board.replacement))
+    refused(cli.call(BUILDER, "task", "claim", stale), "not_allowed: You hold another live claim.")
+    assert state(cli, stale) == "stale"
+
+
+def test_someone_elses_stale_claim_refuses_stale_other(cli, http_board):
+    task = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    go_stale(http_board)
+    for extra in ((), ("--worktree", str(http_board.replacement))):
+        text = refused(cli.call(REPLACEMENT, "task", "claim", task, *extra),
+                       "not_allowed: Another builder's claim on this task is stale.")
+        assert "board task assign T --builder YOU --cause e-N" in text
+    assert state(cli, task) == "stale"
+
+
+def test_reclaim_needs_an_explicit_selector(cli, http_board, monkeypatch, capsys):
+    import sys
+
+    from agent_board import cli as cli_module
+
+    task = http_board.create()["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    go_stale(http_board)
+    monkeypatch.delenv("BOARD_AS", raising=False)
+    monkeypatch.setattr(sys, "argv", ["board", "task", "claim", task])
+    implicit = http_board.tokens[BUILDER].partition(".")[0]
+    monkeypatch.setattr(cli_module.cli_identity, "resolve_acting", lambda *a, **k: implicit)
+    monkeypatch.chdir(cli.worktree)
+    assert cli_module.main() == 3
+    assert "board --as NAME@HANDLE task claim T" in capsys.readouterr().err
+    assert state(cli, task) == "stale"
+
+
+# --- after a handover -------------------------------------------------------------------------
+
+
+def _handed_over(cli, board):
+    """Stale BUILDER claim with a commit, then the lead hands the task to REPLACEMENT."""
+    created = board.create()
+    task = created["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    init_committed_git(cli.worktree)
+    head = store_repo.head(cli.worktree)
+    go_stale(board)
+    moved = cli.data(COORDINATOR, "task", "assign", task, "--builder", REPLACEMENT, "--cause", created["id"])
+    assert moved["action"] == "handed over"
+    return task, moved, head
+
+
+def test_after_handover_the_retired_checkout_refuses_other_worktree(cli, http_board):
+    task, _, _ = _handed_over(cli, http_board)
+    text = refused(cli.call(REPLACEMENT, "task", "claim", task, "--worktree", str(cli.worktree)),
+                   "not_allowed: That checkout overlaps the retired checkout of this task.")
+    assert "board task claim T --new-worktree --cause e-N" in text
+    assert state(cli, task) == "ready"
+
+
+def test_after_handover_a_checkout_without_the_old_head_refuses_claim_changed(cli, http_board):
+    task, _, _ = _handed_over(cli, http_board)
+    fresh = add_worktree(http_board.repo, http_board.replacement.parent / "without-head")
+    text = refused(cli.call(REPLACEMENT, "task", "claim", task, "--worktree", str(fresh)), "claim_changed")
+    assert _FRESH_FIX.removesuffix(".") in text
+    assert state(cli, task) == "ready"
+
+
+def test_after_handover_new_worktree_starts_at_the_old_head(cli, http_board):
+    bind_branch(http_board)
+    task, moved, head = _handed_over(cli, http_board)
+    claim = cli.data(REPLACEMENT, "task", "claim", task, "--new-worktree", "--cause", moved["id"])
+    assert claim["action"] == "claimed" and store_repo.head(claim["worktree"]) == head
+
+
+# --- closed -----------------------------------------------------------------------------------
+
+
+def test_closed_task_refuses_invalid_transition(cli, http_board):
+    task = http_board.create()["task_id"]
+    cli.ok(COORDINATOR, "task", "cancel", task, "--reason", "not needed")
+    for extra in ((), ("--worktree", ".")):
+        refused(cli.call(BUILDER, "task", "claim", task, *extra), "invalid_transition")
+
+
+# --- races over the real CLI -------------------------------------------------------------------
+
+
+def _together(*calls):
+    """Start each CLI call on its own thread at once and return the finished processes in order."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    barrier = Barrier(len(calls))
+
+    def run(call):
+        barrier.wait()
+        return call()
+
+    with ThreadPoolExecutor(len(calls)) as pool:
+        return list(pool.map(run, calls))
+
+
+def test_race_two_builders_claim_one_ready_task(cli, http_board):
+    task = task_for(http_board, builder=None)["task_id"]  # Unassigned: either team builder may claim it.
+    results = _together(
+        lambda: cli.call(BUILDER, "task", "claim", task, "--worktree", "."),
+        lambda: cli.call(REPLACEMENT, "task", "claim", task, "--worktree", str(http_board.replacement)),
+    )
+    winners = [(name, result) for name, result in zip((BUILDER, REPLACEMENT), results, strict=True) if result.returncode == 0]
+    assert len(winners) == 1 and winners[0][1].stdout.startswith("claimed ")
+    [loser] = [result for result in results if result.returncode != 0]
+    assert loser.returncode == 3 and loser.stderr.startswith("already_claimed"), loser.stderr
+    assert cli.data(COORDINATOR, "handoff", task)["builder"] == winners[0][0]
+
+
+def test_race_handover_against_the_holders_reclaim_leaves_one_live_claim(cli, http_board):
+    created = http_board.create()
+    task = created["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    init_committed_git(cli.worktree)
+    go_stale(http_board)
+    reclaim, handover = _together(
+        lambda: cli.call(BUILDER, "task", "claim", task),
+        lambda: cli.call(COORDINATOR, "task", "assign", task, "--builder", REPLACEMENT, "--cause", created["id"]),
+    )
+    winners = [result for result in (reclaim, handover) if result.returncode == 0]
+    assert len(winners) == 1, (reclaim.stderr, handover.stderr)
+    handoff = cli.data(COORDINATOR, "handoff", task)
+    if reclaim.returncode == 0:
+        assert handover.stderr.startswith("claim_changed")
+        assert (handoff["state"], handoff["builder"]) == ("building", BUILDER)
+    else:
+        assert reclaim.stderr.startswith(("claim_changed", "not_allowed"))
+        assert (handoff["state"], handoff["builder"], handoff["claim_id"]) == ("ready", REPLACEMENT, None)
+
+
+def test_race_recovery_reset_against_the_holders_reclaim_keeps_the_holder(cli, http_board):
+    created = http_board.create()
+    task = created["task_id"]
+    cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
+    go_stale(http_board)
+    reclaim, reset = _together(
+        lambda: cli.call(BUILDER, "task", "claim", task),
+        lambda: cli.call(COORDINATOR, "task", "assign", task, "--builder", BUILDER, "--cause", created["id"]),
+    )
+    assert reclaim.returncode == 0, reclaim.stderr
+    assert reset.returncode == 0 or reset.stderr.startswith("claim_changed"), reset.stderr
+    handoff = cli.data(COORDINATOR, "handoff", task)
+    assert (handoff["state"], handoff["builder"]) == ("building", BUILDER)

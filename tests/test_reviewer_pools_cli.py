@@ -16,25 +16,25 @@ def _requested(http_board):
 
 def test_cli_pool_member_records_the_verdict(cli, http_board):
     task, request = _requested(http_board)
-    pool = cli.data(COORDINATOR, "task", "assign", task, "--reviewer-pool", f"{REVIEWER}, {OBSERVER.upper()}")
-    assert pool["type"] == "review.pool" and pool["data"]["members"] == [REVIEWER, OBSERVER]
+    pool = cli.data(COORDINATOR, "task", "assign", task, "--reviewer", f"{REVIEWER}, {OBSERVER.upper()}")
+    assert pool["action"] == "assigned" and pool["type"] == "review.pool" and pool["data"]["members"] == [REVIEWER, OBSERVER]
     verdict = cli.ok(OBSERVER, "review", "verdict", task, "--commit", COMMIT, "--cause", request["id"], "pass", "delta ok")
     assert "verdict pass a1b2c30 delta ok" in verdict
 
 
 def test_cli_pool_line_and_refusals(cli, http_board):
     task, _ = http_board.start()
-    line = cli.ok(COORDINATOR, "task", "assign", task, "--reviewer-pool", f"{REVIEWER},{OBSERVER}")
-    assert f"reviewer pool {REVIEWER}, {OBSERVER}" in line
-    mixed = cli.call(COORDINATOR, "task", "assign", task, "--reviewer-pool", REVIEWER, "--builder", BUILDER)
+    line = cli.ok(COORDINATOR, "task", "assign", task, "--reviewer", f"{REVIEWER},{OBSERVER}")
+    assert line.startswith("assigned e-") and f"reviewer pool {REVIEWER}, {OBSERVER}" in line
+    mixed = cli.call(COORDINATOR, "task", "assign", task, "--reviewer", f"{REVIEWER},{OBSERVER}", "--builder", BUILDER)
     assert mixed.returncode == 2 and "board --help" in mixed.stderr  # the parser hides argument values
-    refused = cli.call(OBSERVER, "task", "assign", task, "--reviewer-pool", f"{REVIEWER},{OBSERVER}")
+    refused = cli.call(OBSERVER, "task", "assign", task, "--reviewer", f"{REVIEWER},{OBSERVER}")
     assert refused.returncode != 0 and "not_allowed" in refused.stderr
 
 
 def test_cli_lead_accepts_a_delta_reviewed_in_a_post(cli, http_board):
     task, request = _requested(http_board)
-    cli.ok(COORDINATOR, "task", "assign", task, "--reviewer-pool", f"{REVIEWER},{OBSERVER}")
+    cli.ok(COORDINATOR, "task", "assign", task, "--reviewer", f"{REVIEWER},{OBSERVER}")
     post = cli.data(OBSERVER, "post", task, "Delta reviewed, no findings")
     accepted = cli.data(COORDINATOR, "review", "accept", task, "--commit", COMMIT, "--reason", "Small delta")
     assert accepted["type"] == "review.accept" and accepted["cause"] == request["id"]
