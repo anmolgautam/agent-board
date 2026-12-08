@@ -1,6 +1,6 @@
 # The gate and standing rulings
 
-The gate catches honest mistakes on a committed change. A builder runs it before requesting review. An independent reviewer reads the requested commit. The lead requires green CI on the exact SHA and reads the full diff. The owner merges. Review desks dispatch reviewers through the board.
+The gate catches honest mistakes on a committed change. A builder runs it before requesting review. An independent reviewer reads the requested commit. The lead requires green CI on the exact SHA and reads the full diff. The project or owner names the merger. Review desks dispatch reviewers through the board.
 
 ## Install the gate
 

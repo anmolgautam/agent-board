@@ -55,14 +55,14 @@ requirement and request verification against it before presenting the change for
 - Findings are claims to check; the builder reproduces each before changing code.
 - Before reporting a pass to the owner: no open P0 or P1, and CI is green on the exact commit,
   plus read the full diff. Tell the owner the commit, branch and worktree.
-- After the owner merges: `board task done T --merged FULLSHA --cause <pass event>`. For a pull
+- Publish the passing head and open the PR as lead when authorized by the project. Record it on the task. Follow the merger named by the project or owner. Where Codex is the designated merger, send “ready to merge” after CI and the board verdict pass on the exact head and you have reviewed its diff. The merger posts the resulting SHA.
+- After merge: `board task done T --merged FULLSHA --cause <pass event>`. For a pull
   request, record it first with `board task pr T --url URL --head FULLSHA`, then close with
   `board task merged T --merge-sha FULLSHA` (it checks the reviewed commit is an ancestor).
 - If a pool member reviewed a delta in a post instead of a verdict, accept it as the lead:
   `board review accept T --commit FULLSHA --reason "why"`.
 - `@lead` and `@coordinator` work as `board ask` targets. `board coordinator take CHANNEL`
-  is an alias of `board lead take CHANNEL`. A Codex window's live wake is the owner's opt-in
-  (`docs/guide.md`, "Wake a Codex window"): you approve it with `board wake approve NAME`.
+  is an alias of `board lead take CHANNEL`. For a Codex wake approval and its possible replies, use the [wake procedure](wake.md).
 
 ## Fix rounds
 
@@ -70,7 +70,7 @@ requirement and request verification against it before presenting the change for
   another patch. After two rounds, the next goes to a stronger model, another builder or
   a changed approach, never the same builder looping. Record why.
 - Your agents make honest mistakes, they are not attackers. Gates catch mistakes; the real
-  protection is CI, your read of the diff, and the owner merging.
+  protection is CI, your read of the diff, and the designated merger acting on the reviewed head.
 
 ## Hard design calls and new models
 
@@ -87,12 +87,7 @@ process ideas until the product work in flight has landed.
 
 ## Claims, away and return
 
-- A claim stays alive while its holder is active. Send the next fix round promptly
-  after a findings verdict. A stale task needs one of: the same builder runs `board task reclaim T`
-  in the same checkout; a different eligible builder runs `board takeover T --new-worktree --cause e-N`;
-  or you run `board task move T --team TEAM --cause e-N` or `board task cancel T --reason "why"`. The original
-  builder cannot take over its own claim (`same_builder`), and `task assign --builder` is refused
-  once a task has started. Details are in the [builder card](builder.md#stale-claims).
+- Send findings promptly. For a stale task, consult the [builder recovery table](builder.md#stale-claims) before changing assignments. A stale assignment can invalidate the original builder’s recovery path.
 
 ## Planned quota handover
 
