@@ -3060,11 +3060,18 @@
       },
       "TaskDonePayload": {
         "additionalProperties": false,
-        "description": "Reviewed task's merge commit.",
+        "description": "Merge commit, or null when the lead closed without a merge.",
         "properties": {
           "merged_commit": {
-            "title": "Merged Commit",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Commit"
           }
         },
         "required": [

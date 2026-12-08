@@ -31,9 +31,13 @@ def pickup(store: "Store", actor: str, request: str, values: dict[str, object]) 
     return {"receipt": asdict(receipt), "request": request_data}
 
 
-def wait_payload(store: "Store", actor: str, entries: Sequence[Event]) -> dict[str, object]:
+def wait_payload(store: "Store", actor: str, entries: Sequence[Event], *, actions: bool = False) -> dict[str, object]:
     """Add current parent labels for exactly the events on the caller's wait page."""
-    payload: dict[str, object] = {"entries": [asdict(event) for event in entries]}
+    rows = [asdict(event) for event in entries]
+    if actions:
+        for row in rows:
+            row["delivery"] = "action"
+    payload: dict[str, object] = {"entries": rows}
     if not entries:
         return payload
     requested = json.dumps([_id_number(event.id, "e-") for event in entries])

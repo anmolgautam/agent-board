@@ -53,7 +53,7 @@ def test_reclaim_is_not_retried_on_lost_reply_even_with_cause(monkeypatch):
     with pytest.raises(Busy) as error:
         Client().request("POST", "/tasks/T1/reclaim", cause="e-3", from_claim="c-1", worktree=".")
     assert len(calls) == 1
-    assert "lead" in fix_line(error.value, None)
+    assert "board join NAME --resume" in fix_line(error.value, None)
 
 
 @pytest.mark.parametrize("reason", ["reclaim_limit", "stale_too_old", "holds_claim"])
@@ -133,3 +133,57 @@ def test_original_cli_window_reports_replacement_after_recovery(cli, http_board)
         response = cli.call(BUILDER, *args)
         assert response.returncode != 0 and response.stderr.startswith("session_replaced")
     assert not marker.exists()
+
+
+def _recover_body(board):
+    handle = board.tokens[BUILDER].partition(".")[0].partition("@")[2]
+    return {"name": BUILDER, "kind": "codex", "resume": handle, "cwd": str(board.repo), "recover": True}
+
+
+def test_join_recovery_rotates_only_after_the_quiet_window(http_board, capsys):
+    from agent_board import cli
+    from agent_board.client import Client
+    from agent_board.errors import IdentityConflict
+    from agent_board.paths import Paths
+
+    body = _recover_body(http_board)
+    active = http_board.call("POST", "/join", as_agent=BUILDER, body=body)
+    assert (active.status, active.data) == (409, {"error": "identity_conflict", "reason": "active_elsewhere"})
+    paths = Paths()
+    session = paths.read_session(f"{BUILDER}@{body['resume']}")
+    with pytest.raises(IdentityConflict) as conflict:
+        Client(paths.socket, session).request("POST", "/join", **body)
+    cli._Output(False).error(conflict.value)
+    assert "Ask the person who launched you for your selector." in capsys.readouterr().err
+    http_board.clock.advance(151)
+    replacement = http_board.ok("POST", "/join", as_agent=BUILDER, body=body)
+    assert replacement["name"] == BUILDER and replacement["handle"] != body["resume"]
+    assert http_board.call("GET", "/whoami", as_agent=BUILDER).data["error"] == "session_replaced"
+
+
+def test_open_wait_remains_active_after_durable_seen_time_ages(http_board, monkeypatch):
+    from threading import Event
+    from agent_board.server import BoardService
+    from conftest import COORDINATOR
+
+    task = http_board.create()["task_id"]
+    http_board.drain(BUILDER)
+    registered = Event()
+    original = BoardService.record_seen
+
+    def signal(board, observation):
+        original(board, observation)
+        if observation.name == BUILDER:
+            registered.set()
+
+    monkeypatch.setattr(BoardService, "record_seen", signal)
+    pending = http_board.background_wait(BUILDER, timeout=10)
+    try:
+        assert registered.wait(3)
+        http_board.clock.advance(200)
+        body = _recover_body(http_board)
+        reply = http_board.call("POST", "/join", as_agent=BUILDER, body=body)
+        assert (reply.status, reply.data) == (409, {"error": "identity_conflict", "reason": "active_elsewhere"})
+    finally:
+        http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": f"@{BUILDER} finish"})
+        assert isinstance(pending.get(timeout=3), dict)

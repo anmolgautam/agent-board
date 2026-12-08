@@ -147,9 +147,9 @@ class TeamMemberPayload(PublicPayload):
 
 
 class TaskDonePayload(PublicPayload):
-    """Reviewed task's merge commit."""
+    """Merge commit, or null when the lead closed without a merge."""
 
-    merged_commit: str
+    merged_commit: str | None
 
 
 class EventFields(BaseModel):

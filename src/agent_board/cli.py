@@ -160,16 +160,16 @@ class _Output:
                 sys.stderr,
             )
             return
+        if error.code != "branch_required" or (args is not None and hasattr(args, "branch")):
+            if (line := cli_errors.fix_line(error, args)) is not None:
+                self._print(line + cleanup, sys.stderr)
+                return
         if error.code in {"no_window", "explicit_identity"}:
             hint = _HINTS[error.code]
             if error.details.get("reason") == "reclaim_requires_selector":
                 hint = "Select the prior window with board --as NAME@HANDLE task reclaim T."
             self._print(f"{error.code}: {hint}", sys.stderr)
             return
-        if error.code != "branch_required" or (args is not None and hasattr(args, "branch")):
-            if (line := cli_errors.fix_line(error, args)) is not None:
-                self._print(line + cleanup, sys.stderr)
-                return
         if error.code == "not_in_team":
             from .store_roles import public_refusal, public_refusal_text
 

@@ -203,3 +203,12 @@ def test_unrecognized_event_uses_closed_unknown_variant(scope_fixture):
     [(_, event)] = tasks.read_task_events(db, scope, f"T{visible}", limit=1)
     assert event.type == "unknown"
     assert event.payload.model_dump() == {}
+
+
+def test_close_without_merge_projects_a_typed_done_event(scope_fixture):
+    db, scope, task, *_ = scope_fixture
+    event = _insert_event(db, task, "task.done", {"merged_commit": None, "reason": "Already resolved"})
+    for rows in (tasks.read_task_events(db, scope, f"T{task}", limit=1), tasks.read_activity(db, scope, limit=1)):
+        [(key, item)] = rows
+        assert key == event and item.type == "task.done"
+        assert item.payload.model_dump() == {"merged_commit": None}

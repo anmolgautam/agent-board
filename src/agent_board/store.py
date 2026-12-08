@@ -313,9 +313,12 @@ class Store(IdentityStore):
         return store_tasks.cancel(self, actor, task_id, reason, cause)
 
     def task_assign(self, actor: str, task_id: str, *, builder: str | None = None,
-                    reviewer: str | None = None, team: str | None = None, claim_id: str | None = None) -> Event:
+                    reviewer: str | None = None, team: str | None = None, claim_id: str | None = None,
+                    cause: str | None = None, restart: bool = False, expected_state: str | None = None,
+                    expected_claim: str | None = None) -> Event:
         """Assign or route a task under its current binding."""
-        return store_tasks.assign(self, actor, task_id, builder, reviewer, team, claim_id)
+        return store_tasks.assign(self, actor, task_id, builder, reviewer, team, claim_id, cause=cause,
+                                  restart=restart, expected_state=expected_state, expected_claim=expected_claim)
 
     def move_snapshot(self, actor: str, task_id: str) -> MoveSnapshot:
         """Observe the state, claim and team a lead proposes to move."""
@@ -329,10 +332,11 @@ class Store(IdentityStore):
     def task_move(
         self, actor: str, task_id: str, *, team: str, cause: str, builder: str | None = None,
         reviewer: str | None = None, expected: MoveSnapshot | None = None, proof: Session | None = None,
+        restart: bool = False,
     ) -> Event:
         """Move a task on behalf of the channel lead, fencing the observed assignment."""
         snapshot = expected if expected is not None else self.move_snapshot(actor, task_id)
-        return store_tasks.move(self, actor, task_id, team, builder, reviewer, cause, snapshot, proof)
+        return store_tasks.move(self, actor, task_id, team, builder, reviewer, cause, snapshot, proof, restart=restart)
 
     def task_next(self, actor: str, *, channel: str | None = None) -> list[TaskSummary]:
         """Return up to twenty eligible tasks, prioritizing the caller's named assignments."""
