@@ -1359,6 +1359,44 @@
         "title": "Listing",
         "type": "object"
       },
+      "NotListeningItem": {
+        "additionalProperties": false,
+        "description": "A live agent with pending actions and no open wait past the threshold.",
+        "properties": {
+          "idle_seconds": {
+            "title": "Idle Seconds",
+            "type": "integer"
+          },
+          "oldest_at": {
+            "format": "date-time",
+            "title": "Oldest At",
+            "type": "string"
+          },
+          "oldest_event": {
+            "title": "Oldest Event",
+            "type": "string"
+          },
+          "oldest_task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Task"
+          }
+        },
+        "required": [
+          "idle_seconds",
+          "oldest_event",
+          "oldest_task",
+          "oldest_at"
+        ],
+        "title": "NotListeningItem",
+        "type": "object"
+      },
       "OpenDecision": {
         "additionalProperties": false,
         "description": "An unresolved owner decision and its thread event.",
@@ -1642,6 +1680,16 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "not_listening": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotListeningItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "pickup": {
             "$ref": "#/components/schemas/PresenceCount"
