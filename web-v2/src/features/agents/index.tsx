@@ -16,9 +16,7 @@ const statuses = ["active", "waiting", "not listening", "quiet", "ended", "not s
 const statusOrder = new Map<string, number>(statuses.map((status, index) => [status, index]));
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-/** Pending-action alert the API adds for an agent with no open wait. */
-type NotListening = { idle_seconds: number; oldest_event: string; oldest_task: string | null; oldest_at: number };
-type Agent = PresenceItem & { not_listening?: NotListening | null };
+type Agent = PresenceItem;
 
 /** The status shown for an agent: "not listening" overrides the persisted status. */
 function shownStatus(agent: Agent): string {

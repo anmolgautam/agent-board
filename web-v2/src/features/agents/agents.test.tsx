@@ -24,7 +24,7 @@ vi.mock("../../data", () => ({
         data: {
           items: [
             { ...agent, name: "ola", status: "active", team: "claude",
-              not_listening: { idle_seconds: 720, oldest_event: "e-41", oldest_task: "T7", oldest_at: 1000 } },
+              not_listening: { idle_seconds: 720, oldest_event: "e-41", oldest_task: "T7", oldest_at: "2026-12-08T10:00:00Z" } },
             { ...agent, name: "wen", status: "waiting", team: "claude", not_listening: null },
           ],
           next_cursor: null,
