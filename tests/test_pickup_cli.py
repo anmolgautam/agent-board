@@ -227,7 +227,7 @@ def acker(monkeypatch, capsys):
             elif (method, path) == ("POST", "/ack"):
                 reply = acks.pop(0) if acks else {"acked": 1}
             elif (method, path) == ("GET", "/pending"):
-                reply = {"entries": [EVENTS[event_id] for event_id in pending]}
+                reply = pending if isinstance(pending, Exception) else {"entries": [EVENTS[event_id] for event_id in pending]}
             if reply is None:
                 pytest.fail(f"unexpected request {method} {path}")
             if isinstance(reply, Exception):
@@ -343,3 +343,13 @@ def test_pickup_lines_name_the_request(acker, monkeypatch, request_event, label)
     status, output, _ = acker(["ack", "e-107"], pickups={"e-107": {"request": request_event, "receipt": RECEIPT}})
     owed = {"doc.review.request": "; still owed: doc verdict", "question.ask": "; still owed: answer"}
     assert (status, output.out) == (0, f"e-107 picked up ({label}){owed.get(request_event['type'], '')}\n")
+
+
+
+def test_a_failed_stale_check_still_reports_every_id(acker):
+    status, output, _ = acker(["ack", "e-112", "e-110"], pending=Busy())
+    assert status == 1 and not output.err
+    assert output.out.splitlines() == [
+        "e-112 acked; stale check refused: busy. Fix: board whoami lists it if it is still pending",
+        "e-110 acked",
+    ]

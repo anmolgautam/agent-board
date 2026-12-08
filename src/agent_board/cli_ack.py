@@ -91,7 +91,15 @@ def _check_stale(client: Client, results: list[dict[str, object]]) -> None:
     """Mark stale-claim ids that are still pending: an inbox ack cannot clear them."""
     from .cli import _records
 
-    pending = {entry.get("id") for entry in _records(client.request("GET", "/pending").get("entries"))}
+    try:
+        pending = {entry.get("id") for entry in _records(client.request("GET", "/pending").get("entries"))}
+    except BoardError as error:
+        # The acks already happened; report them with the failed check instead of hiding them.
+        for result in results:
+            result.pop("stale")
+            result.update(result="not_cleared", code=error.code,
+                          line=f"{result['id']} acked; stale check refused: {error.code}. Fix: board whoami lists it if it is still pending")
+        return
     for result in results:
         task = result.pop("stale")
         if result["id"] in pending:
