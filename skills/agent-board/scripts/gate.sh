@@ -177,14 +177,33 @@ else
   fi
 fi
 
+checkout_pythonpath() {
+  local remaining="$1" entry joined="" separator=""
+  [[ -n "$remaining" ]] || return 0
+  # Split on colons without losing empty entries or spaces in directory names.
+  remaining+=:
+  while [[ -n "$remaining" ]]; do
+    entry="${remaining%%:*}"
+    remaining="${remaining#*:}"
+    [[ "$entry" == /* ]] || entry="$wt_real/$entry"
+    joined+="$separator$entry"
+    separator=:
+  done
+  printf '%s' "$joined"
+}
+
 run_argv_step() { # name dir command
   local name="$1" dir="$2" cmd="$3" tok real
-  local argv=() envs=() pass=() var
+  local argv=() envs=() var
   while IFS= read -r -d '' tok; do argv+=("$tok"); done < <(python3 -I -c '
 import shlex, sys
 sys.stdout.buffer.write(b"".join(t.encode() + b"\0" for t in shlex.split(sys.argv[1])))' "$cmd")
+  for var in ${GATE_PASS_ENV:-}; do
+    [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && -n "${!var+x}" ]] && envs+=("$var=${!var}")
+  done
   while [[ ${#argv[@]} -gt 0 && "${argv[0]}" =~ ^[A-Za-z_][A-Za-z0-9_]*=.* ]]; do
-    envs+=("${argv[0]}"); argv=("${argv[@]:1}")
+    tok="${argv[0]//\$\{GATE_PY\}/${GATE_PY:-python3}}"
+    envs+=("$tok"); argv=("${argv[@]:1}")
   done
   [[ ${#argv[@]} -gt 0 ]] || { record "$name" FAIL 0 "    empty command"; return; }
   local i
@@ -192,16 +211,13 @@ sys.stdout.buffer.write(b"".join(t.encode() + b"\0" for t in shlex.split(sys.arg
     [[ "${argv[$i]}" != '${GATE_PY}' ]] || argv[i]="${GATE_PY:-python3}"
   done
   for i in "${!envs[@]}"; do
-    envs[i]="${envs[$i]//\$\{GATE_PY\}/${GATE_PY:-python3}}"
-  done
-  for var in ${GATE_PASS_ENV:-}; do
-    [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && -n "${!var+x}" ]] && pass+=("$var=${!var}")
+    [[ "${envs[$i]}" != PYTHONPATH=* ]] || envs[i]="PYTHONPATH=$(checkout_pythonpath "${envs[$i]#*=}")"
   done
   real="$(cd "$wt/$dir" 2>/dev/null && pwd -P)" || { record "$name" FAIL 0 "    directory missing: $dir"; return; }
   case "$real/" in "$wt_real"/*) ;; *) record "$name" FAIL 0 "    directory escapes the checkout"; return ;; esac
   local start=$SECONDS rc=0
   (cd "$real" && exec env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" LANG="${LANG:-C}" \
-    ${pass[@]+"${pass[@]}"} ${envs[@]+"${envs[@]}"} "${argv[@]}") >"$work/step.log" 2>&1 &
+    ${envs[@]+"${envs[@]}"} "${argv[@]}") >"$work/step.log" 2>&1 &
   child=$!
   wait "$child" || rc=$?
   child=""
