@@ -922,6 +922,28 @@ export interface components {
             source: components["schemas"]["Source"];
         };
         /**
+         * NotListeningItem
+         * @description A live agent with pending actions and no open wait past the threshold.
+         */
+        NotListeningItem: {
+            /** Idle Seconds */
+            idle_seconds: number;
+            /**
+             * Oldest At
+             * Format: date-time
+             */
+            oldest_at: string;
+            /** Oldest Event */
+            oldest_event: string;
+            /** Oldest Task */
+            oldest_task: string | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "action" | "inbox_backlog";
+        };
+        /**
          * OpenDecision
          * @description An unresolved owner decision and its thread event.
          */
@@ -1021,28 +1043,6 @@ export interface components {
             capped: boolean;
             /** Count */
             count: number;
-        };
-        /**
-         * NotListeningItem
-         * @description A live agent with pending actions and no open wait past the threshold.
-         */
-        NotListeningItem: {
-            /** Idle Seconds */
-            idle_seconds: number;
-            /**
-             * Oldest At
-             * Format: date-time
-             */
-            oldest_at: string;
-            /** Oldest Event */
-            oldest_event: string;
-            /** Oldest Task */
-            oldest_task: string | null;
-            /**
-             * Reason
-             * @enum {string}
-             */
-            reason: "action" | "inbox_backlog";
         };
         /**
          * PresenceItem
@@ -1594,11 +1594,11 @@ export interface components {
         };
         /**
          * TaskDonePayload
-         * @description Reviewed task's merge commit.
+         * @description Merge commit, or null when the lead closed without a merge.
          */
         TaskDonePayload: {
             /** Merged Commit */
-            merged_commit: string;
+            merged_commit: string | null;
         };
         /**
          * TaskGrantEvent
