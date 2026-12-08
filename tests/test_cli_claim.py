@@ -148,6 +148,18 @@ def test_someone_elses_live_claim_with_new_worktree_creates_no_checkout(cli, htt
     assert _generated_checkouts(http_board, task) == []
 
 
+def test_unclaimable_task_with_a_checkout_flag_refuses_and_creates_no_checkout(cli, http_board):
+    bind_branch(http_board)
+    created = http_board.create()
+    task = created["task_id"]
+    cli.ok(COORDINATOR, "decision", "ask", task, "Choose?", "--rec", "A", "--option", "A", "--option", "B",
+           "--cause", created["id"])
+    assert state(cli, task) == "blocked_owner"
+    for flags in (("--worktree", "."), ("--new-worktree", "--cause", created["id"])):
+        refused(cli.call(BUILDER, "task", "claim", task, *flags), "invalid_transition")
+    assert _generated_checkouts(http_board, task) == []
+
+
 def test_someone_elses_live_claim_refuses_already_claimed(cli, http_board):
     task = http_board.create()["task_id"]
     cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")

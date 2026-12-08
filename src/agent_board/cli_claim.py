@@ -48,6 +48,9 @@ def claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
     checkout = args.worktree is not None or args.new_worktree
     if held is not None and not mine:
         raise AlreadyClaimed()
+    if held is None and state != "ready" and checkout:
+        # Nothing to claim or check (for example blocked on the owner), and no checkout is made.
+        raise InvalidTransition()
     # A replay with the same cause returns the claim it made the first time, so it reads the same.
     replay = held is not None and args.cause is not None and handoff.get("claim_cause") == args.cause
     if state == "ready" or (checkout and replay):
