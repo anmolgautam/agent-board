@@ -183,6 +183,7 @@ def mark_done(
             raise InvalidInput("signoff_commit_mismatch", why="signoff_commit_mismatch")
         _verify_integrated(git_dir, commit, deadline)
     elif git_dir is not None and task["merged_commit"] != commit:
+        # Manual confirmation also supports repos where the attested SHA is unavailable locally.
         with suppress(NotGitRoot):
             commit = _resolve_merge_commit(git_dir, commit, monotonic() + store_repo.PREFLIGHT_SECONDS)
     # Copy live wait/seen overlays outside the Store lock, as board who does.
