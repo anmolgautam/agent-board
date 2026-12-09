@@ -454,8 +454,6 @@ def _serve(paths: Paths, port: int, selected: str | None, output: _Output) -> No
     paths.prepare_home()
 
     def on_ready() -> None:
-        hint = "To open the owner page, run board open from a real terminal app."
-        output.show({"hint": hint}, hint, stream=sys.stderr)
         if selected is None and cli_lifecycle.owner_terminal():
             try:
                 cli_owner.open_board(paths, selected)
@@ -464,6 +462,8 @@ def _serve(paths: Paths, port: int, selected: str | None, output: _Output) -> No
             else:
                 output.show({"opened": True}, "Opened the board.")
                 return
+        hint = "To open the owner page, run board open from a real terminal app."
+        output.show({"hint": hint}, hint, stream=sys.stderr)
         output.show({"running": True}, "Board running.")
 
     try:
@@ -550,11 +550,10 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
         _JOIN_LOG.warning("join_binding_skipped %s", binding_skip)
         warning = f"Window binding skipped ({binding_skip}). Use the selector printed by join."
         output.show({"warning": warning, "code": binding_skip}, f"Warning: {warning}", stream=sys.stderr)
-    kind = fields["kind"]
-    if resumed is None and isinstance(kind, str) and cli_identity.has_join_peer(paths, session, kind):
+    if join_window is not None and join_window.kind is not None and cli_identity.has_join_twin(paths, session, join_window.kind):
         warning = (
-            "An agent of the same kind and role is already registered in this channel. Use the printed selector to run board who. "
-            f"To reuse your earlier identity, run {_RESUME_COMMAND}."
+            "An agent with the same base name is already registered in this channel. Use the printed selector to run board who. "
+            f"If it is your earlier identity, run {_RESUME_COMMAND}."
         )
         output.show({"warning": warning, "code": "join_same_role_kind"}, f"Warning: {warning}", stream=sys.stderr)
 

@@ -91,11 +91,11 @@ def test_wrong_team_names_who_command(http_board, monkeypatch, capsys):
 
 @pytest.mark.parametrize("extra, warns", [
     ([], True),
-    (["--focus", "tests"], True),
+    (["--focus", "tests"], False),
     (["--role", "reviewer"], False),
     (["--channel", "separate"], False),
 ])
-def test_join_warns_once_for_existing_kind_and_role(http_board, monkeypatch, capsys, extra, warns):
+def test_join_warns_only_for_same_base_in_channel(http_board, monkeypatch, capsys, extra, warns):
     monkeypatch.chdir(http_board.repo)
     args = ("join", "--kind", "codex")
     status, first, err = _run(monkeypatch, capsys, *args)
@@ -114,6 +114,45 @@ def test_join_warns_once_for_existing_kind_and_role(http_board, monkeypatch, cap
         assert not err
 
 
+def test_join_warns_once_for_numbered_twin_with_same_focus(http_board, monkeypatch, capsys):
+    monkeypatch.chdir(http_board.repo)
+    args = ("join", "--kind", "claude", "--focus")
+    status, out, err = _run(monkeypatch, capsys, *args, "docs")
+    assert status == 0 and out.startswith("board --as claude-builder-docs@") and not err
+    status, out, err = _run(monkeypatch, capsys, *args, "auth")
+    assert status == 0 and out.startswith("board --as claude-builder-auth@") and not err
+    status, out, err = _run(monkeypatch, capsys, *args, "docs")
+    assert status == 0 and out.startswith("board --as claude-builder-docs-2@")
+    assert len(err.splitlines()) == 1 and "same base name" in err
+
+
+def test_join_numbered_twin_needs_base_in_current_channel(http_board, monkeypatch, capsys):
+    monkeypatch.chdir(http_board.repo)
+    args = ("join", "--kind", "claude", "--focus")
+    assert _run(monkeypatch, capsys, *args, "docs")[0] == 0
+    assert _run(monkeypatch, capsys, *args, "auth", "--channel", "separate")[0] == 0
+    status, out, err = _run(monkeypatch, capsys, *args, "docs", "--channel", "separate")
+    assert status == 0 and out.startswith("board --as claude-builder-docs-2@") and not err
+
+
+@pytest.mark.parametrize("role, spawned", [("builder", True), ("helper", True), ("helper", False)])
+def test_join_numbered_helper_never_warns(http_board, monkeypatch, capsys, role, spawned):
+    monkeypatch.chdir(http_board.repo)
+    mode = ("--as", _selector(http_board, BUILDER), "join", "--helper") if spawned else ("join",)
+    args = (*mode, "--kind", "claude", "--role", role, "--focus", "docs")
+    assert _run(monkeypatch, capsys, *args)[0] == 0
+    status, out, err = _run(monkeypatch, capsys, *args)
+    assert status == 0 and out.startswith(f"board --as claude-{role}-docs-2@") and not err
+
+
+def test_join_does_not_warn_when_base_registration_is_a_helper(http_board, monkeypatch, capsys):
+    monkeypatch.chdir(http_board.repo)
+    args = ("--kind", "claude", "--role", "builder", "--focus", "docs", "--channel", CHANNEL)
+    assert _run(monkeypatch, capsys, "--as", _selector(http_board, BUILDER), "join", "--helper", *args)[0] == 0
+    status, out, err = _run(monkeypatch, capsys, "join", *args)
+    assert status == 0 and out.startswith("board --as claude-builder-docs-2@") and not err
+
+
 def test_join_skips_warning_for_different_kind_and_resume(http_board, monkeypatch, capsys):
     monkeypatch.chdir(http_board.repo)
     assert _run(monkeypatch, capsys, "join", "--kind", "claude")[2] == ""
@@ -125,10 +164,16 @@ def test_join_skips_warning_for_different_kind_and_resume(http_board, monkeypatc
     assert status == 0 and out.startswith(f"board --as {name}@") and not err
 
 
-def test_join_warns_once_with_several_peers_across_who_pages(http_board, monkeypatch, capsys):
+@pytest.mark.parametrize("later_agents, warns", [
+    (["opencode-builder"], True),
+    (["opencode-builder", "opencode-reviewer"], False),
+])
+def test_join_twin_lookup_stops_after_three_who_pages(http_board, monkeypatch, capsys, later_agents, warns):
     monkeypatch.chdir(http_board.repo)
-    for kind, extra in [("codex", []), ("codex", ["--focus", "tests"]), ("opencode", [])]:
-        assert _run(monkeypatch, capsys, "join", "--kind", kind, *extra)[0] == 0
+    args = ("join", "--kind", "codex", "--focus", "ui")
+    assert _run(monkeypatch, capsys, *args)[0] == 0
+    for name in later_agents:
+        assert _run(monkeypatch, capsys, "join", name, "--kind", "opencode")[0] == 0
 
     who = Store.who
     cursors = []
@@ -138,14 +183,16 @@ def test_join_warns_once_with_several_peers_across_who_pages(http_board, monkeyp
         return who(store, actor, channel, before=before, limit=1, **kwargs)
 
     monkeypatch.setattr(Store, "who", one_agent_per_page)
-    status, out, err = _run(monkeypatch, capsys, "join", "--kind", "codex", "--focus", "ui")
-    assert status == 0 and out.startswith("board --as codex-builder-ui@")
-    assert cursors == [None, "opencode-builder", "codex-builder-ui"]
-    assert len(err.splitlines()) == 1 and err.startswith("Warning: An agent of the same kind and role")
+    status, out, err = _run(monkeypatch, capsys, *args)
+    assert status == 0 and out.startswith("board --as codex-builder-ui-2@")
+    assert cursors == [None, *sorted(later_agents, reverse=True), "codex-builder-ui-2"][:3]
+    assert len(err.splitlines()) == int(warns)
 
 
 def test_join_preserves_receipt_if_who_fails(http_board, monkeypatch, capsys):
     monkeypatch.chdir(http_board.repo)
+    args = ("join", "--kind", "codex", "--focus", "docs")
+    assert _run(monkeypatch, capsys, *args)[0] == 0
     request = Client.request
     checks = []
 
@@ -156,7 +203,7 @@ def test_join_preserves_receipt_if_who_fails(http_board, monkeypatch, capsys):
         return request(client, method, path, **fields)
 
     monkeypatch.setattr(Client, "request", unavailable)
-    status, out, err = _run(monkeypatch, capsys, "join", "--kind", "codex")
-    assert status == 0 and out.startswith("board --as codex-builder@") and not err
+    status, out, err = _run(monkeypatch, capsys, *args)
+    assert status == 0 and out.startswith("board --as codex-builder-docs-2@") and not err
     assert checks == ["/who"]
-    assert Paths().read_session(out.removeprefix("board --as ")).name == "codex-builder"
+    assert Paths().read_session(out.removeprefix("board --as ")).name == "codex-builder-docs-2"

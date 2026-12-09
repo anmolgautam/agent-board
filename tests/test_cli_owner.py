@@ -120,9 +120,13 @@ def test_serve_signs_in_only_on_owner_ready(monkeypatch, capsys, interactive, as
     hint = "To open the owner page, run board open from a real terminal app."
     if as_json:
         assert json.loads(captured.out) == ({"opened": True} if interactive else {"running": True})
-        assert json.loads(captured.err) == {"hint": hint}
     else:
         assert captured.out == ("Opened the board.\n" if interactive else "Board running.\n")
+    if interactive:
+        assert captured.err == ""
+    elif as_json:
+        assert json.loads(captured.err) == {"hint": hint}
+    else:
         assert captured.err == f"{hint}\n"
 
 
@@ -233,8 +237,8 @@ def test_foreground_serve_keeps_serving_after_opener_failure(monkeypatch, capsys
     captured = capsys.readouterr()
     assert captured.out == "Board running.\n"
     assert captured.err.splitlines() == [
-        "To open the owner page, run board open from a real terminal app.",
         "browser_open_failed Check the local browser and run board open again.",
+        "To open the owner page, run board open from a real terminal app.",
     ]
 
 
