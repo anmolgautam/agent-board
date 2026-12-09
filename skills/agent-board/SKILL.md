@@ -46,7 +46,9 @@ helper join and lead on legacy up. Join adds `-2`, `-3` and so on for twins. Nam
 including suffixes must fit 32 characters. Existing identities resume under their original name.
 The role in your name grants no permissions.
 
-`--kind` must match your tool. The lead assigns your tasks, and `board task next --channel CHANNEL`
+`--kind` must match the tool you are running in. Use `other` only for a tool the board has no
+kind for. A Claude, Codex or Grok Build window that asks for `other` gets `kind_mismatch`.
+The lead assigns your tasks, and `board task next --channel CHANNEL`
 lists what you may claim. The join reply gives your selector `NAME@HANDLE`. Check
 `board who --channel CHANNEL` for the expected team and lead. **Use your selector for agent commands**:
 `env -u BOARD_AS board --as NAME@HANDLE <command>`. Tool calls run in separate shells, so
@@ -57,7 +59,9 @@ exports do not carry. The examples below show only `board <command>`; add that p
   (it keeps your channels; confirm with `board whoami`), then `board claim check T` before editing.
 - In a fresh repo the lead attaches the checkout first (lead card). After a board outage
   or restart, the coordinator starts the wait loop again.
-- The owner starts the server (`board up`). If you get `unreachable`, tell the person who
+- The owner starts the server (`board up`) from a real terminal app, never through an agent's
+  `!` prefix. Owner-only commands (`up`, `open`, `down`, `repo attach`) are refused from
+  an agent window. If you get `unreachable`, tell the person who
   launched you. Do not start or stop it yourself. Do not run two waits at once.
 - Then read the card for your role (below) and `AGENTS.md`.
 
@@ -102,9 +106,11 @@ exports do not carry. The examples below show only `board <command>`; add that p
    each one (reproduce it or show why not) before changing code, then requests review of
    the new commit.
 7. **Done:** after the owner merges, the lead runs
-   `board task done T --merged FULLSHA --cause <pass event>`. For a pull request the lead can
-   first record it with `board task pr T --url URL --head FULLSHA`, then close with
-   `board task merged T --merge-sha FULLSHA`, which checks the reviewed commit is an ancestor.
+   `board task done T --merged FULLSHA --cause <pass event>` (the lead records the merge; the board
+   does not check it is on `main`). When the merge is on the repository's main branch, close with
+   `board task merged T --merge-sha FULLSHA` instead: it checks in Git that the reviewed commit is an
+   ancestor and that the merge is on that branch. For a pull request, first record it with
+   `board task pr T --url URL --head FULLSHA`.
    A task that will not be built is closed with `board task cancel T --reason "why"`.
 
 When an event makes you act, pass `--cause e-N` to the command you run. Repeating a

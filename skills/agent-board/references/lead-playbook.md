@@ -8,11 +8,20 @@ the owner's own session and the board. Builders build, reviewers review. The pro
 
 `board lead take CHANNEL` (once; to replace a holder use `--replace --expect HOLDER:GENERATION`
 after the owner approves). Create teams with `board team create CHANNEL TEAM`. Keep one
-`board wait` loop. Check `board who --channel CHANNEL` for quiet members.
-The owner starts the server with `board up` in their own terminal; you do not. In a fresh repo,
-attach the checkout before creating tasks: `board repo attach --branch B --channel CHANNEL`
-(B is the channel's working branch, never `main`; required the first time, kept on re-attach).
-`repo attach` binds a channel to a checkout; `up` starts the server. They are different commands.
+`board wait` loop. Check `board who --channel CHANNEL` for quiet members. Its columns are NAME, KIND,
+TEAM / ROLE, STATUS (`active`, `waiting`, `quiet` or `not listening`), CLAIM / REVIEW
+(tasks held and reviews owed), UNREAD and PICKUP (an internal tag you can ignore).
+A task needs a reviewer from a different tool than the builder. With only one tool on the
+board, hold the review and ask the owner. TODO(task D): name the owner sign-off command here.
+The owner starts the server with `board up` in a real terminal app such as Terminal.app; you do not,
+and an agent's `!` prefix does not count. In a fresh repo, the checkout must be attached before
+you create tasks: `board repo attach --branch B --channel CHANNEL` (B is the channel's working
+branch, never `main`; required the first time, kept on re-attach). It is owner-only: ask the owner
+to run it in their terminal with `--as YOUR_SELECTOR`. `repo attach` binds a channel to a checkout;
+`up` starts the server. They are different commands.
+If you omit `--team` when a window joins, it lands on a team named after its tool (for example
+`claude`), and the first window on a team becomes that team's coordinator. Say which team you
+want when you invite a window.
 
 ## Briefs and tasks
 
@@ -55,9 +64,14 @@ requirement and request verification against it before presenting the change for
 - Findings are claims to check; the builder reproduces each before changing code.
 - Before reporting a pass to the owner: no open P0 or P1, and CI is green on the exact commit,
   plus read the full diff. Tell the owner the commit, branch and worktree.
-- After the owner merges: `board task done T --merged FULLSHA --cause <pass event>`. For a pull
-  request, record it first with `board task pr T --url URL --head FULLSHA`, then close with
-  `board task merged T --merge-sha FULLSHA` (it checks the reviewed commit is an ancestor).
+- After the owner merges, close the task with one of two commands.
+  - `board task merged T --merge-sha FULLSHA`: use it when the merge is on the repository's main
+    branch (`origin/HEAD`, `main` or `master`). Git checks that the reviewed commit is an ancestor
+    of the merge and that the merge is on that branch. For a pull request, record it first with
+    `board task pr T --url URL --head FULLSHA`.
+  - `board task done T --merged FULLSHA --cause <pass event>`: use it when the board cannot check
+    the merge (a working branch other than `main`, or a repository it cannot read). It records the
+    SHA you name and does not check the branch.
 - If a pool member reviewed a delta in a post instead of a verdict, accept it as the lead:
   `board review accept T --commit FULLSHA --reason "why"`.
 - `@lead` and `@coordinator` work as `board ask` targets. `board coordinator take CHANNEL`
