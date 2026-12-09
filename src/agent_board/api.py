@@ -516,6 +516,7 @@ def _document(store: Store, actor: str, method: str, action: str, values: dict[s
 
 def wait_options(values: dict[str, object]) -> tuple[str, float]:
     """Validate the classified wait body before replacing any live waiter."""
+    _, values = _flag(values, "show_once")
     mode, timeout = values.get("mode"), values.get("timeout", 30)
     if values.keys() - {"mode", "timeout"} or not isinstance(mode, str) or mode not in {"all", "needs_me"}:
         raise InvalidInput()

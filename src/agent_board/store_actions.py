@@ -17,6 +17,8 @@ from .store_records import Event
 if TYPE_CHECKING:
     from .store import Store
 
+MAX_SHOWN_ACTIONS = 500
+
 ROOM_MENTION = re.compile(r"(?<![\w@])@(team:[A-Za-z0-9_-]+|[A-Za-z0-9][A-Za-z0-9_-]*)", re.IGNORECASE | re.ASCII)
 TASK_MENTION = re.compile(r"(?<![\w@])@([A-Za-z0-9][A-Za-z0-9_-]*)")
 
@@ -62,14 +64,14 @@ task_review AS (
     SELECT e.id FROM visible
     CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=visible.channel AND t.state='in_review'
     CROSS JOIN events e ON e.id=t.review_request_id AND e.thread_id=t.id AND e.type='review.request'
-    WHERE t.reviewer=:actor AND NOT EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id)
+    WHERE t.reviewer=:actor {event_filter} AND NOT EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id)
     ORDER BY e.id LIMIT :size
 ),
 doc_review AS (
     SELECT e.id FROM visible
     CROSS JOIN docs d INDEXED BY docs_status ON d.channel=visible.channel AND d.status='in_review'
     CROSS JOIN events e ON e.id=d.review_request_id AND e.thread_id=d.thread_id AND e.type='doc.review.request'
-    WHERE d.reviewer=:actor AND d.current_version=d.review_version
+    WHERE d.reviewer=:actor {event_filter} AND d.current_version=d.review_version
     ORDER BY e.id LIMIT :size
 )
 """
@@ -80,7 +82,7 @@ routed AS (
     CROSS JOIN threads th ON th.id=q.thread_id
     CROSS JOIN events e ON e.id=q.ask_event_id AND e.thread_id=th.id AND e.type='question.ask'
     LEFT JOIN tasks t ON t.id=th.id
-    WHERE q.answer_event_id IS NULL AND q.ask_event_id>0 AND t.state IS NOT 'cancelled'
+    WHERE q.answer_event_id IS NULL AND q.ask_event_id>0 {question_filter} AND t.state IS NOT 'cancelled'
       AND th.channel IN (SELECT channel FROM visible)
       AND :actor=CASE q.route
           WHEN 'agent' THEN q.route_name
@@ -106,7 +108,7 @@ current_verdict AS (
     SELECT v.event_id AS id FROM building b
     CROSS JOIN verdicts v ON v.request_id=b.review_request_id
     CROSS JOIN events e ON e.id=v.event_id AND e.thread_id=b.id AND e.type='verdict'
-    WHERE NOT EXISTS (SELECT 1 FROM inbox WHERE agent=:actor AND event_id=v.event_id AND acked_at IS NOT NULL)
+    WHERE NOT EXISTS (SELECT 1 FROM inbox WHERE agent=:actor AND event_id=v.event_id AND acked_at IS NOT NULL) {verdict_filter}
     ORDER BY v.event_id LIMIT :size
 )
 """
@@ -122,7 +124,7 @@ stale_claims AS MATERIALIZED (
     CROSS JOIN claims c INDEXED BY claims_current ON c.task_id=t.id AND c.superseded=0
     WHERE c.agent=:actor
 ),
-stale AS (SELECT id FROM stale_claims WHERE id IS NOT NULL ORDER BY id LIMIT :size)
+stale AS (SELECT id FROM stale_claims WHERE id IS NOT NULL {stale_filter} ORDER BY id LIMIT :size)
 """
 
 # Review and question duties survive a pickup receipt. Resolve them directly
@@ -135,7 +137,7 @@ open_targets AS (
         FROM pickups p INDEXED BY pickups_one_open
         CROSS JOIN threads th ON th.id=p.thread_id
         CROSS JOIN events e ON e.id=p.request_id AND e.thread_id=th.id
-        WHERE p.closed_at IS NULL AND p.paused_at IS NULL AND p.request_id>0
+        WHERE p.closed_at IS NULL AND p.paused_at IS NULL AND p.request_id>0 {pickup_filter}
           AND (p.kind IN ('decision','assignment') OR p.slot>0)
           AND e.type NOT IN ('pickup.nudge','pickup') AND th.channel IN (SELECT channel FROM visible)
     )
@@ -172,7 +174,7 @@ notices AS (
     SELECT i.event_id AS id FROM inbox i INDEXED BY inbox_unacked
     CROSS JOIN events e ON e.id=i.event_id
     CROSS JOIN threads th ON th.id=e.thread_id
-    WHERE i.agent=:actor AND i.acked_at IS NULL AND e.type IN ('claim.lost','post')
+    WHERE i.agent=:actor AND i.acked_at IS NULL {notice_filter} AND e.type IN ('claim.lost','post')
       AND th.channel IN (SELECT channel FROM visible)
       AND CASE WHEN e.type='claim.lost' THEN EXISTS (
           SELECT 1 FROM claims c WHERE c.id=CAST(substr(json_extract(e.data,'$.claim_id'),3) AS INTEGER)
@@ -191,7 +193,7 @@ notices AS (
 """
 )
 
-_PENDING = (
+_PENDING_TEMPLATE = (
     "WITH "
     + ",\n".join((_VISIBLE, _REVIEWS, _QUESTIONS, _VERDICTS, _STALE, _PICKUPS, _NOTICES))
     + """
@@ -201,6 +203,23 @@ _PENDING = (
     ORDER BY id LIMIT :size
 """
 )
+
+
+def _pending_query(predicate: str = "") -> str:
+    """Apply a fixed id predicate before each duty source's ordering and limit."""
+    def restrict(column: str) -> str:
+        return f"AND {column} {predicate}" if predicate else ""
+
+    return _PENDING_TEMPLATE.format(
+        event_filter=restrict("e.id"), question_filter=restrict("q.ask_event_id"),
+        verdict_filter=restrict("v.event_id"), stale_filter=restrict("id"),
+        pickup_filter=restrict("p.request_id"), notice_filter=restrict("i.event_id"),
+    )
+
+
+_PENDING = _pending_query()
+_REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))")
+_COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after") + ")"
 
 
 def _params(store: "Store", actor: str, channel_ids: Sequence[str] | None, limit: int) -> dict[str, str | int]:
@@ -222,6 +241,19 @@ def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | Non
     with store._read():
         params = _params(store, actor, channel_ids, limit)
         return store._events(_actions(store._db, params))
+
+
+def _count_after(db: sqlite3.Connection, params: dict[str, str | int], last: int) -> int:
+    (total,) = db.execute(_COUNT_AFTER, {**params, "size": -1, "after": last}).fetchone()
+    return int(total)
+
+
+def pending_count(store: "Store", session: Session) -> int:
+    """Count a classified timeout that terminates before selecting a page."""
+    store.expire_due()
+    with store._read():
+        actor = store.authenticate(session).name
+        return _count_after(store._db, _params(store, actor, None, MAX_PAGE_SIZE), 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,19 +288,28 @@ AND event_id IN (SELECT value FROM json_each(:ids)) AND acked_at IS NULL
 """
 
 
-def wait_page(
+@dataclass(slots=True)
+class ClassifiedPage:
+    entries: list[Delivery]
+    reported: list[str]
+    pending_count: int | None
+
+
+def classified_page(
     store: "Store", actor: str, *, needs_me: bool = False, limit: int = MAX_PAGE_SIZE, proof: Session | None = None,
-    shown: Collection[str] = (),
-) -> list[Delivery]:
+    shown: Collection[str] = (), reports: Collection[str] = (), show_once: bool = False,
+) -> ClassifiedPage:
     """Select duties and consume only the informational tail of this page atomically.
 
     Action ids in ``shown`` were already returned to the caller's window and are left
     out of the page. They stay pending: they are never delivered or acked as info.
-    At most one page of ids may be hidden.
+    Legacy reports are checked against the same snapshot. An opted-in caller gets
+    the pending total for its response.
     """
-    if len(shown) > MAX_PAGE_SIZE:
+    if len(shown) > MAX_SHOWN_ACTIONS or len(reports) > MAX_PAGE_SIZE:
         raise InvalidInput("Too many shown actions")
-    hidden = {_id_number(event_id, "e-") for event_id in shown}
+    reported_ids = {_id_number(event_id, "e-") for event_id in reports}
+    hidden = reported_ids.union(_id_number(event_id, "e-") for event_id in shown)
     store.expire_due()
     with store._write() as now:
         if proof is not None and store.authenticate(proof).name != actor:
@@ -277,7 +318,20 @@ def wait_page(
         size = int(params["size"])
         db = store._db
         # Read past the hidden ids so they cannot crowd newer duties off the page.
-        pending = _actions(db, {**params, "size": size + len(hidden)})
+        probe_limit = size + len(hidden) + int(show_once)
+        pending = _actions(db, {**params, "size": probe_limit})
+        reported = reported_ids.intersection(pending)
+        total = len(pending) if show_once else None
+        if len(pending) == probe_limit:
+            # Even if every hidden id matched, this snapshot returns a full page.
+            # Restrict both follow-up queries to ids outside the bounded prefix.
+            last = pending[-1]
+            if show_once:
+                total = len(pending) + _count_after(db, params, last)
+            distant = [number for number in reported_ids if number > last]
+            if distant:
+                bindings = {**params, "size": len(distant), "reports": json.dumps(distant)}
+                reported.update(row[0] for row in db.execute(_REPORTED, bindings))
         actions = [number for number in pending if number not in hidden][:size]
         remaining = size - len(actions)
         info = []
@@ -291,4 +345,15 @@ def wait_page(
             db.execute(_RECEIPTS, {"actor": actor, "ids": json.dumps(verdicts)})
         if info:
             db.execute(_ACK, {"actor": actor, "ids": json.dumps(info), "now": now})
-        return [Delivery(event, "action" if i < len(actions) else "info") for i, event in enumerate(events)]
+        entries = [Delivery(event, "action" if i < len(actions) else "info") for i, event in enumerate(events)]
+        return ClassifiedPage(entries, [f"e-{n}" for n in sorted(reported)], total)
+
+
+def wait_page(
+    store: "Store", actor: str, *, needs_me: bool = False, limit: int = MAX_PAGE_SIZE, proof: Session | None = None,
+    shown: Collection[str] = (),
+) -> list[Delivery]:
+    """Return the classified deliveries for callers using the list interface."""
+    if len(shown) > MAX_PAGE_SIZE:
+        raise InvalidInput("Too many shown actions")
+    return store.classified_page(actor, needs_me=needs_me, limit=limit, proof=proof, shown=shown).entries

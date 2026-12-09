@@ -241,7 +241,7 @@ def test_scopes_apply_to_every_domain_and_before_limit(board):
 
 
 def page(s, actor, **kw):
-    return [(entry.delivery, entry.event.id) for entry in s.wait_page(actor, **kw)]
+    return [(entry.delivery, entry.event.id) for entry in s.classified_page(actor, **kw).entries]
 
 
 def test_bare_prioritizes_actions_and_acks_only_the_info_it_returns(board):
@@ -289,7 +289,7 @@ def test_takeover_verdict_without_original_delivery_can_be_acked(board):
     s.takeover(REPLACEMENT, task, board.replacement, from_claim=old.id)
     assert not any(e.id == found.id for e in s.inbox(REPLACEMENT))
     assert ids(s, REPLACEMENT) == [found.id]
-    (got,) = s.wait_page(REPLACEMENT, needs_me=True)
+    (got,) = s.classified_page(REPLACEMENT, needs_me=True).entries
     assert got.delivery == "action" and got.event == found
     assert s.ack(REPLACEMENT, [found.id]) == 1
     assert not page(s, REPLACEMENT, needs_me=True)
@@ -334,7 +334,7 @@ def test_other_connection_rotation_before_writer_keeps_pending_info(board):
     with closing(Store(board.path, clock=board.clock)) as other, s.authenticated(proof):
         other.resume(proof, "codex")
         with pytest.raises(SessionReplaced):
-            s.wait_page("reader", proof=proof)
+            s.classified_page("reader", proof=proof)
     assert info in s.inbox("reader")
 
 
@@ -429,10 +429,13 @@ def test_large_history_uses_indexes_and_keeps_late_actions(board):
         )
         db.execute("INSERT INTO inbox(agent,event_id) SELECT ?,id FROM events WHERE type='post'", (REVIEWER,))
     token = s.post(BUILDER, task, "@" + REVIEWER)
-    cases = {"room_roles": a._ROOM_ROLES, "pending": a._PENDING, "info": a._INFO, "handover": a._RECEIPTS, "ack": a._ACK}
+    cases = {
+        "room_roles": a._ROOM_ROLES, "pending": a._PENDING, "reported": a._REPORTED, "count_after": a._COUNT_AFTER,
+        "info": a._INFO, "handover": a._RECEIPTS, "ack": a._ACK,
+    }
     params = {**a._params(s, REVIEWER, None, 50), "ids": "[1]", "remaining": 49, "now": 100, "channel": CHANNEL, "roles": 1, "teams": "[]"}
     for label, statement in cases.items():
-        plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + statement, params)]
+        plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + statement, {**params, "reports": "[1]", "after": 0})]
         print(label)
         print("\n".join(dict.fromkeys(row for row in plan if row.startswith(("SEARCH ", "SCAN ")))))
         scans = [row for row in plan if re.search(r"^SCAN (?:i|inbox|events|e|reply|t|p|th|d|q|c|v|task|member)\b", row)]
@@ -498,7 +501,19 @@ def test_shown_rejects_malformed_ids_before_any_write(board):
     s.ack_all(REVIEWER)
     note = s.post(BUILDER, task, "progress")
     with pytest.raises(InvalidInput):
-        s.wait_page(REVIEWER, shown=["T1"])
+        s.classified_page(REVIEWER, shown=["T1"])
+    with pytest.raises(InvalidInput):
+        s.classified_page(REVIEWER, shown=[f"e-{n}" for n in range(1, 502)])
     with pytest.raises(InvalidInput):
         s.wait_page(REVIEWER, shown=[f"e-{n}" for n in range(1, 52)])
     assert s.inbox(REVIEWER) == [note]
+
+
+def test_store_wait_page_keeps_delivery_list_for_existing_callers(board):
+    store = board.store
+    task = board.create()
+    action = store.ask(COORDINATOR, task, "@" + REVIEWER, "Ready?")
+    entries = store.wait_page(REVIEWER, needs_me=True)
+    assert [(entry.delivery, entry.event) for entry in entries] == [("action", action)]
+    counted = store.classified_page(REVIEWER, needs_me=True, show_once=True)
+    assert counted.entries == entries and counted.pending_count == 1
