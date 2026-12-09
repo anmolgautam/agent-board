@@ -136,7 +136,7 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._send(code, {"error": "invalid_input"})
 
-    def _send(self, status: int, payload: dict[str, object] | str | None = None, /, **headers: str) -> None:
+    def _send(self, status: int, payload: dict[str, object] | str | None = None, /, **headers: str) -> bool:
         self.connection.settimeout(_RESPONSE_WRITE_SECONDS)
         if isinstance(payload, str):
             body = payload.encode("utf-8")
@@ -156,7 +156,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         if getattr(self, "command", None) != "HEAD":
-            self.wfile.write(body)
+            return self.wfile.write(body) == len(body)
+        return True
 
     def _body_size(self, limit: int) -> int:
         lengths = self.headers.get_all("Content-Length", [])
@@ -290,6 +291,8 @@ class _Handler(BaseHTTPRequestHandler):
             if write and path == "/join":
                 proof = session_proof(self.headers) if "Authorization" in self.headers else None
                 result = self.board.join(values, proof)
+                if proof is not None and "resume" in values:
+                    self.board.retire_window(proof)
             elif write and path == "/up":
                 result = self._up(values)
             elif write and path == "/owner-login":
@@ -338,8 +341,15 @@ class _Handler(BaseHTTPRequestHandler):
                 elif write and path == "/wait":
                     seen, options = server_wait.seen_ids(values)
                     mode, timeout = api.wait_options(options)
+
+                    def write_page(payload: dict[str, object]) -> bool:
+                        nonlocal sent
+                        complete = self._send(HTTPStatus.OK, payload)
+                        sent = True
+                        return complete
+
                     result = self.board.wait(
-                        session, timeout, mode=mode, seen=seen, observe=self._wait_seen,
+                        session, timeout, mode=mode, seen=seen, observe=self._wait_seen, write_page=write_page,
                         disconnected=server_wait.peer_disconnected(self.connection),
                     )
                 elif not write and path == "/wait":
@@ -351,14 +361,17 @@ class _Handler(BaseHTTPRequestHandler):
                     with self.board.store.authenticated(session) as agent:
                         self._seen = self.board.capture_seen(agent.name, session.handle)
                     result = dispatch(self.board.store, agent, self.command, path, values, proof=session)
+                    if path.endswith("/reclaim"):
+                        self.board.retire_window(session)
                 else:
                     with self.board.store.authenticated(session) as agent:
                         self._seen = self.board.capture_seen(agent.name, session.handle)
                         result = dispatch(self.board.store, agent, self.command, path, values)
             if (write and path != "/wait") or path.startswith("/tasks/"):
                 self.board.notify_waiters()
-            self._send(HTTPStatus.OK, result)
-            sent = True
+            if not sent:
+                self._send(HTTPStatus.OK, result)
+                sent = True
         except BoardError as error:
             # A refused decision can still commit lease expiry and its inbox entries.
             if isinstance(error, ClaimLost) or (
@@ -659,11 +672,12 @@ class BoardService:
         self, session: Session, timeout: float, *, event_types: list[str] | None = None, task_id: str | None = None,
         observe: Callable[[SeenObservation], None] | None = None, mode: str | None = None, stream: server_wait.StreamPage | None = None,
         disconnected: Callable[[], bool] | None = None, seen: Sequence[str] = (),
+        write_page: Callable[[dict[str, object]], bool] | None = None,
     ) -> dict[str, object]:
         """Return a raw or classified page, or a terminal wait marker.
 
-        ``seen`` lists action ids this window received earlier; a classified wait hides
-        them from this window (see ``server_wait.ShownActions``).
+        The classified transport writes nonempty pages through ``write_page`` while
+        its ticket is live. Merely reading a page creates no delivery receipt.
         """
         if task_id is not None:
             _id_number(task_id, "T")  # Reject an invalid filter before replacing a pending wait.
@@ -686,11 +700,10 @@ class BoardService:
                     self._last_wait[actor] = WaitEpisode(ticket.handle, self._episode_clock(), inherited_since)
                 self._changed.notify_all()
             self._waits[actor] = ticket
-            if seen and mode is not None:
-                self._shown.record(actor, ticket.handle, seen)
         try:
             if observation is not None and observe is not None:
                 observe(observation)
+            classified: server_wait.ActionPage | None = None
             with self._changed:
                 while not self._closing:
                     if disconnected is not None and disconnected():
@@ -713,9 +726,13 @@ class BoardService:
                                 return api_pickup.wait_payload(self.store, actor, entries)
                         else:
                             hidden = self._shown.hidden(actor, ticket.handle)
-                            page = server_wait.action_page(self.store, actor, session, mode, hidden)
-                            if page is not None:
-                                return page
+                            reports = self._shown.new_reports(actor, ticket.handle, seen)
+                            classified = server_wait.action_page(self.store, session, mode, hidden, reports)
+                            if classified.reported:
+                                self._shown.record(actor, ticket.handle, classified.reported)
+                            seen = ()  # A parked request consumes its legacy report only once.
+                            if classified.payload["entries"]:
+                                break
                     remaining = deadline - monotonic()
                     if remaining <= 0:
                         break
@@ -728,7 +745,17 @@ class BoardService:
                             )
                         ticket.blocked_since = self.store._clock.now() if since is None else since
                     self._changed.wait(min(remaining, _WAIT_RECHECK_SECONDS))
-                return {"timeout": True}
+                if classified is None:
+                    return {"timeout": True}
+                if not classified.payload["entries"]:
+                    return {"timeout": True, "backlog": classified.payload["backlog"]}
+            # Never hold the shared wait condition or Store lock during socket I/O.
+            if write_page is not None and write_page(classified.payload) and classified.actions:
+                displayed_at = self._episode_clock()
+                with self._changed:
+                    if self._waits.get(actor) is ticket:
+                        self._shown.record(actor, ticket.handle, classified.actions, at=displayed_at)
+            return classified.payload
         finally:
             with self._changed:
                 if self._waits.get(actor) is ticket:
@@ -736,6 +763,15 @@ class BoardService:
                     self._listened[actor] = WaitEpisode(ticket.handle, self._episode_clock(), 0.0)
                     if ticket.blocked_since is not None:
                         self._last_wait[actor] = WaitEpisode(ticket.handle, self._episode_clock(), ticket.blocked_since)
+
+    def retire_window(self, session: Session) -> None:
+        """Discard the rotated handle's history and any write still in flight."""
+        with self._changed:
+            self._shown.forget(session.name, session.handle)
+            ticket = self._waits.get(session.name)
+            if ticket is not None and ticket.handle == session.handle:
+                del self._waits[session.name]
+                self._changed.notify_all()
 
     def notify_waiters(self) -> None:
         """Wake polls so they can check the inbox after a committed operation."""

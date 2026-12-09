@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, cast
 from .errors import InvalidInput, NotAllowed, NotFound
 from .presence import SeenObservation
 from .store import Store
-from . import store_threads
+from . import store_actions, store_threads
 from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
 from .store_records import _PUBLIC_TYPES
@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 
 _MAX_WAIT_SECONDS = 30.0
-_SHOWN_LIMIT = MAX_PAGE_SIZE
+_SHOWN_LIMIT = 500
+_WINDOW_LIMIT = 256
 _SHOWN_SECONDS = 30 * 60.0
 
 
@@ -36,14 +37,12 @@ class _Window:
 
 
 class ShownActions:
-    """Remember the action ids each window reported it received from a classified wait.
+    """Remember classified actions for 30 minutes from the first completed write.
 
-    Only ids a client reports as seen are hidden, so a response lost on the way never
-    hides an action. The record is in memory and bounded: at most ``_SHOWN_LIMIT`` ids
-    per agent, each for ``_SHOWN_SECONDS``. A new window handle (session replaced) or
-    a new server starts from nothing, so a lost record shows an action once more and
-    never hides one. An id that is not one of the window's current actions hides
-    nothing. Callers hold the board's wait condition, which orders every read and update.
+    A reply lost after a complete write may hide an action for up to 30 minutes.
+    It stays pending and visible through whoami and GET /pending. A replaced window
+    or restarted server starts fresh. Legacy reports can also mark current duties.
+    Callers hold the board's wait condition for all reads and updates.
     """
 
     def __init__(self, now: Callable[[], float]) -> None:
@@ -51,7 +50,7 @@ class ShownActions:
         self._windows: dict[str, _Window] = {}
 
     def hidden(self, actor: str, handle: str) -> frozenset[str]:
-        """Return the ids still hidden from this window, pruning expired ones."""
+        """Return unexpired ids and forget the previous handle's history."""
         window = self._windows.get(actor)
         if window is None:
             return frozenset()
@@ -59,23 +58,37 @@ class ShownActions:
             del self._windows[actor]
             return frozenset()
         cutoff = self._now() - _SHOWN_SECONDS
-        for event_id in [key for key, at in window.shown_at.items() if at <= cutoff]:
-            del window.shown_at[event_id]
-        if not window.shown_at:
-            del self._windows[actor]
-        return frozenset(window.shown_at)
+        return frozenset(key for key, at in window.shown_at.items() if at > cutoff)
 
-    def record(self, actor: str, handle: str, event_ids: Iterable[str]) -> None:
-        """Mark ids as seen now, keeping only the newest ``_SHOWN_LIMIT`` per agent."""
+    def new_reports(self, actor: str, handle: str, seen: Iterable[str]) -> set[str]:
+        """An old client report cannot restart the clock for a known display."""
         window = self._windows.get(actor)
         if window is None or window.handle != handle:
+            return set(seen)
+        return {key for key in seen if key not in window.shown_at}
+
+    def record(self, actor: str, handle: str, event_ids: Iterable[str], *, at: float | None = None) -> None:
+        """Keep the first timestamp and drop the oldest ids and windows at capacity."""
+        window = self._windows.get(actor)
+        if window is None or window.handle != handle:
+            if window is None and len(self._windows) >= _WINDOW_LIMIT:
+                del self._windows[next(iter(self._windows))]
             window = self._windows[actor] = _Window(handle, {})
-        now = self._now()
+        now = self._now() if at is None else at
         for event_id in event_ids:
-            window.shown_at.pop(event_id, None)
+            previous = window.shown_at.get(event_id)
+            if previous is not None:
+                if previous > now - _SHOWN_SECONDS:
+                    continue
+                del window.shown_at[event_id]
             window.shown_at[event_id] = now
         while len(window.shown_at) > _SHOWN_LIMIT:
             del window.shown_at[next(iter(window.shown_at))]
+
+    def forget(self, actor: str, handle: str) -> None:
+        window = self._windows.get(actor)
+        if window is not None and window.handle == handle:
+            del self._windows[actor]
 
     def clear(self) -> None:
         """Forget every window, as a restart would."""
@@ -86,29 +99,65 @@ def seen_ids(values: Mapping[str, object]) -> tuple[tuple[str, ...], dict[str, o
     """Split and validate the optional ``seen`` list from a classified wait body.
 
     The list names the action ids the client received on its previous page: at most
-    ``_SHOWN_LIMIT`` well-formed event ids. The rest of the body is returned unchanged.
+    ``MAX_PAGE_SIZE`` well-formed event ids. The rest of the body is returned unchanged.
     """
     rest = dict(values)
     raw = rest.pop("seen", [])
-    if not isinstance(raw, list) or len(raw) > _SHOWN_LIMIT or not all(isinstance(item, str) for item in raw):
+    if not isinstance(raw, list) or len(raw) > MAX_PAGE_SIZE or not all(isinstance(item, str) for item in raw):
         raise InvalidInput()
     for event_id in raw:
         _id_number(event_id, "e-")
     return tuple(dict.fromkeys(cast(list[str], raw))), rest
 
 
-def action_page(store: Store, actor: str, proof: Session, mode: str, hidden: frozenset[str]) -> dict[str, object] | None:
-    """Return a classified page that leaves out the window's hidden actions."""
-    # api_pickup imported first closes a cycle through store_threads; import it after the Store.
+@dataclass(slots=True)
+class ActionPage:
+    payload: dict[str, object]
+    actions: list[str]
+    reported: list[str]
+
+
+def action_page(store: Store, session: Session, mode: str, hidden: frozenset[str], reports: set[str]) -> ActionPage:
+    """Count and select duties in one pass under the caller's authentication lock."""
     from . import api_pickup
 
-    page = store.wait_page(actor, needs_me=mode == "needs_me", proof=proof, shown=hidden)
-    if not page:
-        return None
-    result = api_pickup.wait_payload(store, actor, [item.event for item in page])
-    for value, item in zip(cast(list[dict[str, object]], result["entries"]), page, strict=True):
-        value["delivery"] = item.delivery
-    return result
+    actions: list[int] = []
+    excluded: list[int] = []
+    reported: list[str] = []
+    total = 0
+    store.expire_due()
+    with store._write() as now:
+        actor = store.authenticate(session).name
+        params = store_actions._params(store, actor, None, MAX_PAGE_SIZE)
+        db = store._db
+        if params["channels"] != "[]":
+            # Exact backlog needs all distinct duty ids. Stream the same indexed union
+            # once and only hydrate events that will actually be sent.
+            for (number,) in db.execute(store_actions._PENDING, {**params, "size": -1}):
+                total += 1
+                event_id = f"e-{number}"
+                if event_id in reports or event_id in hidden:
+                    excluded.append(number)
+                    if event_id in reports:
+                        reported.append(event_id)
+                elif len(actions) < MAX_PAGE_SIZE:
+                    actions.append(number)
+
+        info = []
+        if mode == "all" and len(actions) < MAX_PAGE_SIZE:
+            params.update(ids=json.dumps(actions + excluded), remaining=MAX_PAGE_SIZE - len(actions))
+            info = [row[0] for row in db.execute(store_actions._INFO, params)]
+        events = store._events(actions + info)
+        verdicts = [number for number, event in zip(actions, events, strict=False) if event.type == "verdict"]
+        if verdicts:
+            db.execute(store_actions._RECEIPTS, {"actor": actor, "ids": json.dumps(verdicts)})
+        if info:
+            db.execute(store_actions._ACK, {"actor": actor, "ids": json.dumps(info), "now": now})
+    result = api_pickup.wait_payload(store, actor, events)
+    for index, value in enumerate(cast(list[dict[str, object]], result["entries"])):
+        value["delivery"] = "action" if index < len(actions) else "info"
+    result["backlog"] = total - len(actions)
+    return ActionPage(result, [event.id for event in events[:len(actions)]], reported)
 
 
 def wait_timeout(query: dict[str, str]) -> float:
