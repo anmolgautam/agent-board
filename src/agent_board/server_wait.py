@@ -1,8 +1,8 @@
 """Authenticated wait stream requests on the Unix listener."""
 
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from itertools import batched
 import json
 import math
@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, cast
 from .errors import InvalidInput, NotAllowed, NotFound, TooManyWaiters
 from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
 from .store import Store
-from . import api_pickup, lease_presence, store_actions, store_roster, store_threads
+from . import api_pickup, lease_presence, server_presence, store_actions, store_roster, store_threads
 from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
 from .store_records import _PUBLIC_TYPES
@@ -41,7 +41,11 @@ class WaitWindow:
 class _Window:
     handle: str
     shown_at: dict[str, float]
-    builders: set[str] = field(default_factory=set)
+    builders: store_roster.BuilderReceipts | None = None
+
+    def close(self) -> None:
+        if self.builders is not None:
+            self.builders.close()
 
 
 class _WindowHistory:
@@ -57,6 +61,7 @@ class _WindowHistory:
         if window is None:
             return frozenset()
         if window.handle != handle:
+            window.close()
             del self._windows[actor]
             return frozenset()
         cutoff = self._now() - _SHOWN_SECONDS
@@ -65,10 +70,13 @@ class _WindowHistory:
     def forget(self, actor: str, handle: str) -> None:
         window = self._windows.get(actor)
         if window is not None and window.handle == handle:
+            window.close()
             del self._windows[actor]
 
     def clear(self) -> None:
         """Forget every window, as a restart would."""
+        for window in self._windows.values():
+            window.close()
         self._windows.clear()
 
 
@@ -107,10 +115,10 @@ class ShownActions(_WindowHistory):
             self._windows.move_to_end(actor)
         return hidden
 
-    def shown_builders(self, actor: str, handle: str) -> Collection[str]:
-        """Builder receipts last for the window, independently of expiring actions."""
+    def shown_builders(self, actor: str, handle: str) -> store_roster.BuilderReceipts | None:
+        """Return the lead window's current idle-spell receipts."""
         window = self._windows.get(actor)
-        return window.builders if window is not None and window.handle == handle else ()
+        return window.builders if window is not None and window.handle == handle else None
 
     def new_reports(self, actor: str, handle: str, seen: Iterable[str]) -> set[str]:
         """An old client report cannot restart the clock for a known display."""
@@ -120,15 +128,16 @@ class ShownActions(_WindowHistory):
         self._windows.move_to_end(actor)
         return {key for key in seen if key not in window.shown_at}
 
-    def record(self, actor: str, handle: str, event_ids: Iterable[str], *, at: float | None = None, builders: Iterable[str] = ()) -> None:
+    def record(self, actor: str, handle: str, event_ids: Iterable[str], *, at: float | None = None) -> None:
         """Keep first-display times and evict the least recently used window at capacity."""
         window = self._windows.get(actor)
         if window is None or window.handle != handle:
             if window is None and len(self._windows) >= _WINDOW_LIMIT:
-                self._windows.popitem(last=False)
+                self._windows.popitem(last=False)[1].close()
+            elif window is not None:
+                window.close()
             window = self._windows[actor] = _Window(handle, {})
         self._windows.move_to_end(actor)
-        window.builders.update(builders)
         now = self._now() if at is None else at
         for event_id in event_ids:
             previous = window.shown_at.get(event_id)
@@ -146,6 +155,13 @@ class ShownActions(_WindowHistory):
             oldest = sorted(window.shown_at, key=window.shown_at.__getitem__)[:overflow]
             for event_id in oldest:
                 del window.shown_at[event_id]
+
+    def record_roster(self, store: Store, actor: str, page: store_roster.WaitRoster) -> None:
+        """Attach the successfully written snapshot to the same window as its actions."""
+        window = self._windows[actor]
+        if window.builders is None:
+            window.builders = store_roster.BuilderReceipts(page.through)
+        window.builders.record(store, page)
 
 
 def seen_ids(values: Mapping[str, object]) -> tuple[tuple[str, ...], dict[str, object]]:
@@ -195,7 +211,7 @@ def action_page(board: "BoardService", actor: str, session: Session, mode: str, 
         reports = board._shown.new_reports(actor, session.handle, seen)
         page = store.classified_page(
             session.name, needs_me=mode == "needs_me", proof=session, shown=hidden, reports=reports,
-            show_once=True, shown_builders=board._shown.shown_builders(actor, session.handle),
+            activity=lambda: server_presence.snapshot_activity(board), show_once=True, shown_builders=board._shown.shown_builders(actor, session.handle),
         )
     else:
         hidden = board._reported.hidden(actor, session.handle)
@@ -387,7 +403,9 @@ def wait_for_page(
                 # A later poll can already own (or have released) the ticket.
                 # A completed write belongs to the still-live window.
                 if board._wait_windows.get(actor) is window:
-                    board._shown.record(actor, ticket.handle, classified.actions, at=displayed_at, builders=classified.roster.builders)
+                    board._shown.record(actor, ticket.handle, classified.actions, at=displayed_at)
+                    if classified.roster.builders:
+                        board._shown.record_roster(board.store, actor, classified.roster)
         return reply
     finally:
         with board._changed:

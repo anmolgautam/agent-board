@@ -1,11 +1,15 @@
 """Roster delivery through the classified Unix wait and its client."""
 
 from contextlib import closing
+import sqlite3
 from unittest.mock import Mock
 
 import pytest
 
+from agent_board import server_presence, store_roster
+from agent_board.board_policy import BoardPolicyContext, resolve_board_policy
 from agent_board.clock import FakeClock
+from agent_board.presence import WaitTicket
 from agent_board.server import _Handler, create_server
 from agent_board.store import Store
 from test_server_show_once import poll_once, request
@@ -46,7 +50,10 @@ def test_join_orders_and_window_receipts(service, builder_first):
     clock.advance(1801)
     assert poll_once(board, lead) == {"timeout": True, "backlog": 0}
     resumed = board.store.resume(lead, "claude")
-    assert poll_once(board, resumed)["roster"] == expected
+    assert poll_once(board, resumed) == {"timeout": True, "backlog": 0}
+    board.record_seen(board.capture_seen(builder.name, builder.handle))
+    assert poll_once(board, resumed)["roster"] == {"builders": [builder.name], "more": 0}
+    assert poll_once(board, resumed) == {"timeout": True, "backlog": 0}
 
 
 def test_assignment_removes_builder_and_closed_task_allows_notice(service):
@@ -139,8 +146,6 @@ def test_roster_queries_use_channel_and_live_member_indexes(service):
         finally:
             db.set_trace_callback(None)
     assert statements
-    # The window-specific predicate was released when the page finished.
-    db.create_function("unseen_builder", 1, bool, deterministic=True)
     plans = [r[3] for sql in statements for r in db.execute("EXPLAIN QUERY PLAN " + sql)]
     assert any("tasks_by_channel_state" in step and "channel=? AND state=?" in step for step in plans)
     assert any("one_live_session" in step for step in plans)
@@ -185,3 +190,161 @@ def test_roster_and_action_share_page_with_independent_receipts(service):
     assert page["roster"] == {"builders": [idle.name], "more": 0}
     assert request(board, lead, "POST", "/wait", legacy, raw=True) == before
     assert poll_once(board, lead) == {"timeout": True, "backlog": 1}
+
+
+@pytest.mark.parametrize("builder_first", [False, True])
+@pytest.mark.parametrize("poll_while_busy", [False, True])
+def test_each_busy_to_idle_spell_returns_once(service, poll_while_busy, builder_first):
+    board, _ = service
+    if builder_first:
+        builder = board.store.join("codex-builder", "codex")
+    lead = take_lead(board)
+    if not builder_first:
+        builder = board.store.join("codex-builder", "codex")
+    for _ in range(2):
+        assert poll_once(board, lead)["roster"]["builders"] == [builder.name]
+        assert "roster" not in poll_once(board, lead)
+        first = board.store.create_task(lead.name, "general", "First", team="codex", builder=builder.name)
+        last = board.store.create_task(lead.name, "general", "Last", team="codex", builder=builder.name)
+        board.store.task_cancel(lead.name, first.task_id, "Finished")
+        if poll_while_busy:
+            assert "roster" not in poll_once(board, lead)
+        board.store.task_cancel(lead.name, last.task_id, "Finished")
+    assert poll_once(board, lead)["roster"]["builders"] == [builder.name]
+    assert "roster" not in poll_once(board, lead)
+
+
+def test_current_snapshot_matches_who_presence_and_archive(service):
+    board, clock = service
+    lead = take_lead(board)
+    policy = resolve_board_policy(BoardPolicyContext())
+    quiet = board.store.join("other-builder", "other")
+    listening = board.store.join("grok-builder", "grok")
+    observed = board.store.join("codex-builder", "codex")
+    archived = board.store.join("claude-builder", "claude", parent=lead)
+    clock.advance(policy.helper_archive_after_seconds + 1)
+    board._waits[listening.name] = WaitTicket(listening.handle, clock.now())
+    for builder in (observed, archived):
+        board.record_seen(board.capture_seen(builder.name, builder.handle))
+    # An ended handle cannot lend its wait to the current window.
+    board._waits[quiet.name] = WaitTicket("old", clock.now())
+    who = board.store.who(lead.name, "general", activity=server_presence.snapshot_activity(board))
+    expected = sorted(a.name for a in who.agents if a.name != lead.name and a.status in {"waiting", "active"})
+    assert expected == sorted([listening.name, observed.name])
+    assert poll_once(board, lead)["roster"]["builders"] == expected
+    assert "roster" not in poll_once(board, lead)
+    del board._waits[listening.name]
+    resumed = board.store.resume(lead, "claude")
+    assert poll_once(board, resumed)["roster"]["builders"] == [observed.name]
+
+
+def test_history_bound_never_recycles_an_idle_notice(service, monkeypatch):
+    board, _ = service
+    monkeypatch.setattr(store_roster, "MAX_IN_MEMORY_BUILDERS", 2)
+    lead = take_lead(board)
+    builders = [board.store.join(f"codex-builder-{i}", "codex", team="claude") for i in range(12)]
+    pages = [poll_once(board, lead)["roster"]["builders"] for _ in range(2)]
+    assert sorted(pages[0] + pages[1]) == sorted(builder.name for builder in builders)
+    receipts = board._shown.shown_builders(lead.name, lead.handle)
+    assert len(receipts.names) <= store_roster.MAX_IN_MEMORY_BUILDERS
+    assert board.store._db.execute("SELECT count(*) FROM temp.roster_receipts").fetchone()[0] == len(builders)
+    for _ in range(2):
+        assert "roster" not in poll_once(board, lead)
+    task = board.store.create_task(lead.name, "general", "Work", builder=builders[-1].name)
+    board.store.task_cancel(lead.name, task.task_id, "Finished")
+    assert poll_once(board, lead)["roster"]["builders"] == [builders[-1].name]
+    assert "roster" not in poll_once(board, lead)
+    board.retire_window(lead)
+    assert board.store._db.execute("SELECT count(*) FROM temp.roster_receipts").fetchone()[0] == 0
+
+
+def test_lead_poll_preserves_prepared_statement(service):
+    board, _ = service
+    lead = take_lead(board)
+    board.store.join("codex-builder", "codex")
+    db = board.store._db
+    # Count preparations of a distinct cacheable statement on the shared connection.
+    reads = []
+
+    def authorized(action, table, column, schema, trigger):
+        if action == sqlite3.SQLITE_READ and table == "channels" and column == "generation":
+            reads.append(column)
+        return sqlite3.SQLITE_OK
+
+    db.set_authorizer(authorized)
+    try:
+        for _ in range(3):
+            db.execute("SELECT generation FROM channels LIMIT 1 /* cache probe */").fetchall()
+            poll_once(board, lead)
+    finally:
+        db.set_authorizer(None)
+    assert reads == ["generation"]
+
+
+@pytest.mark.parametrize("new_page_written", [False, True])
+def test_slow_write_records_only_its_own_idle_spell(service, monkeypatch, new_page_written):
+    board, _ = service
+    lead = take_lead(board)
+    builder = board.store.join("codex-builder", "codex", team="claude")
+    send = _Handler._send
+
+    def finish_task_before_write(handler, *args, **kwargs):
+        monkeypatch.setattr(_Handler, "_send", send)
+        task = board.store.create_task(lead.name, "general", "Work", builder=builder.name)
+        board.store.task_cancel(lead.name, task.task_id, "Finished")
+        if new_page_written:
+            assert poll_once(board, lead)["roster"]["builders"] == [builder.name]
+        return send(handler, *args, **kwargs)
+
+    monkeypatch.setattr(_Handler, "_send", finish_task_before_write)
+    assert poll_once(board, lead)["roster"]["builders"] == [builder.name]
+    if not new_page_written:
+        assert poll_once(board, lead)["roster"]["builders"] == [builder.name]
+    assert "roster" not in poll_once(board, lead)
+
+
+def test_quiet_then_active_preserves_receipt_until_lead_reconnects(service):
+    board, clock = service
+    lead = take_lead(board)
+    builder = board.store.join("codex-builder", "codex")
+    clock.advance(resolve_board_policy(BoardPolicyContext()).quiet_after_seconds)
+    assert poll_once(board, lead)["roster"]["builders"] == [builder.name]
+    clock.advance(1)
+    assert "roster" not in poll_once(board, lead)
+    board.record_seen(board.capture_seen(builder.name, builder.handle))
+    assert "roster" not in poll_once(board, lead)
+    resumed = board.store.resume(lead, "claude")
+    assert poll_once(board, resumed)["roster"]["builders"] == [builder.name]
+
+
+def test_waiting_for_can_accompany_an_info_page(service):
+    board, _ = service
+    lead = take_lead(board)
+    builder = board.store.join("codex-builder", "codex", team="claude")
+    task = board.store.create_task(lead.name, "general", "Review", reviewer=builder.name)
+    info = board.store.post(lead.name, task.task_id, "Progress")
+    page = poll_once(board, builder, mode="all")
+    assert any(row["id"] == info.id and row["delivery"] == "info" for row in page["entries"])
+    assert page["waiting_for"] == lead.name
+
+
+def test_bound_pending_count_skips_roster_reads(service, monkeypatch):
+    board, _ = service
+    lead = take_lead(board)
+    roster_read = Mock(side_effect=AssertionError("unexpected roster query"))
+    monkeypatch.setattr(store_roster, "read", roster_read)
+    assert board.store.pending_count(lead) == 0
+    roster_read.assert_not_called()
+
+
+def test_reassignment_between_polls_starts_another_idle_spell(service):
+    board, _ = service
+    lead = take_lead(board)
+    first = board.store.join("codex-builder", "codex", team="claude")
+    second = board.store.join("grok-builder", "grok", team="claude")
+    assert poll_once(board, lead)["roster"]["builders"] == [first.name, second.name]
+    task = board.store.create_task(lead.name, "general", "Work")
+    board.store.task_assign(lead.name, task.task_id, builder=first.name)
+    board.store.task_assign(lead.name, task.task_id, builder=second.name)
+    assert poll_once(board, lead)["roster"]["builders"] == [first.name]
+    assert "roster" not in poll_once(board, lead)
