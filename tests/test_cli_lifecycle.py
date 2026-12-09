@@ -149,4 +149,5 @@ def test_cli_down_in_an_agent_window_stops_nothing(tmp_path, monkeypatch, capsys
     assert cli.main() == 3
     err = capsys.readouterr().err
     assert err.startswith("owner_terminal_only") and "board down" in err
+    assert "real terminal app" in err
     assert "board open" not in err and "board up" not in err

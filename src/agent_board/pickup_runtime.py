@@ -66,7 +66,9 @@ class PickupRuntime:
                 return False
             version = self._version_probe(self._paths.codex_path_file, self._paths.state)
             self._wake_available = version == "supported"
-            if not self._wake_available:
+            if version == "unavailable":
+                _LOG.info("wake_runtime_%s", version)
+            elif version == "unsupported":
                 _LOG.warning("wake_runtime_%s", version)
             with self._store._write():
                 store_wake.recover_startup(self._store._db)

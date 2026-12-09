@@ -39,6 +39,12 @@ _MAX_THREAD_PAGES = 20
 _JOIN_LOG = logging.getLogger(f"{__name__}.join")
 _JOIN_LOG.addHandler(logging.NullHandler())  # The CLI renders its own warning on stderr.
 
+_RESUME_COMMAND = "board join NAME --resume HANDLE --kind KIND"
+_RECOVER_IDENTITY = (
+    f"Use {_RESUME_COMMAND} with your saved handle, or ask the person who launched you for your selector. "
+    "With a selector, run board --as NAME@HANDLE <command>."
+)
+
 _HINTS = {
     "already_claimed": "Another session holds this task.",
     "already_exists": "That name is already registered.",
@@ -58,13 +64,13 @@ _HINTS = {
     "rotation_failed": "Rotation did not happen; old sign-ins stay valid. Run board open --rotate again.",
     "rotation_pending": "Rotation saved; run board open to finish.",
     "owner_refused": "Restart the board server if it predates board open; otherwise check the owner token file.",
-    "owner_terminal_only": "Ask the owner to run board open or board up in their own terminal.",
+    "owner_terminal_only": "Ask the owner to run board open, board up, or board down from a real terminal app.",
     "browser_open_failed": "Check the local browser and run board open again.",
     "stale_pickup": "Read the thread; that request was replaced or closed.",
     "session_replaced": "Stop using this window. Its session has been replaced.",
     "identity_conflict": "Use the same identity for --as and BOARD_AS.",
-    "no_window": "No window identity is selected. Fix: board join, then board --as NAME@HANDLE <command>.",
-    "explicit_identity": "This window has no implicit identity. Fix: board join, then board --as NAME@HANDLE <command>.",
+    "no_window": f"No window identity is selected. {_RECOVER_IDENTITY}",
+    "explicit_identity": f"This window has no implicit identity. {_RECOVER_IDENTITY}",
     "pick_board": "This window is bound to more than one board. Fix: pass --channel B, or board --as NAME@HANDLE <command>.",
     "board_running": "Another board is already serving this database or state directory.",
     "socket_path_too_long": "Choose a shorter BOARD_STATE path.",
@@ -80,7 +86,7 @@ _HINTS = {
     "wrong_repo": "Use a checkout of the channel repository. Its lead binds the channel with board repo attach.",
     "branch_required": "Check the channel's bound working branch.",
     "claim_changed": "Read the handoff for the current stale claim.",
-    "not_in_team": "Check the agent's membership in the task team.",
+    "not_in_team": "Run board who --channel CHANNEL to check team membership.",
     "lead_cannot_build": "Assign a team member to build.",
     "files_overlap": "Check the owned paths on other unfinished tasks.",
     "coordinator_taken": "Use --replace for an authorized handover.",
@@ -92,7 +98,7 @@ _HINTS = {
     "use_doc_command": "Use board doc comment DOC-N for document discussion.",
     "not_a_task": "Use a task ID for workflow commands.",
     "no_route": "Check the channel lead and team coordinator.",
-    "no_team": "Choose a team in this channel.",
+    "no_team": "Run board who --channel CHANNEL to find an existing team.",
     "not_allowed": "Check your board identity and role.",
     "not_found": "Check the task, event, or agent identifier.",
     "port_in_use": "Choose another port with board serve --port.",
@@ -456,6 +462,8 @@ def _serve(paths: Paths, port: int, selected: str | None, output: _Output) -> No
             else:
                 output.show({"opened": True}, "Opened the board.")
                 return
+        hint = "To open the owner page, run board open from a real terminal app."
+        output.show({"hint": hint}, hint, stream=sys.stderr)
         output.show({"running": True}, "Board running.")
 
     try:
@@ -542,6 +550,12 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
         _JOIN_LOG.warning("join_binding_skipped %s", binding_skip)
         warning = f"Window binding skipped ({binding_skip}). Use the selector printed by join."
         output.show({"warning": warning, "code": binding_skip}, f"Warning: {warning}", stream=sys.stderr)
+    if join_window is not None and join_window.kind is not None and cli_identity.has_join_twin(paths, session, join_window.kind):
+        warning = (
+            "An agent with the same base name is already registered in this channel. Use the printed selector to run board who. "
+            f"If it is your earlier identity, run {_RESUME_COMMAND}."
+        )
+        output.show({"warning": warning, "code": "join_same_role_kind"}, f"Warning: {warning}", stream=sys.stderr)
 
 
 def _read_thread(session: _Session, task: str, read_all: bool) -> dict[str, object]:
