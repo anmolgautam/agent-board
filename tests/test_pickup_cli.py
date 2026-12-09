@@ -227,7 +227,10 @@ def acker(monkeypatch, capsys):
             elif (method, path) == ("POST", "/ack"):
                 reply = acks.pop(0) if acks else {"acked": 1}
             elif (method, path) == ("GET", "/pending"):
-                reply = pending if isinstance(pending, Exception) else {"entries": [EVENTS[event_id] for event_id in pending]}
+                if isinstance(pending, (Exception, dict)):
+                    reply = pending
+                else:
+                    reply = {"entries": [EVENTS[event_id] for event_id in pending]}
             if reply is None:
                 pytest.fail(f"unexpected request {method} {path}")
             if isinstance(reply, Exception):
@@ -397,3 +400,23 @@ def test_a_replayed_receipt_does_not_claim_a_finished_duty(acker):
 def test_a_failed_pending_check_drops_the_still_owed_note(acker):
     status, output, _ = acker(["ack", "e-107"], pending=Busy())
     assert (status, output.out) == (0, "e-107 picked up (review request T5 at def5678)\n")
+
+
+
+@pytest.mark.parametrize("reply", [
+    {"entries": [{"id": {"nested": "e-112"}, "type": "state.stale"}]},
+    {"entries": [{"id": ["e-112"]}]},
+    {"entries": [{"type": "state.stale"}]},
+    {"entries": [{"id": "e-01"}]},
+    {"entries": "e-112"},
+    {},
+])
+def test_a_malformed_pending_reply_still_reports_every_id(acker, reply):
+    # The acks are already committed; a bad pending reply must not erase the batch's output.
+    status, output, _ = acker(["ack", "e-112", "e-107", "e-110"], pending=reply)
+    assert status == 1 and not output.err
+    assert output.out.splitlines() == [
+        "e-112 acked; pending check refused: invalid_response. Fix: board whoami lists it if it is still pending",
+        "e-107 picked up (review request T5 at def5678)",
+        "e-110 acked",
+    ]

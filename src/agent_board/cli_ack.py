@@ -110,12 +110,10 @@ def _settle(client: Client, results: list[dict[str, object]]) -> None:
     A stale notice or an id missing from the inbox that is still pending is not cleared. A
     still-owed note is shown only while the request is pending, and dropped if the read fails.
     """
-    from .cli import _records
-
     if not results:
         return
     try:
-        pending = {entry.get("id") for entry in _records(client.request("GET", "/pending").get("entries"))}
+        pending = _pending_ids(client)
     except BoardError as error:
         # The acks already happened; report them with the failed check instead of hiding them.
         for result in results:
@@ -139,6 +137,19 @@ def _settle(client: Client, results: list[dict[str, object]]) -> None:
                 f"Fix: run board wait to receive it, then board ack {event_id}"))
         elif skipped:
             result["line"] = f"{event_id} acked; not in your inbox"
+
+
+def _pending_ids(client: Client) -> set[str]:
+    """Read the caller's pending action ids; a malformed reply raises ``InvalidResponse``."""
+    from .cli import _records
+
+    ids = set()
+    for entry in _records(client.request("GET", "/pending").get("entries")):
+        event_id = entry.get("id")
+        if not isinstance(event_id, str) or not _EVENT.fullmatch(event_id):
+            raise InvalidResponse()
+        ids.add(event_id)
+    return ids
 
 
 def _skipped(result: dict[str, object]) -> int:
