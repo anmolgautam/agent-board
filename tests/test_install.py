@@ -186,7 +186,7 @@ def test_editable_links_require_opt_in(git_root, installation, monkeypatch):
     checkout_skill.symlink_to(tracked, target_is_directory=True)
     monkeypatch.setattr(release, "packaged_skill", lambda: checkout_skill)
     tool = home / ".codex"
-    tool.mkdir()
+    (tool / "skills").mkdir(parents=True)
     link = tool / "skills/agent-board"
 
     plan = init_repository(git_root)
@@ -360,7 +360,7 @@ def test_init_prints_copyable_channel_invitation(git_root, installation, dry_run
 @pytest.mark.parametrize("broken", [False, True])
 def test_init_conflict_blocks_entire_install(git_root, installation, dry_run, broken):
     home, _ = installation
-    (home / ".claude").mkdir()
+    (home / ".claude/skills").mkdir(parents=True)
     link = home / ".codex/skills/agent-board"
     link.parent.mkdir(parents=True)
     target = home / "previous"
@@ -372,7 +372,7 @@ def test_init_conflict_blocks_entire_install(git_root, installation, dry_run, br
     assert str(link) in result.text()
     assert "--force" in result.text()
     assert link.readlink() == target
-    assert not (home / ".claude/skills").exists()
+    assert list((home / ".claude/skills").iterdir()) == []
     assert list(git_root.iterdir()) == [git_root / ".git"]
 
 
@@ -403,7 +403,7 @@ def test_init_cli_force_is_explicit_and_previewed(git_root, installation, monkey
     target = home / "previous"
     target.mkdir()
     link.symlink_to(target)
-    (home / ".claude").mkdir()
+    (home / ".claude/skills").mkdir(parents=True)
     other = home / ".claude/skills/agent-board"
     monkeypatch.chdir(git_root)
     monkeypatch.setenv("BOARD_HOME", str(home / "data"))
@@ -432,3 +432,20 @@ def test_init_cli_force_is_explicit_and_previewed(git_root, installation, monkey
     inode = link.lstat().st_ino
     assert invoke()[0] == 0
     assert link.lstat().st_ino == inode
+
+
+@pytest.mark.parametrize("config_dir", [".claude", ".codex"])
+def test_config_directory_alone_does_not_create_skill_links(config_dir, git_root, installation):
+    home, _ = installation
+    (home / config_dir).mkdir()
+    assert install_skills() == ()
+    init_repository(git_root)
+    assert not (home / config_dir / "skills").exists()
+
+
+@pytest.mark.parametrize("config_dir", [".claude", ".codex"])
+def test_existing_skills_directory_still_gets_a_link(config_dir, git_root, installation):
+    home, source = installation
+    (home / config_dir / "skills").mkdir(parents=True)
+    init_repository(git_root)
+    assert (home / config_dir / "skills/agent-board").resolve(strict=True) == source

@@ -34,23 +34,37 @@ def is_dev_skill(source: Path) -> bool:
     return source.is_symlink() or (source / "SKILL.md").is_symlink()
 
 
-def skill_locations(*, home: Path | None = None, tool_dirs: tuple[Path, ...] | None = None) -> tuple[Path, ...]:
-    """Find agent skill destinations, with optional explicit skill parent directories."""
-    if tool_dirs is not None:
-        return tuple(directory / "agent-board" for directory in tool_dirs)
+def _skill_parents(home: Path | None) -> tuple[tuple[str, Path], ...]:
     xdg = Path(os.environ.get("XDG_CONFIG_HOME", "")) if home is None else Path()
     home = home or Path.home()
     if not xdg.is_absolute():
         xdg = home / ".config"
-    locations = []
-    for executable in ("claude", "codex"):
-        config = home / f".{executable}"
-        if config.is_dir() or which(executable):
-            locations.append(config / "skills")
-    for config in (xdg / "opencode/skills", home / ".cursor/skills"):
-        if config.is_dir():
-            locations.append(config)
+    return (
+        ("claude", home / ".claude/skills"), ("codex", home / ".codex/skills"),
+        ("opencode", xdg / "opencode/skills"), ("cursor", home / ".cursor/skills"),
+    )
+
+
+def skill_locations(*, home: Path | None = None, tool_dirs: tuple[Path, ...] | None = None) -> tuple[Path, ...]:
+    """Find agent skill destinations, with optional explicit skill parent directories.
+
+    Claude and Codex count when their command is on PATH or their skills directory exists;
+    a bare config directory does not. OpenCode and Cursor need their skills directory.
+    """
+    if tool_dirs is not None:
+        return tuple(directory / "agent-board" for directory in tool_dirs)
+    locations = [
+        skills for name, skills in _skill_parents(home)
+        if skills.is_dir() or (name in ("claude", "codex") and which(name))
+    ]
     return tuple(location / "agent-board" for location in locations)
+
+
+def all_skill_locations(*, home: Path | None = None, tool_dirs: tuple[Path, ...] | None = None) -> tuple[Path, ...]:
+    """List every place a skill link could have been installed, whether or not the tool is present."""
+    if tool_dirs is not None:
+        return tuple(directory / "agent-board" for directory in tool_dirs)
+    return tuple(skills / "agent-board" for _, skills in _skill_parents(home))
 
 
 def matches_skill(path: Path, source: Path) -> bool:
