@@ -1,12 +1,13 @@
 """Resolve post recipients and derive current wait duties from board records."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 import json
 import re
 import sqlite3
 from typing import TYPE_CHECKING, Literal
 
+from . import store_roster
 from .errors import InvalidInput, NotAllowed
 from .store_identity import Session
 
@@ -16,6 +17,7 @@ from .store_records import Event
 
 if TYPE_CHECKING:
     from .store import Store
+    from .store_presence import PresenceActivity
 
 MAX_SHOWN_ACTIONS = 500
 
@@ -249,11 +251,21 @@ def _count_after(db: sqlite3.Connection, params: dict[str, str | int], last: int
 
 
 def pending_count(store: "Store", session: Session) -> int:
-    """Count a classified timeout that terminates before selecting a page."""
+    """Count pending actions for the authenticated window."""
     store.expire_due()
     with store._read():
         actor = store.authenticate(session).name
         return _count_after(store._db, _params(store, actor, None, MAX_PAGE_SIZE), 0)
+
+
+def timeout_status(store: "Store", session: Session) -> tuple[int, str | None]:
+    """Read a terminal timeout without delivering any actions or roster notices."""
+    store.expire_due()
+    with store._read() as now:
+        actor = store.authenticate(session).name
+        params = _params(store, actor, None, MAX_PAGE_SIZE)
+        roster = store_roster.read(store._db, actor, str(params["channels"]), now=now, terminal=True)
+        return _count_after(store._db, params, 0), roster.waiting_for
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,11 +305,13 @@ class ClassifiedPage:
     entries: list[Delivery]
     reported: list[str]
     pending_count: int | None
+    roster: store_roster.WaitRoster = store_roster.EMPTY
 
 
 def classified_page(
     store: "Store", actor: str, *, needs_me: bool = False, limit: int = MAX_PAGE_SIZE, proof: Session | None = None,
     shown: Collection[str] = (), reports: Collection[str] = (), show_once: bool = False,
+    shown_builders: store_roster.BuilderReceipts | None = None, activity: "Callable[[], PresenceActivity] | None" = None,
 ) -> ClassifiedPage:
     """Select duties and consume only the informational tail of this page atomically.
 
@@ -346,7 +360,13 @@ def classified_page(
         if info:
             db.execute(_ACK, {"actor": actor, "ids": json.dumps(info), "now": now})
         entries = [Delivery(event, "action" if i < len(actions) else "info") for i, event in enumerate(events)]
-        return ClassifiedPage(entries, [f"e-{n}" for n in sorted(reported)], total)
+        roster = store_roster.EMPTY
+        if show_once:
+            roster = store_roster.read(db, actor, str(params["channels"]), now=now, receipts=shown_builders, activity=activity)
+    if shown_builders is not None:
+        # Advance only after committing any invalidations in the temporary table.
+        shown_builders.checked_through = max(shown_builders.checked_through, roster.through)
+    return ClassifiedPage(entries, [f"e-{n}" for n in sorted(reported)], total, roster)
 
 
 def wait_page(

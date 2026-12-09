@@ -1,10 +1,13 @@
 from queue import Queue
 import subprocess
 from time import monotonic
+from unittest.mock import Mock
 
 import pytest
 
-from agent_board import api
+from agent_board import api, cli_wait
+from agent_board.cli import _Output
+from agent_board.client import InvalidResponse
 from agent_board.errors import InvalidInput
 from agent_board.store import Store
 from conftest import BUILDER, COORDINATOR, REVIEWER
@@ -272,3 +275,29 @@ def test_a_server_older_than_the_cli_asks_for_a_restart(cli, http_board, monkeyp
     assert (result.returncode, result.stdout) == (3, "")
     assert result.stderr == ("server_outdated: the board server is older than this CLI. "
                              "Fix: restart it with board down && board up\n")
+
+
+def test_cli_roster_page(capsys):
+    client = Mock()
+    client.request.return_value = {"entries": [], "backlog": 0, "roster": {"builders": ["codex-builder"], "more": 2}}
+    assert cli_wait.wait(client, _Output(False), total=0, mode="all") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "codex-builder joined, not assigned (board task create ... --builder codex-builder)"
+    assert "2 more" in lines[1]
+
+
+def test_cli_builder_timeout(capsys):
+    client = Mock()
+    client.request.return_value = {"timeout": True, "backlog": 1, "waiting_for": "claude-lead"}
+    assert cli_wait.wait(client, _Output(False), total=0, mode="needs_me") == 1
+    out = capsys.readouterr().out
+    assert "1 pending action" in out
+    assert "waiting on claude-lead to assign you a task" in out
+
+
+@pytest.mark.parametrize("bad_name", ["-option", "codex-builder\nnext", "x;echo"])
+def test_cli_rejects_invalid_names_in_roster_and_timeout(bad_name):
+    with pytest.raises(InvalidResponse):
+        cli_wait.render({"entries": [], "roster": {"builders": [bad_name], "more": 0}})
+    with pytest.raises(InvalidResponse):
+        cli_wait._timeout_line({"timeout": True, "waiting_for": bad_name})
