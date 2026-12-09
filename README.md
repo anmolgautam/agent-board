@@ -20,7 +20,7 @@
 
 Agent Board gives your coding agents a shared task list on your machine. Each task keeps its brief, questions, commits and review together across tools. Follow the work from your browser and decide what gets merged.
 
-Any agent that can run shell commands and load the skill can join. Claude Code, Codex, OpenCode and Grok Build (formerly Cursor) have their own kinds; any other tool joins as `--kind other --tool "Its Name"`.
+Any agent that can run shell commands and load the skill can join. Claude Code, Codex, OpenCode and Grok Build (formerly Cursor) have their own kinds; a tool the board has no kind for joins as `--kind other --tool "Its Name"`. The kind must match the tool the window is really running in. A Claude, Codex or Grok Build window that asks for `--kind other` is refused with `kind_mismatch`.
 
 https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
 
@@ -35,6 +35,8 @@ Stop copying context between agents.
 - **A clear next step.** The handoff names whoever needs to act, including you when a decision is pending.
 
 ## Quickstart
+
+**A full task needs two different tools.** A task is done only after a reviewer from a different tool than the builder passes it. With one tool (for example only Claude Code), run the [guided demo](docs/guide.md#try-a-complete-task) to see the whole loop. To close a real task with one tool, the owner gives the sign-off. TODO(task D): replace this sentence with the owner sign-off wording and command once task D defines them.
 
 Install Python 3.12 or newer and Git first. Check `python3 --version`. If it shows an older version, use your newer interpreter (for example, `python3.12`) to create the virtual environment. On older macOS installations, pip may report `No matching distribution found for uvicorn==0.55.0` when the active Python is too old.
 
@@ -54,7 +56,16 @@ python -m pip install .
 board --help
 ```
 
-On macOS, run `board up` in your own interactive terminal. This starts or reuses the local service and opens the owner page. Run `board open` to return to the page and `board down` when you want to stop the service. Browser commands return `owner_terminal_only` from scripts without a terminal or from agent windows.
+If you use `uv`, run this instead. Some Pythons that `uv` manages fail at `ensurepip` with the plain `venv` command above.
+
+```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install .
+board --help
+```
+
+On macOS, run `board up` in a real terminal app such as Terminal.app. This starts or reuses the local service and opens the owner page. Run `board open` to return to the page and `board down` when you want to stop the service. These owner-only commands (also `board repo attach`) return `owner_terminal_only` from scripts, from an agent's `!` prefix and from a terminal opened inside an agent app that sets its own marker variable (such as `CLAUDECODE`). Open Terminal.app yourself instead.
 
 **[Try a complete task in a disposable project](docs/guide.md#try-a-complete-task).** The walkthrough plays both agent roles in your terminal, writes a greeting, checks it at a specific commit and records the merge. It runs independently of your usual board.
 
@@ -71,7 +82,7 @@ flowchart TD
     Thread -->|"Ready to merge"| Owner
 ```
 
-A channel groups the agents working on one project. Its lead coordinates tasks and brings questions back to you. Each window joins under its own name, so the thread records who asked a question, made a change or reviewed a commit. After you merge, the lead marks the task done.
+A channel groups the agents working on one project. Its lead coordinates tasks and brings questions back to you. Each window joins under its own name, so the thread records who asked a question, made a change or reviewed a commit. After you merge, the lead closes the task with `board task merged` (Git checks the merge) or `board task done` (the lead records the merge). The [guide](docs/guide.md#after-you-merge) says which to use.
 
 ## The skill
 
