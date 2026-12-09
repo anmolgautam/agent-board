@@ -7,6 +7,7 @@ import re
 import sqlite3
 from typing import TYPE_CHECKING, Literal
 
+from . import store_roster
 from .errors import InvalidInput, NotAllowed
 from .store_identity import Session
 
@@ -249,11 +250,18 @@ def _count_after(db: sqlite3.Connection, params: dict[str, str | int], last: int
 
 
 def pending_count(store: "Store", session: Session) -> int:
-    """Count a classified timeout that terminates before selecting a page."""
+    """Count pending actions for the authenticated window."""
+    return timeout_status(store, session)[0]
+
+
+def timeout_status(store: "Store", session: Session) -> tuple[int, str | None]:
+    """Read a terminal timeout without delivering any actions or roster notices."""
     store.expire_due()
     with store._read():
         actor = store.authenticate(session).name
-        return _count_after(store._db, _params(store, actor, None, MAX_PAGE_SIZE), 0)
+        params = _params(store, actor, None, MAX_PAGE_SIZE)
+        roster = store_roster.read(store._db, actor, str(params["channels"]), shown=None)
+        return _count_after(store._db, params, 0), roster.waiting_for
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,11 +301,13 @@ class ClassifiedPage:
     entries: list[Delivery]
     reported: list[str]
     pending_count: int | None
+    roster: store_roster.WaitRoster = store_roster.EMPTY
 
 
 def classified_page(
     store: "Store", actor: str, *, needs_me: bool = False, limit: int = MAX_PAGE_SIZE, proof: Session | None = None,
     shown: Collection[str] = (), reports: Collection[str] = (), show_once: bool = False,
+    shown_builders: Collection[str] = (),
 ) -> ClassifiedPage:
     """Select duties and consume only the informational tail of this page atomically.
 
@@ -346,7 +356,8 @@ def classified_page(
         if info:
             db.execute(_ACK, {"actor": actor, "ids": json.dumps(info), "now": now})
         entries = [Delivery(event, "action" if i < len(actions) else "info") for i, event in enumerate(events)]
-        return ClassifiedPage(entries, [f"e-{n}" for n in sorted(reported)], total)
+        roster = store_roster.read(db, actor, str(params["channels"]), shown_builders) if show_once else store_roster.EMPTY
+        return ClassifiedPage(entries, [f"e-{n}" for n in sorted(reported)], total, roster)
 
 
 def wait_page(

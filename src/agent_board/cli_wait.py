@@ -1,7 +1,7 @@
 """CLI for `wait` (chained polls, shown-once actions), the `whoami` pending list and `wait --follow`.
 
 `wait` chains server polls of at most 30 s up to `--timeout` and returns on the first page
-that brings an action or info line (spec 3.3). Each printed line starts with its event id;
+that brings an action, info line or roster notice. Each event line starts with its id;
 each action is followed by a `clear:` line built from fixed text and validated ids only.
 Every classified poll opts in to server show-once (`show_once: true`): the server hides an
 action from this window for 30 minutes after it wrote it, and reports how many pending
@@ -20,10 +20,10 @@ from urllib.error import URLError
 from . import cli_ack
 from .cli_identity import resolve_acting
 from .client import Client, InvalidResponse, Unreachable
-from .errors import IdentityConflict, InvalidInput
+from .errors import IdentityConflict, InvalidInput, NotAllowed
 from .paths import Paths
 from .release import RESTART_COMMAND
-from .store_identity import window
+from .store_identity import canonical_name, window
 
 if TYPE_CHECKING:
     from .cli import _Output, _Session
@@ -106,11 +106,14 @@ def _timeout_line(result: dict[str, object]) -> str:
     backlog = result.get("backlog", 0)
     if type(backlog) is not int or backlog < 0:
         raise InvalidResponse()
-    if backlog == 0:
-        return "timeout"
+    line = "timeout"
     if backlog == 1:
-        return "timeout; 1 pending action was already shown. See it with board whoami"
-    return f"timeout; {backlog} pending actions were already shown. See them with board whoami"
+        line += "; 1 pending action was already shown. See it with board whoami"
+    elif backlog:
+        line += f"; {backlog} pending actions were already shown. See them with board whoami"
+    if "waiting_for" in result:
+        line += f"\nwaiting on {_agent_name(result['waiting_for'])} to assign you a task"
+    return line
 
 
 def whoami(session: _Session, output: _Output) -> int:
@@ -130,7 +133,7 @@ def whoami(session: _Session, output: _Output) -> int:
 def render(result: dict[str, object]) -> tuple[str, list[str]]:
     """Render a page and return its text and the action ids it shows.
 
-    Every line starts with its event id, and each action is followed by its clear line. Each
+    Every event line starts with its id, and each action is followed by its clear line. Each
     action entry also gains a ``clear`` field, so the JSON form carries the same command.
     """
     from .cli import _event, _record, _records, _routed_helpers
@@ -149,7 +152,26 @@ def render(result: dict[str, object]) -> tuple[str, list[str]]:
             event["clear"] = clear_line(event)
             lines.append(f"{_event_id(event)} clear: {event['clear']}")
             actions.append(_event_id(event))
+    if "roster" in result:
+        roster = _record(result["roster"])
+        builders, more = roster.get("builders"), roster.get("more")
+        if not isinstance(builders, list) or type(more) is not int or more < 0:
+            raise InvalidResponse()
+        for value in builders:
+            name = _agent_name(value)
+            lines.append(f"{name} joined, not assigned (board task create ... --builder {name})")
+        if more:
+            lines.append(f"{more} more unassigned. See board who")
     return "\n".join(lines), actions
+
+
+def _agent_name(value: object) -> str:
+    if not isinstance(value, str):
+        raise InvalidResponse()
+    try:
+        return canonical_name(value)
+    except (InvalidInput, NotAllowed) as error:
+        raise InvalidResponse() from error
 
 
 def clear_line(event: dict[str, object]) -> str:
