@@ -408,6 +408,7 @@ def test_a_failed_pending_check_drops_the_still_owed_note(acker):
     {"entries": [{"id": ["e-112"]}]},
     {"entries": [{"type": "state.stale"}]},
     {"entries": [{"id": "e-01"}]},
+    {"entries": [{"id": "e-9223372036854775808"}]},
     {"entries": "e-112"},
     {},
 ])

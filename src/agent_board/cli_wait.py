@@ -10,7 +10,6 @@ A response that never arrives is never printed, so it never hides an action.
 from __future__ import annotations
 
 from argparse import Namespace
-from contextlib import suppress
 import json
 import os
 import re
@@ -61,8 +60,13 @@ def dispatch(args: Namespace, session: _Session, proof: Session, output: _Output
 
 
 def wait(client: Client, seen: _SeenFile, output: _Output, *, total: float, mode: str) -> int:
-    """Chain polls for up to ``total`` seconds: 0 with a page, 1 on timeout, 4 when replaced."""
+    """Chain polls for up to ``total`` seconds: 0 with a page, 1 on timeout, 4 when replaced.
+
+    Raises ``LocalFiles`` (exit 3) when the seen file cannot be written or the sent report
+    cannot be removed, after printing any page, so a wait loop stops instead of repeating.
+    """
     reported = seen.read()
+    stuck = False  # The sent report could not be removed: it must not be resent forever.
     deadline = monotonic() + total
     reply_deadline = deadline + _REPLY_GRACE_SECONDS
     while True:
@@ -82,16 +86,21 @@ def wait(client: Client, seen: _SeenFile, output: _Output, *, total: float, mode
             result = _TIMEOUT
         if reported:
             # The server recorded the ids when this poll began; report them only once.
-            seen.forget(reported)
+            stuck = not seen.forget(reported)
             reported = ()
         if result == _REPLACED:
+            if stuck:
+                raise LocalFiles()
             output.show(result, _REPLACED_LINE)
             return EXIT_REPLACED
         if result != _TIMEOUT:
             text, shown = render(result)
             output.show(result, text)
             # Save only after printing: an id that was never shown is never hidden.
+            # A saved page also replaces a report that could not be removed.
             seen.save(shown)
+            if stuck and not shown:
+                raise LocalFiles()
             return 0
         # A server that ends a poll early must not cause a busy retry loop.
         remaining = poll_end - monotonic()
@@ -99,6 +108,8 @@ def wait(client: Client, seen: _SeenFile, output: _Output, *, total: float, mode
             sleep(remaining)
         if monotonic() >= deadline:
             break
+    if stuck:
+        raise LocalFiles()
     output.show(_TIMEOUT, "timeout")
     return EXIT_TIMEOUT
 
@@ -228,11 +239,15 @@ class _SeenFile:
         except OSError:
             raise LocalFiles() from None
 
-    def forget(self, ids: tuple[str, ...]) -> None:
+    def forget(self, ids: tuple[str, ...]) -> bool:
+        """Remove the sent report; False when it is still on disk and would be sent again."""
         # Another wait for this window may have saved a newer page since; keep that one.
         if self.read() == ids:
-            with suppress(OSError):
+            try:
                 self._path.unlink(missing_ok=True)
+            except OSError:
+                return False
+        return True
 
 
 def _cached_id(value: object) -> bool:

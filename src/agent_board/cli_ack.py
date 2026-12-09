@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from .client import Client, InvalidResponse
-from .errors import BoardError, NotAllowed, StalePickup, TooLarge
-from .store_common import MAX_PAGE_SIZE
+from .errors import BoardError, InvalidInput, NotAllowed, StalePickup, TooLarge
+from .store_common import MAX_PAGE_SIZE, _id_number
 
 if TYPE_CHECKING:
     from .cli import _Output
@@ -146,8 +146,12 @@ def _pending_ids(client: Client) -> set[str]:
     ids = set()
     for entry in _records(client.request("GET", "/pending").get("entries")):
         event_id = entry.get("id")
-        if not isinstance(event_id, str) or not _EVENT.fullmatch(event_id):
+        if not isinstance(event_id, str):
             raise InvalidResponse()
+        try:
+            _id_number(event_id, "e-")
+        except InvalidInput:
+            raise InvalidResponse() from None
         ids.add(event_id)
     return ids
 

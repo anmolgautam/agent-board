@@ -228,6 +228,46 @@ def test_a_cached_id_the_server_would_refuse_is_dropped(board_wait, cached):
     assert status == 1 and calls[0]["seen"] == ["e-2"]
 
 
+@pytest.fixture
+def stuck_seen(monkeypatch):
+    """Make removing a .seen file fail, as in a read-only sessions directory."""
+    import pathlib
+
+    unlink = pathlib.Path.unlink
+
+    def refuse(path, *args, **kwargs):
+        if path.name.endswith(".seen"):
+            raise PermissionError()
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "unlink", refuse)
+
+
+@pytest.mark.parametrize("reply", [TIMEOUT, REPLACED])
+def test_a_sent_report_that_cannot_be_removed_stops_the_loop(board_wait, stuck_seen, reply):
+    # Left on disk, the same ids would be resent by every wait and keep the server hiding them.
+    board_wait(["wait"], [ENTRIES])
+    status, output, calls, _ = board_wait(["wait"], [reply])
+    assert calls[0]["seen"] == ["e-1"]
+    assert (status, output.out) == (3, "") and output.err.startswith("local_files")
+
+
+def test_a_page_without_actions_prints_before_the_removal_failure(board_wait, stuck_seen):
+    board_wait(["wait"], [ENTRIES])
+    status, output, _, _ = board_wait(["wait"], [{"entries": [INFO]}])
+    assert status == 3 and output.out.startswith("e-2 info")
+    assert output.err.startswith("local_files")
+
+
+def test_a_page_with_actions_replaces_the_report_it_could_not_remove(board_wait, stuck_seen):
+    board_wait(["wait"], [ENTRIES])
+    newer = {**POST, "id": "e-3"}
+    status, output, _, _ = board_wait(["wait"], [{"entries": [newer]}])
+    assert status == 0 and output.out.startswith("e-3 action")
+    _, _, calls, _ = board_wait(["wait"], [{"entries": [INFO]}])
+    assert calls[0]["seen"] == ["e-3"]
+
+
 def test_replaced_wait_reports_seen_and_writes_nothing_new(board_wait):
     board_wait(["wait"], [ENTRIES])
     _, _, calls, _ = board_wait(["wait"], [REPLACED])
