@@ -3,16 +3,16 @@
 `wait` chains server polls of at most 30 s up to `--timeout` and returns on the first page
 that brings an action or info line (spec 3.3). Each printed line starts with its event id;
 each action is followed by a `clear:` line built from fixed text and validated ids only.
-The action ids printed on one page are saved privately for this window and reported once as
-`seen` on the next wait, so the server hides them from this window for 30 minutes (spec 11, L2).
-A response that never arrives is never printed, so it never hides an action.
+Every classified poll opts in to server show-once (`show_once: true`): the server hides an
+action from this window for 30 minutes after it wrote it, and reports how many pending
+actions a page or timeout left out (`backlog`). The client keeps no record of its own.
 """
 from __future__ import annotations
 
 from argparse import Namespace
-import json
 import os
 import re
+import sys
 from time import monotonic, sleep
 from typing import TYPE_CHECKING
 from urllib.error import URLError
@@ -21,23 +21,24 @@ from . import cli_ack
 from .cli_identity import resolve_acting
 from .client import Client, InvalidResponse, Unreachable
 from .errors import IdentityConflict, InvalidInput
-from .paths import LocalFiles, Paths, _private_directory, _read_private, _write_private
-from .store_common import MAX_PAGE_SIZE, _id_number
-from .store_identity import Session, window
+from .paths import Paths
+from .release import RESTART_COMMAND
+from .store_identity import window
 
 if TYPE_CHECKING:
     from .cli import _Output, _Session
 
 COMMANDS = frozenset({"wait", "listen", "ack", "pickup", "whoami"})
 EXIT_TIMEOUT = 1
+EXIT_ERROR = 3
 EXIT_REPLACED = 4
 _TIMEOUT: dict[str, object] = {"timeout": True}
 _REPLACED: dict[str, object] = {"replaced": True}
 _POLL_SECONDS = 30.0
 # Give the final poll time to deliver its reply after the server-side wait ends.
 _REPLY_GRACE_SECONDS = 2.0
-_SEEN_LIMIT = MAX_PAGE_SIZE
 _REPLACED_LINE = "replaced: another wait for this identity took over; stop this loop"
+_OUTDATED_LINE = f"server_outdated: the board server is older than this CLI. Fix: restart it with {RESTART_COMMAND}"
 
 _EVENT = re.compile(r"e-[1-9][0-9]{0,18}")
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
@@ -48,7 +49,7 @@ _ASSIGNMENTS = frozenset({"task.create", "task.assign", "task.move"})
 _STALE = frozenset({"state.stale", "claim.stale"})
 
 
-def dispatch(args: Namespace, session: _Session, proof: Session, output: _Output) -> int:
+def dispatch(args: Namespace, session: _Session, output: _Output) -> int:
     """Run one of ``COMMANDS`` for the selected window and return its exit status."""
     if args.command in {"ack", "pickup"}:
         return cli_ack.run(args, session.client, output)
@@ -56,27 +57,26 @@ def dispatch(args: Namespace, session: _Session, proof: Session, output: _Output
         return whoami(session, output)
     total = float(args.timeout_total if args.command == "wait" else args.timeout)
     mode = "needs_me" if getattr(args, "needs_me", False) else "all"
-    return wait(session.client, _SeenFile(session.paths, proof), output, total=total, mode=mode)
+    return wait(session.client, output, total=total, mode=mode)
 
 
-def wait(client: Client, seen: _SeenFile, output: _Output, *, total: float, mode: str) -> int:
+def wait(client: Client, output: _Output, *, total: float, mode: str) -> int:
     """Chain polls for up to ``total`` seconds: 0 with a page, 1 on timeout, 4 when replaced.
 
-    Raises ``LocalFiles`` (exit 3) when the seen file cannot be written or the sent report
-    cannot be removed, after printing any page, so a wait loop stops instead of repeating.
+    Returns 3 when the server is older than this CLI and refuses ``show_once``.
     """
-    reported = seen.read()
-    stuck = False  # The sent report could not be removed: it must not be resent forever.
     deadline = monotonic() + total
     reply_deadline = deadline + _REPLY_GRACE_SECONDS
     while True:
         started = monotonic()
         poll_end = min(started + _POLL_SECONDS, deadline)
-        fields: dict[str, object] = {"timeout": max(0.0, poll_end - started), "mode": mode}
-        if reported:
-            fields["seen"] = list(reported)
+        fields: dict[str, object] = {"timeout": max(0.0, poll_end - started), "mode": mode, "show_once": True}
         try:
             result = client.request("POST", "/wait", deadline=reply_deadline, **fields)
+        except InvalidInput:
+            # The CLI checks its own timeout and mode; only a server from before show_once refuses the body.
+            output.show({"error": "server_outdated", "fix": RESTART_COMMAND}, _OUTDATED_LINE, stream=sys.stderr)
+            return EXIT_ERROR
         except Unreachable as error:
             # The final long poll can hit the socket deadline before its timeout reply arrives.
             cause = error.__context__
@@ -84,23 +84,12 @@ def wait(client: Client, seen: _SeenFile, output: _Output, *, total: float, mode
             if not (isinstance(reason, TimeoutError) and monotonic() >= deadline):
                 raise
             result = _TIMEOUT
-        if reported:
-            # The server recorded the ids when this poll began; report them only once.
-            stuck = not seen.forget(reported)
-            reported = ()
-        if result == _REPLACED:
-            if stuck:
-                raise LocalFiles()
+        if result.get("replaced") is True:
             output.show(result, _REPLACED_LINE)
             return EXIT_REPLACED
-        if result != _TIMEOUT:
-            text, shown = render(result)
+        if result.get("timeout") is not True:
+            text, _ = render(result)
             output.show(result, text)
-            # Save only after printing: an id that was never shown is never hidden.
-            # A saved page also replaces a report that could not be removed.
-            seen.save(shown)
-            if stuck and not shown:
-                raise LocalFiles()
             return 0
         # A server that ends a poll early must not cause a busy retry loop.
         remaining = poll_end - monotonic()
@@ -108,10 +97,20 @@ def wait(client: Client, seen: _SeenFile, output: _Output, *, total: float, mode
             sleep(remaining)
         if monotonic() >= deadline:
             break
-    if stuck:
-        raise LocalFiles()
-    output.show(_TIMEOUT, "timeout")
+    output.show(result, _timeout_line(result))
     return EXIT_TIMEOUT
+
+
+def _timeout_line(result: dict[str, object]) -> str:
+    """Say how many pending actions the server already showed this window, if any."""
+    backlog = result.get("backlog", 0)
+    if type(backlog) is not int or backlog < 0:
+        raise InvalidResponse()
+    if backlog == 0:
+        return "timeout"
+    if backlog == 1:
+        return "timeout; 1 pending action was already shown. See it with board whoami"
+    return f"timeout; {backlog} pending actions were already shown. See them with board whoami"
 
 
 def whoami(session: _Session, output: _Output) -> int:
@@ -202,63 +201,6 @@ def _event_id(event: dict[str, object]) -> str:
     if event_id is None:
         raise InvalidResponse()
     return event_id
-
-
-class _SeenFile:
-    """The action ids this window printed on its last page, kept privately until the next wait.
-
-    One file per window handle, so a replaced session never reports another session's ids.
-    A missing or damaged file, or an id the server would refuse, reads as absent: an action may
-    show once more, never stay hidden. A write that fails raises ``LocalFiles``: without the
-    file the next wait would return the same page at once, so the loop must stop.
-    """
-
-    def __init__(self, paths: Paths, proof: Session) -> None:
-        name, handle = window(f"{proof.name}@{proof.handle}")
-        self._paths = paths
-        self._path = paths.sessions / f"{name}@{handle}.seen"
-
-    def read(self) -> tuple[str, ...]:
-        try:
-            text = _read_private(self._path)
-            data: object = json.loads(text) if text is not None else {}
-        except (LocalFiles, OSError, ValueError, RecursionError):
-            return ()
-        ids = data.get("seen") if isinstance(data, dict) else None
-        if not isinstance(ids, list) or len(ids) > _SEEN_LIMIT:
-            return ()
-        return tuple(dict.fromkeys(item for item in ids if _cached_id(item)))
-
-    def save(self, ids: list[str]) -> None:
-        if not ids:
-            return
-        try:
-            _private_directory(self._paths.state)
-            _private_directory(self._paths.sessions)
-            _write_private(self._path, json.dumps({"seen": ids[:_SEEN_LIMIT]}) + "\n")
-        except OSError:
-            raise LocalFiles() from None
-
-    def forget(self, ids: tuple[str, ...]) -> bool:
-        """Remove the sent report; False when it is still on disk and would be sent again."""
-        # Another wait for this window may have saved a newer page since; keep that one.
-        if self.read() == ids:
-            try:
-                self._path.unlink(missing_ok=True)
-            except OSError:
-                return False
-        return True
-
-
-def _cached_id(value: object) -> bool:
-    """Accept only ids the server accepts: an e-N within the signed 64-bit range."""
-    if not isinstance(value, str):
-        return False
-    try:
-        _id_number(value, "e-")
-    except InvalidInput:
-        return False
-    return True
 
 
 def execute(args: Namespace, paths: Paths, output: _Output) -> int:

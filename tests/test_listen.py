@@ -8,7 +8,7 @@ import pytest
 
 from agent_board import cli, cli_wait, client
 from agent_board.clock import FakeClock
-from agent_board.errors import SessionReplaced
+from agent_board.errors import InvalidInput, SessionReplaced
 from agent_board.paths import Paths
 from agent_board.store_identity import Session
 
@@ -45,9 +45,10 @@ def board_wait(monkeypatch, capsys):
             reply = next(responses)
             if isinstance(reply, Exception):
                 raise reply
-            if reply == TIMEOUT and not early_timeout:
+            timeout = isinstance(reply, dict) and reply.get("timeout") is True
+            if timeout and not early_timeout:
                 clock.advance(fields["timeout"])
-            elif arrive_after is not None and reply != TIMEOUT:
+            elif arrive_after is not None and not timeout:
                 clock.advance(arrive_after)
             return reply
 
@@ -175,127 +176,55 @@ def test_json_actions_carry_their_clear_line(board_wait):
     assert "clear" not in entries[1]
 
 
-def test_printed_actions_are_sent_as_seen_once_on_the_next_wait(board_wait):
-    _, first, calls, _ = board_wait(["wait"], [ENTRIES])
-    assert "seen" not in calls[0] and "e-1 action" in first.out
-    _, _, calls, _ = board_wait(["wait", "--timeout", "65s"], [TIMEOUT, TIMEOUT, TIMEOUT])
-    # Only the first poll reports the ids; the server keeps them for 30 minutes from then.
-    assert [call.get("seen") for call in calls] == [["e-1"], None, None]
-    _, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert "seen" not in calls[0]
-
-
-def test_info_ids_are_never_reported_as_seen(board_wait):
-    board_wait(["wait"], [{"entries": [INFO]}])
-    _, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert "seen" not in calls[0]
-
-
-def test_seen_holds_the_last_page_only_and_at_most_fifty_ids(board_wait):
-    page = {"entries": [_action(f"e-{n}", "post", {"text": "@worker"}) for n in range(1, 61)]}
-    board_wait(["wait"], [page])
-    _, _, calls, _ = board_wait(["wait"], [{"entries": [_action("e-99", "post", {"text": "@worker"})]}])
-    assert calls[0]["seen"] == [f"e-{n}" for n in range(1, 51)]
-    _, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert calls[0]["seen"] == ["e-99"]
-
-
-def test_a_failed_poll_keeps_seen_for_the_next_wait(board_wait):
+def test_every_poll_opts_in_to_server_show_once_and_reports_nothing(board_wait):
     board_wait(["wait"], [ENTRIES])
-    status, _, calls, _ = board_wait(["wait"], [client.Unreachable()])
-    assert status == 3 and calls[0]["seen"] == ["e-1"]
-    _, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert calls[0]["seen"] == ["e-1"]
+    status, _, calls, _ = board_wait(["wait", "--timeout", "65s"], [TIMEOUT, TIMEOUT, ENTRIES])
+    assert status == 0
+    assert calls == [{"timeout": 30, "mode": "all", "show_once": True},
+                     {"timeout": 30, "mode": "all", "show_once": True},
+                     {"timeout": 5, "mode": "all", "show_once": True}]
 
 
-def test_an_unwritable_seen_file_prints_the_page_then_stops_the_loop(board_wait, monkeypatch):
-    # Without the file the next wait would return the same page at once, forever.
-    def refuse(path, text):
-        raise PermissionError()
-
-    monkeypatch.setattr(cli_wait, "_write_private", refuse)
-    status, output, _, _ = board_wait(["wait"], [ENTRIES])
-    assert status == 3 and output.out.startswith("e-1 action")
-    assert output.err.startswith("local_files")
-
-
-@pytest.mark.parametrize("cached", ["e-9999999999999999999", "e-01", "e-1x", {"id": "e-1"}, ["e-1"], 7])
-def test_a_cached_id_the_server_would_refuse_is_dropped(board_wait, cached):
-    seen = Paths().sessions / "worker@abc.seen"
+def test_wait_keeps_no_local_seen_file(board_wait):
     board_wait(["wait"], [ENTRIES])
-    seen.write_text(json.dumps({"seen": [cached, "e-2"]}), encoding="utf-8")
-    status, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert status == 1 and calls[0]["seen"] == ["e-2"]
+    assert not list(Paths().sessions.glob("*.seen"))
 
 
-@pytest.fixture
-def stuck_seen(monkeypatch):
-    """Make removing a .seen file fail, as in a read-only sessions directory."""
-    import pathlib
-
-    unlink = pathlib.Path.unlink
-
-    def refuse(path, *args, **kwargs):
-        if path.name.endswith(".seen"):
-            raise PermissionError()
-        return unlink(path, *args, **kwargs)
-
-    monkeypatch.setattr(pathlib.Path, "unlink", refuse)
+def test_a_timeout_with_shown_actions_still_pending_says_how_many(board_wait):
+    status, output, _, _ = board_wait(["wait", "--timeout", "65s"], [
+        {"timeout": True, "backlog": 9}, {"timeout": True, "backlog": 2}, {"timeout": True, "backlog": 3},
+    ])
+    assert (status, output.err) == (1, "")
+    assert output.out == "timeout; 3 pending actions were already shown. See them with board whoami\n"
 
 
-@pytest.mark.parametrize("reply", [TIMEOUT, REPLACED])
-def test_a_sent_report_that_cannot_be_removed_stops_the_loop(board_wait, stuck_seen, reply):
-    # Left on disk, the same ids would be resent by every wait and keep the server hiding them.
-    board_wait(["wait"], [ENTRIES])
-    status, output, calls, _ = board_wait(["wait"], [reply])
-    assert calls[0]["seen"] == ["e-1"]
-    assert (status, output.out) == (3, "") and output.err.startswith("local_files")
+def test_one_shown_action_still_pending_is_singular(board_wait):
+    status, output, _, _ = board_wait(["wait"], [{"timeout": True, "backlog": 1}])
+    assert (status, output.out) == (1, "timeout; 1 pending action was already shown. See it with board whoami\n")
 
 
-def test_a_page_without_actions_prints_before_the_removal_failure(board_wait, stuck_seen):
-    board_wait(["wait"], [ENTRIES])
-    status, output, _, _ = board_wait(["wait"], [{"entries": [INFO]}])
-    assert status == 3 and output.out.startswith("e-2 info")
-    assert output.err.startswith("local_files")
+def test_a_timeout_with_no_backlog_is_a_plain_timeout(board_wait):
+    status, output, _, _ = board_wait(["wait"], [{"timeout": True, "backlog": 0}])
+    assert (status, output.out) == (1, "timeout\n")
 
 
-def test_a_page_with_actions_replaces_the_report_it_could_not_remove(board_wait, stuck_seen):
-    board_wait(["wait"], [ENTRIES])
-    newer = {**POST, "id": "e-3"}
-    status, output, _, _ = board_wait(["wait"], [{"entries": [newer]}])
-    assert status == 0 and output.out.startswith("e-3 action")
-    _, _, calls, _ = board_wait(["wait"], [{"entries": [INFO]}])
-    assert calls[0]["seen"] == ["e-3"]
+def test_json_timeout_keeps_the_backlog(board_wait):
+    status, output, _, _ = board_wait(["--json", "wait"], [{"timeout": True, "backlog": 3}])
+    assert status == 1 and json.loads(output.out) == {"timeout": True, "backlog": 3}
 
 
-def test_replaced_wait_reports_seen_and_writes_nothing_new(board_wait):
-    board_wait(["wait"], [ENTRIES])
-    _, _, calls, _ = board_wait(["wait"], [REPLACED])
-    assert calls[0]["seen"] == ["e-1"]
-    _, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert "seen" not in calls[0]
+@pytest.mark.parametrize("backlog", [-1, True, "3", 1.5, None])
+def test_a_malformed_backlog_is_an_invalid_response(board_wait, backlog):
+    status, output, _, _ = board_wait(["wait"], [{"timeout": True, "backlog": backlog}])
+    assert (status, output.out) == (3, "") and output.err.startswith("invalid_response")
 
 
-def test_seen_belongs_to_one_window_handle(board_wait):
-    board_wait(["wait"], [ENTRIES])
-    board_wait.handle["value"] = "def"
-    _, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert "seen" not in calls[0]
-
-
-def test_a_damaged_seen_file_shows_actions_again(board_wait):
-    board_wait(["wait"], [ENTRIES])
-    seen = Paths().sessions / "worker@abc.seen"
-    seen.write_text("not json", encoding="utf-8")
-    status, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert status == 1 and "seen" not in calls[0]
-
-
-def test_seen_file_is_private(board_wait):
-    board_wait(["wait"], [ENTRIES])
-    seen = Paths().sessions / "worker@abc.seen"
-    assert seen.stat().st_mode & 0o077 == 0
-    assert json.loads(seen.read_text(encoding="utf-8")) == {"seen": ["e-1"]}
+def test_a_server_that_refuses_show_once_must_be_restarted(board_wait):
+    # A server older than this CLI rejects the show_once field as invalid input.
+    status, output, calls, _ = board_wait(["wait", "--timeout", "10m"], [InvalidInput()])
+    assert (status, output.out) == (3, "") and len(calls) == 1
+    assert output.err == ("server_outdated: the board server is older than this CLI. "
+                          "Fix: restart it with board down && board up\n")
 
 
 def test_listen_is_the_same_long_wait(board_wait):

@@ -729,7 +729,7 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     client = Client(paths.socket, proof)
     session = _Session(client, paths)
     if command in cli_wait.COMMANDS and not getattr(args, "for_me", False):
-        return cli_wait.dispatch(args, session, proof, output)
+        return cli_wait.dispatch(args, session, output)
     if command == "slot":
         from . import cli_slots
 

@@ -7,7 +7,7 @@ import pytest
 from agent_board import api
 from agent_board.errors import InvalidInput
 from agent_board.store import Store
-from conftest import BUILDER, REVIEWER
+from conftest import BUILDER, COORDINATOR, REVIEWER
 from helpers_server import http_board  # noqa: F401
 from test_cli import BOARD, cli  # noqa: F401
 
@@ -53,7 +53,8 @@ def test_modes_and_labels(cli, http_board):
     assert any(line.startswith(f"{info} info ") for line in lines)
     # The action was printed, so this window does not get it again until it changes.
     second = cli.call(REVIEWER, *args)
-    assert (second.returncode, second.stdout.strip()) == (1, "timeout")
+    assert (second.returncode, second.stdout.strip()) == (
+        1, "timeout; 1 pending action was already shown. See it with board whoami")
     cli.ok(REVIEWER, "ack", action)
     assert cli.call(REVIEWER, *args).stdout.strip() == "timeout"
 
@@ -88,20 +89,21 @@ def test_own_stale_claim_does_not_hot_loop(cli, http_board):
     # The stale claim cannot be acked away; the next wait blocks to its timeout instead of looping.
     started = monotonic()
     second = cli.call(BUILDER, "wait", "--timeout", "1s")
-    assert (second.returncode, second.stdout.strip()) == (1, "timeout")
+    assert (second.returncode, second.stdout.strip()) == (
+        1, "timeout; 1 pending action was already shown. See it with board whoami")
     assert monotonic() - started >= 1
 
 
 def test_a_second_wait_for_the_same_identity_replaces_the_first(cli, http_board, monkeypatch):
     checks = Queue()
-    original = Store.wait_page
+    original = Store.classified_page
 
     def tracked(store, actor, **kwargs):
         if actor == REVIEWER:
             checks.put(actor)
         return original(store, actor, **kwargs)
 
-    monkeypatch.setattr(Store, "wait_page", tracked)
+    monkeypatch.setattr(Store, "classified_page", tracked)
     env = dict(cli.env, BOARD_AS=cli.tokens[REVIEWER].partition(".")[0])
     with subprocess.Popen([BOARD, "wait", "--timeout", "20s"], env=env, cwd=cli.worktree,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
@@ -221,14 +223,14 @@ def test_whoami_lists_every_pending_action_with_its_clear_line(cli, http_board):
 
 def test_whoami_does_not_replace_a_running_wait(cli, http_board, monkeypatch):
     checks = Queue()
-    original = Store.wait_page
+    original = Store.classified_page
 
     def tracked(store, actor, **kwargs):
         if actor == REVIEWER:
             checks.put(actor)
         return original(store, actor, **kwargs)
 
-    monkeypatch.setattr(Store, "wait_page", tracked)
+    monkeypatch.setattr(Store, "classified_page", tracked)
     env = dict(cli.env, BOARD_AS=cli.tokens[REVIEWER].partition(".")[0])
     with subprocess.Popen([BOARD, "wait", "--timeout", "2s"], env=env, cwd=cli.worktree,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
@@ -240,3 +242,33 @@ def test_whoami_does_not_replace_a_running_wait(cli, http_board, monkeypatch):
             if first.poll() is None:
                 first.kill()
     assert (result.returncode, result.stdout.strip()) == (1, "timeout")
+
+
+def test_more_actions_than_one_page_are_each_shown_once(cli, http_board):
+    task = http_board.create()["task_id"]
+    http_board.drain(REVIEWER)
+    posts = [http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": f"@{REVIEWER} item {n}"})["id"]
+             for n in range(51)]
+    first = [entry["id"] for entry in cli.data(REVIEWER, "wait", "--timeout", "0")["entries"]]
+    second = [entry["id"] for entry in cli.data(REVIEWER, "wait", "--timeout", "0")["entries"]]
+    assert first + second == posts
+    for _ in range(3):
+        again = cli.call(REVIEWER, "wait", "--timeout", "0")
+        assert (again.returncode, again.stdout.strip()) == (
+            1, "timeout; 51 pending actions were already shown. See them with board whoami")
+
+
+def test_a_server_older_than_the_cli_asks_for_a_restart(cli, http_board, monkeypatch):
+    # The classified wait body check from before show_once: any extra field is invalid input.
+    def wait_options(values):
+        mode, timeout = values.get("mode"), values.get("timeout", 30)
+        if values.keys() - {"mode", "timeout"} or mode not in {"all", "needs_me"}:
+            raise InvalidInput()
+        return mode, float(min(timeout, 30))
+
+    monkeypatch.setattr(api, "wait_options", wait_options)
+    populate(http_board)
+    result = cli.call(REVIEWER, "wait", "--timeout", "0")
+    assert (result.returncode, result.stdout) == (3, "")
+    assert result.stderr == ("server_outdated: the board server is older than this CLI. "
+                             "Fix: restart it with board down && board up\n")
