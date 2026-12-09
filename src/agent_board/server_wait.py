@@ -35,14 +35,8 @@ class _Window:
     shown_at: dict[str, float]
 
 
-class ShownActions:
-    """Remember classified actions for 30 minutes from the first completed write.
-
-    A reply lost after a complete write may hide an action for up to 30 minutes.
-    It stays pending and visible through whoami and GET /pending. A replaced window
-    or restarted server starts fresh. Legacy reports can also mark current duties.
-    Callers hold the board's wait condition for all reads and updates.
-    """
+class _WindowHistory:
+    """Track ids by agent and window handle under the board's wait condition."""
 
     def __init__(self, now: Callable[[], float]) -> None:
         self._now = now
@@ -56,9 +50,53 @@ class ShownActions:
         if window.handle != handle:
             del self._windows[actor]
             return frozenset()
-        self._windows.move_to_end(actor)
         cutoff = self._now() - _SHOWN_SECONDS
         return frozenset(key for key, at in window.shown_at.items() if at > cutoff)
+
+    def forget(self, actor: str, handle: str) -> None:
+        window = self._windows.get(actor)
+        if window is not None and window.handle == handle:
+            del self._windows[actor]
+
+    def clear(self) -> None:
+        """Forget every window, as a restart would."""
+        self._windows.clear()
+
+
+class ReportedActions(_WindowHistory):
+    """Legacy wait history. A client report refreshes its ids for thirty minutes."""
+
+    def record(self, actor: str, handle: str, seen: Iterable[str]) -> None:
+        window = self._windows.get(actor)
+        if window is None or window.handle != handle:
+            window = self._windows[actor] = _Window(handle, {})
+        now = self._now()
+        for event_id in seen:
+            window.shown_at.pop(event_id, None)
+            window.shown_at[event_id] = now
+        while len(window.shown_at) > MAX_PAGE_SIZE:
+            del window.shown_at[next(iter(window.shown_at))]
+
+    def hidden(self, actor: str, handle: str) -> frozenset[str]:
+        hidden = super().hidden(actor, handle)
+        if not hidden:
+            self.forget(actor, handle)
+        return hidden
+
+
+class ShownActions(_WindowHistory):
+    """Remember opted-in actions for 30 minutes from the first completed write.
+
+    A reply lost after a complete write may hide an action for up to 30 minutes.
+    It stays pending and visible through whoami and GET /pending. A replaced window
+    or restarted server starts fresh. Opted-in clients can also report current duties.
+    """
+
+    def hidden(self, actor: str, handle: str) -> frozenset[str]:
+        hidden = super().hidden(actor, handle)
+        if actor in self._windows:
+            self._windows.move_to_end(actor)
+        return hidden
 
     def new_reports(self, actor: str, handle: str, seen: Iterable[str]) -> set[str]:
         """An old client report cannot restart the clock for a known display."""
@@ -94,15 +132,6 @@ class ShownActions:
             for event_id in oldest:
                 del window.shown_at[event_id]
 
-    def forget(self, actor: str, handle: str) -> None:
-        window = self._windows.get(actor)
-        if window is not None and window.handle == handle:
-            del self._windows[actor]
-
-    def clear(self) -> None:
-        """Forget every window, as a restart would."""
-        self._windows.clear()
-
 
 def seen_ids(values: Mapping[str, object]) -> tuple[tuple[str, ...], dict[str, object]]:
     """Split and validate the optional ``seen`` list from a classified wait body.
@@ -134,11 +163,15 @@ class ActionPage:
         return reply
 
 
-def action_page(store: Store, session: Session, mode: str, hidden: frozenset[str], reports: set[str], *, backlog: bool = False) -> ActionPage:
+def action_page(store: Store, session: Session, mode: str, hidden: frozenset[str], reports: set[str], *, show_once: bool) -> ActionPage:
     """Project the store's atomic classified page onto the Unix wait response."""
     from . import api_pickup
 
-    page = store.classified_page(session.name, needs_me=mode == "needs_me", proof=session, shown=hidden, reports=reports, backlog=backlog)
+    if show_once:
+        page = store.classified_page(session.name, needs_me=mode == "needs_me", proof=session, shown=hidden, reports=reports, show_once=True)
+    else:
+        entries = store.wait_page(session.name, needs_me=mode == "needs_me", proof=session, shown=hidden)
+        page = store_actions.ClassifiedPage(entries, [], None)
     payload = api_pickup.wait_payload(store, session.name, [entry.event for entry in page.entries])
     for row, entry in zip(cast(list[dict[str, object]], payload["entries"]), page.entries, strict=True):
         row["delivery"] = entry.delivery

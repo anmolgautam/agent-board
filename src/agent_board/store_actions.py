@@ -297,7 +297,7 @@ class ClassifiedPage:
 
 def classified_page(
     store: "Store", actor: str, *, needs_me: bool = False, limit: int = MAX_PAGE_SIZE, proof: Session | None = None,
-    shown: Collection[str] = (), reports: Collection[str] = (), backlog: bool = False,
+    shown: Collection[str] = (), reports: Collection[str] = (), show_once: bool = False,
 ) -> ClassifiedPage:
     """Select duties and consume only the informational tail of this page atomically.
 
@@ -318,15 +318,15 @@ def classified_page(
         size = int(params["size"])
         db = store._db
         # Read past the hidden ids so they cannot crowd newer duties off the page.
-        probe_limit = size + len(hidden) + int(backlog)
+        probe_limit = size + len(hidden) + int(show_once)
         pending = _actions(db, {**params, "size": probe_limit})
         reported = reported_ids.intersection(pending)
-        total = len(pending) if backlog else None
+        total = len(pending) if show_once else None
         if len(pending) == probe_limit:
             # Even if every hidden id matched, this snapshot returns a full page.
             # Restrict both follow-up queries to ids outside the bounded prefix.
             last = pending[-1]
-            if backlog:
+            if show_once:
                 total = len(pending) + _count_after(db, params, last)
             distant = [number for number in reported_ids if number > last]
             if distant:
@@ -354,4 +354,6 @@ def wait_page(
     shown: Collection[str] = (),
 ) -> list[Delivery]:
     """Return the classified deliveries for callers using the list interface."""
+    if len(shown) > MAX_PAGE_SIZE:
+        raise InvalidInput("Too many shown actions")
     return store.classified_page(actor, needs_me=needs_me, limit=limit, proof=proof, shown=shown).entries

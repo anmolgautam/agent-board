@@ -504,6 +504,8 @@ def test_shown_rejects_malformed_ids_before_any_write(board):
         s.classified_page(REVIEWER, shown=["T1"])
     with pytest.raises(InvalidInput):
         s.classified_page(REVIEWER, shown=[f"e-{n}" for n in range(1, 502)])
+    with pytest.raises(InvalidInput):
+        s.wait_page(REVIEWER, shown=[f"e-{n}" for n in range(1, 52)])
     assert s.inbox(REVIEWER) == [note]
 
 
@@ -513,3 +515,5 @@ def test_store_wait_page_keeps_delivery_list_for_existing_callers(board):
     action = store.ask(COORDINATOR, task, "@" + REVIEWER, "Ready?")
     entries = store.wait_page(REVIEWER, needs_me=True)
     assert [(entry.delivery, entry.event) for entry in entries] == [("action", action)]
+    counted = store.classified_page(REVIEWER, needs_me=True, show_once=True)
+    assert counted.entries == entries and counted.pending_count == 1

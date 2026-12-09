@@ -350,7 +350,7 @@ class _Handler(BaseHTTPRequestHandler):
 
                     result = self.board.wait(
                         session, timeout, mode=mode, seen=seen, observe=self._wait_seen, write_page=write_page,
-                        backlog=options.get("backlog") is True,
+                        show_once=options.get("show_once") is True,
                         disconnected=server_wait.peer_disconnected(self.connection),
                     )
                 elif not write and path == "/wait":
@@ -498,6 +498,7 @@ class BoardService:
         self._listened: dict[str, WaitEpisode] = {}
         self._episode_clock = clock.now if clock is not None else monotonic
         self._shown = server_wait.ShownActions(self._episode_clock)
+        self._reported = server_wait.ReportedActions(self._episode_clock)
         self._seen_lock = Lock()
         self._seen: dict[str, _SeenEntry] = {}
         self._seen_order = count()
@@ -682,12 +683,12 @@ class BoardService:
         self, session: Session, timeout: float, *, event_types: list[str] | None = None, task_id: str | None = None,
         observe: Callable[[SeenObservation], None] | None = None, mode: str | None = None, stream: server_wait.StreamPage | None = None,
         disconnected: Callable[[], bool] | None = None, seen: Sequence[str] = (),
-        write_page: Callable[[dict[str, object]], bool] | None = None, backlog: bool = False,
+        write_page: Callable[[dict[str, object]], bool] | None = None, show_once: bool = False,
     ) -> dict[str, object]:
         """Return a raw or classified page, or a terminal wait marker.
 
-        The classified transport writes nonempty pages through ``write_page`` while
-        its ticket is live. Merely reading a page creates no delivery receipt.
+        Opted-in requests write nonempty pages through ``write_page`` and report
+        backlog. Other classified waits hide only the ids their client reports.
         """
         if task_id is not None:
             _id_number(task_id, "T")  # Reject an invalid filter before replacing a pending wait.
@@ -697,7 +698,7 @@ class BoardService:
         inherited_since = None
 
         def terminal_timeout() -> dict[str, object]:
-            if mode is not None and backlog:
+            if mode is not None and show_once:
                 return {"timeout": True, "backlog": self.store.pending_count(session)}
             return {"timeout": True}
 
@@ -720,6 +721,8 @@ class BoardService:
             if window is None or window.handle != ticket.handle:
                 window = self._wait_windows[actor] = _WaitWindow(ticket.handle)
             window.requests += 1
+            if seen and mode is not None and not show_once:
+                self._reported.record(actor, ticket.handle, seen)
         try:
             if observation is not None and observe is not None:
                 observe(observation)
@@ -745,9 +748,13 @@ class BoardService:
                             if entries:
                                 return api_pickup.wait_payload(self.store, actor, entries)
                         else:
-                            hidden = self._shown.hidden(actor, ticket.handle)
-                            reports = self._shown.new_reports(actor, ticket.handle, seen)
-                            classified = server_wait.action_page(self.store, session, mode, hidden, reports, backlog=backlog)
+                            if show_once:
+                                hidden = self._shown.hidden(actor, ticket.handle)
+                                reports = self._shown.new_reports(actor, ticket.handle, seen)
+                            else:
+                                hidden = self._reported.hidden(actor, ticket.handle)
+                                reports = set()
+                            classified = server_wait.action_page(self.store, session, mode, hidden, reports, show_once=show_once)
                             if classified.reported:
                                 self._shown.record(actor, ticket.handle, classified.reported)
                             seen = ()  # A parked request consumes its legacy report only once.
@@ -768,7 +775,7 @@ class BoardService:
                 if self._closing or classified is None:
                     return terminal_timeout()
                 reply = classified.response()
-                if not classified.payload["entries"]:
+                if not show_once or not classified.payload["entries"]:
                     return reply
             # Never hold the shared wait condition or Store lock during socket I/O.
             if write_page is not None and write_page(reply) and classified.actions:
@@ -794,6 +801,7 @@ class BoardService:
         """Discard the rotated handle's history and any write still in flight."""
         with self._changed:
             self._shown.forget(session.name, session.handle)
+            self._reported.forget(session.name, session.handle)
             window = self._wait_windows.get(session.name)
             if window is not None and window.handle == session.handle:
                 del self._wait_windows[session.name]
@@ -836,6 +844,7 @@ class BoardService:
             self._last_wait.clear()
             self._listened.clear()
             self._shown.clear()
+            self._reported.clear()
             self._changed.notify_all()
         with self._seen_lock:
             self._seen_closed = True
