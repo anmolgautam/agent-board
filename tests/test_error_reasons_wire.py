@@ -135,3 +135,16 @@ def test_close_without_merge_round_trips_and_refuses_a_reviewed_commit(http_boar
          body={"claim_id": claim, "commit": "abcdef0"})
     refused = http_board.call("POST", f"/tasks/{reviewed}/close", as_agent=COORDINATOR, body=body)
     assert (refused.status, refused.data) == (409, {"error": "invalid_transition", "why": "has_reviewed_commit"})
+
+
+@pytest.mark.parametrize(("why", "reviewer", "extra"), [
+    ("independent_reviewer_available", "agent-two", {"reviewer": "agent-two"}),
+    ("independent_reviewer_available", "agent/two", {}),
+    ("independent_reviewer_available", ["agent-two"], {}),
+    ("signoff_not_owner", "agent-two", {}),
+])
+def test_wire_limits_reviewer_to_approved_reason_and_name(why, reviewer, extra):
+    from agent_board.server_errors import refusal
+
+    _, payload, _ = refusal(NotAllowed(why=why, reviewer=reviewer), "/tasks/T1/done")
+    assert payload == {"error": "not_allowed", "why": why, **extra}

@@ -1,6 +1,8 @@
 """Owner sign-off uses a decision on one task and one exact commit."""
 
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, ExitStack
+from threading import Event
 
 import pytest
 
@@ -12,6 +14,7 @@ from agent_board.store_threads import AllBoards
 from agent_board.web_api.tasks import read_task_detail
 from conftest import BUILDER, COORDINATOR, add_worktree, init_committed_git, init_git
 from test_task_merged import _commit, _git
+from test_server_presence import presence_board as presence_board
 
 
 CHANNEL = "build"
@@ -269,3 +272,42 @@ def test_quiet_member_does_not_block_done_without_in_memory_activity(one_tool, t
     task = _local_claim(store, tmp_path)
     _, answer = _decision(store, task)
     assert store.mark_done(COORDINATOR, task, merged=SHA, cause=answer.id).state == "done"
+
+
+@pytest.mark.parametrize("source", ["wait", "seen", "caller"])
+def test_unix_done_checks_live_presence(presence_board, tmp_path, monkeypatch, source):
+    from agent_board.board_policy import BoardPolicyContext, resolve_board_policy
+    from agent_board.client import Client
+
+    board, store, clock, _ = presence_board
+    lead_kind = "claude" if source == "caller" else "codex"
+    lead = store.join(COORDINATOR, lead_kind, channels=[CHANNEL])
+    store.join(BUILDER, "codex", channels=[CHANNEL], team=lead_kind)
+    store.lead_take(COORDINATOR, CHANNEL)
+    reviewer = lead if source == "caller" else store.join("independent", "claude", channels=[CHANNEL])
+    client = Client(board.unix.server_address, reviewer)
+    with ExitStack() as cleanup:
+        if source == "wait":
+            parked = Event()
+            wait = board._changed.wait
+
+            def signal_parked(timeout):
+                parked.set()
+                return wait(timeout)
+
+            monkeypatch.setattr(board._changed, "wait", signal_parked)
+            pool = cleanup.enter_context(ThreadPoolExecutor(max_workers=1))
+            pending = pool.submit(client.request, "GET", "/wait?timeout=15&type=pr.opened")
+            cleanup.callback(board.retire_window, reviewer)
+            assert parked.wait(5) and not pending.done()
+        clock.advance(resolve_board_policy(BoardPolicyContext()).quiet_after_seconds + 1)
+        if source == "seen":
+            client.request("GET", f"/who?channel={CHANNEL}")
+        task = _local_claim(store, tmp_path)
+        _, answer = _decision(store, task)
+        # No candidate qualifies from the durable snapshot alone.
+        assert all(agent.status == "quiet" for agent in store.who(COORDINATOR, CHANNEL).agents)
+        with pytest.raises(NotAllowed) as refused:
+            Client(board.unix.server_address, lead).request("POST", f"/tasks/{task}/done", cause=answer.id, merged=SHA)
+        assert refused.value.details == {"why": "independent_reviewer_available", "reviewer": reviewer.name}
+        assert store.handoff(BUILDER, task).state == "building"

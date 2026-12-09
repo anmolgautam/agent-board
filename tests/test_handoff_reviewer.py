@@ -66,3 +66,10 @@ def test_close_without_merge_records_its_basis(board):
     task = board.create()
     closed = board.store.close_unmerged(COORDINATOR, task, "Already resolved")
     assert closed.data["close_basis"] == board.store.handoff(COORDINATOR, task).close_basis == "closed_unmerged"
+
+
+def test_text_handoff_names_signoff_recorder_after_lead_change(board):
+    task = board.create()
+    page = json.loads(json.dumps(asdict(board.store.handoff(BUILDER, task))))
+    page.update(state="done", merged_commit="abcdef1", close_basis="owner_signoff", signoff_recorded_by="previous-lead")
+    assert "Owner sign-off recorded by previous-lead" in _handoff(page).splitlines()

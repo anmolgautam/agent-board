@@ -294,3 +294,19 @@ def test_every_store_why_has_fixed_text_for_its_error_type():
                 code = getattr(errors, ast.unparse(call.func)).code
                 for key in keys:
                     assert errors.why_line(code, key), (source.name, code, key)
+
+
+@pytest.mark.parametrize("name", ["reviewer-2", "private/path", "bad\nname", ["reviewer-2"], "owner"])
+def test_signoff_refusal_only_displays_valid_reviewer(monkeypatch, capsys, name):
+    _reject(monkeypatch, error="not_allowed", why="independent_reviewer_available", reviewer=name)
+    with pytest.raises(NotAllowed) as refused:
+        Client().request("POST", "/tasks/T1/done")
+    expected = {"why": "independent_reviewer_available"}
+    if name == "reviewer-2":
+        expected["reviewer"] = name
+    assert refused.value.details == expected
+    cli._Output(False).error(refused.value)
+    message = capsys.readouterr().err
+    assert "Fix:" in message and "review" in message
+    assert ("reviewer-2" in message) == (name == "reviewer-2")
+    assert "private/path" not in message and "bad\nname" not in message

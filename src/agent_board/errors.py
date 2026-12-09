@@ -18,6 +18,14 @@ _ERROR_REASONS: dict[str, tuple[str, ...]] = {
 # reason can never carry a secret, a token, private text or another owner's data.
 _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
     "invalid_input": {
+        "signoff_commit_mismatch": (
+            "The owner decision does not sign this exact commit.",
+            "Use the full signed SHA or ask the owner about the intended commit.",
+        ),
+        "signoff_commit_unavailable": (
+            "Git could not resolve the signed commit in the attached repository.",
+            "Make the signed commit available in that repository and retry.",
+        ),
         "noop_assign": ("Nothing would change.", "Name a different builder, team or reviewer."),
         "same_team": ("The task is already on that team.", "Use --builder NAME to hand over or reset within the team."),
         "cause_required": ("A stale or team change needs a cause.", "Add --cause e-N from board handoff T."),
@@ -46,6 +54,10 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "pool_cause": ("A reviewer pool takes no cause.", "Drop --cause. Set the pool with board task assign T --reviewer A,B."),
     },
     "invalid_transition": {
+        "signoff_not_yes": ("The owner answer is not an unconditional yes.", "Ask for a new owner decision before closing."),
+        "signoff_superseded": ("A newer sign-off or review request superseded this decision.", "Use the current owner answer or passing verdict."),
+        "signoff_needs_builder": ("The task has no named builder.", "Assign the builder before requesting sign-off."),
+        "signoff_never_claimed": ("No builder has claimed the task.", "Have the builder claim and complete the work before sign-off."),
         "builder_active": ("The builder holds a live claim.", "Wait until the claim is stale, or board task cancel T --reason R."),
         "builder_paused": ("The task is in review or waiting on the owner.", "Change the reviewer, or cancel."),
         "restart_not_stale": ("Only a stale task can restart.", "Check board handoff T."),
@@ -57,6 +69,8 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
                               "Ask its builder to commit there, or board task cancel T --reason R."),
     },
     "not_allowed": {
+        "signoff_not_owner": ("The cause is not a linked owner answer.", "Use the answer event from the relayed owner decision."),
+        "independent_reviewer_available": ("An independent reviewer is available.", "Assign the reviewer and obtain a passing verdict."),
         "builds_elsewhere": (
             "The agent still builds an open task on its current team.",
             "Finish, move or reassign that task first, then assign the agent here.",

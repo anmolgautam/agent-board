@@ -3,6 +3,7 @@
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BufferedReader, RawIOBase
@@ -360,7 +361,11 @@ class _Handler(BaseHTTPRequestHandler):
                 elif write and (suite_heartbeat or path == "/claim" or re.fullmatch(r"/tasks/[^/]+/(?:takeover|reclaim|done|merged)", path)):
                     with self.board.store.authenticated(session) as agent:
                         self._seen = self.board.capture_seen(agent.name, session.handle)
-                    result = dispatch(self.board.store, agent, self.command, path, values, proof=session)
+                    presence = None
+                    if path.endswith("/done"):
+                        self.board.record_seen(self._seen)
+                        presence = partial(server_presence.snapshot_activity, self.board)
+                    result = dispatch(self.board.store, agent, self.command, path, values, proof=session, presence=presence)
                     if path.endswith("/reclaim"):
                         self.board.retire_window(session)
                 else:

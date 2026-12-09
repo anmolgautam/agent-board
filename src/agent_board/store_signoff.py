@@ -1,5 +1,6 @@
 """Recognize an explicit sign-off ask and validate its recorded owner answer."""
 
+from collections.abc import Mapping
 import re
 import sqlite3
 from typing import Literal, TYPE_CHECKING
@@ -8,6 +9,7 @@ from . import store_archive, store_eligibility
 from .board_policy import BoardPolicyContext, resolve_board_policy
 from .errors import InvalidInput, InvalidTransition, NotAllowed
 from .store_common import _id_number
+from .store_identity import canonical_name
 from .store_records import Event
 
 if TYPE_CHECKING:
@@ -22,6 +24,19 @@ def signoff_commit(question: str) -> str | None:
     """Only a question explicitly authorizing closure can create a sign-off."""
     match = _SIGNOFF.fullmatch(question.strip())
     return match[1].lower() if match else None
+
+
+def blocking_reviewer(code: object, details: Mapping[str, object]) -> str | None:
+    """Return only a canonical agent name attached to an independent-reviewer refusal."""
+    if code != NotAllowed.code or details.get("why") != "independent_reviewer_available":
+        return None
+    name = details.get("reviewer")
+    if not isinstance(name, str) or len(name) > 32:
+        return None
+    try:
+        return name if name == canonical_name(name) else None
+    except (InvalidInput, NotAllowed):
+        return None
 
 
 def _independent_reviewer(

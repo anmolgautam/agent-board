@@ -31,6 +31,7 @@ from .paths import LocalFiles, OwnerFilePermissions, Paths
 from .release import ReleaseStatus, check_release, response_build
 from .store_common import MAX_PAGE_SIZE
 from .store_identity import Session
+from .store_signoff import blocking_reviewer
 
 _RETRY_DELAYS = (0.05, 0.1)
 _MAX_WAIT_RETRY_SECONDS = 5
@@ -394,6 +395,8 @@ class Client:
                 details["reason"] = reason
             if (why := error_why(code, payload.get("why"))) is not None:
                 details["why"] = why
+                if reviewer := blocking_reviewer(code, payload):
+                    details["reviewer"] = reviewer
             return NotAllowed(**details)
         if code == ClaimLost.code:
             return ClaimLost(**{

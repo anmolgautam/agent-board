@@ -32,6 +32,7 @@ from . import (
     cli_wait, cli_worktrees,
 )
 from .store_identity import Session, canonical_name, window
+from .store_signoff import blocking_reviewer
 from .window import detect_window
 
 _MAX_THREAD_PAGES = 20
@@ -168,6 +169,8 @@ class _Output:
             return
         if error.code != "branch_required" or (args is not None and hasattr(args, "branch")):
             if (line := cli_errors.fix_line(error, args)) is not None:
+                if reviewer := blocking_reviewer(error.code, error.details):
+                    line += f" Reviewer: {reviewer}."
                 self._print(line + cleanup, sys.stderr)
                 return
         if error.code in {"no_window", "explicit_identity"}:
@@ -327,6 +330,8 @@ def _handoff(result: dict[str, object]) -> str:
             lines.append("The next round should go to a different builder or model, or the lead should record why the current assignment should continue.")
     if result.get("claim_id"):
         lines.append(f"Claim {_line(result['claim_id'])}")
+    if result.get("close_basis") == "owner_signoff" and isinstance(recorder := result.get("signoff_recorded_by"), str):
+        lines.append(f"Owner sign-off recorded by {_line(recorder)}")
     if merged := _field(result, "merged_commit"):
         lines.append(f"Merged {_line(merged)}")
     for question in _records(_field(result, "open_questions")):
