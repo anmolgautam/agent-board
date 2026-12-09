@@ -48,6 +48,8 @@ def reply(monkeypatch):
         if (method, route) == ("GET", "/whoami"):
             assert proof == Session("new-window", "def", _SECRET)
             return membership.copy()
+        if (method, route) == ("GET", "/pending"):
+            return {"entries": []}
         pytest.fail(f"Unexpected request {method} {route}")
 
     monkeypatch.setattr(cli.Client, "request", request)

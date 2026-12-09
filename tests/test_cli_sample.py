@@ -131,8 +131,8 @@ def test_pilot_sample_with_crash_before_ack_and_cause_replay(tmp_path):
         rerequest_args = ("review", "request", task, "--commit", "d4e5f60", "--cause", verdict["id"])
         rerequest = cli.data(BUILDER, *rerequest_args)
         assert cli.data(BUILDER, *rerequest_args) == rerequest
-        assert cli.data(BUILDER, "ack", verdict["id"]) == {"acked": 1}
-        assert cli.data(BUILDER, "ack", verdict["id"]) == {"acked": 0}
+        assert cli.data(BUILDER, "ack", verdict["id"])["results"][0]["acked"] == 1
+        assert cli.data(BUILDER, "ack", verdict["id"])["results"][0]["acked"] == 0
         passed = cli.data(REVIEWER, "review", "verdict", task, "--commit", "d4e5f60",
                           "--cause", rerequest["id"], "pass", "")
         merge_note = cli.data(COORDINATOR, "post", task,

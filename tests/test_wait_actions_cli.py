@@ -1,10 +1,15 @@
+from queue import Queue
+import subprocess
+from time import monotonic
+
 import pytest
 
 from agent_board import api
 from agent_board.errors import InvalidInput
-from conftest import BUILDER, REVIEWER
+from agent_board.store import Store
+from conftest import BUILDER, COORDINATOR, REVIEWER
 from helpers_server import http_board  # noqa: F401
-from test_cli import cli  # noqa: F401
+from test_cli import BOARD, cli  # noqa: F401
 
 
 @pytest.mark.parametrize(
@@ -42,14 +47,76 @@ def populate(h):
 def test_modes_and_labels(cli, http_board):
     _, info, action = populate(http_board)
     args = ["wait", "--timeout", "0s"]
-    needs = cli.data(REVIEWER, *args, "--needs-me")["entries"]
-    assert [(e["id"], e["delivery"]) for e in needs] == [(action, "action")]
     lines = cli.ok(REVIEWER, *args).splitlines()
-    assert lines[0].startswith("action ") and action in lines[0]
-    assert any(line.startswith("info ") and info in line for line in lines)
-    assert cli.data(REVIEWER, *args)["entries"] == needs
+    assert lines[0].startswith(f"{action} action ")
+    assert lines[1].startswith(f"{action} clear: reply with board post")
+    assert any(line.startswith(f"{info} info ") for line in lines)
+    # The action was printed, so this window does not get it again until it changes.
+    second = cli.call(REVIEWER, *args)
+    assert (second.returncode, second.stdout.strip()) == (
+        1, "timeout; 1 pending action was already shown. See it with board whoami")
     cli.ok(REVIEWER, "ack", action)
     assert cli.call(REVIEWER, *args).stdout.strip() == "timeout"
+
+
+def test_an_action_is_shown_once_and_a_new_one_still_arrives(cli, http_board):
+    task, _, action = populate(http_board)
+    assert action in cli.ok(REVIEWER, "wait", "--timeout", "0")
+    newer = http_board.ok("POST", f"/tasks/{task}/post", as_agent=BUILDER, body={"text": "@" + REVIEWER + " again"})["id"]
+    entries = cli.data(REVIEWER, "wait", "--timeout", "0")["entries"]
+    assert [entry["id"] for entry in entries] == [newer]
+    assert entries[0]["clear"].startswith(f"reply with board post {task}")
+    assert cli.call(REVIEWER, "wait", "--timeout", "0").returncode == 1
+
+
+def test_info_is_acked_on_delivery_and_still_readable(cli, http_board):
+    task, info, _ = populate(http_board)
+    assert f"{info} info " in cli.ok(REVIEWER, "wait", "--timeout", "0")
+    raw = cli.data(REVIEWER, "wait", "--for-me", "--timeout", "0")["entries"]
+    assert info not in [entry["id"] for entry in raw]
+    assert "progress" in cli.ok(REVIEWER, "show", info)
+
+
+def test_own_stale_claim_does_not_hot_loop(cli, http_board):
+    task, _ = http_board.start()
+    http_board.drain(BUILDER)
+    http_board.clock.advance(601)
+    first = cli.ok(BUILDER, "wait", "--timeout", "0").splitlines()
+    stale = [line for line in first if " action " in line and "state.stale" in line]
+    assert stale, first
+    event = stale[0].split()[0]
+    assert any(line.startswith(f"{event} clear: board task claim {task} from your worktree") for line in first)
+    # The stale claim cannot be acked away; the next wait blocks to its timeout instead of looping.
+    started = monotonic()
+    second = cli.call(BUILDER, "wait", "--timeout", "1s")
+    assert (second.returncode, second.stdout.strip()) == (
+        1, "timeout; 1 pending action was already shown. See it with board whoami")
+    assert monotonic() - started >= 1
+
+
+def test_a_second_wait_for_the_same_identity_replaces_the_first(cli, http_board, monkeypatch):
+    checks = Queue()
+    original = Store.classified_page
+
+    def tracked(store, actor, **kwargs):
+        if actor == REVIEWER:
+            checks.put(actor)
+        return original(store, actor, **kwargs)
+
+    monkeypatch.setattr(Store, "classified_page", tracked)
+    env = dict(cli.env, BOARD_AS=cli.tokens[REVIEWER].partition(".")[0])
+    with subprocess.Popen([BOARD, "wait", "--timeout", "20s"], env=env, cwd=cli.worktree,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
+        try:
+            assert checks.get(timeout=5) == REVIEWER
+            second = cli.call(REVIEWER, "wait", "--timeout", "1s")
+            result = subprocess.CompletedProcess(first.args, first.wait(timeout=5), *first.communicate())
+        finally:
+            if first.poll() is None:
+                first.kill()
+    cli.check_output(result)
+    assert result.returncode == 4 and result.stdout.startswith("replaced") and "stop this loop" in result.stdout
+    assert (second.returncode, second.stdout.strip()) == (1, "timeout")
 
 
 def test_lost_response_retains_duties_and_thread(cli, http_board):
@@ -69,7 +136,7 @@ def test_existing_raw_paths_are_repeatable(cli, http_board):
     task, info, action = populate(http_board)
     raw = http_board.ok("GET", "/wait?timeout=0", as_agent=REVIEWER)
     assert all("delivery" not in e for e in raw["entries"])
-    for args in (["wait", "--for-me"], ["listen"], ["wait", "--for-me", "--task", task]):
+    for args in (["wait", "--for-me"], ["wait", "--for-me", "--task", task]):
         assert cli.data(REVIEWER, *args, "--timeout", "0") == raw
     selected = cli.data(REVIEWER, "wait", "--for-me", "--type", "post", "--timeout", "0")
     assert [e["id"] for e in selected["entries"]] == [info, action]
@@ -136,3 +203,72 @@ def test_socket_disconnect_after_commit_keeps_duties_and_thread(http_board, cli,
     entries = cli.data(REVIEWER, "wait", "--timeout", "0")["entries"]
     assert [(entry["id"], entry["delivery"]) for entry in entries] == [(action, "action")]
     assert info in cli.ok(REVIEWER, "read", task)
+
+
+def test_whoami_lists_every_pending_action_with_its_clear_line(cli, http_board):
+    task, info, action = populate(http_board)
+    assert action in cli.ok(REVIEWER, "wait", "--timeout", "0")
+    # Shown already, so wait hides it; whoami still lists it.
+    lines = cli.ok(REVIEWER, "whoami").splitlines()
+    assert lines[0].startswith(f"{REVIEWER}@")
+    assert lines[1].startswith(f"{action} action {task} ")
+    assert lines[2] == f'{action} clear: reply with board post {task} "..." --cause {action}, or board ack {action}'
+    assert len(lines) == 3 and info not in "\n".join(lines)
+    data = cli.data(REVIEWER, "whoami")
+    assert [(entry["id"], entry["clear"]) for entry in data["pending"]] == [(action, lines[2].split(" clear: ")[1])]
+    assert data["saved_claims"] == {}
+    cli.ok(REVIEWER, "ack", action)
+    assert cli.ok(REVIEWER, "whoami").splitlines()[1:] == ["no pending actions"]
+
+
+def test_whoami_does_not_replace_a_running_wait(cli, http_board, monkeypatch):
+    checks = Queue()
+    original = Store.classified_page
+
+    def tracked(store, actor, **kwargs):
+        if actor == REVIEWER:
+            checks.put(actor)
+        return original(store, actor, **kwargs)
+
+    monkeypatch.setattr(Store, "classified_page", tracked)
+    env = dict(cli.env, BOARD_AS=cli.tokens[REVIEWER].partition(".")[0])
+    with subprocess.Popen([BOARD, "wait", "--timeout", "2s"], env=env, cwd=cli.worktree,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
+        try:
+            assert checks.get(timeout=5) == REVIEWER
+            assert cli.call(REVIEWER, "whoami").returncode == 0
+            result = subprocess.CompletedProcess(first.args, first.wait(timeout=5), *first.communicate())
+        finally:
+            if first.poll() is None:
+                first.kill()
+    assert (result.returncode, result.stdout.strip()) == (1, "timeout")
+
+
+def test_more_actions_than_one_page_are_each_shown_once(cli, http_board):
+    task = http_board.create()["task_id"]
+    http_board.drain(REVIEWER)
+    posts = [http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": f"@{REVIEWER} item {n}"})["id"]
+             for n in range(51)]
+    first = [entry["id"] for entry in cli.data(REVIEWER, "wait", "--timeout", "0")["entries"]]
+    second = [entry["id"] for entry in cli.data(REVIEWER, "wait", "--timeout", "0")["entries"]]
+    assert first + second == posts
+    for _ in range(3):
+        again = cli.call(REVIEWER, "wait", "--timeout", "0")
+        assert (again.returncode, again.stdout.strip()) == (
+            1, "timeout; 51 pending actions were already shown. See them with board whoami")
+
+
+def test_a_server_older_than_the_cli_asks_for_a_restart(cli, http_board, monkeypatch):
+    # The classified wait body check from before show_once: any extra field is invalid input.
+    def wait_options(values):
+        mode, timeout = values.get("mode"), values.get("timeout", 30)
+        if values.keys() - {"mode", "timeout"} or mode not in {"all", "needs_me"}:
+            raise InvalidInput()
+        return mode, float(min(timeout, 30))
+
+    monkeypatch.setattr(api, "wait_options", wait_options)
+    populate(http_board)
+    result = cli.call(REVIEWER, "wait", "--timeout", "0")
+    assert (result.returncode, result.stdout) == (3, "")
+    assert result.stderr == ("server_outdated: the board server is older than this CLI. "
+                             "Fix: restart it with board down && board up\n")

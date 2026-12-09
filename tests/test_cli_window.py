@@ -320,6 +320,8 @@ def _serve_whoami(path, stop: threading.Event, ready: threading.Event, accepted:
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
         + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n"
     )
+    pending_body = b'{"entries": []}'
+    pending_preface = preface.replace(str(len(body)).encode(), str(len(pending_body)).encode(), 1)
     refused = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     try:
         sock.bind(str(path))
@@ -339,9 +341,11 @@ def _serve_whoami(path, stop: threading.Event, ready: threading.Event, accepted:
                     break
                 received += chunk
             head = received.split(b"\r\n\r\n", 1)[0]
-            ok = b"GET /whoami " in head and f"Bearer {_PARENT}.{_SECRET}".encode() in head
+            pending = b"GET /pending " in head
+            ok = (pending or b"GET /whoami " in head) and f"Bearer {_PARENT}.{_SECRET}".encode() in head
             accepted.append(ok)
-            conn.sendall(preface + body if ok else refused)
+            reply = (pending_preface + pending_body) if pending else (preface + body)
+            conn.sendall(reply if ok else refused)
             conn.close()
     finally:
         sock.close()
@@ -375,7 +379,7 @@ def test_eligible_selection_reaches_a_unix_listener(monkeypatch, capsys, caplog)
             text = path.read_text(encoding="utf-8", errors="replace")
             leaked = leaked or _ID in text or (path.name != _PARENT and _SECRET in text)
         assert status == 0
-        assert accepted == [True]
+        assert accepted == [True, True]
         assert json.loads(out)["name"] == "parent-window-1"
         assert not leaked
     finally:

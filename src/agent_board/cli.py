@@ -14,13 +14,11 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
-from time import monotonic, sleep
 from typing import Any, TextIO, cast
-from urllib.error import URLError
 from urllib.parse import quote
 
 from .cli_parser import parser as _parser, validate as _validate
-from .client import Client, InvalidResponse, StorageError, Unreachable, check_server_build
+from .client import Client, InvalidResponse, StorageError, check_server_build
 from .errors import (
     BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, TooLarge, WorktreeMismatch,
 )
@@ -31,13 +29,12 @@ from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
     cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
-    cli_worktrees,
+    cli_wait, cli_worktrees,
 )
 from .store_identity import Session, canonical_name, window
 from .window import detect_window
 
 _MAX_THREAD_PAGES = 20
-_LISTEN_REPLY_GRACE_SECONDS = 2.0
 
 _JOIN_LOG = logging.getLogger(f"{__name__}.join")
 _JOIN_LOG.addHandler(logging.NullHandler())  # The CLI renders its own warning on stderr.
@@ -629,33 +626,6 @@ def _show_wait(result: dict[str, object], output: _Output) -> int:
     return 0
 
 
-def _listen(client: Client, timeout: float, output: _Output) -> int:
-    if timeout == 0:
-        return _show_wait(client.request("GET", "/wait", timeout=0.0), output)
-
-    deadline = monotonic() + timeout
-    # Give the final poll time to deliver its reply after the server-side wait ends.
-    reply_deadline = deadline + _LISTEN_REPLY_GRACE_SECONDS
-    while (now := monotonic()) < deadline:
-        poll_end = min(now + 30.0, deadline)
-        try:
-            result = client.request("GET", "/wait", timeout=poll_end - now, deadline=reply_deadline)
-        except Unreachable as error:
-            # The final long poll can hit the socket deadline before its timeout reply arrives.
-            cause = error.__context__
-            reason = cause.reason if isinstance(cause, URLError) else cause
-            if isinstance(reason, TimeoutError) and monotonic() >= deadline:
-                break
-            raise
-        if result != {"timeout": True}:
-            return _show_wait(result, output)
-        # A server that ends a poll early should not cause a busy retry loop.
-        remaining = poll_end - monotonic()
-        if remaining > 0:
-            sleep(remaining)
-    return _show_wait({"timeout": True}, output)
-
-
 def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
     match args.action:
         case "claim":
@@ -758,6 +728,8 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     output.hide(proof.secret)
     client = Client(paths.socket, proof)
     session = _Session(client, paths)
+    if command in cli_wait.COMMANDS and not getattr(args, "for_me", False):
+        return cli_wait.dispatch(args, session, output)
     if command == "slot":
         from . import cli_slots
 
@@ -782,9 +754,6 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         case "repo":
             result = cli_lifecycle.attach(paths, selected, branch=args.branch, channel=args.channel)
             output.show(result, cli_lifecycle.format_attach(result))
-        case "whoami":
-            agent = session.with_saved_claims()
-            output.show(agent, _identity_line(agent))
         case "who":
             from .cli_presence import project_who, render_who
 
@@ -822,26 +791,11 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             return cli_run.run(session, args.task, args.argv, output, max_seconds=args.max_seconds)
         case "wait":
             filters = {k: v for k, v in (("type", args.type), ("task", args.task)) if v is not None}
-            if args.for_me:
-                return _show_wait(client.request("GET", "/wait", timeout=args.timeout, **filters), output)
-            mode = "needs_me" if args.needs_me else "all"
-            return _show_wait(client.request("POST", "/wait", timeout=args.timeout, mode=mode), output)
-        case "listen":
-            return _listen(client, args.timeout, output)
-        case "pickup":
-            result, request, text = cli_pickup.pickup(args, client)
-            output.show(result, f"{text}\n{_event(request, short=True)}")
+            return _show_wait(client.request("GET", "/wait", timeout=args.timeout, **filters), output)
         case "wake":
             result, text, exit_status = cli_pickup.wake(args, client, output.hide)
             output.show(result, text)
             return exit_status
-        case "ack":
-            if args.all:
-                result = client.request("POST", "/ack", all=True, type=args.type, task=args.task)
-            else:
-                result = client.request("POST", "/ack", event_ids=args.ids)
-            suffix = f", skipped {result['skipped']}" if result.get("skipped") else ""
-            output.show(result, f"acked {_field(result, 'acked')}{suffix}")
         case "post" | "review" | "decision" | "ask" | "answer":
             event = _action(args, session)
             output.show(event, cli_review.line(event) or _event(event) + _undelivered(event))
