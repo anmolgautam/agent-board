@@ -228,8 +228,13 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
     (home / ".codex").mkdir(parents=True)
     sandbox = tmp_path / "venv"
     wheels = tmp_path / "wheels"
+    stubs = tmp_path / "stub-bin"
+    stubs.mkdir()
+    (stubs / "codex").write_text("#!/bin/sh\nexit 0\n")
+    (stubs / "codex").chmod(0o755)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), PIP_DISABLE_PIP_VERSION_CHECK="1")
+    env["PATH"] = os.pathsep.join((str(stubs), env.get("PATH", os.defpath)))
     subprocess.run(
         [sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(wheels), str(build)],
         cwd=tmp_path, env=env, check=True, capture_output=True, text=True, timeout=75,
