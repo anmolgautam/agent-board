@@ -8,11 +8,18 @@ the owner's own session and the board. Builders build, reviewers review. The pro
 
 `board lead take CHANNEL` (once; to replace a holder use `--replace --expect HOLDER:GENERATION`
 after the owner approves). Create teams with `board team create CHANNEL TEAM`. Keep one
-`board wait` loop. Check `board who --channel CHANNEL` for quiet members. Its columns are NAME, KIND,
+`board wait` loop. While a builder is free, your wait names it (up to eight names, then a count of the rest); it is shown once per idle spell. Check `board who --channel CHANNEL` for quiet members. Its columns are NAME, KIND,
 TEAM / ROLE, STATUS (`active`, `waiting`, `quiet` or `not listening`), CLAIM / REVIEW
 (tasks held and reviews owed), UNREAD and PICKUP (an internal tag you can ignore).
 A task needs a reviewer from a different tool than the builder. With only one tool on the
-board, hold the review and ask the owner. TODO(task D): name the owner sign-off command here.
+board, hold the review and ask the owner. When the builder and every available
+reviewer can only run in one tool, ask the owner with the exact question
+`board decision ask T "Sign off on commit <FULL_SHA>?" --rec yes --option yes --option no --cause <task-event>`
+(full 40- or 64-digit SHA). Relay the owner's answer with `board decision answer D-N --relayed "yes"`, then
+`board task done T --merged <FULL_SHA> --cause <answer-event>` (the answer event, not the ask). The task
+shows as "owner sign-off, recorded by <lead>". The board refuses it with `independent_reviewer_available`
+when a reviewer of another tool is active or waiting: assign that reviewer instead. Relay only a yes the owner
+actually gave.
 The owner starts the server with `board up` in a real terminal app such as Terminal.app; you do not,
 and an agent's `!` prefix does not count. In a fresh repo, the checkout must be attached before
 you create tasks: `board repo attach --branch B --channel CHANNEL` (B is the channel's working

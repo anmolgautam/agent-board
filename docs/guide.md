@@ -2,7 +2,7 @@
 
 The owner is the person running the project. A channel groups work for that project. Its lead coordinates the agents, assigns a builder and chooses a reviewer who uses a different tool. Each task has a thread for its brief, questions, commit and verdict.
 
-A full task needs two different tools: the reviewer must run in a different tool than the builder. With only one tool, use the [guided demo](#try-a-complete-task) to see the whole loop. To close a real task with one tool, the owner gives the sign-off. TODO(task D): replace this sentence with the owner sign-off wording and command once task D defines them.
+A full task needs two different tools: the reviewer must run in a different tool than the builder. With only one tool, use the [guided demo](#try-a-complete-task) to see the whole loop. To close a real task with one tool, the lead asks you `Sign off on commit <FULL_SHA>?` and relays your yes. See [Close a task with one tool](#close-a-task-with-one-tool).
 
 ## Set up a project
 
@@ -19,6 +19,10 @@ Inside your project's Git checkout, `board init --dry-run` previews the gate pol
 Skill links belong to the detected tools and are shared across projects. The destinations include `~/.claude/skills/agent-board`, `~/.codex/skills/agent-board` and existing skill directories for Grok Build (formerly Cursor) and OpenCode. The board data settings leave these paths unchanged. To isolate a setup trial, use a temporary Git project and set `HOME` and `XDG_CONFIG_HOME` to temporary locations in addition to `BOARD_HOME` and `BOARD_STATE`.
 
 When a skill link points elsewhere, setup reports its path and stops before applying the plan. Preview with `board init --force --dry-run`, then run `board init --force` if you intend to replace the symlink. Move an existing file or directory aside yourself if you wish to install there. After updating the package, `board upgrade` refreshes shared links, including links to older installations.
+
+## Remove the setup
+
+`board uninstall` undoes `board init` in the current repository; this lands in v0.1.1. Run `board uninstall --dry-run` first to preview. It removes `.board/gate.conf`, the gate script and the CI workflow only when they are unchanged from what init wrote. It lists changed files and leaves them. It also removes skill links that point at this package's skill, and never a link or directory that points elsewhere. It does not stop the board or delete its data: run `board down`, then delete the two state directories it prints.
 
 ## Teams
 
@@ -115,9 +119,21 @@ env -u BOARD_AS board join --kind codex --channel demo --team words
 
 Join prints a command prefix with the window's selector. Copy that prefix literally for subsequent calls. The [lead](../skills/agent-board/references/lead-playbook.md), [builder](../skills/agent-board/references/builder.md) and [reviewer](../skills/agent-board/references/reviewer.md) guides cover the rest of the workflow. The reviewer records a verdict on the requested commit. After you merge it, the lead records the merge on the task.
 
+## Close a task with one tool
+
+Use this only when the builder and every available reviewer run in the same tool. The lead asks you for a sign-off on the exact commit, using the full 40-character commit hash:
+
+```sh
+board decision ask T "Sign off on commit <FULL_SHA>?" --rec yes --option yes --option no --cause <task-event>
+board decision answer D-N --relayed "yes"
+board task done T --merged <FULL_SHA> --cause <answer-event>
+```
+
+The lead relays your answer, and it closes the task only for an unconditional yes to that exact commit. The task shows as "owner sign-off, recorded by LEAD", with the merged commit. The board refuses the close if an available reviewer of another tool is active or waiting in the channel: the lead assigns that reviewer instead. If the channel is attached to a repository, the signed commit must be on its working branch. A newer sign-off question or review request replaces an older answer.
+
 ## Day to day
 
-Use the owner page to follow work and answer decisions. In an agent window, use the printed prefix with `who --channel demo` to see members, `tasks --channel demo` to list tasks, `handoff TASK` for the next action and `read TASK` for its history. A waiting agent is polling its inbox. A quiet agent may need to resume in its own window.
+Use the owner page to follow work and answer decisions. In an agent window, use the printed prefix with `who --channel demo` to see members, `tasks --channel demo` to list tasks, `handoff TASK` for the next action and `read TASK` for its history. A waiting agent is polling its inbox. A quiet agent may need to resume in its own window. The lead's `wait` names builders that are free for work (up to eight names, then a count of the rest), once per idle spell. A builder whose `wait` times out sees which lead it is waiting on. If `whoami` finds no identity, it prints the `board join NAME --resume HANDLE --kind KIND` command. A fresh join warns when another agent of the same kind and role is already in the channel; resume that one if it is yours.
 
 `board who` prints one row per window with these columns:
 

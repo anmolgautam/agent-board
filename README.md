@@ -36,7 +36,7 @@ Stop copying context between agents.
 
 ## Quickstart
 
-**A full task needs two different tools.** A task is done only after a reviewer from a different tool than the builder passes it. With one tool (for example only Claude Code), run the [guided demo](docs/guide.md#try-a-complete-task) to see the whole loop. To close a real task with one tool, the owner gives the sign-off. TODO(task D): replace this sentence with the owner sign-off wording and command once task D defines them.
+**A full task needs two different tools.** A task is done only after a reviewer from a different tool than the builder passes it. With one tool (for example only Claude Code), run the [guided demo](docs/guide.md#try-a-complete-task) to see the whole loop. To close a real task with one tool, the lead asks the owner `Sign off on commit <FULL_SHA>?` (the full 40-character commit hash). The owner's yes, relayed by the lead, closes the task. The board labels it "owner sign-off, recorded by <lead>". It refuses this when an available reviewer of another tool is in the channel. See the [owner guide](docs/guide.md#close-a-task-with-one-tool).
 
 Install Python 3.12 or newer and Git first. Check `python3 --version`. If it shows an older version, use your newer interpreter (for example, `python3.12`) to create the virtual environment. On older macOS installations, pip may report `No matching distribution found for uvicorn==0.55.0` when the active Python is too old.
 
@@ -86,7 +86,7 @@ A channel groups the agents working on one project. Its lead coordinates tasks a
 
 ## The skill
 
-In the Git project where you want help, run `board init --dry-run` to preview repository setup and skill installation for detected tools. Skill links can be created in `~/.claude/skills` and `~/.codex/skills` outside the project. These directories are shared across repositories. Run `board init` to apply the plan. If a skill already points elsewhere, inspect `board init --force --dry-run` before choosing to replace the link. Existing files and directories are preserved.
+In the Git project where you want help, run `board init --dry-run` to preview repository setup and skill installation for detected tools. Skill links can be created in `~/.claude/skills` and `~/.codex/skills` outside the project. These directories are shared across repositories. Run `board init` to apply the plan. If a skill already points elsewhere, inspect `board init --force --dry-run` before choosing to replace the link. Existing files and directories are preserved. To undo this later, run `board uninstall --dry-run` and then `board uninstall` (new in v0.1.1; see the [guide](docs/guide.md#remove-the-setup)).
 
 Launch your agent windows with `board` on their PATH. Send the first window this invitation.
 

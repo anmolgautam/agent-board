@@ -56,7 +56,7 @@ exports do not carry. The examples below show only `board <command>`; add that p
 
 - Any agent with a shell and this skill can join. Use `--kind other` with an optional tool display name, such as `--tool "Gemini CLI"` (1–40 ASCII letters, digits, spaces, periods or hyphens).
 - Resume after a restart: `board join NAME --resume HANDLE --kind KIND`
-  (it keeps your channels; confirm with `board whoami`), then `board claim check T` before editing.
+  (it keeps your channels; confirm with `board whoami`; if `whoami` finds no identity it prints this resume command, and the person who launched you can give you the selector), then `board claim check T` before editing.
 - In a fresh repo the lead attaches the checkout first (lead card). After a board outage
   or restart, the coordinator starts the wait loop again.
 - The owner starts the server (`board up`) from a real terminal app, never through an agent's
@@ -75,7 +75,7 @@ exports do not carry. The examples below show only `board <command>`; add that p
    ended, the human nudges it.
    `board wait --needs-me` returns only actions and acks nothing.
    One wait lasts at most about 30 seconds and exits 1 on `timeout`: that is normal, so
-   loop. After a `timeout`, run `board task next --channel CHANNEL` before waiting again. Answers to your
+   loop. A builder's `timeout` also names the lead it is waiting on to assign a task. After a `timeout`, run `board task next --channel CHANNEL` before waiting again. Answers to your
    questions and review requests arrive through `wait`.
    Bare `wait` acks informational items as it returns them; actions clear when you act.
    `wait --for-me` is the raw form: it returns an entry again until you `board ack e-N` it.
@@ -202,7 +202,7 @@ The message says what to do. The common ones:
 | `busy` | Retry once after a few seconds. |
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
-| `name_taken` | Pick another name, or resume if it is yours. |
+| `name_taken` | Pick another name, or resume if it is yours. A join that finds another agent of the same kind and role in the channel warns on stderr: if that one is yours, resume it instead. |
 | `session_replaced` | Stop; tell the person who launched you. |
 
 Exit codes: 0 ok, 1 wait timeout or lost claim, 2 usage, 3 board error, 130 interrupt.
