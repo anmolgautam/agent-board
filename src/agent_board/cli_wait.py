@@ -5,18 +5,16 @@ that brings an action or info line (spec 3.3). Each printed line starts with its
 each action is followed by a `clear:` line built from fixed text and validated ids only.
 The action ids printed on one page are saved privately for this window and reported once as
 `seen` on the next wait, so the server hides them from this window for 30 minutes (spec 11, L2).
-A response that never arrives is never printed, so it never hides an action. The client also
-keeps its own 30-minute record of printed actions, because the server's record holds only 50
-ids: with more pending, the server can hand back an action this window already printed, and
-the wait then keeps waiting instead of returning it again.
+A response that never arrives is never printed, so it never hides an action.
 """
 from __future__ import annotations
 
 from argparse import Namespace
+from contextlib import suppress
 import json
 import os
 import re
-from time import monotonic, sleep, time
+from time import monotonic, sleep
 from typing import TYPE_CHECKING
 from urllib.error import URLError
 
@@ -40,9 +38,6 @@ _POLL_SECONDS = 30.0
 # Give the final poll time to deliver its reply after the server-side wait ends.
 _REPLY_GRACE_SECONDS = 2.0
 _SEEN_LIMIT = MAX_PAGE_SIZE
-# The server hides a reported id for 30 minutes (server_wait._SHOWN_SECONDS); the client record matches.
-_SHOWN_SECONDS = 30 * 60.0
-_HISTORY_LIMIT = 4 * MAX_PAGE_SIZE
 _REPLACED_LINE = "replaced: another wait for this identity took over; stop this loop"
 
 _EVENT = re.compile(r"e-[1-9][0-9]{0,18}")
@@ -67,7 +62,7 @@ def dispatch(args: Namespace, session: _Session, proof: Session, output: _Output
 
 def wait(client: Client, seen: _SeenFile, output: _Output, *, total: float, mode: str) -> int:
     """Chain polls for up to ``total`` seconds: 0 with a page, 1 on timeout, 4 when replaced."""
-    reported, shown = seen.take()
+    reported = seen.read()
     deadline = monotonic() + total
     reply_deadline = deadline + _REPLY_GRACE_SECONDS
     while True:
@@ -85,16 +80,18 @@ def wait(client: Client, seen: _SeenFile, output: _Output, *, total: float, mode
             if not (isinstance(reason, TimeoutError) and monotonic() >= deadline):
                 raise
             result = _TIMEOUT
-        reported = ()  # Taken off the file before sending: a retry never restarts the server's window.
+        if reported:
+            # The server recorded the ids when this poll began; report them only once.
+            seen.forget(reported)
+            reported = ()
         if result == _REPLACED:
             output.show(result, _REPLACED_LINE)
             return EXIT_REPLACED
-        page = _fresh(result, shown) if result != _TIMEOUT else None
-        if page is not None:
-            text, actions = render(page)
-            output.show(page, text)
+        if result != _TIMEOUT:
+            text, shown = render(result)
+            output.show(result, text)
             # Save only after printing: an id that was never shown is never hidden.
-            seen.record(shown, actions)
+            seen.save(shown)
             return 0
         # A server that ends a poll early must not cause a busy retry loop.
         remaining = poll_end - monotonic()
@@ -118,15 +115,6 @@ def whoami(session: _Session, output: _Output) -> int:
     text, _ = render(pending)
     output.show({**agent, "pending": pending.get("entries")}, f"{_identity_line(agent)}\n{text or 'no pending actions'}")
     return 0
-
-
-def _fresh(result: dict[str, object], shown: dict[str, float]) -> dict[str, object] | None:
-    """Drop actions this window printed in the last 30 minutes; None when nothing new is left."""
-    from .cli import _records
-
-    entries = [entry for entry in _records(result.get("entries"))
-               if not (entry.get("delivery") == "action" and entry.get("id") in shown)]
-    return {**result, "entries": entries} if entries else None
 
 
 def render(result: dict[str, object]) -> tuple[str, list[str]]:
@@ -206,12 +194,12 @@ def _event_id(event: dict[str, object]) -> str:
 
 
 class _SeenFile:
-    """This window's printed actions: the last page to report, and a 30-minute record of all.
+    """The action ids this window printed on its last page, kept privately until the next wait.
 
-    The file holds ``{"report": [ids], "shown": {id: wall time printed}}``. One file per window
-    handle, so a replaced session never reports or skips another session's ids. A missing or
-    damaged file reads as empty: an action may show once more, never stay hidden. A write that
-    fails raises ``LocalFiles``, so a wait loop stops instead of returning the same page forever.
+    One file per window handle, so a replaced session never reports another session's ids.
+    A missing or damaged file, or an id the server would refuse, reads as absent: an action may
+    show once more, never stay hidden. A write that fails raises ``LocalFiles``: without the
+    file the next wait would return the same page at once, so the loop must stop.
     """
 
     def __init__(self, paths: Paths, proof: Session) -> None:
@@ -219,51 +207,32 @@ class _SeenFile:
         self._paths = paths
         self._path = paths.sessions / f"{name}@{handle}.seen"
 
-    def take(self) -> tuple[tuple[str, ...], dict[str, float]]:
-        """Return the page to report and the record, and clear the report before it is sent."""
-        report, shown = self._read()
-        if report:
-            self._write([], shown)
-        return report, shown
-
-    def record(self, shown: dict[str, float], ids: list[str]) -> None:
-        """Add a printed page: it becomes the next report and joins the record."""
-        if not ids:
-            return
-        now = time()
-        for event_id in ids:
-            shown.pop(event_id, None)
-            shown[event_id] = now
-        while len(shown) > _HISTORY_LIMIT:
-            del shown[next(iter(shown))]
-        self._write(ids[:_SEEN_LIMIT], shown)
-
-    def _read(self) -> tuple[tuple[str, ...], dict[str, float]]:
+    def read(self) -> tuple[str, ...]:
         try:
             text = _read_private(self._path)
             data: object = json.loads(text) if text is not None else {}
         except (LocalFiles, OSError, ValueError, RecursionError):
-            return (), {}
-        if not isinstance(data, dict):
-            return (), {}
-        now = time()
-        raw_shown, raw_report = data.get("shown"), data.get("report")
-        shown = {}
-        if isinstance(raw_shown, dict):
-            for event_id, at in list(raw_shown.items())[-_HISTORY_LIMIT:]:
-                # A time in the future (a clock change) counts as expired: show it again.
-                if _cached_id(event_id) and type(at) in (int, float) and now - _SHOWN_SECONDS < at <= now:
-                    shown[event_id] = float(at)
-        report = raw_report if isinstance(raw_report, list) else []
-        return tuple(dict.fromkeys(item for item in report[:_SEEN_LIMIT] if item in shown)), shown
+            return ()
+        ids = data.get("seen") if isinstance(data, dict) else None
+        if not isinstance(ids, list) or len(ids) > _SEEN_LIMIT:
+            return ()
+        return tuple(dict.fromkeys(item for item in ids if _cached_id(item)))
 
-    def _write(self, report: list[str], shown: dict[str, float]) -> None:
+    def save(self, ids: list[str]) -> None:
+        if not ids:
+            return
         try:
             _private_directory(self._paths.state)
             _private_directory(self._paths.sessions)
-            _write_private(self._path, json.dumps({"report": report, "shown": shown}) + "\n")
+            _write_private(self._path, json.dumps({"seen": ids[:_SEEN_LIMIT]}) + "\n")
         except OSError:
             raise LocalFiles() from None
+
+    def forget(self, ids: tuple[str, ...]) -> None:
+        # Another wait for this window may have saved a newer page since; keep that one.
+        if self.read() == ids:
+            with suppress(OSError):
+                self._path.unlink(missing_ok=True)
 
 
 def _cached_id(value: object) -> bool:

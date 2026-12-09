@@ -7,7 +7,7 @@ import pytest
 from agent_board import api
 from agent_board.errors import InvalidInput
 from agent_board.store import Store
-from conftest import BUILDER, COORDINATOR, REVIEWER
+from conftest import BUILDER, REVIEWER
 from helpers_server import http_board  # noqa: F401
 from test_cli import BOARD, cli  # noqa: F401
 
@@ -240,17 +240,3 @@ def test_whoami_does_not_replace_a_running_wait(cli, http_board, monkeypatch):
             if first.poll() is None:
                 first.kill()
     assert (result.returncode, result.stdout.strip()) == (1, "timeout")
-
-
-def test_more_actions_than_the_server_remembers_do_not_repeat(cli, http_board):
-    task = http_board.create()["task_id"]
-    http_board.drain(REVIEWER)
-    posts = [http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": f"@{REVIEWER} item {n}"})["id"]
-             for n in range(51)]
-    first = [entry["id"] for entry in cli.data(REVIEWER, "wait", "--timeout", "0")["entries"]]
-    second = [entry["id"] for entry in cli.data(REVIEWER, "wait", "--timeout", "0")["entries"]]
-    assert first + second == posts
-    # The server's record now drops the oldest id; the client's own record keeps it hidden.
-    for _ in range(3):
-        again = cli.call(REVIEWER, "wait", "--timeout", "0")
-        assert (again.returncode, again.stdout.strip()) == (1, "timeout")

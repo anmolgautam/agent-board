@@ -32,8 +32,6 @@ def board_wait(monkeypatch, capsys):
     clock = FakeClock()
     monkeypatch.setattr(cli_wait, "monotonic", clock.now)
     monkeypatch.setattr(cli_wait, "sleep", clock.advance)
-    wall = FakeClock(1_000_000)
-    monkeypatch.setattr(cli_wait, "time", wall.now)
     handle = {"value": "abc"}
     monkeypatch.setattr(cli.Paths, "read_session", lambda *args: Session("worker", handle["value"], "unused"))
 
@@ -60,7 +58,6 @@ def board_wait(monkeypatch, capsys):
         return status, capsys.readouterr(), calls, clock.now() - started
 
     run.handle = handle
-    run.wall = wall
     return run
 
 
@@ -203,47 +200,16 @@ def test_seen_holds_the_last_page_only_and_at_most_fifty_ids(board_wait):
     assert calls[0]["seen"] == ["e-99"]
 
 
-def test_a_lost_reply_never_reports_the_same_page_twice(board_wait):
-    # The ids are taken off the file before they are sent: a retry cannot restart the server's window.
+def test_a_failed_poll_keeps_seen_for_the_next_wait(board_wait):
     board_wait(["wait"], [ENTRIES])
     status, _, calls, _ = board_wait(["wait"], [client.Unreachable()])
     assert status == 3 and calls[0]["seen"] == ["e-1"]
     _, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert "seen" not in calls[0]
+    assert calls[0]["seen"] == ["e-1"]
 
 
-def test_an_old_page_is_not_reported_after_thirty_minutes(board_wait):
-    board_wait(["wait"], [ENTRIES])
-    board_wait.wall.advance(30 * 60)
-    _, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert "seen" not in calls[0]
-
-
-def test_a_page_of_repeats_is_not_returned_and_does_not_spin(board_wait):
-    board_wait(["wait"], [ENTRIES])
-    # The server's window holds at most 50 ids, so with 51 pending it can hand back an action
-    # this window already printed. The client keeps its own 30-minute record and waits instead.
-    repeat = {"entries": [POST]}
-    status, output, calls, elapsed = board_wait(["wait", "--timeout", "65s"], [repeat, repeat, repeat], early_timeout=True)
-    assert (status, output.out) == (1, "timeout\n")
-    assert _timeouts(calls) == [30, 30, 5] and elapsed == 65
-
-
-def test_a_repeat_after_thirty_minutes_is_returned_again(board_wait):
-    board_wait(["wait"], [ENTRIES])
-    board_wait.wall.advance(30 * 60)
-    status, output, _, _ = board_wait(["wait"], [{"entries": [POST]}])
-    assert status == 0 and output.out.startswith("e-1 action")
-
-
-def test_new_lines_next_to_a_repeat_are_returned_alone(board_wait):
-    board_wait(["wait"], [ENTRIES])
-    newer = {**POST, "id": "e-3"}
-    status, output, _, _ = board_wait(["--json", "wait"], [{"entries": [POST, newer]}])
-    assert status == 0 and [entry["id"] for entry in json.loads(output.out)["entries"]] == ["e-3"]
-
-
-def test_an_unwritable_record_prints_the_page_then_stops_the_loop(board_wait, monkeypatch):
+def test_an_unwritable_seen_file_prints_the_page_then_stops_the_loop(board_wait, monkeypatch):
+    # Without the file the next wait would return the same page at once, forever.
     def refuse(path, text):
         raise PermissionError()
 
@@ -253,16 +219,13 @@ def test_an_unwritable_record_prints_the_page_then_stops_the_loop(board_wait, mo
     assert output.err.startswith("local_files")
 
 
-@pytest.mark.parametrize("cached", ["e-9999999999999999999", "e-01", "e-1x"])
-def test_a_cached_id_outside_the_server_bounds_is_dropped(board_wait, cached):
-    board_wait(["wait"], [ENTRIES])
+@pytest.mark.parametrize("cached", ["e-9999999999999999999", "e-01", "e-1x", {"id": "e-1"}, ["e-1"], 7])
+def test_a_cached_id_the_server_would_refuse_is_dropped(board_wait, cached):
     seen = Paths().sessions / "worker@abc.seen"
-    record = json.loads(seen.read_text(encoding="utf-8"))
-    record["report"] = [cached]
-    record["shown"][cached] = record["shown"]["e-1"]
-    seen.write_text(json.dumps(record), encoding="utf-8")
+    board_wait(["wait"], [ENTRIES])
+    seen.write_text(json.dumps({"seen": [cached, "e-2"]}), encoding="utf-8")
     status, _, calls, _ = board_wait(["wait"], [TIMEOUT])
-    assert status == 1 and "seen" not in calls[0]
+    assert status == 1 and calls[0]["seen"] == ["e-2"]
 
 
 def test_replaced_wait_reports_seen_and_writes_nothing_new(board_wait):
@@ -292,7 +255,7 @@ def test_seen_file_is_private(board_wait):
     board_wait(["wait"], [ENTRIES])
     seen = Paths().sessions / "worker@abc.seen"
     assert seen.stat().st_mode & 0o077 == 0
-    assert json.loads(seen.read_text(encoding="utf-8")) == {"report": ["e-1"], "shown": {"e-1": 1_000_000}}
+    assert json.loads(seen.read_text(encoding="utf-8")) == {"seen": ["e-1"]}
 
 
 def test_listen_is_the_same_long_wait(board_wait):
