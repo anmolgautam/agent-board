@@ -33,7 +33,7 @@ def windows(tmp_path):
     return start, session, clock, task
 
 
-def request(board, session, method, path, body=None, *, status=200):
+def request(board, session, method, path, body=None, *, status=200, raw=False):
     """Drive one real HTTP handler to completion before inspecting its response."""
     headers = {"Authorization": f"Bearer {session.name}@{session.handle}.{session.secret}"}
     with closing(UnixConnection(board.unix.server_address, timeout=5)) as client:
@@ -43,7 +43,8 @@ def request(board, session, method, path, body=None, *, status=200):
         def read_reply():
             reply = client.getresponse()
             assert reply.status == status
-            return json.loads(reply.read())
+            body = reply.read()
+            return body if raw else json.loads(body)
 
         with ThreadPoolExecutor(1) as reader:
             response = reader.submit(read_reply)
@@ -122,7 +123,7 @@ def test_backlog_counts_hidden_and_off_page_actions(windows, count):
     with start() as board:
         actions = [mention(board, task) for _ in range(count)]
         for offset in range(0, count + 50, 50):
-            reply = poll(board, session)
+            reply = poll(board, session, backlog=True)
             page = actions[offset:offset + 50]
             assert ids(reply) == page
             assert reply["backlog"] == count - len(page)
@@ -149,7 +150,7 @@ def test_window_history_has_a_finite_capacity(monkeypatch):
 
 
 @pytest.mark.parametrize("replacement", ["classified", "raw"])
-def test_replacement_during_write_prevents_late_record(windows, monkeypatch, replacement):
+def test_complete_write_survives_same_window_poll_during_write(windows, monkeypatch, replacement):
     start, session, _, task = windows
     started, release = Event(), Event()
     with start() as board, ThreadPoolExecutor(1) as pool:
@@ -176,7 +177,6 @@ def test_replacement_during_write_prevents_late_record(windows, monkeypatch, rep
         finally:
             release.set()
         assert ids(first.result(timeout=5)) == [action]
-        assert ids(poll(board, session)) == [action]
         assert ids(poll(board, session)) == []
 
 
@@ -281,3 +281,181 @@ def test_invalid_poll_preserves_ticket_and_replaced_wait_records_no_report(windo
             release.set()
         assert first.result(timeout=5) == {"replaced": True}
         assert ids(poll(board, session)) == [action]
+
+@pytest.mark.parametrize("options", [{}, {"backlog": False}])
+def test_timeout_bytes_and_dev_cli_without_opt_in(windows, options, capsys):
+    from agent_board import cli
+
+    start, session, _, task = windows
+    with start() as board:
+        action = mention(board, task)
+        page = poll(board, session, **options)
+        assert ids(page) == [action]
+        timeout = request(board, session, "POST", "/wait", {"mode": "needs_me", "timeout": 0, **options}, raw=True)
+        assert timeout == b'{"timeout":true}'
+        assert cli._show_wait(json.loads(timeout), cli._Output(False)) == 1
+        assert capsys.readouterr().out == "timeout\n"
+        assert "backlog" not in page
+
+
+@pytest.mark.parametrize("invalid", [1, 0, "true", None, []])
+def test_backlog_requires_json_boolean(windows, invalid):
+    start, session, _, _ = windows
+    with start() as board:
+        reply = request(board, session, "POST", "/wait", {"mode": "all", "backlog": invalid}, status=400)
+        assert reply["error"] == "invalid_input"
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_full_pending_count_runs_only_on_requested_final_page(windows, monkeypatch, opt_in):
+    from agent_board import server
+
+    start, session, clock, task = windows
+    with start() as board:
+        statements = []
+        wakes = []
+
+        def wake(seconds):
+            wakes.append(seconds)
+            clock.advance(seconds)
+            if len(wakes) == 3:
+                for _ in range(120):
+                    mention(board, task)
+
+        board.store._db.set_trace_callback(statements.append)
+        monkeypatch.setattr(server, "monotonic", clock.now)
+        monkeypatch.setattr(board._changed, "wait", wake)
+        opts = {"backlog": True} if opt_in else {}
+        page = poll(board, session, timeout=5, **opts)
+        assert len(wakes) == 3 and len(ids(page)) == 50
+        assert page.get("backlog") == (70 if opt_in else None)
+        full = [sql for sql in statements if "SELECT id FROM task_review UNION" in sql and "LIMIT -1" in sql]
+        assert len(full) == int(opt_in)
+
+
+@pytest.mark.parametrize("next_poll_finished", [True, False])
+def test_next_same_window_poll_after_send_keeps_receipt(windows, monkeypatch, next_poll_finished):
+    start, session, _, task = windows
+    admitted, release = Event(), Event()
+    with start() as board, ThreadPoolExecutor(1) as pool:
+        action = mention(board, task)
+        send = _Handler._send
+        next_poll = None
+
+        def hold_ticket(_observation):
+            admitted.set()
+            assert release.wait(5)
+
+        def poll_after_send(handler, *args, **kwargs):
+            nonlocal next_poll
+            written = send(handler, *args, **kwargs)
+            next_poll = pool.submit(board.wait, session, 0, observe=hold_ticket)
+            assert admitted.wait(5)
+            if next_poll_finished:
+                release.set()
+                assert action in ids(next_poll.result(timeout=5))
+            return written
+
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(_Handler, "_send", poll_after_send)
+                assert ids(poll(board, session)) == [action]
+        finally:
+            release.set()
+        assert next_poll is not None and action in ids(next_poll.result(timeout=5))
+        assert ids(poll(board, session)) == []
+
+
+@pytest.mark.parametrize("access", ["read", "write"])
+def test_window_capacity_evicts_least_recently_used(monkeypatch, access):
+    from agent_board import server_wait
+
+    assert server_wait._WINDOW_LIMIT == 256
+    monkeypatch.setattr(server_wait, "_WINDOW_LIMIT", 2)
+    shown = ShownActions(FakeClock().now)
+    shown.record("active", "h1", ["e-1"])
+    shown.record("idle", "h2", ["e-2"])
+    if access == "read":
+        assert shown.hidden("active", "h1") == {"e-1"}
+    else:
+        shown.record("active", "h1", ["e-1"])
+    shown.record("third", "h3", ["e-3"])
+    assert shown.hidden("active", "h1") == {"e-1"}
+    assert not shown.hidden("idle", "h2")
+
+
+def test_legacy_only_report_expires_from_its_first_report(windows):
+    start, session, clock, task = windows
+    with start() as board:
+        action = mention(board, task)
+        assert poll(board, session, seen=[action]) == {"timeout": True}
+        clock.advance(1799)
+        assert poll(board, session, seen=[action]) == {"timeout": True}
+        clock.advance(1)
+        assert ids(poll(board, session)) == [action]
+
+
+def test_http_uses_store_classifier(windows, monkeypatch):
+    start, session, _, task = windows
+    with start() as board:
+        action = mention(board, task)
+        calls = []
+        classify = board.store.classified_page
+
+        def trace(actor, **kwargs):
+            calls.append((actor, kwargs["proof"]))
+            return classify(actor, **kwargs)
+
+        monkeypatch.setattr(board.store, "classified_page", trace)
+        assert ids(poll(board, session)) == [action]
+        assert calls == [(session.name, session)]
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_rechecking_hidden_duties_needs_no_full_count_on_timeout(windows, monkeypatch, opt_in):
+    from agent_board import server
+
+    start, session, clock, task = windows
+    with start() as board:
+        actions = [mention(board, task) for _ in range(2)]
+        assert ids(poll(board, session)) == actions
+        statements = []
+        board.store._db.set_trace_callback(statements.append)
+        monkeypatch.setattr(server, "monotonic", clock.now)
+        monkeypatch.setattr(board._changed, "wait", clock.advance)
+        opts = {"backlog": True} if opt_in else {}
+        reply = poll(board, session, timeout=3, **opts)
+        assert reply == ({"timeout": True, "backlog": 2} if opt_in else {"timeout": True})
+        checks = [sql for sql in statements if "SELECT id FROM task_review UNION" in sql]
+        assert len(checks) >= 3
+        assert all("LIMIT -1" not in sql for sql in checks)
+
+
+def test_legacy_report_can_name_duty_beyond_page_probe(windows):
+    start, session, _, task = windows
+    with start() as board:
+        actions = [mention(board, task) for _ in range(120)]
+        assert ids(poll(board, session, seen=[actions[-1]])) == actions[:50]
+        assert ids(poll(board, session)) == actions[50:100]
+        assert ids(poll(board, session)) == actions[100:-1]
+
+
+def test_receipts_published_out_of_order_use_first_completion():
+    clock = FakeClock(20)
+    shown = ShownActions(clock.now)
+    shown.record("agent", "handle", ["e-1"], at=20)
+    shown.record("agent", "handle", ["e-1", "e-2"], at=10)
+    clock.advance(1790)
+    assert not shown.hidden("agent", "handle")
+
+
+def test_shutdown_timeout_opt_in_counts_without_consuming_info(windows, monkeypatch):
+    start, session, _, task = windows
+    with start() as board:
+        mention(board, task)
+        note = board.store.post(COORDINATOR, task, "progress")
+        with monkeypatch.context() as patch:
+            patch.setattr(board, "_closing", True)
+            assert poll(board, session, mode="all") == {"timeout": True}
+            assert poll(board, session, mode="all", backlog=True) == {"timeout": True, "backlog": 1}
+        assert note in board.store.inbox(session.name)

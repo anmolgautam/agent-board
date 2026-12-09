@@ -1,5 +1,6 @@
 """Authenticated wait stream requests on the Unix listener."""
 
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import batched
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
 
 
 _MAX_WAIT_SECONDS = 30.0
-_SHOWN_LIMIT = 500
 _WINDOW_LIMIT = 256
 _SHOWN_SECONDS = 30 * 60.0
 
@@ -32,7 +32,6 @@ _SHOWN_SECONDS = 30 * 60.0
 @dataclass(slots=True)
 class _Window:
     handle: str
-    # Insertion order is the order shown, so the oldest id is first.
     shown_at: dict[str, float]
 
 
@@ -47,7 +46,7 @@ class ShownActions:
 
     def __init__(self, now: Callable[[], float]) -> None:
         self._now = now
-        self._windows: dict[str, _Window] = {}
+        self._windows: OrderedDict[str, _Window] = OrderedDict()
 
     def hidden(self, actor: str, handle: str) -> frozenset[str]:
         """Return unexpired ids and forget the previous handle's history."""
@@ -57,6 +56,7 @@ class ShownActions:
         if window.handle != handle:
             del self._windows[actor]
             return frozenset()
+        self._windows.move_to_end(actor)
         cutoff = self._now() - _SHOWN_SECONDS
         return frozenset(key for key, at in window.shown_at.items() if at > cutoff)
 
@@ -65,25 +65,34 @@ class ShownActions:
         window = self._windows.get(actor)
         if window is None or window.handle != handle:
             return set(seen)
+        self._windows.move_to_end(actor)
         return {key for key in seen if key not in window.shown_at}
 
     def record(self, actor: str, handle: str, event_ids: Iterable[str], *, at: float | None = None) -> None:
-        """Keep the first timestamp and drop the oldest ids and windows at capacity."""
+        """Keep first-display times and evict the least recently used window at capacity."""
         window = self._windows.get(actor)
         if window is None or window.handle != handle:
             if window is None and len(self._windows) >= _WINDOW_LIMIT:
-                del self._windows[next(iter(self._windows))]
+                self._windows.popitem(last=False)
             window = self._windows[actor] = _Window(handle, {})
+        self._windows.move_to_end(actor)
         now = self._now() if at is None else at
         for event_id in event_ids:
             previous = window.shown_at.get(event_id)
             if previous is not None:
                 if previous > now - _SHOWN_SECONDS:
+                    # The earlier write may acquire the condition second. Keep the
+                    # first completion in this interval, ignoring superseded intervals.
+                    if previous - _SHOWN_SECONDS < now < previous:
+                        window.shown_at[event_id] = now
                     continue
                 del window.shown_at[event_id]
             window.shown_at[event_id] = now
-        while len(window.shown_at) > _SHOWN_LIMIT:
-            del window.shown_at[next(iter(window.shown_at))]
+        overflow = len(window.shown_at) - store_actions.MAX_SHOWN_ACTIONS
+        if overflow > 0:
+            oldest = sorted(window.shown_at, key=window.shown_at.__getitem__)[:overflow]
+            for event_id in oldest:
+                del window.shown_at[event_id]
 
     def forget(self, actor: str, handle: str) -> None:
         window = self._windows.get(actor)
@@ -115,49 +124,26 @@ class ActionPage:
     payload: dict[str, object]
     actions: list[str]
     reported: list[str]
+    pending_count: int | None
+
+    def response(self) -> dict[str, object]:
+        """Construct the opted-in backlog only for the page or timeout being returned."""
+        reply: dict[str, object] = self.payload if self.payload["entries"] else {"timeout": True}
+        if self.pending_count is not None:
+            reply["backlog"] = self.pending_count - len(self.actions)
+        return reply
 
 
-def action_page(store: Store, session: Session, mode: str, hidden: frozenset[str], reports: set[str]) -> ActionPage:
-    """Count and select duties in one pass under the caller's authentication lock."""
+def action_page(store: Store, session: Session, mode: str, hidden: frozenset[str], reports: set[str], *, backlog: bool = False) -> ActionPage:
+    """Project the store's atomic classified page onto the Unix wait response."""
     from . import api_pickup
 
-    actions: list[int] = []
-    excluded: list[int] = []
-    reported: list[str] = []
-    total = 0
-    store.expire_due()
-    with store._write() as now:
-        actor = store.authenticate(session).name
-        params = store_actions._params(store, actor, None, MAX_PAGE_SIZE)
-        db = store._db
-        if params["channels"] != "[]":
-            # Exact backlog needs all distinct duty ids. Stream the same indexed union
-            # once and only hydrate events that will actually be sent.
-            for (number,) in db.execute(store_actions._PENDING, {**params, "size": -1}):
-                total += 1
-                event_id = f"e-{number}"
-                if event_id in reports or event_id in hidden:
-                    excluded.append(number)
-                    if event_id in reports:
-                        reported.append(event_id)
-                elif len(actions) < MAX_PAGE_SIZE:
-                    actions.append(number)
-
-        info = []
-        if mode == "all" and len(actions) < MAX_PAGE_SIZE:
-            params.update(ids=json.dumps(actions + excluded), remaining=MAX_PAGE_SIZE - len(actions))
-            info = [row[0] for row in db.execute(store_actions._INFO, params)]
-        events = store._events(actions + info)
-        verdicts = [number for number, event in zip(actions, events, strict=False) if event.type == "verdict"]
-        if verdicts:
-            db.execute(store_actions._RECEIPTS, {"actor": actor, "ids": json.dumps(verdicts)})
-        if info:
-            db.execute(store_actions._ACK, {"actor": actor, "ids": json.dumps(info), "now": now})
-    result = api_pickup.wait_payload(store, actor, events)
-    for index, value in enumerate(cast(list[dict[str, object]], result["entries"])):
-        value["delivery"] = "action" if index < len(actions) else "info"
-    result["backlog"] = total - len(actions)
-    return ActionPage(result, [event.id for event in events[:len(actions)]], reported)
+    page = store.classified_page(session.name, needs_me=mode == "needs_me", proof=session, shown=hidden, reports=reports, backlog=backlog)
+    payload = api_pickup.wait_payload(store, session.name, [entry.event for entry in page.entries])
+    for row, entry in zip(cast(list[dict[str, object]], payload["entries"]), page.entries, strict=True):
+        row["delivery"] = entry.delivery
+    actions = [entry.event.id for entry in page.entries if entry.delivery == "action"]
+    return ActionPage(payload, actions, page.reported, page.pending_count)
 
 
 def wait_timeout(query: dict[str, str]) -> float:

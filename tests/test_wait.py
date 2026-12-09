@@ -272,7 +272,7 @@ class Waits:
         """Read a page, optionally simulating the transport completing its write."""
         result = (service or self.service).wait(
             session or self.sessions[actor], timeout, mode=mode, seen=seen,
-            write_page=(lambda _: True) if written else None,
+            write_page=(lambda _: True) if written else None, backlog=True,
         )
         if "entries" not in result:
             return result
@@ -446,7 +446,7 @@ def test_seen_over_http_hides_the_action_and_bad_lists_keep_the_open_wait(http_b
                             body={"text": "@" + REVIEWER + " please look"})["id"]
 
     def wait(**body):
-        return http_board.call("POST", "/wait", as_agent=REVIEWER, body={"mode": "all", "timeout": 0, **body})
+        return http_board.call("POST", "/wait", as_agent=REVIEWER, body={"mode": "all", "timeout": 0, "backlog": True, **body})
 
     # A raw read gives the client the id without creating classified display history.
     raw = http_board.ok("GET", "/wait?timeout=0", as_agent=REVIEWER)

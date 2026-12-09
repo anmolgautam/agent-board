@@ -792,6 +792,8 @@ class Store(IdentityStore):
         return condition + ")", args
 
     pending_actions = store_actions.pending_actions
+    pending_count = store_actions.pending_count
+    classified_page = store_actions.classified_page
     wait_page = store_actions.wait_page
 
 
