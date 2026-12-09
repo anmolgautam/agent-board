@@ -93,7 +93,7 @@ def test_every_command_sits_in_exactly_one_section():
 def test_owner_codex_and_document_sections_name_their_commands():
     sections = _sections(_help())
     owner = sections["Owner only (agents never run these):"]
-    for word in ("init", "upgrade", "up", "down", "open", "serve", "repo attach", "slot release --force"):
+    for word in ("init", "uninstall", "upgrade", "up", "down", "open", "serve", "repo attach", "slot release --force"):
         assert word in owner
     assert "wake enable | confirm | show | disable" in sections["Codex window (owner opt-in):"]
     assert "doc create | update | read" in sections["Documents (not in the agent skill):"]

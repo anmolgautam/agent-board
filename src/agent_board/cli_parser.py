@@ -61,7 +61,7 @@ _HELP_TRAILER = """Codex window (owner opt-in):
   wake enable | confirm | show | disable
 
 Owner only (agents never run these):
-  init  upgrade  up  down  open  serve  repo attach  slot release --force
+  init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
 
 Documents (not in the agent skill):
   doc create | update | read | diff | versions | restore | list |
@@ -303,6 +303,9 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--no-ci", action="store_true", help="omit the GitHub Actions gate workflow")
     init.add_argument("--dev", action="store_true", help="allow skill links to an editable checkout")
     init.set_defaults(execute_local=execute_cli)
+    uninstall = _command(commands, "uninstall", "remove what board init installed")
+    uninstall.add_argument("--dry-run", action="store_true", help="preview without removing files or skill links")
+    uninstall.set_defaults(execute_local=execute_cli)
     upgrade = _command(commands, "upgrade", "refresh the agent-board skill and check the server build")
     upgrade.add_argument("--dev", action="store_true", help="allow skill links to an editable checkout")
     upgrade.set_defaults(execute_local=execute_cli)

@@ -18,7 +18,7 @@ _GATE_WORKFLOW = ".github/workflows/agent-board-gate.yml"
 _INVITATION = "Use the agent-board skill and join the Agent Board channel demo."
 _DEV_WARNING = "Dev checkout: the skill links follow the working tree."
 _WHEEL_HINT = "From an Agent Board checkout, run python -m pip install ., then run board upgrade, or pass --dev for this checkout."
-_Action = Literal["created", "updated", "kept", "would create", "would update", "skipped", "conflict"]
+_Action = Literal["created", "updated", "kept", "would create", "would update", "skipped", "conflict", "removed", "would remove"]
 _LinkPolicy = Literal["preserve", "force", "upgrade"]
 
 
@@ -217,6 +217,85 @@ def upgrade_installation(
     return UpgradeResult(changes, status)
 
 
+@dataclass(frozen=True)
+class UninstallResult:
+    """Files and skill links removed, or kept because they are not the ones init wrote."""
+
+    changes: tuple[InstallChange, ...]
+
+    def text(self, paths: Paths | None = None) -> str:
+        """Render the actions and how to stop the service and delete board state."""
+        lines = [change.text() for change in self.changes] or ["Nothing from board init was found."]
+        lines.append("Uninstall does not stop the board or delete its state.")
+        lines.append("To remove them, run `board down` in the owner terminal, then delete these directories:")
+        paths = paths or Paths()
+        lines.extend(f"  {directory}" for directory in (paths.home, paths.state))
+        return "\n".join(lines)
+
+
+def _project_assets(root: Path, *, install_ci: bool = True) -> list[tuple[Path, bytes]]:
+    templates = files("agent_board").joinpath("templates")
+    assets = [
+        (root / _GATE_CONFIG, templates.joinpath("gate.conf").read_bytes()),
+        (root / "skills/agent-board/scripts/gate.sh", (release.packaged_skill() / "scripts/gate.sh").read_bytes()),
+    ]
+    if install_ci:
+        assets.append((root / _GATE_WORKFLOW, templates.joinpath("gate-rules.yml").read_bytes()))
+    return assets
+
+
+def _remove_project_file(root: Path, path: Path, expected: bytes, *, dry_run: bool) -> InstallChange | None:
+    if not path.parent.resolve().is_relative_to(root) or path.is_symlink() or not path.exists():
+        return None if not path.is_symlink() and not path.exists() else InstallChange(path, "kept", "Not a file board init wrote.")
+    if not path.is_file() or path.read_bytes() != expected:
+        return InstallChange(path, "kept", "Changed since board init. Remove it yourself if you no longer want it.")
+    if dry_run:
+        return InstallChange(path, "would remove")
+    path.unlink()
+    for parent in path.parents:
+        if parent == root or not parent.is_relative_to(root):
+            break
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+    return InstallChange(path, "removed")
+
+
+def _remove_skill_link(path: Path, source: Path, *, dry_run: bool) -> InstallChange | None:
+    if not path.is_symlink():
+        if path.exists():
+            return InstallChange(path, "kept", "Not a link to this package's skill.")
+        return None
+    if not release.matches_skill(path, source):
+        return InstallChange(path, "kept", "Link points elsewhere.")
+    if dry_run:
+        return InstallChange(path, "would remove")
+    path.unlink()
+    return InstallChange(path, "removed")
+
+
+def uninstall_repository(
+    directory: Path,
+    *,
+    dry_run: bool = False,
+    home: Path | None = None,
+    tool_dirs: tuple[Path, ...] | None = None,
+) -> UninstallResult:
+    """Undo board init: unchanged project files and skill links to this package's skill."""
+    root = Path(git(directory, "rev-parse", "--show-toplevel")).resolve(strict=True)
+    changes = [
+        _remove_project_file(root, path, data, dry_run=dry_run)
+        for path, data in _project_assets(root)
+    ]
+    source = release.packaged_skill()
+    changes.extend(
+        _remove_skill_link(path, source, dry_run=dry_run)
+        for path in release.all_skill_locations(home=home, tool_dirs=tool_dirs)
+    )
+    return UninstallResult(tuple(change for change in changes if change is not None))
+
+
 class _CommandOutput(Protocol):
     def show(self, result: dict[str, object], text: str) -> None: ...
 
@@ -229,6 +308,8 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
         text = result.text()
         if result.blocked:
             code = 3
+    elif args.command == "uninstall":
+        text = uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)
     else:
         text = upgrade_installation(paths, dev=args.dev).text()
     output.show({"text": text}, text)
