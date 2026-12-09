@@ -318,7 +318,9 @@ class _Handler(BaseHTTPRequestHandler):
                     self.board.request_stop()
                 return
             else:
-                session = self._request_proof()
+                # A suite heartbeat proves liveness only after its held ticket matches.
+                suite_heartbeat = write and path == "/slots/renew" and values.get("name") == "suite"
+                session = session_proof(self.headers) if suite_heartbeat else self._request_proof()
                 if not write and path == "/who":
                     result = server_presence.who(self.board, session, query)
                 elif path == "/wake" or path.startswith("/wake/"):
@@ -336,13 +338,16 @@ class _Handler(BaseHTTPRequestHandler):
                 elif write and path == "/wait":
                     seen, options = server_wait.seen_ids(values)
                     mode, timeout = api.wait_options(options)
-                    result = self.board.wait(session, timeout, mode=mode, seen=seen, observe=self._wait_seen)
+                    result = self.board.wait(
+                        session, timeout, mode=mode, seen=seen, observe=self._wait_seen,
+                        disconnected=server_wait.peer_disconnected(self.connection),
+                    )
                 elif not write and path == "/wait":
                     result = self.board.wait(
                         session, server_wait.wait_timeout(query), event_types=api.inbox_types(query.get("type")), task_id=query.get("task"),
-                        observe=self._wait_seen,
+                        observe=self._wait_seen, disconnected=server_wait.peer_disconnected(self.connection),
                     )
-                elif write and (path == "/claim" or re.fullmatch(r"/tasks/[^/]+/(?:takeover|reclaim|done|merged)", path)):
+                elif write and (suite_heartbeat or path == "/claim" or re.fullmatch(r"/tasks/[^/]+/(?:takeover|reclaim|done|merged)", path)):
                     with self.board.store.authenticated(session) as agent:
                         self._seen = self.board.capture_seen(agent.name, session.handle)
                     result = dispatch(self.board.store, agent, self.command, path, values, proof=session)
@@ -663,6 +668,7 @@ class BoardService:
         if task_id is not None:
             _id_number(task_id, "T")  # Reject an invalid filter before replacing a pending wait.
         deadline = monotonic() + timeout
+        next_heartbeat = self._episode_clock() + lease_presence.COALESCE_SECONDS
         ticket = WaitTicket(session.handle)
         inherited_since = None
         with self._changed:
@@ -694,6 +700,9 @@ class BoardService:
                     with self.store.authenticated(session):
                         if self._waits.get(actor) is not ticket:
                             return {"replaced": True}
+                        if ticket.blocked_since is not None and self._episode_clock() >= next_heartbeat and monotonic() < deadline:
+                            lease_presence.renew_due(self.store, session)
+                            next_heartbeat = self._episode_clock() + lease_presence.COALESCE_SECONDS
                         if stream is not None:
                             page = stream.read(self.store, session)
                             if page is not None:

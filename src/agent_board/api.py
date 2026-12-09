@@ -170,7 +170,7 @@ def dispatch(
     """Validate and run an authenticated API request, then return its JSON fields."""
     actor = agent.name
     if path.startswith("/slots/"):
-        return _slots(store, actor, method, path, values)
+        return _slots(store, actor, method, path, values, proof)
     if path.startswith("/docs/"):
         return _document(store, actor, method, path.removeprefix("/docs/"), values)
     match (method, *path.split("/")[1:]):
@@ -524,7 +524,7 @@ def wait_options(values: dict[str, object]) -> tuple[str, float]:
     return mode, float(min(timeout, 30))
 
 
-def _slots(store: Store, actor: str, method: str, path: str, values: dict[str, object]) -> dict[str, object]:
+def _slots(store: Store, actor: str, method: str, path: str, values: dict[str, object], proof: Session | None) -> dict[str, object]:
     from . import store_slots
 
     if (method, path) == ("GET", "/slots/who"):
@@ -548,8 +548,10 @@ def _slots(store: Store, actor: str, method: str, path: str, values: dict[str, o
         fields = _Fields(args, required=("name",), optional=("attempt",))
         if type(ticket) is not int:
             raise InvalidInput()
-        op = store_slots.poll if path == "/slots/poll" else store_slots.renew
-        grant = op(store, actor, fields.text("name"), ticket, attempt=fields.optional("attempt"))
+        if path == "/slots/renew":
+            grant = store_slots.renew(store, actor, fields.text("name"), ticket, attempt=fields.optional("attempt"), proof=proof)
+        else:
+            grant = store_slots.poll(store, actor, fields.text("name"), ticket, attempt=fields.optional("attempt"))
     elif path == "/slots/withdraw":
         fields = _Fields(args, required=("name", "attempt"))
         store_slots.withdraw(store, actor, fields.text("name"), attempt=fields.text("attempt"))
