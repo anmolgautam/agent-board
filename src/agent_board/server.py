@@ -22,19 +22,18 @@ from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
 from urllib.parse import parse_qs
 
-from . import BUILD_HEADER, api, api_pickup, build_id, lease_presence, server_errors, server_presence, server_wait, web
+from . import BUILD_HEADER, api, build_id, lease_presence, server_errors, server_presence, server_wait, web
 from .api import dispatch, join
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
 from .errors import (
     BoardError, Busy, ClaimLost, InvalidInput, InvalidTransition, NotAllowed, NotFound, PickupRuntimeStartFailed,
-    TooLarge, TooManyWaiters,
+    TooLarge,
 )
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
-from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
+from .presence import SeenObservation, WaitEpisode, WaitTicket
 from .store import Claim, Store
-from .store_common import _id_number
 from .store_identity import Session
 from .web_workers import LegacyWorkers
 
@@ -450,14 +449,6 @@ class _UnixServer(_BoundedThreads, UnixStreamServer):
 
 
 @dataclass(slots=True)
-class _WaitWindow:
-    """Shared by overlapping waits until their handle retires or all requests finish."""
-
-    handle: str
-    requests: int = 0
-
-
-@dataclass(slots=True)
 class _SeenEntry:
     observation: SeenObservation
     attempted: float | None = None
@@ -493,7 +484,7 @@ class BoardService:
         self.build_id = build_id()
         self._max_waiters = server_wait.waiter_limit(_MAX_CONNECTIONS)
         self._waits: dict[str, WaitTicket] = {}
-        self._wait_windows: dict[str, _WaitWindow] = {}
+        self._wait_windows: dict[str, server_wait.WaitWindow] = {}
         self._last_wait: dict[str, WaitEpisode] = {}
         self._listened: dict[str, WaitEpisode] = {}
         self._episode_clock = clock.now if clock is not None else monotonic
@@ -690,112 +681,11 @@ class BoardService:
         Opted-in requests write nonempty pages through ``write_page`` and report
         backlog. Other classified waits hide only the ids their client reports.
         """
-        if task_id is not None:
-            _id_number(task_id, "T")  # Reject an invalid filter before replacing a pending wait.
-        deadline = monotonic() + timeout
-        next_heartbeat = self._episode_clock() + lease_presence.COALESCE_SECONDS
-        ticket = WaitTicket(session.handle)
-        inherited_since = None
-
-        def terminal_timeout() -> dict[str, object]:
-            if mode is not None and show_once:
-                return {"timeout": True, "backlog": self.store.pending_count(session)}
-            return {"timeout": True}
-
-        with self._changed:
-            with self.store.authenticated(session) as agent:
-                if self._closing:
-                    return terminal_timeout()
-                actor = agent.name
-                observation = self.capture_seen(actor, session.handle) if observe is not None else None
-            previous = self._waits.get(actor)
-            if previous is None and len(self._waits) >= self._max_waiters:
-                raise TooManyWaiters()
-            if previous is not None:
-                if previous.handle == ticket.handle and previous.blocked_since is not None:
-                    inherited_since = previous.blocked_since
-                    self._last_wait[actor] = WaitEpisode(ticket.handle, self._episode_clock(), inherited_since)
-                self._changed.notify_all()
-            self._waits[actor] = ticket
-            window = self._wait_windows.get(actor)
-            if window is None or window.handle != ticket.handle:
-                window = self._wait_windows[actor] = _WaitWindow(ticket.handle)
-            window.requests += 1
-            if seen and mode is not None and not show_once:
-                self._reported.record(actor, ticket.handle, seen)
-        try:
-            if observation is not None and observe is not None:
-                observe(observation)
-            classified: server_wait.ActionPage | None = None
-            with self._changed:
-                while not self._closing:
-                    if disconnected is not None and disconnected():
-                        return {"timeout": True}
-                    # Keep the inbox read and entry into the wait under the condition,
-                    # and check the window while ordered with competing resumes.
-                    with self.store.authenticated(session):
-                        if self._waits.get(actor) is not ticket:
-                            return {"replaced": True}
-                        if ticket.blocked_since is not None and self._episode_clock() >= next_heartbeat and monotonic() < deadline:
-                            lease_presence.renew_due(self.store, session)
-                            next_heartbeat = self._episode_clock() + lease_presence.COALESCE_SECONDS
-                        if stream is not None:
-                            page = stream.read(self.store, session)
-                            if page is not None:
-                                return page
-                        elif mode is None:
-                            entries = self.store.inbox(actor, event_types=event_types, task_id=task_id)
-                            if entries:
-                                return api_pickup.wait_payload(self.store, actor, entries)
-                        else:
-                            if show_once:
-                                hidden = self._shown.hidden(actor, ticket.handle)
-                                reports = self._shown.new_reports(actor, ticket.handle, seen)
-                            else:
-                                hidden = self._reported.hidden(actor, ticket.handle)
-                                reports = set()
-                            classified = server_wait.action_page(self.store, session, mode, hidden, reports, show_once=show_once)
-                            if classified.reported:
-                                self._shown.record(actor, ticket.handle, classified.reported)
-                            seen = ()  # A parked request consumes its legacy report only once.
-                            if classified.payload["entries"]:
-                                break
-                    remaining = deadline - monotonic()
-                    if remaining <= 0:
-                        break
-                    if ticket.blocked_since is None:
-                        since = inherited_since
-                        if since is None:
-                            since = waiting_since(
-                                live_handle=ticket.handle, monotonic_now=self._episode_clock(),
-                                last_wait=self._last_wait.get(actor),
-                            )
-                        ticket.blocked_since = self.store._clock.now() if since is None else since
-                    self._changed.wait(min(remaining, _WAIT_RECHECK_SECONDS))
-                if self._closing or classified is None:
-                    return terminal_timeout()
-                reply = classified.response()
-                if not show_once or not classified.payload["entries"]:
-                    return reply
-            # Never hold the shared wait condition or Store lock during socket I/O.
-            if write_page is not None and write_page(reply) and classified.actions:
-                displayed_at = self._episode_clock()
-                with self._changed:
-                    # A later poll can already own (or have released) the ticket.
-                    # A completed write belongs to the still-live window.
-                    if self._wait_windows.get(actor) is window:
-                        self._shown.record(actor, ticket.handle, classified.actions, at=displayed_at)
-            return reply
-        finally:
-            with self._changed:
-                window.requests -= 1
-                if not window.requests and self._wait_windows.get(actor) is window:
-                    del self._wait_windows[actor]
-                if self._waits.get(actor) is ticket:
-                    del self._waits[actor]
-                    self._listened[actor] = WaitEpisode(ticket.handle, self._episode_clock(), 0.0)
-                    if ticket.blocked_since is not None:
-                        self._last_wait[actor] = WaitEpisode(ticket.handle, self._episode_clock(), ticket.blocked_since)
+        return server_wait.wait_for_page(
+            self, session, timeout, now=monotonic, recheck_seconds=_WAIT_RECHECK_SECONDS,
+            event_types=event_types, task_id=task_id, observe=observe, mode=mode, stream=stream,
+            disconnected=disconnected, seen=seen, write_page=write_page, show_once=show_once,
+        )
 
     def retire_window(self, session: Session) -> None:
         """Discard the rotated handle's history and any write still in flight."""

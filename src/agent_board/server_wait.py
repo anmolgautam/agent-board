@@ -1,7 +1,7 @@
 """Authenticated wait stream requests on the Unix listener."""
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import batched
 import json
@@ -12,10 +12,10 @@ import select
 import socket
 from typing import TYPE_CHECKING, cast
 
-from .errors import InvalidInput, NotAllowed, NotFound
-from .presence import SeenObservation
+from .errors import InvalidInput, NotAllowed, NotFound, TooManyWaiters
+from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
 from .store import Store
-from . import store_actions, store_threads
+from . import api_pickup, lease_presence, store_actions, store_threads
 from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
 from .store_records import _PUBLIC_TYPES
@@ -27,6 +27,14 @@ if TYPE_CHECKING:
 _MAX_WAIT_SECONDS = 30.0
 _WINDOW_LIMIT = 256
 _SHOWN_SECONDS = 30 * 60.0
+
+
+@dataclass(slots=True)
+class WaitWindow:
+    """Shared by overlapping waits until their handle retires or all requests finish."""
+
+    handle: str
+    requests: int = 0
 
 
 @dataclass(slots=True)
@@ -163,13 +171,15 @@ class ActionPage:
         return reply
 
 
-def action_page(store: Store, session: Session, mode: str, hidden: frozenset[str], reports: set[str], *, show_once: bool) -> ActionPage:
+def action_page(board: "BoardService", actor: str, session: Session, mode: str, seen: Sequence[str], *, show_once: bool) -> ActionPage:
     """Project the store's atomic classified page onto the Unix wait response."""
-    from . import api_pickup
-
+    store = board.store
     if show_once:
+        hidden = board._shown.hidden(actor, session.handle)
+        reports = board._shown.new_reports(actor, session.handle, seen)
         page = store.classified_page(session.name, needs_me=mode == "needs_me", proof=session, shown=hidden, reports=reports, show_once=True)
     else:
+        hidden = board._reported.hidden(actor, session.handle)
         entries = store.wait_page(session.name, needs_me=mode == "needs_me", proof=session, shown=hidden)
         page = store_actions.ClassifiedPage(entries, [], None)
     payload = api_pickup.wait_payload(store, session.name, [entry.event for entry in page.entries])
@@ -257,6 +267,115 @@ class StreamPage:
             # This internal position never goes on the wire, including for a hidden-only page.
             self.after = max(self.after, db.execute("SELECT coalesce(max(rowid),0) FROM inbox").fetchone()[0])
             return None
+
+
+def wait_for_page(
+    board: "BoardService", session: Session, timeout: float, *, now: Callable[[], float], recheck_seconds: float,
+    event_types: list[str] | None, task_id: str | None, observe: Callable[[SeenObservation], None] | None,
+    mode: str | None, stream: StreamPage | None, disconnected: Callable[[], bool] | None, seen: Sequence[str],
+    write_page: Callable[[dict[str, object]], bool] | None, show_once: bool,
+) -> dict[str, object]:
+    """Own the ticket from admission through delivery, recording completed writes for its live window."""
+    if task_id is not None:
+        _id_number(task_id, "T")  # Reject an invalid filter before replacing a pending wait.
+    deadline = now() + timeout
+    next_heartbeat = board._episode_clock() + lease_presence.COALESCE_SECONDS
+    ticket = WaitTicket(session.handle)
+    inherited_since = None
+
+    def terminal_timeout() -> dict[str, object]:
+        if mode is not None and show_once:
+            return {"timeout": True, "backlog": board.store.pending_count(session)}
+        return {"timeout": True}
+
+    with board._changed:
+        with board.store.authenticated(session) as agent:
+            if board._closing:
+                return terminal_timeout()
+            actor = agent.name
+            observation = board.capture_seen(actor, session.handle) if observe is not None else None
+        previous = board._waits.get(actor)
+        if previous is None and len(board._waits) >= board._max_waiters:
+            raise TooManyWaiters()
+        if previous is not None:
+            if previous.handle == ticket.handle and previous.blocked_since is not None:
+                inherited_since = previous.blocked_since
+                board._last_wait[actor] = WaitEpisode(ticket.handle, board._episode_clock(), inherited_since)
+            board._changed.notify_all()
+        board._waits[actor] = ticket
+        window = board._wait_windows.get(actor)
+        if window is None or window.handle != ticket.handle:
+            window = board._wait_windows[actor] = WaitWindow(ticket.handle)
+        window.requests += 1
+        if seen and mode is not None and not show_once:
+            board._reported.record(actor, ticket.handle, seen)
+    try:
+        if observation is not None and observe is not None:
+            observe(observation)
+        classified: ActionPage | None = None
+        with board._changed:
+            while not board._closing:
+                if disconnected is not None and disconnected():
+                    return {"timeout": True}
+                # Keep the inbox read and entry into the wait under the condition,
+                # and check the window while ordered with competing resumes.
+                with board.store.authenticated(session):
+                    if board._waits.get(actor) is not ticket:
+                        return {"replaced": True}
+                    if ticket.blocked_since is not None and board._episode_clock() >= next_heartbeat and now() < deadline:
+                        lease_presence.renew_due(board.store, session)
+                        next_heartbeat = board._episode_clock() + lease_presence.COALESCE_SECONDS
+                    if stream is not None:
+                        page = stream.read(board.store, session)
+                        if page is not None:
+                            return page
+                    elif mode is None:
+                        entries = board.store.inbox(actor, event_types=event_types, task_id=task_id)
+                        if entries:
+                            return api_pickup.wait_payload(board.store, actor, entries)
+                    else:
+                        classified = action_page(board, actor, session, mode, seen, show_once=show_once)
+                        if classified.reported:
+                            board._shown.record(actor, ticket.handle, classified.reported)
+                        seen = ()  # A parked request consumes its legacy report only once.
+                        if classified.payload["entries"]:
+                            break
+                remaining = deadline - now()
+                if remaining <= 0:
+                    break
+                if ticket.blocked_since is None:
+                    since = inherited_since
+                    if since is None:
+                        since = waiting_since(
+                            live_handle=ticket.handle, monotonic_now=board._episode_clock(),
+                            last_wait=board._last_wait.get(actor),
+                        )
+                    ticket.blocked_since = board.store._clock.now() if since is None else since
+                board._changed.wait(min(remaining, recheck_seconds))
+            if board._closing or classified is None:
+                return terminal_timeout()
+            reply = classified.response()
+            if not show_once or not classified.payload["entries"]:
+                return reply
+        # Never hold the shared wait condition or Store lock during socket I/O.
+        if write_page is not None and write_page(reply) and classified.actions:
+            displayed_at = board._episode_clock()
+            with board._changed:
+                # A later poll can already own (or have released) the ticket.
+                # A completed write belongs to the still-live window.
+                if board._wait_windows.get(actor) is window:
+                    board._shown.record(actor, ticket.handle, classified.actions, at=displayed_at)
+        return reply
+    finally:
+        with board._changed:
+            window.requests -= 1
+            if not window.requests and board._wait_windows.get(actor) is window:
+                del board._wait_windows[actor]
+            if board._waits.get(actor) is ticket:
+                del board._waits[actor]
+                board._listened[actor] = WaitEpisode(ticket.handle, board._episode_clock(), 0.0)
+                if ticket.blocked_since is not None:
+                    board._last_wait[actor] = WaitEpisode(ticket.handle, board._episode_clock(), ticket.blocked_since)
 
 
 def _bounded_integer(raw: str, low: int, high: int) -> int:

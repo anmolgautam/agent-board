@@ -481,6 +481,20 @@ def test_legacy_wait_ignores_same_window_server_displays(windows, legacy_options
         assert poll(board, session, seen=[action], **legacy_options) == {"timeout": True}
 
 
+@pytest.mark.parametrize("report_seen", [False, True], ids=["legacy-page", "legacy-seen"])
+def test_opt_in_wait_ignores_same_window_legacy_history(windows, report_seen):
+    start, session, _, task = windows
+    with start() as board:
+        action = mention(board, task)
+        if report_seen:
+            assert poll(board, session, seen=[action]) == {"timeout": True}
+        else:
+            assert ids(poll(board, session)) == [action]
+
+        assert ids(poll_once(board, session)) == [action]
+        assert poll_once(board, session) == {"timeout": True, "backlog": 1}
+
+
 def test_old_backlog_request_field_is_rejected(windows):
     start, session, _, _ = windows
     with start() as board:
