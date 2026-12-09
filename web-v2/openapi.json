@@ -2909,6 +2909,23 @@
             ],
             "title": "Builder"
           },
+          "close_basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "merge_verified",
+                  "lead_recorded",
+                  "owner_signoff",
+                  "closed_unmerged"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Basis"
+          },
           "coordinator": {
             "anyOf": [
               {
@@ -3004,6 +3021,17 @@
             ],
             "title": "Reviewer"
           },
+          "signoff_recorded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signoff Recorded By"
+          },
           "state": {
             "enum": [
               "ready",
@@ -3037,6 +3065,8 @@
           "coordinator",
           "next_to_act",
           "review_request_id",
+          "close_basis",
+          "signoff_recorded_by",
           "current_verdict",
           "open_findings",
           "open_decisions"

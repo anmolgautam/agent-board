@@ -1,5 +1,6 @@
 """JSON route adapters for the Store's public pilot operations."""
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from time import monotonic
 from typing import cast
@@ -8,6 +9,7 @@ from .errors import InvalidInput, NotFound, WrongRepo
 from . import store_grants, store_repo, store_review
 from .store_repo import Repository
 from .store import Agent, Store
+from .store_presence import PresenceActivity
 from .store_records import MoveSnapshot
 from .store_common import MAX_PAGE_SIZE, _check_sequence
 from .store_identity import Session, canonical_name
@@ -166,6 +168,7 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
 
 def dispatch(
     store: Store, agent: Agent, method: str, path: str, values: dict[str, object], *, proof: Session | None = None,
+    presence: Callable[[], PresenceActivity] | None = None,
 ) -> dict[str, object]:
     """Validate and run an authenticated API request, then return its JSON fields."""
     actor = agent.name
@@ -263,7 +266,7 @@ def dispatch(
                                              restart=restart, expected_state=fields.optional("expected_state"),
                                              expected_claim=fields.optional("expected_claim")))
         case _:
-            return _workflow(store, actor, method, path, values, proof=proof)
+            return _workflow(store, actor, method, path, values, proof=proof, presence=presence)
 
 
 def _flag(values: dict[str, object], name: str) -> tuple[bool, dict[str, object]]:
@@ -274,7 +277,7 @@ def _flag(values: dict[str, object], name: str) -> tuple[bool, dict[str, object]
 
 
 def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str, object], *,
-              proof: Session | None = None) -> dict[str, object]:
+              proof: Session | None = None, presence: Callable[[], PresenceActivity] | None = None) -> dict[str, object]:
     match (method, *path.split("/")[1:]):
         case ("POST", "claim"):
             generated, values = _flag(values, "generated")
@@ -353,7 +356,9 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             return asdict(store.close_unmerged(actor, task, fields.text("reason")))
         case ("POST", "tasks", task, "done"):
             fields = _Fields(values, required=("merged", "cause"))
-            return asdict(store.mark_done(actor, task, merged=fields.text("merged"), cause=fields.text("cause"), proof=proof))
+            return asdict(store.mark_done(
+                actor, task, merged=fields.text("merged"), cause=fields.text("cause"), proof=proof, presence=presence,
+            ))
         case ("POST", "tasks", task, "pr"):
             fields = _Fields(values, required=("url", "head"))
             return asdict(store.record_pr(actor, task, url=fields.text("url"), head=fields.text("head")))

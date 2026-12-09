@@ -13,7 +13,7 @@ from . import store_discussion
 from .states import is_closed, lease_runs
 from .store_grants import GRANTS_COLUMN, grants_params, parse_grants
 from .store_common import parse_subject, MAX_PAGE_SIZE, _id_number, _limit, _optional_event_id
-from .store_records import Decision, Event, Handoff, MoveInfo, read_events
+from .store_records import CloseBasis, Decision, Event, Handoff, MoveInfo, read_events
 from .store_roles import membership, team_slot
 
 if TYPE_CHECKING:
@@ -135,6 +135,21 @@ def last_move_id(db: sqlite3.Connection, task: int) -> str | None:
     return f"e-{row['id']}" if row else None
 
 
+def read_closure(db: sqlite3.Connection, task: int, state: str, merged: str | None) -> tuple[CloseBasis | None, str | None]:
+    """Read the close basis and original sign-off relay, including across lead changes."""
+    if state != "done":
+        return None, None
+    row = db.execute(
+        """SELECT CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.close_basis') END AS basis,
+                  answer.author AS recorder
+           FROM events e LEFT JOIN events answer ON answer.id=e.cause AND answer.thread_id=e.thread_id AND answer.type='decision.answer'
+           WHERE e.thread_id=? AND e.type='task.done' ORDER BY e.id DESC LIMIT 1""", (task,),
+    ).fetchone()
+    if row and row["basis"] in ("merge_verified", "owner_signoff", "lead_recorded", "closed_unmerged"):
+        return row["basis"], row["recorder"] if row["basis"] == "owner_signoff" else None
+    return ("lead_recorded" if merged else "closed_unmerged"), None
+
+
 def _handoff(
     db: sqlite3.Connection, task: sqlite3.Row, task_id: str, actor: str, now: float | None,
 ) -> Handoff:
@@ -191,6 +206,7 @@ def _handoff(
            ORDER BY id DESC LIMIT 1""", (task["id"],),
     ).fetchone() if current else None
     data = json.loads(acquisition["data"]) if acquisition else {}
+    basis, recorder = read_closure(db, task["id"], state, task["merged_commit"])
     return Handoff(
         task_id, task["channel"], state, task["builder"], task["reviewer"], task["worktree"],
         coordinator, next_to_act, task["review_commit"], task["merged_commit"],
@@ -205,6 +221,7 @@ def _handoff(
         findings_rounds=recorded["findings_rounds"],
         last_move=MoveInfo(f"e-{move['id']}", json.loads(move["data"])) if move else None,
         grants=parse_grants(recorded["grants"]),
+        close_basis=basis, signoff_recorded_by=recorder,
     )
 
 

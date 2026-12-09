@@ -1538,6 +1538,8 @@ export interface components {
             brief: string;
             /** Builder */
             builder: string | null;
+            /** Close Basis */
+            close_basis: ("merge_verified" | "lead_recorded" | "owner_signoff" | "closed_unmerged") | null;
             /** Coordinator */
             coordinator: string | null;
             current_verdict: components["schemas"]["VerdictEvent"] | null;
@@ -1557,6 +1559,8 @@ export interface components {
             review_request_id: string | null;
             /** Reviewer */
             reviewer: string | null;
+            /** Signoff Recorded By */
+            signoff_recorded_by: string | null;
             /**
              * State
              * @enum {string}

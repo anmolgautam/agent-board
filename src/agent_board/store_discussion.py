@@ -13,6 +13,7 @@ from .store_common import (
 )
 from .store_identity import canonical_name
 from .store_records import Event, EventValue, Question
+from .store_signoff import signoff_commit
 from .store_threads import question_route, route_holder
 
 if TYPE_CHECKING:
@@ -149,6 +150,8 @@ def decision_ask(
             "INSERT INTO decisions(task_id, question, recommendation, options) VALUES (?, ?, ?, ?)",
             (task["id"], question, recommendation, json.dumps(list(options))),
         ))
+        if commit := signoff_commit(question):
+            payload["signoff_commit"] = commit
         event = store._append(
             task, "decision.ask", actor, now,
             {"decision_id": f"D-{decision}", **payload},

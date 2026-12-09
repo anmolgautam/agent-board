@@ -4,10 +4,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 import json
 import sqlite3
+from typing import Literal
 
 from .store_identity import Session
 from .errors import NotFound
 from .store_common import _optional_event_id, thread_subject
+
+CloseBasis = Literal["merge_verified", "lead_recorded", "owner_signoff", "closed_unmerged"]
 
 type EventValue = str | list[str] | float | None
 
@@ -116,6 +119,8 @@ class Handoff:
     findings_rounds: int = 0
     last_move: MoveInfo | None = None
     grants: tuple[str, ...] = ()
+    close_basis: CloseBasis | None = None
+    signoff_recorded_by: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

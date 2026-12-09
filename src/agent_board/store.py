@@ -30,6 +30,7 @@ from .store_records import (
     read_events, same_commit, stored_event_type,
 )
 from .store_migrate import initialize
+from .store_presence import PresenceActivity
 from .store_slots import SlotLimits
 from . import store_sidebar
 from .store_sidebar import PendingItem
@@ -975,9 +976,12 @@ class Store(IdentityStore):
         """Close an open task as done with no merge, when no reviewed commit is waiting."""
         return store_pr.close_unmerged(self, actor, task_id, reason)
 
-    def mark_done(self, actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None) -> Event:
+    def mark_done(
+        self, actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None,
+        presence: Callable[[], PresenceActivity] | None = None,
+    ) -> Event:
         """Record the lead's merge confirmation, resolving its SHA locally when available."""
-        return store_pr.mark_done(self, actor, task_id, merged=merged, cause=cause, proof=proof)
+        return store_pr.mark_done(self, actor, task_id, merged=merged, cause=cause, proof=proof, presence=presence)
 
     def handoff(self, actor: str, task_id: str, *, claim_id: str | None = None, snapshot: bool = False) -> Handoff:
         """Read the task handoff, including this caller's unread count."""

@@ -23,6 +23,7 @@ from .states import is_closed
 from .store import Event, Handoff, MAX_PAGE_SIZE, Store, TaskSummary
 from .store_sidebar import PendingItem
 from .web_cache import TaskLists as TaskLists
+from .web_labels import done_label
 from .web_presence import PRESENCE_STYLE, render_presence
 
 _OWNER = "owner"
@@ -763,7 +764,7 @@ def _now_line(card: Handoff) -> tuple[str | None, str]:
         case "stale":
             return card.builder, f"{builder}'s editing lease ended · a replacement builder must take over"
         case "done":
-            return None, f"Done · merged at {card.merged_commit}" if card.merged_commit else "Done · Closed without merge"
+            return None, done_label(card)
         case "ready":
             return card.builder, f"Ready for {builder}" if card.builder else "Ready for a builder"
         case _:
