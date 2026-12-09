@@ -22,6 +22,8 @@ MAX_IN_MEMORY_BUILDERS = 1024
 _WINDOW_IDS = count(1)
 _OPEN_STATES = json.dumps([state for state in STATES if not is_closed(state)])
 
+# A lead is the holder of the channel slot. New joins persist their requested
+# role in the second component of the agent name, including focuses and twins.
 _LEADS = """
 SELECT ch.channel, ch.lead FROM json_each(:channels) scope
 CROSS JOIN channels ch ON ch.channel=scope.value
@@ -29,6 +31,8 @@ CROSS JOIN team_members m ON m.channel=ch.channel AND m.agent=:actor
 WHERE ch.lead IS NOT NULL ORDER BY m.rowid
 """
 
+# Look up open assignments once per relevant channel, including a candidate's
+# other memberships. A long history of closed tasks does not enlarge this read.
 _ASSIGNED = """
 SELECT t.builder FROM work_channels w
 CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=w.channel
@@ -190,6 +194,7 @@ def read(db: sqlite3.Connection, actor: str, channels: str, *, now: float,
             "active": _active_windows(activity() if activity is not None else None, recent),
         }).fetchall()
         return WaitRoster(tuple(row["agent"] for row in rows), rows[0]["total"] - len(rows) if rows else 0, through=through)
+    # Keep this role check in sync with the builder GLOB in _BUILDERS.
     if not led and leads and actor.split("-", 2)[1:2] == ["builder"] and db.execute(_HAS_WORK, params).fetchone() is None:
         return WaitRoster(waiting_for=leads[0]["lead"])
     return EMPTY

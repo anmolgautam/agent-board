@@ -303,6 +303,29 @@ def test_slow_write_records_only_its_own_idle_spell(service, monkeypatch, new_pa
     assert "roster" not in poll_once(board, lead)
 
 
+def test_late_roster_write_after_busy_poll_reannounces_builder_on_close(service, monkeypatch):
+    board, _ = service
+    lead = take_lead(board)
+    first = board.store.join("codex-builder", "codex")
+    assert poll_once(board, lead)["roster"]["builders"] == [first.name]
+
+    task = board.store.create_task(lead.name, "general", "Work")
+    builder = board.store.join("grok-builder", "grok", team="claude")
+    send = _Handler._send
+
+    def poll_while_busy_before_write(handler, *args, **kwargs):
+        monkeypatch.setattr(_Handler, "_send", send)
+        board.store.task_assign(lead.name, task.task_id, builder=builder.name)
+        assert "roster" not in poll_once(board, lead)
+        return send(handler, *args, **kwargs)
+
+    monkeypatch.setattr(_Handler, "_send", poll_while_busy_before_write)
+    assert poll_once(board, lead)["roster"]["builders"] == [builder.name]
+    board.store.task_cancel(lead.name, task.task_id, "Finished")
+    assert poll_once(board, lead).get("roster") == {"builders": [builder.name], "more": 0}
+    assert "roster" not in poll_once(board, lead)
+
+
 def test_quiet_then_active_preserves_receipt_until_lead_reconnects(service):
     board, clock = service
     lead = take_lead(board)
