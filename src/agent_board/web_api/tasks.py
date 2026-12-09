@@ -12,8 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..errors import NotFound, TooLarge
 from ..states import is_closed
 from ..store_common import MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, _check_sequence, _check_text, _id_number, _optional_event_id
-from ..store_records import stored_event_type
-from ..store_threads import AllBoards, BoardScope, Boards
+from ..store_records import CloseBasis, stored_event_type
+from ..store_threads import AllBoards, BoardScope, Boards, read_close_basis
 from .context import OwnerContext, reject_query
 from .errors import ApiError
 from .pagination import BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
@@ -302,6 +302,7 @@ class TaskDetail(TaskSummary):
     coordinator: str | None
     next_to_act: str | None
     review_request_id: str | None
+    close_basis: CloseBasis | None
     current_verdict: VerdictEvent | None
     open_findings: list[VerdictEvent]
     open_decisions: list[OpenDecision]
@@ -571,7 +572,7 @@ def read_task_detail(
     visible, params = board_scope_clause(scope, "t.channel")
     row = db.execute(
         f"""
-        SELECT {_TASK_COLUMNS}, {_TASK_BRIEF}, channels.lead AS coordinator, req.id AS request
+        SELECT {_TASK_COLUMNS}, {_TASK_BRIEF}, channels.lead AS coordinator, req.id AS request, t.merged_commit
         FROM tasks AS t {_CLAIM_JOIN} {_LATEST_JOIN} JOIN channels ON channels.channel=t.channel
         LEFT JOIN events AS req ON req.id=t.review_request_id AND req.thread_id=t.id AND req.type='review.request'
         WHERE t.id=? AND {visible}
@@ -593,6 +594,7 @@ def read_task_detail(
         **summary.model_dump(), brief=row["brief"], coordinator=coordinator, next_to_act=next_to_act,
         review_request_id=_optional_event_id(row["request"]), current_verdict=verdict,
         open_findings=findings, open_decisions=decisions,
+        close_basis=read_close_basis(db, task, summary.state, row["merged_commit"]),
     )
 
 

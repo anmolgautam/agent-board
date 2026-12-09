@@ -559,3 +559,17 @@ def test_browser_reads_show_expiry_without_writing_events(http_board):
         assert status == 200 and ">Stale<" in html
         assert db.execute("SELECT count(*) FROM events").fetchone() == before
         assert db.execute("SELECT state FROM tasks").fetchone() == ("building",)
+
+
+@pytest.mark.parametrize(("basis", "commit", "label"), [
+    ("merge_verified", "abcdef1", "merge checked in git"),
+    ("lead_recorded", "abcdef1", "recorded by lead"),
+    ("owner_signoff", "abcdef1", "owner signed off"),
+    ("closed_unmerged", None, "Closed without merge"),
+])
+def test_done_header_names_close_basis(board, basis, commit, label):
+    from agent_board.web import _now_line
+
+    task = board.create()
+    card = replace(board.store.handoff(OWNER, task), state="done", merged_commit=commit, close_basis=basis)
+    assert _now_line(card) == (None, f"Done · {label}")

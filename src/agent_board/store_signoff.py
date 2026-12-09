@@ -1,0 +1,84 @@
+"""Recognize an explicit sign-off ask and validate its recorded owner answer."""
+
+import re
+import sqlite3
+from typing import Literal, TYPE_CHECKING
+
+from . import store_eligibility
+from .errors import InvalidInput, InvalidTransition, NotAllowed
+from .store_common import _id_number
+from .store_records import Event
+
+if TYPE_CHECKING:
+    from .store import Store
+
+
+_SIGNOFF = re.compile(r"Sign off on commit ([a-f0-9]{40}|[a-f0-9]{64})\?", re.IGNORECASE | re.ASCII)
+
+
+def signoff_commit(question: str) -> str | None:
+    """Only a question explicitly authorizing closure can create a sign-off."""
+    match = _SIGNOFF.fullmatch(question.strip())
+    return match[1].lower() if match else None
+
+
+def _independent_reviewer(db: sqlite3.Connection, task: sqlite3.Row) -> bool:
+    # Any live channel member can be assigned, including the lead and members of other teams.
+    # As in reviewer_refusal, someone who held a builder claim cannot review this task.
+    return db.execute(
+        f"""SELECT 1 FROM team_members m JOIN sessions s ON s.name=m.agent AND s.ended_at IS NULL
+            JOIN agents reviewer ON reviewer.name=m.agent JOIN agents builder ON builder.name=?
+            WHERE m.channel=? AND NOT ({store_eligibility._same_model(db, 'builder', 'reviewer')})
+            AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.task_id=? AND c.agent=m.agent) LIMIT 1""",
+        (task["builder"], task["channel"], task["id"]),
+    ).fetchone() is not None
+
+
+def check_answer(
+    store: "Store", actor: str, task: sqlite3.Row, cause: str, commit: str,
+) -> Literal["owner_signoff"] | Event | None:
+    """Return the authorized basis or the original close on replay. Other causes use the verdict path."""
+    answer_id = _id_number(cause, "e-")
+    db = store._db
+    row = db.execute(
+        """SELECT e.type FROM events e JOIN threads t ON t.id=e.thread_id WHERE e.id=?
+           AND e.type IN ('decision.answer','question.answer')
+           AND EXISTS (SELECT 1 FROM team_members m WHERE m.channel=t.channel AND m.agent=?)""",
+        (answer_id, actor),
+    ).fetchone()
+    if row is None:
+        return None
+    _, saved = store._cause(task, actor, "task.done", cause, {"merged_commit": commit})
+    if saved is not None:
+        return saved
+    if row["type"] != "decision.answer":
+        raise NotAllowed("signoff_not_owner", why="signoff_not_owner")
+    # The decision writer authenticates the relaying lead. Only its linked owner-sourced
+    # answer authorizes closure, never a post, a verdict, or a similarly worded agent answer.
+    decision = db.execute(
+        """SELECT d.answer, ask.id AS ask_id, json_extract(ask.data,'$.signoff_commit') AS signed,
+                  json_extract(a.data,'$.source') AS source, json_extract(a.data,'$.answer') AS relayed
+           FROM events a JOIN events ask ON ask.id=a.cause AND ask.thread_id=a.thread_id AND ask.type='decision.ask'
+           JOIN decisions d ON d.ask_event_id=ask.id AND d.answer_event_id=a.id AND d.task_id=a.thread_id
+           AND json_extract(ask.data,'$.decision_id')='D-' || d.id AND json_extract(a.data,'$.decision_id')='D-' || d.id
+           WHERE a.id=? AND a.thread_id=?""", (answer_id, task["id"]),
+    ).fetchone()
+    if decision is None or decision["source"] != "owner":
+        raise NotAllowed("signoff_not_owner", why="signoff_not_owner")
+    if decision["relayed"] != decision["answer"] or str(decision["answer"]).strip().lower() != "yes":
+        raise InvalidTransition("signoff_not_yes", why="signoff_not_yes")
+    if decision["signed"] != commit:
+        raise InvalidInput("signoff_commit_mismatch", why="signoff_commit_mismatch")
+    if task["state"] not in {"ready", "building", "in_review", "fixing"}:
+        raise InvalidTransition(state=task["state"], action="owner_signoff")
+    if db.execute(
+        """SELECT 1 FROM events WHERE thread_id=? AND id>? AND
+           (type='review.request' OR (type='decision.ask' AND json_extract(data,'$.signoff_commit') IS NOT NULL))
+           LIMIT 1""", (task["id"], decision["ask_id"]),
+    ).fetchone():
+        raise InvalidTransition("signoff_superseded", why="signoff_superseded")
+    if task["builder"] is None:
+        raise InvalidTransition("signoff_needs_builder", why="signoff_needs_builder")
+    if _independent_reviewer(db, task):
+        raise NotAllowed("independent_reviewer_available", why="independent_reviewer_available")
+    return "owner_signoff"

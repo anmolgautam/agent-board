@@ -13,7 +13,7 @@ from . import store_discussion
 from .states import is_closed, lease_runs
 from .store_grants import GRANTS_COLUMN, grants_params, parse_grants
 from .store_common import parse_subject, MAX_PAGE_SIZE, _id_number, _limit, _optional_event_id
-from .store_records import Decision, Event, Handoff, MoveInfo, read_events
+from .store_records import CloseBasis, Decision, Event, Handoff, MoveInfo, read_events
 from .store_roles import membership, team_slot
 
 if TYPE_CHECKING:
@@ -135,6 +135,20 @@ def last_move_id(db: sqlite3.Connection, task: int) -> str | None:
     return f"e-{row['id']}" if row else None
 
 
+def read_close_basis(db: sqlite3.Connection, task: int, state: str, merged: str | None) -> CloseBasis | None:
+    """Read the closing event, with a conservative default for pre-basis rows."""
+    if state != "done":
+        return None
+    row = db.execute(
+        """SELECT CASE WHEN json_valid(data) THEN json_extract(data, '$.close_basis') END FROM events
+           WHERE thread_id=? AND type='task.done' ORDER BY id DESC LIMIT 1""", (task,),
+    ).fetchone()
+    if row and row[0] in ("merge_verified", "owner_signoff", "lead_recorded", "closed_unmerged"):
+        basis: CloseBasis = row[0]
+        return basis
+    return "lead_recorded" if merged else "closed_unmerged"
+
+
 def _handoff(
     db: sqlite3.Connection, task: sqlite3.Row, task_id: str, actor: str, now: float | None,
 ) -> Handoff:
@@ -205,6 +219,7 @@ def _handoff(
         findings_rounds=recorded["findings_rounds"],
         last_move=MoveInfo(f"e-{move['id']}", json.loads(move["data"])) if move else None,
         grants=parse_grants(recorded["grants"]),
+        close_basis=read_close_basis(db, task["id"], state, task["merged_commit"]),
     )
 
 

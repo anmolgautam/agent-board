@@ -152,6 +152,8 @@ def test_manual_and_verified_merge_repeat_across_spellings(reviewed_repo, manual
         replay = store.mark_done(COORDINATOR, task, merged=abbreviated, cause=passed.id)
 
     assert replay == first
+    basis = "lead_recorded" if manual_first else "merge_verified"
+    assert first.data["close_basis"] == store.handoff(BUILDER, task).close_basis == basis
     assert first.data["merged_commit"] == merged
     assert [event for event in store.read_thread(BUILDER, task) if event.type == "task.done"] == [first]
 

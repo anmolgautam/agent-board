@@ -1,7 +1,6 @@
 """Server-rendered owner page: sidebar, task list over activity, and the task or overview pane.
 
-Everything here only reads. Every value from the store is escaped with ``html.escape`` or goes
-through ``render.py``, which escapes before it adds any tag.
+Store values are escaped here or in ``render.py`` before rendering.
 """
 
 from base64 import b64encode
@@ -763,7 +762,10 @@ def _now_line(card: Handoff) -> tuple[str | None, str]:
         case "stale":
             return card.builder, f"{builder}'s editing lease ended · a replacement builder must take over"
         case "done":
-            return None, f"Done · merged at {card.merged_commit}" if card.merged_commit else "Done · Closed without merge"
+            labels = {"merge_verified": "merge checked in git", "lead_recorded": "recorded by lead",
+                      "owner_signoff": "owner signed off", "closed_unmerged": "Closed without merge"}
+            fallback = f"merged at {card.merged_commit}" if card.merged_commit else "Closed without merge"
+            return None, "Done · " + labels.get(getattr(card, "close_basis", "") or "", fallback)
         case "ready":
             return card.builder, f"Ready for {builder}" if card.builder else "Ready for a builder"
         case _:

@@ -1538,6 +1538,8 @@ export interface components {
             brief: string;
             /** Builder */
             builder: string | null;
+            /** Close Basis */
+            close_basis: ("merge_verified" | "lead_recorded" | "owner_signoff" | "closed_unmerged") | null;
             /** Coordinator */
             coordinator: string | null;
             current_verdict: components["schemas"]["VerdictEvent"] | null;

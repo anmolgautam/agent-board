@@ -2909,6 +2909,23 @@
             ],
             "title": "Builder"
           },
+          "close_basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "merge_verified",
+                  "lead_recorded",
+                  "owner_signoff",
+                  "closed_unmerged"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Basis"
+          },
           "coordinator": {
             "anyOf": [
               {
@@ -3037,6 +3054,7 @@
           "coordinator",
           "next_to_act",
           "review_request_id",
+          "close_basis",
           "current_verdict",
           "open_findings",
           "open_decisions"
