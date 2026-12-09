@@ -13,6 +13,7 @@ from .errors import BoardError
 from .paths import Paths
 
 RESTART_COMMAND = "board down && board up"
+TOOLS = ("claude", "codex", "opencode", "cursor")
 
 
 class MissingSkillPackage(BoardError):
@@ -45,19 +46,34 @@ def _skill_parents(home: Path | None) -> tuple[tuple[str, Path], ...]:
     )
 
 
-def skill_locations(*, home: Path | None = None, tool_dirs: tuple[Path, ...] | None = None) -> tuple[Path, ...]:
+def skill_locations(
+    *,
+    home: Path | None = None,
+    tool_dirs: tuple[Path, ...] | None = None,
+    link: tuple[str, ...] = (),
+) -> tuple[Path, ...]:
     """Find agent skill destinations, with optional explicit skill parent directories.
 
     Claude and Codex count when their command is on PATH or their skills directory exists;
     a bare config directory does not. OpenCode and Cursor need their skills directory.
+    A tool named in ``link`` counts whether or not it is detected.
     """
     if tool_dirs is not None:
         return tuple(directory / "agent-board" for directory in tool_dirs)
     locations = [
         skills for name, skills in _skill_parents(home)
-        if skills.is_dir() or (name in ("claude", "codex") and which(name))
+        if name in link or skills.is_dir() or (name in ("claude", "codex") and which(name))
     ]
     return tuple(location / "agent-board" for location in locations)
+
+
+def undetected_tools(*, home: Path | None = None, link: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Name tools whose config directory exists but whose skill link detection skips."""
+    selected = set(skill_locations(home=home, link=link))
+    return tuple(
+        name for name, skills in _skill_parents(home)
+        if skills.parent.is_dir() and skills / "agent-board" not in selected
+    )
 
 
 def all_skill_locations(*, home: Path | None = None, tool_dirs: tuple[Path, ...] | None = None) -> tuple[Path, ...]:

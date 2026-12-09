@@ -10,6 +10,7 @@ import sys
 from typing import Any, NoReturn, cast
 
 from .install import execute_cli
+from .release import TOOLS
 
 
 _HIDDEN = argparse.SUPPRESS
@@ -302,6 +303,10 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--force", action="store_true", help="replace existing agent-board skill symlinks pointing elsewhere")
     init.add_argument("--no-ci", action="store_true", help="omit the GitHub Actions gate workflow")
     init.add_argument("--dev", action="store_true", help="allow skill links to an editable checkout")
+    init.add_argument(
+        "--link-skills", action="append", choices=TOOLS, metavar="TOOL",
+        help=f"link this tool's skill even if it is not detected ({', '.join(TOOLS)}); repeatable",
+    )
     init.set_defaults(execute_local=execute_cli)
     uninstall = _command(commands, "uninstall", "remove what board init installed")
     uninstall.add_argument("--dry-run", action="store_true", help="preview without removing files or skill links")

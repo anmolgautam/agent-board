@@ -454,3 +454,52 @@ def test_existing_skills_directory_still_gets_a_link(config_dir, git_root, insta
     (home / config_dir / "skills").mkdir(parents=True)
     init_repository(git_root)
     assert (home / config_dir / "skills/agent-board").resolve(strict=True) == source
+
+
+@pytest.mark.parametrize("tool, skills", [("claude", ".claude/skills"), ("codex", ".codex/skills"), ("cursor", ".cursor/skills")])
+def test_link_skills_links_a_tool_detection_skips(git_root, installation, tool, skills):
+    home, source = installation
+    (home / skills).parent.mkdir()
+    link = home / skills / "agent-board"
+
+    plan = init_repository(git_root, dry_run=True, link_skills=(tool,))
+    assert [change.action for change in plan.changes if change.path == link] == ["would create"]
+    assert not (home / skills).exists()
+
+    result = init_repository(git_root, link_skills=(tool,))
+    assert [change.action for change in result.changes if change.path == link] == ["created"]
+    assert link.resolve(strict=True) == source
+    assert "--link-skills" not in result.text()
+
+
+def test_init_names_one_way_to_link_tools_detection_skipped(git_root, installation):
+    home, _ = installation
+    (home / ".claude").mkdir()
+    (home / ".codex").mkdir()
+    lines = [line for line in init_repository(git_root, dry_run=True).text().splitlines() if "--link-skills" in line]
+    assert len(lines) == 1
+    assert "board init --link-skills claude --link-skills codex" in lines[0]
+    assert str(home) not in lines[0]
+    linked = init_repository(git_root, link_skills=("claude",)).text()
+    hint, = [line for line in linked.splitlines() if "--link-skills" in line]
+    assert "--link-skills codex" in hint and "claude" not in hint
+
+
+def test_init_link_skills_from_the_cli(git_root, installation, monkeypatch, capsys):
+    from agent_board import cli
+
+    home, source = installation
+    monkeypatch.chdir(git_root)
+
+    def run(*arguments):
+        monkeypatch.setattr("sys.argv", ["board", "init", *arguments])
+        return cli.main()
+
+    assert run("--dry-run", "--link-skills", "codex", "--link-skills", "claude") == 0
+    out = capsys.readouterr().out
+    assert "Would create" in out and ".codex/skills/agent-board" in out and ".claude/skills/agent-board" in out
+    assert not (home / ".codex").exists()
+    assert run("--link-skills", "codex") == 0
+    assert (home / ".codex/skills/agent-board").resolve(strict=True) == source
+    with pytest.raises(SystemExit):
+        run("--link-skills", "vim")
