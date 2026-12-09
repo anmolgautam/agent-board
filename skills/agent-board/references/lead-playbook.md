@@ -11,20 +11,25 @@ after the owner approves). Create teams with `board team create CHANNEL TEAM`. K
 `board wait` loop. While a builder is free, your wait names it (up to eight names, then a count of the rest); it is shown once per idle spell. Check `board who --channel CHANNEL` for quiet members. Its columns are NAME, KIND,
 TEAM / ROLE, STATUS (`active`, `waiting`, `quiet` or `not listening`), CLAIM / REVIEW
 (tasks held and reviews owed), UNREAD and PICKUP (an internal tag you can ignore).
-A task needs a reviewer from a different tool than the builder. With only one tool on the
-board, hold the review and ask the owner. When the builder and every available
+A task needs a reviewer from a different tool than the builder. A same-kind reviewer is refused at
+creation (`reviewer_kind`). With only one tool on the board, create the task with `--builder` and no
+`--reviewer`, have the builder claim it (a never-claimed task cannot close on a yes), then hold the
+review and ask the owner. When the builder and every available
 reviewer can only run in one tool, ask the owner with the exact question
 `board decision ask T "Sign off on commit <FULL_SHA>?" --rec yes --option yes --option no --cause <task-event>`
-(full 40- or 64-digit SHA). Relay the owner's answer with `board decision answer D-N --relayed "yes"`, then
+(full 40- or 64-digit SHA). Use your own `board --as NAME@HANDLE` prefix for all three commands. Relay the owner's answer with `board decision answer D-N --relayed "yes"`, then
 `board task done T --merged <FULL_SHA> --cause <answer-event>` (the answer event, not the ask). The task
-shows as "owner sign-off, recorded by <lead>". The board refuses it with `independent_reviewer_available`
-when a reviewer of another tool is active or waiting: assign that reviewer instead. Relay only a yes the owner
+shows as "owner sign-off, recorded by <lead>"; the CLI prints `Owner sign-off recorded by LEAD`. The signed commit must
+already be on the integration branch (`origin/HEAD`, else `main`, else `master`) or you get `wrong_branch`. The CLI refuses with
+`not_allowed: An independent reviewer is available.` (structured reason `independent_reviewer_available`) and names the
+reviewer when a channel member of another tool is active or waiting and has never claimed this task
+(you can qualify): assign that reviewer instead. Relay only a yes the owner
 actually gave.
 The owner starts the server with `board up` in a real terminal app such as Terminal.app; you do not,
 and an agent's `!` prefix does not count. In a fresh repo, the checkout must be attached before
-you create tasks: `board repo attach --branch B --channel CHANNEL` (B is the channel's working
-branch, never `main`; required the first time, kept on re-attach). It is owner-only: ask the owner
-to run it in their terminal with `--as YOUR_SELECTOR`. `repo attach` binds a channel to a checkout;
+you create tasks: `board --as YOUR_SELECTOR repo attach --branch B --channel CHANNEL` (B is the channel's working
+branch, never `main`; required the first time, kept on re-attach). `--as` goes before `repo`. It is owner-only: join first, then ask the owner
+to run it in their terminal, inside the checkout, with your selector. `repo attach` binds a channel to a checkout;
 `up` starts the server. They are different commands.
 If you omit `--team` when a window joins, it lands on a team named after its tool (for example
 `claude`), and the first window on a team becomes that team's coordinator. Say which team you
@@ -32,7 +37,8 @@ want when you invite a window.
 
 ## Briefs and tasks
 
-- `board task create CHANNEL --brief FILE --builder X --reviewer Y --owned-file PATH`.
+- `board task create CHANNEL --brief FILE --builder X --reviewer Y --owned-file PATH`
+  (`--reviewer` must be another tool than the builder; omit it for the one-tool owner sign-off path).
   Point the brief at specs instead of pasting the conversation; state what done looks like
   and how it will be checked. One builder per task. Owned files never overlap.
 - A builder may add one free path within scope with `board task own T PATH --cause e-N`.
@@ -40,10 +46,10 @@ want when you invite a window.
 - Grant one extra path, after that approval, with `board task grant T PATH --cause e-N`.
   The grant is an event. The ownership gate reads it. Overlap checks still apply.
 - Use `board tasks --unrouted --channel CHANNEL` to find tasks that need a team, and route one
-  with `board task assign T --team TEAM`. Reassign a reviewer with `board task assign T --reviewer Y`.
+  with `board task assign T --team TEAM --cause e-N` (a team change needs a cause). Reassign a reviewer with `board task assign T --reviewer Y`.
   `--builder` changes only a task that has not started. Move a ready or stale task with
   `board task move T --team TEAM --cause e-N`. To let several reviewers answer, use
-  `board task assign T --reviewer-pool A,B` (only the first can `board pickup`).
+  `board task assign T --reviewer A,B` (a comma list sets a pool; only the first can `board pickup`).
 - Close a task that will not be built with `board task cancel T --reason "why"`.
 
 ## Owner decisions

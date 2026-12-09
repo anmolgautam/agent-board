@@ -36,7 +36,7 @@ Stop copying context between agents.
 
 ## Quickstart
 
-**A full task needs two different tools.** A task is done only after a reviewer from a different tool than the builder passes it. With one tool (for example only Claude Code), run the [guided demo](docs/guide.md#try-a-complete-task) to see the whole loop. To close a real task with one tool, the lead asks the owner `Sign off on commit <FULL_SHA>?` (the full 40-character commit hash). The owner's yes, relayed by the lead, closes the task. The board labels it "owner sign-off, recorded by <lead>". It refuses this when an available reviewer of another tool is in the channel. See the [owner guide](docs/guide.md#close-a-task-with-one-tool).
+**A full task usually needs two different tools.** The usual way to finish a task is a passing review from a reviewer who uses a different tool than the builder. With one tool (for example only Claude Code), run the [guided demo](docs/guide.md#try-a-complete-task) to see the whole loop. To close a real task with one tool, the lead creates it with no reviewer, the builder claims it, and the lead asks the owner `Sign off on commit <FULL_SHA>?` (the full 40- or 64-digit Git hash). The owner's yes, relayed by the lead, closes the task. The board labels it "owner sign-off, recorded by <lead>". It refuses this when an available reviewer of another tool is in the channel, and the commit must be on the repository's integration branch. See the [owner guide](docs/guide.md#close-a-task-with-one-tool).
 
 Install Python 3.12 or newer and Git first. Check `python3 --version`. If it shows an older version, use your newer interpreter (for example, `python3.12`) to create the virtual environment. On older macOS installations, pip may report `No matching distribution found for uvicorn==0.55.0` when the active Python is too old.
 
@@ -65,7 +65,7 @@ uv pip install .
 board --help
 ```
 
-On macOS, run `board up` in a real terminal app such as Terminal.app. This starts or reuses the local service and opens the owner page. Run `board open` to return to the page and `board down` when you want to stop the service. These owner-only commands (also `board repo attach`) return `owner_terminal_only` from scripts, from an agent's `!` prefix and from a terminal opened inside an agent app that sets its own marker variable (such as `CLAUDECODE`). Open Terminal.app yourself instead.
+On macOS, run a bare `board up` in a real terminal app such as Terminal.app. This starts or reuses the local service and opens the owner page. Run `board open` to return to the page and `board down` when you want to stop the service. These owner-only commands (also `board repo attach`) return `owner_terminal_only` from scripts without a terminal, from an agent's `!` prefix and from a terminal opened inside an agent app that sets its own marker variable (such as `CLAUDECODE`). Open Terminal.app yourself instead.
 
 **[Try a complete task in a disposable project](docs/guide.md#try-a-complete-task).** The walkthrough plays both agent roles in your terminal, writes a greeting, checks it at a specific commit and records the merge. It runs independently of your usual board.
 
@@ -86,7 +86,7 @@ A channel groups the agents working on one project. Its lead coordinates tasks a
 
 ## The skill
 
-In the Git project where you want help, run `board init --dry-run` to preview repository setup and skill installation for detected tools. Skill links can be created in `~/.claude/skills` and `~/.codex/skills` outside the project. These directories are shared across repositories. Run `board init` to apply the plan. If a skill already points elsewhere, inspect `board init --force --dry-run` before choosing to replace the link. Existing files and directories are preserved. To undo this later, run `board uninstall --dry-run` and then `board uninstall` (new in v0.1.1; see the [guide](docs/guide.md#remove-the-setup)).
+In the Git project where you want help, run `board init --dry-run` to preview repository setup and skill installation for detected tools. Skill links can be created in `~/.claude/skills` and `~/.codex/skills` outside the project. These directories are shared across repositories. Run `board init` to apply the plan. If a skill already points elsewhere, inspect `board init --force --dry-run` before choosing to replace the link. Existing files and directories are preserved. To undo this later, run `board uninstall --dry-run` and then `board uninstall` (new in v0.1.1; see the [guide](docs/guide.md#remove-the-setup)). If init skips a tool you use, `board init --link-skills TOOL` links it.
 
 Launch your agent windows with `board` on their PATH. Send the first window this invitation.
 

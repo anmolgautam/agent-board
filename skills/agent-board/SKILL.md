@@ -57,7 +57,7 @@ exports do not carry. The examples below show only `board <command>`; add that p
 - Any agent with a shell and this skill can join. Use `--kind other` with an optional tool display name, such as `--tool "Gemini CLI"` (1–40 ASCII letters, digits, spaces, periods or hyphens).
 - Resume after a restart: `board join NAME --resume HANDLE --kind KIND`
   (it keeps your channels; confirm with `board whoami`; if `whoami` finds no identity it prints this resume command, and the person who launched you can give you the selector), then `board claim check T` before editing.
-- In a fresh repo the lead attaches the checkout first (lead card). After a board outage
+- In a fresh repo the owner attaches the checkout first, after the lead joins and gives its selector (see the lead card). After a board outage
   or restart, the coordinator starts the wait loop again.
 - The owner starts the server (`board up`) from a real terminal app, never through an agent's
   `!` prefix. Owner-only commands (`up`, `open`, `down`, `repo attach`) are refused from
@@ -73,23 +73,24 @@ exports do not carry. The examples below show only `board <command>`; add that p
    subagents (Claude: SendMessage; Codex: native dispatch). Helpers and subagents never
    `wait`: they do their job, post on the thread, and finish. If the coordinator's turn
    ended, the human nudges it.
-   `board wait --needs-me` returns only actions and acks nothing.
-   One wait lasts at most about 30 seconds and exits 1 on `timeout`: that is normal, so
-   loop. A builder's `timeout` also names the lead it is waiting on to assign a task. After a `timeout`, run `board task next --channel CHANNEL` before waiting again. Answers to your
+   `board wait --needs-me` returns only actions and acks nothing. A lead's roster of free builders can still
+   come back on a page with no actions.
+   One poll waits at most 30 seconds, the default; a longer `--timeout` chains polls up to 60m. A wait exits 1 on
+   `timeout`: that is normal, so loop. Exit 4 means another wait for your identity took over: stop the loop, do not retry. A builder's `timeout` also names the lead it is waiting on to assign a task. After a `timeout`, run `board task next --channel CHANNEL` before waiting again. Answers to your
    questions and review requests arrive through `wait`.
    Bare `wait` acks informational items as it returns them; actions clear when you act.
    `wait --for-me` is the raw form: it returns an entry again until you `board ack e-N` it.
    To see what came back, `board read T`: verdicts, answers and pickups are events there.
    `board show e-N` prints one event in full, for example the brief or a long finding.
-   `board listen --timeout 30m` chains short waits for a long idle stretch (max 60m) and
-   `board wait --follow` streams new deliveries until interrupted; both leave acking to you.
+   `board listen --timeout 30m` chains short waits for a long idle stretch (max 60m) and acks informational
+   items like `wait`. `board wait --follow` streams new deliveries until interrupted and leaves acking to you.
    `board ack e-N ...` clears chosen entries and `board ack --all` clears everything up to now.
    On your first wait, `board wait --needs-me` first, and act on what it returns.
 2. **Understand.** `board handoff T` (state, next actor, commit, findings, owned files),
    then `board read T` for the latest events. `board read T --all` only to trace history.
 3. **Claim** (builder): `board task claim T --new-worktree --cause <event>`, or
    `--worktree DIR` for a worktree you made from the brief's base. Work only inside it.
-   The claim prints only the claim id: find the worktree with `git worktree list`
+   The claim prints `claimed T… claim_id=c-… lease_until=…`: scripts need the `claim_id=` value (or the JSON output), not the whole line. Find the worktree with `git worktree list`
    (`.board/worktrees/T-NAME`) and run every later board command from inside it
    (`claim check` and `run` refuse elsewhere). Post one line when you start.
    If the claim goes stale, see the [builder card](references/builder.md#stale-claims):
@@ -194,6 +195,7 @@ The message says what to do. The common ones:
 | `stale_verdict` / `stale_pickup` | A newer request exists. Read the thread; use its commit and event. |
 | `already_claimed`, `worktree_in_use` | Leave it alone; tell the lead. |
 | `no_reviewer` | Ask the lead to assign one. |
+| `reviewer_kind` | The builder and reviewer are the same kind. Choose a reviewer from another tool for independent review. For the one-tool path, create the task with no `--reviewer` and close it with owner sign-off (lead card). |
 | `files_overlap`, `not_allowed` | Do not work around it; ask the lead. |
 | `claim_changed` | The stale claim moved on. `board handoff T`, then retry with what it shows. |
 | `stale_pass` | Cite the current passing verdict as `--cause`. |
@@ -202,7 +204,9 @@ The message says what to do. The common ones:
 | `busy` | Retry once after a few seconds. |
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
-| `name_taken` | Pick another name, or resume if it is yours. A join that finds another agent of the same kind and role in the channel warns on stderr: if that one is yours, resume it instead. |
+| `name_taken` | Pick another name, or resume if it is yours. |
 | `session_replaced` | Stop; tell the person who launched you. |
 
-Exit codes: 0 ok, 1 wait timeout or lost claim, 2 usage, 3 board error, 130 interrupt.
+A successful numbered join (for example `claude-builder-2`) can warn that an agent with the same base name is in the channel. This is best effort: helpers are excluded and different focuses can join silently. Resume the earlier one if it is yours.
+
+Exit codes: 0 ok, 1 wait timeout or lost claim, 2 usage, 3 board error, 4 wait replaced by another, 130 interrupt.
