@@ -71,8 +71,8 @@ def test_unknown_and_missing_wire_reason_use_original_cli_fallback(monkeypatch, 
         ("same_builder", "The replacement is the current builder. Fix: Assign a different builder"),
         ("other_worktree", "That checkout overlaps the current claim. "
                            "Fix: board takeover T --from c-N --worktree <a different path>"),
-        ("reviewer_kind", "The replacement builder must differ in kind from the reviewer. "
-                          "Fix: Assign a builder of a different kind from the reviewer"),
+        ("reviewer_kind", "The builder and reviewer are the same kind. "
+                          "Fix: Choose a reviewer or builder from another tool."),
     ],
 )
 def test_approved_reason_gets_actionable_cli_line(monkeypatch, tmp_path, capsys, reason, message):

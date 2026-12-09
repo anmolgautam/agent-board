@@ -21,8 +21,8 @@ _NOT_ALLOWED_LINES = {
     "holds_claim": "You hold another live claim. Fix: Finish or hand back that task first.",
     "not_lead": "Only the channel lead can do this. Fix: Ask the channel lead to run the command",
     "same_builder": "The replacement is the current builder. Fix: Assign a different builder",
-    "reviewer_kind": "The replacement builder must differ in kind from the reviewer. "
-                     "Fix: Assign a builder of a different kind from the reviewer",
+    "reviewer_kind": "The builder and reviewer are the same kind. "
+                     "Fix: Choose a reviewer or builder from another tool.",
 }
 
 _OWNER_COMMANDS = {"repo": "board --as LEAD@HANDLE repo attach (add --branch BRANCH the first time)", "down": "board down"}
@@ -46,7 +46,7 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         if suggestion := safe_suggestion(error.details.get("suggestion")):
             return f"invalid_input (vague_name). Try {suggestion} with matching role and focus. Reserved tool prefixes and slugs over 27 characters use other."
     if error.code == "owner_terminal_only" and args is not None and args.command in _OWNER_COMMANDS:
-        return f"owner_terminal_only: Ask the owner to run {_OWNER_COMMANDS[args.command]} in their own terminal."
+        return f"owner_terminal_only: Ask the owner to run {_OWNER_COMMANDS[args.command]} from a real terminal app."
     reason = error_reason(error.code, error.details.get("reason"))
     if reason in _RECOVERY_REASONS:
         return f"{error.code}: {_RECOVERY_REASONS[reason]} Fix: Ask the person who launched you for your selector."
@@ -56,12 +56,14 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         task = _validated_id(error.details.get("task_id"), _TASK, "")
         if task:
             return f"files_overlap: The path overlaps one owned by {task}."
+    if error.code == "no_team" and args is not None and args.command == "join":
+        return "no_team: Ask a channel member to run board who --channel CHANNEL, then retry with an existing --team TEAM."
     if args is not None and args.command == "task" and args.action == "move":
         hints = {
             "invalid_transition": "Move a ready or stale task. For a live builder, wait until its claim expires.",
             "claim_changed": "Read the handoff again. Confirm the source claim, team and committed checkout before retrying.",
             "invalid_input": "Choose a different destination team and a cause event on this task.",
-            "no_team": "Choose an existing team on the task's channel.",
+            "no_team": "Run board who --channel CHANNEL to find an existing team on the task's channel.",
             "cause_reused": "Repeat the original move arguments or choose the event prompting this new move.",
         }
         if error.code in hints:

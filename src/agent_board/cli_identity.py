@@ -2,8 +2,11 @@
 
 from collections.abc import Mapping
 import logging
+from time import monotonic
+from typing import cast
 
 from . import window_files
+from .agent_kinds import canonical_kind, safe_suggestion
 from .client import Client, InvalidResponse
 from .errors import BoardError, IdentityConflict, InvalidInput
 from .paths import LocalFiles, Paths
@@ -103,6 +106,44 @@ def bind_ordinary_join(paths: Paths, key: str, session: Session, *, eligible: bo
         raise IdentityConflict()
     else:
         selected_for(paths, key, board)  # Validate the existing ineligible window's entry.
+
+
+def _join_role(name: object) -> str | None:
+    if not isinstance(name, str):
+        return None
+    base, _, suffix = name.rpartition("-")
+    if suffix.isascii() and suffix.isdecimal():
+        name = base
+    if safe_suggestion(name) is None:
+        return None
+    # /who roles describe current positions. The join role is encoded in the name.
+    return name.split("-")[1]
+
+
+def has_join_peer(paths: Paths, session: Session, kind: str) -> bool:
+    """Look for a matching registration in the new session's channel, within one deadline."""
+    from .cli_presence import project_who
+
+    role = _join_role(session.name)
+    if role is None:
+        return False
+    kind = canonical_kind(kind)
+    client = Client(paths.socket, session)
+    deadline = monotonic() + 1.0
+    before: str | None = None
+    try:
+        while True:
+            page = project_who(client.request("GET", "/who", deadline=deadline, all="1", before=before))
+            for agent in cast(list[dict[str, object]], page["agents"]):
+                name = agent["name"]
+                if name != session.name and agent["kind"] == kind and _join_role(name) == role:
+                    return True
+            cursor = page["next_before"]
+            if not isinstance(cursor, str) or not cursor or (before is not None and cursor >= before):
+                return False
+            before = cursor
+    except BoardError:
+        return False  # The registration and receipt already succeeded.
 
 
 def recover_selector(env: Mapping[str, str], paths: Paths, name: str, kind: str | None) -> str:

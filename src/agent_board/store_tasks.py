@@ -107,8 +107,7 @@ def create(
         if reviewer is not None:
             reviewer = _reviewer(store, channel, reviewer)
         if builder is not None:
-            builder = store._agent(canonical_name(builder)).name
-            eligibility.check(store._db, builder, channel, team, reviewer)
+            builder = _checked_builder(store, builder, channel, team, reviewer)
         eligibility.check_files(store._db, channel, owned)
         number = _new_id(
             store._db.execute("INSERT INTO threads(channel,kind) VALUES (?, 'task')", (channel,))

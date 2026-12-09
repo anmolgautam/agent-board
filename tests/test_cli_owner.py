@@ -98,7 +98,10 @@ def test_open_failure_omits_the_opener_arguments(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("interactive", [True, False])
-def test_serve_signs_in_only_on_owner_ready(monkeypatch, capsys, interactive):
+@pytest.mark.parametrize("as_json", [True, False])
+def test_serve_signs_in_only_on_owner_ready(monkeypatch, capsys, interactive, as_json):
+    import json
+
     from agent_board import cli_owner
 
     actions = []
@@ -110,10 +113,17 @@ def test_serve_signs_in_only_on_owner_ready(monkeypatch, capsys, interactive):
     monkeypatch.setattr(cli, "serve", serve)
     monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: interactive)
     monkeypatch.setattr(cli_owner, "open_board", lambda *_, **__: actions.append("open"))
-    monkeypatch.setattr(sys, "argv", ["board", "serve", "--port", "0"])
+    monkeypatch.setattr(sys, "argv", ["board", *(["--json"] if as_json else []), "serve", "--port", "0"])
     assert cli.main() == 0
     assert actions == (["ready", "open"] if interactive else ["ready"])
-    assert capsys.readouterr().out == ("Opened the board.\n" if interactive else "Board running.\n")
+    captured = capsys.readouterr()
+    hint = "To open the owner page, run board open from a real terminal app."
+    if as_json:
+        assert json.loads(captured.out) == ({"opened": True} if interactive else {"running": True})
+        assert json.loads(captured.err) == {"hint": hint}
+    else:
+        assert captured.out == ("Opened the board.\n" if interactive else "Board running.\n")
+        assert captured.err == f"{hint}\n"
 
 
 def test_owner_down_uses_owner_proof_and_prints_only_status(monkeypatch, capsys):
@@ -222,7 +232,10 @@ def test_foreground_serve_keeps_serving_after_opener_failure(monkeypatch, capsys
     assert actions == ["served"]
     captured = capsys.readouterr()
     assert captured.out == "Board running.\n"
-    assert captured.err == "browser_open_failed Check the local browser and run board open again.\n"
+    assert captured.err.splitlines() == [
+        "To open the owner page, run board open from a real terminal app.",
+        "browser_open_failed Check the local browser and run board open again.",
+    ]
 
 
 @pytest.mark.parametrize("command", ["open", "down"])
