@@ -1559,6 +1559,8 @@ export interface components {
             review_request_id: string | null;
             /** Reviewer */
             reviewer: string | null;
+            /** Signoff Recorded By */
+            signoff_recorded_by: string | null;
             /**
              * State
              * @enum {string}

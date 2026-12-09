@@ -1,5 +1,6 @@
 """Pull request reporting and task closure after a merge."""
 
+from collections.abc import Callable
 from contextlib import suppress
 from math import isfinite
 from pathlib import Path
@@ -19,6 +20,7 @@ from .store_records import CloseBasis, Event, EventValue, same_commit
 
 if TYPE_CHECKING:
     from .store import Store
+    from .store_presence import PresenceActivity
 
 
 _PULL_URL = re.compile(r"https://github\.com/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/(?!\.{1,2}/)[A-Za-z0-9_.-]+/pull/[1-9][0-9]*/?")
@@ -141,8 +143,10 @@ def mark_merged(
             raise StalePass()
         return _close_merged_task(store, task, actor, commit, f"e-{verdict}", now, "merge_verified")
 
-def _done_basis(store: "Store", actor: str, task: sqlite3.Row, cause: str, commit: str) -> CloseBasis | Event:
-    answer = store_signoff.check_answer(store, actor, task, cause, commit)
+def _done_basis(
+    store: "Store", actor: str, task: sqlite3.Row, cause: str, commit: str, activity: "PresenceActivity | None",
+) -> CloseBasis | Event:
+    answer = store_signoff.check_answer(store, actor, task, cause, commit, activity)
     if answer is not None:
         return answer
     if cause != f"e-{_passing_verdict(store, task)}":
@@ -150,8 +154,12 @@ def _done_basis(store: "Store", actor: str, task: sqlite3.Row, cause: str, commi
     return "lead_recorded"
 
 
-def mark_done(store: "Store", actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None) -> Event:
+def mark_done(
+    store: "Store", actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None,
+    presence: Callable[[], "PresenceActivity"] | None = None,
+) -> Event:
     """Close against a current pass or the owner's decision on this exact commit."""
+    activity = presence() if presence else None
     with store._read():
         if proof is not None and store.authenticate(proof).name != actor:
             raise NotAllowed()
@@ -160,7 +168,7 @@ def mark_done(store: "Store", actor: str, task_id: str, *, merged: str, cause: s
         if REVIEW_COMMIT_SHA.fullmatch(merged) is None:
             raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA", why="bad_commit")
         commit = merged.lower()
-        basis = _done_basis(store, actor, task, cause, commit)
+        basis = _done_basis(store, actor, task, cause, commit, activity)
         if isinstance(basis, Event):
             return basis
         git_dir = store_repo.bound_git_dir(store._db, task["channel"])
@@ -170,16 +178,18 @@ def mark_done(store: "Store", actor: str, task_id: str, *, merged: str, cause: s
         try:
             resolved = _resolve_merge_commit(git_dir, commit, deadline)
         except NotGitRoot:
-            raise InvalidInput("Cannot verify signed commit in the attached repository") from None
+            raise InvalidInput("Cannot verify signed commit in the attached repository", why="signoff_commit_unavailable") from None
         if resolved != commit:
             raise InvalidInput("signoff_commit_mismatch", why="signoff_commit_mismatch")
         _verify_integrated(git_dir, commit, deadline)
     elif git_dir is not None and task["merged_commit"] != commit:
         with suppress(NotGitRoot):
             commit = _resolve_merge_commit(git_dir, commit, monotonic() + store_repo.PREFLIGHT_SECONDS)
+    # Copy live wait/seen overlays outside the Store lock, as board who does.
+    activity = presence() if presence and basis == "owner_signoff" else None
     with store._thread_write(actor, task_id, proof=proof) as (task, now):
         _require_merge_authority(store, actor, task)
-        current = _done_basis(store, actor, task, cause, merged.lower())
+        current = _done_basis(store, actor, task, cause, merged.lower(), activity)
         if isinstance(current, Event):
             return current
         if current != basis:

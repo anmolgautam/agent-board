@@ -13,7 +13,7 @@ from ..errors import NotFound, TooLarge
 from ..states import is_closed
 from ..store_common import MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, _check_sequence, _check_text, _id_number, _optional_event_id
 from ..store_records import CloseBasis, stored_event_type
-from ..store_threads import AllBoards, BoardScope, Boards, read_close_basis
+from ..store_threads import AllBoards, BoardScope, Boards, read_closure
 from .context import OwnerContext, reject_query
 from .errors import ApiError
 from .pagination import BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
@@ -303,6 +303,7 @@ class TaskDetail(TaskSummary):
     next_to_act: str | None
     review_request_id: str | None
     close_basis: CloseBasis | None
+    signoff_recorded_by: str | None
     current_verdict: VerdictEvent | None
     open_findings: list[VerdictEvent]
     open_decisions: list[OpenDecision]
@@ -590,11 +591,12 @@ def read_task_detail(
         "ready": summary.builder, "building": summary.builder, "fixing": summary.builder,
         "blocked_owner": coordinator, "in_review": summary.reviewer, "passed_review": coordinator,
     }.get(summary.state)
+    basis, recorder = read_closure(db, task, summary.state, row["merged_commit"])
     return TaskDetail(
         **summary.model_dump(), brief=row["brief"], coordinator=coordinator, next_to_act=next_to_act,
         review_request_id=_optional_event_id(row["request"]), current_verdict=verdict,
         open_findings=findings, open_decisions=decisions,
-        close_basis=read_close_basis(db, task, summary.state, row["merged_commit"]),
+        close_basis=basis, signoff_recorded_by=recorder,
     )
 
 

@@ -4,13 +4,15 @@ import re
 import sqlite3
 from typing import Literal, TYPE_CHECKING
 
-from . import store_eligibility
+from . import store_archive, store_eligibility
+from .board_policy import BoardPolicyContext, resolve_board_policy
 from .errors import InvalidInput, InvalidTransition, NotAllowed
 from .store_common import _id_number
 from .store_records import Event
 
 if TYPE_CHECKING:
     from .store import Store
+    from .store_presence import PresenceActivity
 
 
 _SIGNOFF = re.compile(r"Sign off on commit ([a-f0-9]{40}|[a-f0-9]{64})\?", re.IGNORECASE | re.ASCII)
@@ -22,20 +24,32 @@ def signoff_commit(question: str) -> str | None:
     return match[1].lower() if match else None
 
 
-def _independent_reviewer(db: sqlite3.Connection, task: sqlite3.Row) -> bool:
-    # Any live channel member can be assigned, including the lead and members of other teams.
-    # As in reviewer_refusal, someone who held a builder claim cannot review this task.
-    return db.execute(
-        f"""SELECT 1 FROM team_members m JOIN sessions s ON s.name=m.agent AND s.ended_at IS NULL
-            JOIN agents reviewer ON reviewer.name=m.agent JOIN agents builder ON builder.name=?
-            WHERE m.channel=? AND NOT ({store_eligibility._same_model(db, 'builder', 'reviewer')})
-            AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.task_id=? AND c.agent=m.agent) LIMIT 1""",
-        (task["builder"], task["channel"], task["id"]),
-    ).fetchone() is not None
+def _independent_reviewer(
+    db: sqlite3.Connection, task: sqlite3.Row, now: float, activity: "PresenceActivity | None",
+) -> str | None:
+    """Find the first eligible channel member who would be active or waiting in board who."""
+    from .store_presence import _status
+
+    policy = resolve_board_policy(BoardPolicyContext())
+    candidates = db.execute(
+        f"""SELECT m.agent, s.handle, s.last_seen FROM team_members m JOIN sessions s ON s.name=m.agent AND s.ended_at IS NULL
+            JOIN agents reviewer ON reviewer.name=m.agent JOIN agents builder ON builder.name=:builder
+            WHERE m.channel=:channel AND NOT ({store_eligibility._same_model(db, 'builder', 'reviewer')})
+            AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.task_id=:task AND c.agent=m.agent)
+            AND NOT {store_archive.archived_sql("m.agent")} ORDER BY m.agent""",
+        {"builder": task["builder"], "channel": task["channel"], "task": task["id"],
+         **store_archive.archived_params(now, policy.helper_archive_after_seconds)},
+    )
+    for row in candidates:
+        name: str = row["agent"]
+        _, status, *_ = _status(name, row["handle"], None, row["last_seen"], now, policy.quiet_after_seconds, activity)
+        if status in {"active", "waiting"}:
+            return name
+    return None
 
 
 def check_answer(
-    store: "Store", actor: str, task: sqlite3.Row, cause: str, commit: str,
+    store: "Store", actor: str, task: sqlite3.Row, cause: str, commit: str, activity: "PresenceActivity | None",
 ) -> Literal["owner_signoff"] | Event | None:
     """Return the authorized basis or the original close on replay. Other causes use the verdict path."""
     answer_id = _id_number(cause, "e-")
@@ -79,6 +93,8 @@ def check_answer(
         raise InvalidTransition("signoff_superseded", why="signoff_superseded")
     if task["builder"] is None:
         raise InvalidTransition("signoff_needs_builder", why="signoff_needs_builder")
-    if _independent_reviewer(db, task):
-        raise NotAllowed("independent_reviewer_available", why="independent_reviewer_available")
+    if not db.execute("SELECT 1 FROM claims WHERE task_id=? LIMIT 1", (task["id"],)).fetchone():
+        raise InvalidTransition("signoff_never_claimed", why="signoff_never_claimed")
+    if reviewer := _independent_reviewer(db, task, store._clock.now(), activity):
+        raise NotAllowed(f"Independent reviewer available: {reviewer}", why="independent_reviewer_available", reviewer=reviewer)
     return "owner_signoff"

@@ -3021,6 +3021,17 @@
             ],
             "title": "Reviewer"
           },
+          "signoff_recorded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signoff Recorded By"
+          },
           "state": {
             "enum": [
               "ready",
@@ -3055,6 +3066,7 @@
           "next_to_act",
           "review_request_id",
           "close_basis",
+          "signoff_recorded_by",
           "current_verdict",
           "open_findings",
           "open_decisions"

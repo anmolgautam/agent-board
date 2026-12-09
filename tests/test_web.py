@@ -562,14 +562,15 @@ def test_browser_reads_show_expiry_without_writing_events(http_board):
 
 
 @pytest.mark.parametrize(("basis", "commit", "label"), [
-    ("merge_verified", "abcdef1", "merge checked in git"),
-    ("lead_recorded", "abcdef1", "recorded by lead"),
-    ("owner_signoff", "abcdef1", "owner signed off"),
+    ("merge_verified", "abcdef1234567890", "merge checked in git · merged at abcdef1"),
+    ("lead_recorded", "abcdef1234567890", "recorded by lead · merged at abcdef1"),
+    ("owner_signoff", "abcdef1234567890", f"owner sign-off, recorded by {COORDINATOR} · merged at abcdef1"),
     ("closed_unmerged", None, "Closed without merge"),
 ])
 def test_done_header_names_close_basis(board, basis, commit, label):
     from agent_board.web import _now_line
 
     task = board.create()
-    card = replace(board.store.handoff(OWNER, task), state="done", merged_commit=commit, close_basis=basis)
+    card = replace(board.store.handoff(OWNER, task), state="done", merged_commit=commit, close_basis=basis,
+                   signoff_recorded_by=COORDINATOR if basis == "owner_signoff" else None)
     assert _now_line(card) == (None, f"Done · {label}")

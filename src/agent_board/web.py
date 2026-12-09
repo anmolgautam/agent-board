@@ -1,6 +1,7 @@
 """Server-rendered owner page: sidebar, task list over activity, and the task or overview pane.
 
-Store values are escaped here or in ``render.py`` before rendering.
+Everything here only reads. Every value from the store is escaped with ``html.escape`` or goes
+through ``render.py``, which escapes before it adds any tag.
 """
 
 from base64 import b64encode
@@ -22,6 +23,7 @@ from .states import is_closed
 from .store import Event, Handoff, MAX_PAGE_SIZE, Store, TaskSummary
 from .store_sidebar import PendingItem
 from .web_cache import TaskLists as TaskLists
+from .web_labels import done_label
 from .web_presence import PRESENCE_STYLE, render_presence
 
 _OWNER = "owner"
@@ -762,10 +764,7 @@ def _now_line(card: Handoff) -> tuple[str | None, str]:
         case "stale":
             return card.builder, f"{builder}'s editing lease ended · a replacement builder must take over"
         case "done":
-            labels = {"merge_verified": "merge checked in git", "lead_recorded": "recorded by lead",
-                      "owner_signoff": "owner signed off", "closed_unmerged": "Closed without merge"}
-            fallback = f"merged at {card.merged_commit}" if card.merged_commit else "Closed without merge"
-            return None, "Done · " + labels.get(getattr(card, "close_basis", "") or "", fallback)
+            return None, done_label(card)
         case "ready":
             return card.builder, f"Ready for {builder}" if card.builder else "Ready for a builder"
         case _:

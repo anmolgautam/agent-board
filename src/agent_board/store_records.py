@@ -120,6 +120,7 @@ class Handoff:
     last_move: MoveInfo | None = None
     grants: tuple[str, ...] = ()
     close_basis: CloseBasis | None = None
+    signoff_recorded_by: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
