@@ -329,30 +329,38 @@ def _directory(base: Path, parts: tuple[str, ...]) -> Iterator[int]:
         os.close(descriptor)
 
 
-def _matches_template(path: Path, template: Traversable) -> bool | None:
+def _project_file_status(path: Path, template: Traversable) -> str | None:
     """Compare regular files, flag final symlinks as changed and omit other entries."""
     try:
         mode = path.lstat().st_mode
     except (FileNotFoundError, NotADirectoryError):
         return None
     if stat.S_ISLNK(mode):
-        return False
+        return "changed since init"
     if not stat.S_ISREG(mode):
         return None
-    expected = template.read_bytes()
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as stream:
-        return stat.S_ISREG(os.fstat(descriptor).st_mode) and stream.read(len(expected) + 1) == expected
+    try:
+        expected = template.read_bytes()
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            matches = stat.S_ISREG(os.fstat(descriptor).st_mode) and stream.read(len(expected) + 1) == expected
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise
+        return "could not compare"
+    return "matches what init writes now" if matches else "changed since init"
 
 
 def _list_project(root: Path) -> tuple[InstallChange, ...]:
     listing = []
     for relative, template, _ in _assets():
         path = root / relative
-        matches = _matches_template(path, template)
-        if matches is None:
+        status = _project_file_status(path, template)
+        if status is None:
             continue
-        status = "matches what init writes now" if matches else "changed since init"
+        if not _inside_project(path.parent, root):
+            listing.append(InstallChange(path, "kept", f"{status}  Parent directory is outside this checkout."))
+            continue
         try:
             git(root, "ls-files", "--error-unmatch", "--", relative)
             command = "git rm"
@@ -382,7 +390,7 @@ def _owned_target(directory: int, name: str, source: Path) -> str | None:
             return None
         if release.skill_target_matches(Path(target), target_stat, source):
             return target
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         pass
     except OSError as error:
         if error.errno != errno.EINVAL:  # readlink found a non-link in its place.
@@ -437,6 +445,7 @@ def _remove(step: _Removal) -> InstallChange:
             if _owned_target(directory, path.name, step.source) != step.target:
                 return kept
             # A swap between this check and unlink is accepted for this local, single-user CLI.
+            # This also covers a tool config directory moved into the checkout during uninstall.
             os.unlink(path.name, dir_fd=directory)
     except FileNotFoundError:
         return kept

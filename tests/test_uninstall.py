@@ -292,6 +292,62 @@ def test_uninstall_lists_through_a_symlinked_project_parent(git_root, installati
     assert config.is_file() and script.is_file()
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+def test_uninstall_omits_command_for_external_parent(git_root, installation, tmp_path, monkeypatch, capsys, tracked):
+    init_repository(git_root)
+    config, _, workflow = _files(git_root)
+    relative = workflow.relative_to(git_root)
+    if tracked:
+        _commit(git_root, str(relative))
+    shared = tmp_path / "shared-workflows"
+    workflow.parent.rename(shared)
+    workflow.parent.symlink_to(shared)
+    content = (shared / workflow.name).read_bytes()
+    for dry_run in (True, False):
+        lines = _uninstall_cli(git_root, monkeypatch, capsys, dry_run=dry_run)
+        row, = [line for line in lines if str(relative) in line]
+        assert row.startswith(str(relative)) and "outside this checkout" in row
+        assert "rm --" not in row and str(tmp_path) not in row
+        assert (shared / workflow.name).read_bytes() == content
+        _listed(lines, config.relative_to(git_root), matches=True, tracked=False)
+
+
+@pytest.mark.parametrize("location", ["tracked", "untracked", "outside"])
+def test_uninstall_lists_unreadable_gate_config(git_root, installation, tmp_path, monkeypatch, capsys, location):
+    home, _ = installation
+    init_repository(git_root)
+    config, script, _ = _files(git_root)
+    relative = config.relative_to(git_root)
+    if location == "tracked":
+        _commit(git_root, str(relative))
+    elif location == "outside":
+        shared = tmp_path / "shared-board"
+        config.parent.rename(shared)
+        config.parent.symlink_to(shared)
+    content = config.read_bytes()
+    real_open = os.open
+
+    def deny_config(path, *args, **kwargs):
+        if path == config:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", deny_config)
+    link = home / ".claude/skills/agent-board"
+    for dry_run in (True, False):
+        lines = _uninstall_cli(git_root, monkeypatch, capsys, dry_run=dry_run)
+        row, = [line for line in lines if str(relative) in line]
+        assert row.startswith(str(relative)) and "could not compare" in row
+        if location == "outside":
+            assert "outside this checkout" in row and "rm --" not in row
+        else:
+            command = "git rm" if location == "tracked" else "rm"
+            assert row.endswith(f"  {command} -- {relative}")
+        assert config.read_bytes() == content
+        _listed(lines, script.relative_to(git_root), matches=True, tracked=False)
+        assert link.is_symlink() == dry_run
+
+
 def test_uninstall_refuses_a_symlinked_skills_parent(git_root, installation, tmp_path):
     home, source = installation
     init_repository(git_root)
@@ -376,3 +432,25 @@ def test_uninstall_lists_only_project_files(git_root, installation):
     assert str(config.relative_to(git_root)) not in result.text()
     assert "project files" not in result.text() and "checkout root" not in result.text()
     assert (config / "keep").read_bytes() == b"local notes"
+
+
+def test_uninstall_keeps_link_when_readlink_is_denied(git_root, installation, monkeypatch, capsys):
+    home, source = installation
+    ours = home / ".claude/skills/agent-board"
+    foreign = home / ".codex/skills/agent-board"
+    ours.symlink_to(source)
+    foreign.symlink_to("other-skill")
+    parent = foreign.parent.stat()
+    real_readlink = os.readlink
+
+    def deny_foreign_link(path, *, dir_fd=None):
+        if dir_fd is not None and path == foreign.name and os.path.samestat(os.fstat(dir_fd), parent):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_readlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "readlink", deny_foreign_link)
+    for dry_run in (True, False):
+        lines = _uninstall_cli(git_root, monkeypatch, capsys, dry_run=dry_run)
+        assert f"Kept {foreign}. Link points elsewhere." in lines
+        assert foreign.readlink() == Path("other-skill")
+        assert ours.is_symlink() == dry_run
