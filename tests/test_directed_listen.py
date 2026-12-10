@@ -233,7 +233,10 @@ def test_ungranted_channel_never_shows_a_direct_notice(waits):
 
 
 def test_post_and_notify_can_finish_during_directed_sql_scan(waits, monkeypatch):
-    from agent_board import store_actions
+    from agent_board import server, store_actions
+
+    # A timer-based retry must be too late to satisfy the delivery assertion.
+    monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 10.0)
 
     task = waits.task()
     started, release = Event(), Event()
