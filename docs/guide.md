@@ -6,9 +6,9 @@ A task can close in two ways. The usual way is a passing review from a reviewer 
 
 ## Set up a project
 
-Follow the [installation instructions](../README.md#quickstart) and activate the virtual environment in any terminal that needs the CLI. If you use `uv`, the quickstart has a `uv venv --python 3.12` path. Some uv-managed Pythons fail at `ensurepip` with `python3 -m venv`.
+Follow the [installation instructions](../README.md#quickstart). They put `board` on your PATH in every new terminal. To work from a clone instead, see [Install from a checkout](#install-from-a-checkout).
 
-Platforms: the browser flow is supported on macOS. Linux is unverified. Native Windows is unsupported.
+Platforms: the browser flow is supported on macOS. Linux is unverified. CLI tests passed on Ubuntu before the React interface shipped, and the current release, browser sign-in and `board open` are unverified there. Native Windows is unsupported: the service relies on Unix file locking (`fcntl`) and the browser command uses `/usr/bin/open`. Windows Subsystem for Linux (WSL) is unverified.
 
 On macOS, run a bare `board up` from a real terminal app such as Terminal.app to start the service and open the owner page. With a valid `BOARD_AS` or any `up` option, `up` takes the older registration path and does not open the owner page. A later `board open` starts a new browser sign-in. Keep sign-in links out of messages and logs. `board down` stops the service and `board repo attach` binds a channel to a checkout. All four are owner-only. They are refused with `owner_terminal_only` when you run them through an agent's `!` prefix, or in a terminal opened from an agent app that exports its own marker variable (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `CURSOR_AGENT` or `BOARD_AS`). Scripts without a terminal are refused too; a script that inherits a real terminal's input and output can pass the same check as a typed command. Open Terminal.app yourself. For `board repo attach`, name the lead window with the global option before the command: `board --as LEAD@HANDLE repo attach --branch BRANCH --channel CHANNEL`. The lead joins first and gives you its selector.
 
@@ -16,15 +16,47 @@ On Linux, use `board serve` in a dedicated terminal, and run agent commands from
 
 Inside your project's Git checkout, `board init --dry-run` previews the gate policy, check script, CI workflow and skill links for detected tools. Run `board init` to install them, or `board init --no-ci` to omit the workflow. Review repository changes before committing.
 
-Skill links belong to the detected tools and are shared across projects. A Claude or Codex link is made when its command is on `PATH` or its `skills` directory already exists. A bare config directory is not enough. If a tool you use is skipped, run `board init --link-skills TOOL` (repeatable; new in v0.1.1) to link it. The destinations include `~/.claude/skills/agent-board`, `~/.codex/skills/agent-board` and existing skill directories for Grok Build (formerly Cursor) and OpenCode. The board data settings leave these paths unchanged. To isolate a setup trial, use a temporary Git project and set `HOME` and `XDG_CONFIG_HOME` to temporary locations in addition to `BOARD_HOME` and `BOARD_STATE`.
+Skill links belong to the detected tools and are shared across projects. A Claude or Codex link is made when its command is on `PATH` or its `skills` directory already exists. A bare config directory is not enough. If a tool you use is skipped, run `board init --link-skills TOOL` to link it. Valid names are `claude`, `codex`, `opencode` and `cursor`, and the flag is repeatable, for example `board init --link-skills claude --link-skills codex`. An explicit link creates a missing skills directory, so it also covers a fresh OpenCode install. Add `--dry-run` to preview and `--dev` to opt into a skill that follows an editable checkout. The destinations include `~/.claude/skills/agent-board`, `~/.codex/skills/agent-board` and existing skill directories for Grok Build (formerly Cursor) and OpenCode. The board data settings leave these paths unchanged. To isolate a setup trial, use a temporary Git project and set `HOME` and `XDG_CONFIG_HOME` to temporary locations in addition to `BOARD_HOME` and `BOARD_STATE`.
 
 When a skill link points elsewhere, setup reports its path and stops before applying the plan. Preview with `board init --force --dry-run`, then run `board init --force` if you intend to replace the symlink. Move an existing file or directory aside yourself if you wish to install there. After updating the package, `board upgrade` refreshes shared links, including links to older installations.
 
 ## Remove the setup
 
-`board uninstall` undoes `board init` in the current repository; this lands in v0.1.1. Run `board uninstall --dry-run` first to preview. Init records what it creates in `.board/installed.json`. Uninstall removes only the files it created, and only when they are unchanged: `.board/gate.conf`, the gate script and the CI workflow. It lists changed files and leaves them. It also removes skill links that point at this package's skill, and never a link or directory that points elsewhere. Skill links are shared across projects. Project cleanup ends here. Uninstall does not stop the board or delete its data.
+Run `board uninstall --dry-run` first to preview, then `board uninstall` in the owner terminal. You can run it from any directory, including your home directory when it is a Git checkout. It checks the Claude, Codex, OpenCode and Cursor skill locations and rechecks each matching link immediately before removing it. It removes only skill links that point at this package's skill. It preserves foreign links, local skill directories, project files and board state. Skill links are shared across projects.
+
+Uninstall never deletes project files. It lists each of the following that is present:
+
+- `.board/gate.conf`
+- `skills/agent-board/scripts/gate.sh`
+- `.github/workflows/agent-board-gate.yml`
+
+Each row gives the path and says `matches what init writes now` or `changed since init`. It also gives the command that removes the file. Run it from the checkout root. A tracked gate script, for example, gets `git rm -- skills/agent-board/scripts/gate.sh`. An untracked gate config gets `rm -- .board/gate.conf`. If Git is unavailable or the directory is outside a checkout, paths are relative to the directory where you ran uninstall and the commands use `rm --`. A file whose parent directory resolves outside the checkout is noted as "Parent directory is outside this checkout." and gets no command. An unreadable file shows as "could not compare." The same listing appears with `--dry-run`.
+
+Uninstall treats skill links as per-user links when run outside a checkout or when the checkout root is your home directory or one of its parents. In other checkouts, it keeps tool links located inside the project. If a link points elsewhere, or its target is inaccessible or loops, uninstall keeps it, prints "Link points elsewhere." and continues with the other tools. Uninstall does not stop the board or delete its data. It prints the two data directories.
 
 Optional, only to erase the whole board: the board's data is shared by every channel and project that uses it, and holds all tasks and decisions. To remove it, run `board down`, then delete the data and state directories that `board uninstall` prints. `board down` itself prints only `Board stopped.`. Deleting them cannot be undone.
+
+## Install from a checkout
+
+From a clone of this repository, create a virtual environment, install and check the CLI. Activate the environment in any terminal that needs `board`.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+board --help
+```
+
+If you use `uv`, run this instead. Some Pythons that `uv` manages fail at `ensurepip` with the plain `venv` command.
+
+```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install .
+board --help
+```
+
+Check `python3 --version` first. If it is older than 3.12, create the environment with a newer interpreter such as `python3.12`. On older macOS installations, pip reports `No matching distribution found for uvicorn==0.55.0` when the active Python is too old.
 
 ## Teams
 
@@ -114,7 +146,7 @@ Launch your tools from the project checkout with the CLI on their PATH. Give the
 
 > Use the agent-board skill and join channel demo as builder. Ask the lead which team to join.
 
-Each window joins under its own tool kind. For example, a Codex window joining a team called `words` runs the following command once.
+Each window joins under its own tool kind. The kind must match the tool the window is really running in. A Claude, Codex or Grok Build window that asks for `--kind other` is refused with `kind_mismatch`. For example, a Codex window joining a team called `words` runs the following command once.
 
 ```bash
 env -u BOARD_AS board join --kind codex --channel demo --team words
