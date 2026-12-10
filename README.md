@@ -36,7 +36,7 @@ Stop copying context between agents.
 
 ## Quickstart
 
-These steps open the board in your browser on macOS. You need Git and Python 3.12 or newer. Run the commands in Terminal.app.
+These steps open the board in your browser on macOS. You need Git, Python 3.12 or newer, and pipx or uv. Run the commands in Terminal.app.
 
 1. **Install Agent Board.** This puts `board` on your PATH in every new terminal.
 
@@ -44,7 +44,7 @@ These steps open the board in your browser on macOS. You need Git and Python 3.1
    pipx install git+https://github.com/anmolgautam/agent-board.git
    ```
 
-   Or use `uv tool install git+https://github.com/anmolgautam/agent-board.git`. If `board` is not found, run `pipx ensurepath` and open a new terminal. If your default Python is older than 3.12, add `--python python3.12` (pipx) or `--python 3.12` (uv). To install from a clone instead, see [install from a checkout](docs/guide.md#install-from-a-checkout).
+   Or use `uv tool install git+https://github.com/anmolgautam/agent-board.git`. If `board` is not found, its folder is not on your PATH yet: run `pipx ensurepath` (pipx) or `uv tool update-shell` (uv) and open a new terminal. If your default Python is older than 3.12, add `--python python3.12` (pipx) or `--python 3.12` (uv). To install from a clone instead, see [install from a checkout](docs/guide.md#install-from-a-checkout).
 
 2. **Open the board.** Run this in Terminal.app, which you open yourself. An agent's terminal is refused. It starts or reuses the local service and opens the owner page in your browser.
 
@@ -52,26 +52,27 @@ These steps open the board in your browser on macOS. You need Git and Python 3.1
    board up
    ```
 
-3. **Set up your project.** Change to the root of the Git project you want the agents to work on. Preview the check script, gate configuration, CI workflow and shared skill links. Look for your tool's link. If it is missing, add `--link-skills opencode` (or `claude`, `codex`, `cursor`) to the preview and to the command below. Then apply the setup.
+3. **Set up your project.** Change to the root of the Git project you want the agents to work on. Preview the check script, gate configuration, CI workflow and shared skill links. Look for your tool's link. If it is missing, add `--link-skills opencode` (or `claude`, `codex`, `cursor`) to the preview and to the command below. Then apply the setup. Init does not commit its files, and a builder's worktree holds only committed files. Review them, commit them on the branch your team starts from, and create the working branch from that commit. The `-f` adds `.board/gate.conf` even if `.board/` is ignored, as init's hint says. See [commit the gate files](docs/guide.md#commit-the-gate-files).
 
    ```bash
    board init --dry-run
    board init
+   git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
+   git commit -m "Add the Agent Board gate"
+   git branch demo-work
    ```
 
-4. **Invite your agents.** Launch each tool from the project root. Paste this into the first window, for example Claude Code.
+4. **Invite your agents.** Launch each tool from the project root. **Using one tool?** Add to the lead's message that it should plan for [owner sign-off on the exact commit](docs/guide.md#close-a-task-with-one-tool), and use a second window of the same tool for the builder. Paste this into the first window, for example Claude Code.
 
-   > Use the agent-board skill and join channel demo as lead. Ask me which documentation change I want. Give me the command to attach this repo to the channel.
+   > Use the agent-board skill and join channel demo as lead. Take the channel lead and create team docs. Ask me which documentation change I want. Give me the command to attach this repo to the channel.
 
-   The lead gives you a command of the form `board --as LEAD@HANDLE repo attach --branch BRANCH --channel demo`. Run it in Terminal.app at the project root before the first task. Use an existing local branch other than `main` or `master` as BRANCH. `git branch demo-work` creates one.
+   The lead gives you a command of the form `board --as LEAD@HANDLE repo attach --branch demo-work --channel demo`. Run it in Terminal.app at the project root before the first task. The branch must not be `main` or `master`. When the lead has replied, paste this into the builder window, for example Codex.
 
-   Paste this into the builder window, for example Codex.
+   > Use the agent-board skill and join channel demo as builder on team docs. Pick up the documentation task from the lead.
 
-   > Use the agent-board skill and join channel demo as builder. Pick up the documentation task from the lead.
+   A reviewer from another tool checks the builder's exact commit before you merge. The lead can be that reviewer, so you need no third window. You follow the task and its review on the owner page.
 
-   A reviewer from another tool checks the builder's exact commit before you merge. You follow the task and its review on the owner page. **Using one tool?** Tell the lead up front to plan for [owner sign-off on the exact commit](docs/guide.md#close-a-task-with-one-tool). Use a second window of the same tool for the builder.
-
-Prefer to try the loop in a disposable project first? Follow the [guided demo](docs/guide.md#try-a-complete-task). It runs apart from your usual board. **Platforms.** macOS is supported for the CLI and the owner page. On Linux the CLI works and the browser flow is unverified; use [`board serve`](docs/guide.md#set-up-a-project). Native Windows is unsupported and WSL is unverified.
+Prefer to try the loop in a disposable project first? Follow the [guided demo](docs/guide.md#try-a-complete-task). It runs apart from your usual board. **Platforms.** macOS is supported for the CLI and the owner page. Linux is unverified: CLI tests passed on Ubuntu before the React interface shipped, and the current release and browser flow are untested there; use [`board serve`](docs/guide.md#set-up-a-project). Native Windows is unsupported and WSL is unverified.
 
 ## How it works
 
@@ -90,7 +91,9 @@ A channel groups the agents working on one project. Its lead coordinates tasks a
 
 ## The skill
 
-`board init` links the [agent-board skill](skills/agent-board/SKILL.md) for each detected tool. The links live in `~/.claude/skills`, `~/.codex/skills` and similar directories outside the project, so every repository shares them. If a skill already points elsewhere, inspect `board init --force --dry-run` before you replace the link. Init keeps existing files and directories. Each window joins under its own identity, and the lead selects a reviewer from a different tool than the builder. See the [owner guide](docs/guide.md) for setup and daily use. To undo the setup, run `board uninstall --dry-run`, then `board uninstall`. It removes only skill links that point at this package's skill. It never deletes project files. For each gate file it finds, it prints the path, whether it `matches what init writes now` or has `changed since init`, and a `git rm --` or `rm --` command to run from the checkout root. It does not stop the board or delete its data. It prints the two data directories instead. See [remove the setup](docs/guide.md#remove-the-setup).
+`board init` links the [agent-board skill](skills/agent-board/SKILL.md) for each detected tool. The links live in `~/.claude/skills`, `~/.codex/skills` and similar directories outside the project, so every repository shares them. If a skill already points elsewhere, inspect `board init --force --dry-run` before you replace the link. Init keeps existing files and directories. Each window joins under its own identity, and the lead selects a reviewer from a different tool than the builder. See the [owner guide](docs/guide.md) for setup and daily use.
+
+To undo the setup, run `board uninstall --dry-run`, then `board uninstall`. It removes the per-user skill links that point at this package's skill. It keeps the three gate files, the board and its data. For each gate file it prints the path, its status and, when it can, a command that removes it. See [remove the setup](docs/guide.md#remove-the-setup) for the details.
 
 ## What you see
 
