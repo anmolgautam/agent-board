@@ -307,6 +307,11 @@ def parser() -> argparse.ArgumentParser:
         "--link-skills", action="append", choices=TOOLS, metavar="TOOL",
         help=f"link this tool's skill even if it is not detected ({', '.join(TOOLS)}); repeatable",
     )
+    binding = init.add_mutually_exclusive_group()
+    binding.add_argument("--channel", metavar="CHANNEL", help="attach this checkout to the channel from the owner terminal")
+    binding.add_argument("--no-attach", action="store_true", help="set up local files and skills only")
+    init.add_argument("--branch", metavar="BRANCH", help="working branch to bind to the channel")
+    init.add_argument("--create-branch", action="store_true", help="create the working branch from the committed checkout")
     init.set_defaults(execute_local=execute_cli)
     uninstall = _command(commands, "uninstall", "remove package skill links and list project files")
     uninstall.add_argument("--dry-run", action="store_true", help="list project files and preview skill link removal")

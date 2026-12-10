@@ -55,13 +55,22 @@ class Decision:
 
 @dataclass(frozen=True, slots=True)
 class Question:
-    """An unanswered agent question."""
+    """An agent question and its original ask event."""
 
     id: str
     event_id: str
     asker: str
     target: str
     question: str
+
+
+@dataclass(frozen=True, slots=True)
+class AnsweredQuestion(Question):
+    """A task question paired with its recorded answer."""
+
+    answer_event_id: str
+    answerer: str
+    answer: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +130,7 @@ class Handoff:
     grants: tuple[str, ...] = ()
     close_basis: CloseBasis | None = None
     signoff_recorded_by: str | None = None
+    answered_questions: tuple[AnsweredQuestion, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

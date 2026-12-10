@@ -3,6 +3,7 @@
 import json
 from time import perf_counter
 from unicodedata import normalize
+from unittest.mock import patch
 
 import pytest
 
@@ -149,12 +150,36 @@ def test_descendant_checks_visit_at_most_one_owner_set_per_depth(monkeypatch):
     assert 0 < checks <= len(candidates) * (64 + 1)
 
 
+def _coverage_active():
+    try:
+        from coverage import Coverage
+    except ImportError:
+        return False
+    return Coverage.current() is not None
+
+
 def test_discovery_and_create_finish_within_budget_on_500_tasks(board):
     _seed_tasks(board, reservations=250, ready=250, files=20)
     owned = [f"candidate/file-{number}.py" for number in range(20)]
-    before = perf_counter()
+    # Tracing the Python path normalization adds overhead. Both modes enforce the same work limits.
+    budget_seconds = 4 if _coverage_active() else 1
+    statements = []
+    db = board.store._db
+    with patch.object(store_eligibility, "_reservations", wraps=store_eligibility._reservations) as build_index:
+        db.set_trace_callback(statements.append)
+        try:
+            before = perf_counter()
+            candidates = board.store.task_next(BUILDER)
+            discovery_queries = len(statements)
+            discovery_builds = build_index.call_count
+            board.store.create_task(COORDINATOR, CHANNEL, "New task", owned_files=owned)
+            elapsed = perf_counter() - before
+        finally:
+            db.set_trace_callback(None)
 
-    assert len(board.store.task_next(BUILDER)) == 20
-    board.store.create_task(COORDINATOR, CHANNEL, "New task", owned_files=owned)
-
-    assert perf_counter() - before < 1
+    assert len(candidates) == 20
+    assert discovery_builds == 1
+    assert build_index.call_count - discovery_builds == 1
+    assert discovery_queries <= 12
+    assert len(statements) - discovery_queries <= 45
+    assert elapsed < budget_seconds

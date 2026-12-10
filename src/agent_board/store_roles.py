@@ -24,6 +24,13 @@ if TYPE_CHECKING:
     from .store import Store
 
 
+# A returning holder may already have the event behind its follow cursor.
+# SQLite's proposed insertion rowid is fresh within this handover transaction.
+_HANDOVER_POSITION = """CASE WHEN EXISTS (
+    SELECT 1 FROM pickups p WHERE p.request_id=excluded.event_id AND p.closed_at IS NULL
+) THEN excluded.rowid ELSE inbox.rowid END"""
+
+
 @dataclass(frozen=True)
 class Role:
     """The holder and generation observed in the take transaction."""
@@ -87,7 +94,7 @@ def handover(db: sqlite3.Connection, actor: str, channel: str, team: str | None)
             WHERE t.channel=:channel AND t.state='stale'
               AND (t.team=:team OR (:team IS NULL AND g.coordinator IS NULL))
         ) WHERE event_id IS NOT NULL
-        ON CONFLICT(agent,event_id) DO UPDATE SET acked_at=NULL
+        ON CONFLICT(agent,event_id) DO UPDATE SET acked_at=NULL,rowid={_HANDOVER_POSITION}
     """,
         {"actor": actor, "channel": channel, "team": team},
     )

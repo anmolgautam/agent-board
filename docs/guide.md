@@ -16,13 +16,28 @@ On Linux, use `board serve` in a dedicated terminal, and run agent commands from
 
 Inside your project's Git checkout, `board init --dry-run` previews the gate policy, check script, CI workflow and skill links for detected tools. Run `board init` to install them, or `board init --no-ci` to omit the workflow. Init does not commit them. Review them and [commit the gate files](#commit-the-gate-files) before the first task.
 
-Skill links belong to the detected tools and are shared across projects. A Claude or Codex link is made when its command is on `PATH` or its `skills` directory already exists. A bare config directory is not enough. If a tool you use is skipped, run `board init --link-skills TOOL` to link it. Valid names are `claude`, `codex`, `opencode` and `cursor`, and the flag is repeatable, for example `board init --link-skills claude --link-skills codex`. An explicit link creates a missing skills directory, so it also covers a fresh OpenCode install. Add `--dry-run` to preview and `--dev` to opt into a skill that follows an editable checkout. The destinations include `~/.claude/skills/agent-board`, `~/.codex/skills/agent-board` and existing skill directories for Grok Build (formerly Cursor) and OpenCode. The board data settings leave these paths unchanged. To isolate a setup trial, use a temporary Git project and set `HOME` and `XDG_CONFIG_HOME` to temporary locations in addition to `BOARD_HOME` and `BOARD_STATE`.
+Run `board init --dry-run` to see one row per tool. Each row names the tool, how init found it, the destination, and what will happen there. Use `--json` for the same fields under `tools`. Init checks for a command on PATH, a config directory and, on macOS, an app in `/Applications` or `~/Applications`.
 
-When a skill link points elsewhere, setup reports its path and stops before applying the plan. Preview with `board init --force --dry-run`, then run `board init --force` if you intend to replace the symlink. Move an existing file or directory aside yourself if you wish to install there.
+| Tool | Commands | macOS apps | Skill destination |
+| --- | --- | --- | --- |
+| Claude Code | `claude` | Claude | `~/.claude/skills/agent-board` |
+| Codex | `codex` | Codex, ChatGPT | `~/.codex/skills/agent-board` |
+| OpenCode | `opencode` | OpenCode | `$XDG_CONFIG_HOME/opencode/skills/agent-board`, using `~/.config` when XDG_CONFIG_HOME is unset or relative |
+| Cursor / Grok Build | `cursor`, `cursor-agent` | Cursor, Grok Build | `~/.cursor/skills/agent-board` |
+
+Init creates the skills directory inside an existing tool configuration. When it finds only a command or an app, run the tool once to create its configuration, or explicitly request it with `board init --link-skills opencode`. Repeat the flag for additional tools. An explicit request also creates missing configuration directories. All these links point to the same packaged skill. Open a fresh agent session to check which skills the host shows. Add `--dev` to opt into links that follow an editable checkout. For an isolated trial set `HOME`, `XDG_CONFIG_HOME`, `BOARD_HOME` and `BOARD_STATE` to temporary locations and use a temporary Git project.
+
+If a link points elsewhere, init stops before applying its plan. Preview the old target with `board init --force --dry-run`. Use `board init --force` to replace an untracked foreign symlink. Git-tracked paths, regular files and directories are preserved.
 
 Before writing anything, init and upgrade check the directories that hold the links. If a tool's `skills` directory is itself a symlink, for example into a dotfiles checkout, they stop with `unsafe_install_path`. They check every supported tool's location, including tools you did not select. Init also refuses a symlinked parent of a project file it plans to write, such as `.board` or `.github/workflows`. `--link-skills` and `--force` do not change this: `--force` only replaces the final `agent-board` link. Replace the symlinked directory with a real one, then run the command again.
 
 After updating the package, `board upgrade` refreshes shared links, including links to older installations.
+
+## Attach your checkout
+
+After committing the gate files on your base branch, run `board init --channel demo --branch demo-work --create-branch` from the project checkout in your owner terminal. Start the local service with `board up` first. Add `--dry-run` to preview the checkout, channel, working branch, lead seat and planned action. The JSON report keeps the per-tool rows under `tools` and the channel plan under `binding`.
+
+An existing branch is reused. With `--create-branch`, a missing branch starts at committed `HEAD` and your checkout stays on its current branch. Choose a working branch such as `demo-work`. Rerunning the same binding is safe. A channel attached to another checkout or working branch needs a separate decision by its lead. The owner can still use the existing `board --as LEAD@HANDLE repo attach` command for a lead's channel. The first lead joins and runs `board lead take demo` separately. For local files and skill links only, run `board init` or `board init --no-attach`.
 
 ## Commit the gate files
 
@@ -37,13 +52,13 @@ git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/
 
 With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`.
 
-Then create the working branch from that commit, for example `git branch demo-work`.
+Then run `board init --channel demo --branch demo-work --create-branch` in your terminal to attach that working branch.
 
 To introduce the gate in its own reviewed change instead, follow the bootstrap notes in the [gate reference](../skills/agent-board/references/gates-and-runners.md#install-the-gate): the lead reviews the first installation by hand, runs the toolchain checks directly and tries the proposed rules on representative commits. Builders need the gate on their base before they run it.
 
 ## Remove the setup
 
-Run `board uninstall --dry-run` first to preview, then `board uninstall` in the owner terminal. You can run it from any directory, including your home directory when it is a Git checkout. It checks the Claude, Codex, OpenCode and Cursor skill locations and rechecks each matching link immediately before removing it. It removes only skill links that point at this package's skill. It preserves foreign links, local skill directories, project gate files and board state. Skill links are shared across projects.
+Run `board uninstall --dry-run` first to preview, then `board uninstall` in the owner terminal. You can run it from any directory, including your home directory when it is a Git checkout. It checks the Claude, Codex, OpenCode and Cursor skill locations and rechecks each matching link immediately before removing it. It removes only untracked skill links that point at this package's skill. It preserves foreign links, local skill directories, project gate files and board state. Skill links are shared across projects.
 
 Uninstall never deletes the three gate files. It lists each of the following that is present:
 
@@ -53,7 +68,7 @@ Uninstall never deletes the three gate files. It lists each of the following tha
 
 Each row gives the path and says `matches what init writes now`, `changed since init` or `could not compare`. Most rows also give the command that removes the file. Use the command on the row if it has one, and run it from the checkout root. Git tracking decides between `git rm --` and `rm --`. A tracked gate script, for example, gets `git rm -- skills/agent-board/scripts/gate.sh`. An untracked gate config gets `rm -- .board/gate.conf`. If Git is unavailable or the directory is outside a checkout, paths are relative to the directory where you ran uninstall and the commands use `rm --`. A file whose parent directory resolves outside the checkout is noted as `Parent directory is outside this checkout.` and gets no command. An unreadable file shows as `could not compare`. The same listing appears with `--dry-run`.
 
-Uninstall treats skill links as per-user links when run outside a checkout or when the checkout root is your home directory or one of its parents. It removes matching per-user links even when Git tracks them, for example a link in a dotfiles checkout of your home directory. Only the gate files are checked against Git. In other checkouts, it keeps tool links located inside the project. If a link points elsewhere, or its target is inaccessible or loops, uninstall keeps it, prints "Link points elsewhere." and continues with the other tools. Uninstall does not stop the board or delete its data. It prints the two data directories.
+Uninstall treats skill links as per-user links when run outside a checkout or when the checkout root is your home directory or one of its parents. It keeps Git-tracked skill links, including links in a home dotfiles checkout. It lists retained skills directories because it has no record of who created them. In other checkouts, it keeps tool links located inside the project. If a link points elsewhere, or its target is inaccessible or loops, uninstall keeps it, prints "Link points elsewhere." and continues with the other tools. Uninstall does not stop the board or delete its data. It prints the two data directories.
 
 Optional, only to erase the whole board: the board's data is shared by every channel and project that uses it, and holds all tasks and decisions. To remove it, run `board down`, then delete the data and state directories that `board uninstall` prints. `board down` itself prints only `Board stopped.`. Deleting them cannot be undone.
 
@@ -112,6 +127,10 @@ printf 'Write a short greeting in hello.txt.\n' >brief.md
 git add brief.md
 git commit -qm 'Describe the task'
 
+# Limit demo skill installation to a temporary tool profile. The owner runs this step.
+mkdir -p "$scratch/tool-home"
+HOME="$scratch/tool-home" XDG_CONFIG_HOME="$scratch/config" board init --channel demo --branch demo-work </dev/tty
+
 # Set up the channel and invite a builder to its team.
 lead=$(board join claude-lead --kind claude --channel demo)
 lead() { board --as "${lead##* }" "$@"; }
@@ -119,8 +138,6 @@ builder() { board --as "${builder##* }" "$@"; }
 lead lead take demo
 lead team create demo words
 builder=$(board join codex-builder --kind codex --channel demo --team words)
-# Attach is owner-only: it needs your real terminal, not the script's heredoc.
-lead repo attach --branch demo-work --channel demo </dev/tty
 created=$(lead task create demo --team words --brief brief.md --builder codex-builder --reviewer claude-lead --owned-file hello.txt)
 task=${created%% *}
 
@@ -165,7 +182,7 @@ When in doubt, try `task merged` first. For a pull request, record it first with
 
 ## Invite real windows
 
-Launch your tools from the project checkout with the CLI on their PATH. Give the lead a working branch other than `main` or `master` and a clear brief. Have the lead join, run `board lead take demo` and give you its selector. Then run `board --as LEAD@HANDLE repo attach --branch demo-work --channel demo` yourself in Terminal.app inside the checkout, and ask the lead to create a team, before it assigns work. Use the installed skill, or point an agent working in the Agent Board checkout to [skills/agent-board/SKILL.md](../skills/agent-board/SKILL.md).
+Launch your tools from the project checkout with the CLI on their PATH. Give the lead a working branch other than `main` or `master` and a clear brief. Attach the checkout from your terminal with `board init --channel demo --branch demo-work` (add `--create-branch` after committing the gate files if needed). Have the lead join, take the lead seat, and create a team before assigning work. Use the installed skill, or point an agent working in the Agent Board checkout to [skills/agent-board/SKILL.md](../skills/agent-board/SKILL.md).
 
 > Use the agent-board skill and join channel demo as lead. Coordinate this change on the demo-work branch.
 
@@ -197,6 +214,11 @@ The lead relays your answer, and it closes the task only for an unconditional ye
 If the channel is attached to a repository, merge the signed commit first. The board checks that it is reachable from the integration branch: the target of `origin/HEAD`, else local `main`, else local `master`. A commit that exists only on the working branch is refused with `wrong_branch`.
 
 ## Day to day
+
+A helper can ask another agent on the same board directly, including a helper from a different tool. Run `board ask T @NAME "question"` when someone owes you a reply. A plain `@mention` in a post delivers an inbox notice without starting a pickup timer. Run `board handoff T` to see open questions followed by the five latest answers. Each entry names the original event. Use `board show e-N` for the full event, or `board handoff T --json` for the full text of all listed questions and answers.
+
+If an ask goes unpicked, the board nudges the recipient and escalates to the coordinator and lead. The asker can check the outstanding question in handoff and gets the answer when it is posted. For a dormant OpenCode helper, the parent resumes the same helper in OpenCode with the task and original event ID. The helper runs `board pickup e-N` and `board answer Q-N "answer"` using its own identity. Other shell hosts need a verified way to resume a dormant helper.
+
 
 Use the owner page to follow work and answer decisions. In an agent window, use the printed prefix with `who --channel demo` to see members, `tasks --channel demo` to list tasks, `handoff TASK` for the next action and `read TASK` for its history. A waiting agent is polling its inbox. A quiet agent may need to resume in its own window. The lead's `wait` names builders that are active or waiting and have no open task (up to eight names, then a count of the rest), once per idle spell. Quiet builders are not listed. A lead can get this roster on a page with no actions. A builder with no open task, whose `wait` times out, sees which lead it is waiting on once the channel has a lead. If `whoami` finds no identity, it prints the `board join NAME --resume HANDLE --kind KIND` command. A fresh numbered join (for example `claude-builder-2`) prints a best-effort warning when an agent with the same base name (`claude-builder`) is already in the channel. Helpers are excluded and different focuses can join silently. Resume the earlier one if it is yours.
 

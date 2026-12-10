@@ -1,5 +1,6 @@
 """Detect the package, agent skill links, and the running server build."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from http.client import HTTPException
 from importlib.resources import files
@@ -8,13 +9,31 @@ from pathlib import Path
 from shutil import which
 import re
 import stat
+import sys
 
 from . import BUILD_HEADER, build_id
 from .errors import BoardError
 from .paths import Paths
 
 RESTART_COMMAND = "board down && board up"
-TOOLS = ("claude", "codex", "opencode", "cursor")
+_SYSTEM_APPS = Path("/Applications")
+# Configs are relative to HOME, except OpenCode which follows XDG_CONFIG_HOME.
+_TOOL_CONFIGS = (
+    ("claude", ".claude", ("claude",), ("Claude.app",)),
+    ("codex", ".codex", ("codex",), ("Codex.app", "ChatGPT.app")),
+    ("opencode", "opencode", ("opencode",), ("OpenCode.app",)),
+    ("cursor", ".cursor", ("cursor", "cursor-agent"), ("Cursor.app", "Grok Build.app")),
+)
+TOOLS = tuple(tool for tool, *_ in _TOOL_CONFIGS)
+
+
+@dataclass(frozen=True)
+class ToolLocation:
+    """One configured skill destination and the observed installation signals."""
+
+    tool: str
+    path: Path
+    evidence: tuple[str, ...]
 
 
 class MissingSkillPackage(BoardError):
@@ -36,52 +55,35 @@ def is_dev_skill(source: Path) -> bool:
     return source.is_symlink() or (source / "SKILL.md").is_symlink()
 
 
-def _skill_parents(home: Path | None) -> tuple[tuple[str, Path], ...]:
+def _tool_paths(home: Path | None) -> Iterator[tuple[str, Path, tuple[str, ...], tuple[str, ...]]]:
     xdg = Path(os.environ.get("XDG_CONFIG_HOME", "")) if home is None else Path()
     home = home or Path.home()
     if not xdg.is_absolute():
         xdg = home / ".config"
-    return (
-        ("claude", home / ".claude/skills"), ("codex", home / ".codex/skills"),
-        ("opencode", xdg / "opencode/skills"), ("cursor", home / ".cursor/skills"),
-    )
+    for tool, folder, commands, bundles in _TOOL_CONFIGS:
+        config = (xdg if tool == "opencode" else home) / folder
+        yield tool, config / "skills", commands, bundles
 
 
-def skill_locations(
-    *,
-    home: Path | None = None,
-    tool_dirs: tuple[Path, ...] | None = None,
-    link: tuple[str, ...] = (),
-) -> tuple[Path, ...]:
-    """Find agent skill destinations, with optional explicit skill parent directories.
-
-    Claude and Codex count when their command is on PATH or their skills directory exists;
-    a bare config directory does not. OpenCode and Cursor need their skills directory.
-    A tool named in ``link`` counts whether or not it is detected.
-    """
-    if tool_dirs is not None:
-        return tuple(directory / "agent-board" for directory in tool_dirs)
-    locations = [
-        skills for name, skills in _skill_parents(home)
-        if name in link or skills.is_dir() or (name in ("claude", "codex") and which(name))
-    ]
-    return tuple(location / "agent-board" for location in locations)
-
-
-def undetected_tools(*, home: Path | None = None, link: tuple[str, ...] = ()) -> tuple[str, ...]:
-    """Name tools whose config directory exists but whose skill link detection skips."""
-    selected = set(skill_locations(home=home, link=link))
-    return tuple(
-        name for name, skills in _skill_parents(home)
-        if skills.parent.is_dir() and skills / "agent-board" not in selected
-    )
+def discover_tools(*, home: Path | None = None) -> tuple[ToolLocation, ...]:
+    """Observe every supported tool without running it or changing its configuration."""
+    locations = []
+    for tool, skills, commands, bundles in _tool_paths(home):
+        evidence = [f"command {command}" for command in commands if which(command)]
+        if skills.parent.is_dir():
+            evidence.append(f"config {skills.parent}")
+        if sys.platform == "darwin":
+            for root in (_SYSTEM_APPS, (home or Path.home()) / "Applications"):
+                evidence.extend(f"app {root / bundle}" for bundle in bundles if (root / bundle).is_dir())
+        locations.append(ToolLocation(tool, skills / "agent-board", tuple(evidence)))
+    return tuple(locations)
 
 
 def all_skill_locations(*, home: Path | None = None, tool_dirs: tuple[Path, ...] | None = None) -> tuple[Path, ...]:
     """List every place a skill link could have been installed, whether or not the tool is present."""
     if tool_dirs is not None:
         return tuple(directory / "agent-board" for directory in tool_dirs)
-    return tuple(skills / "agent-board" for _, skills in _skill_parents(home))
+    return tuple(skills / "agent-board" for _, skills, _, _ in _tool_paths(home))
 
 
 def skill_target_matches(target: Path, info: os.stat_result, source: Path) -> bool:
@@ -153,7 +155,7 @@ def check_release(
     source = packaged_skill()
     stale = []
     dev = []
-    for path in skill_locations(home=home, tool_dirs=tool_dirs):
+    for path in all_skill_locations(home=home, tool_dirs=tool_dirs):
         if not path.is_symlink() and not path.exists():
             continue
         if not matches_skill(path, source):

@@ -102,6 +102,29 @@ def test_open_question_protects(board):
     assert "asked" in _names(board)
 
 
+def test_cancelled_question_does_not_keep_an_idle_helper_on_the_roster(board):
+    store = board.store
+    for name in ("finished-helper", "task-helper", "room-helper"):
+        _helper(board, name)
+    cancelled, live = board.create(), board.create()
+    ask = store.ask(BUILDER, cancelled, "finished-helper", "Still needed?")
+    store.ask(BUILDER, live, "task-helper", "Who is reviewing?")
+    store.ask(BUILDER, store.sidebar_rooms([CHANNEL])[CHANNEL], "room-helper", "Who can help?")
+    store.task_cancel(COORDINATOR, cancelled, "This work ended")
+    unread = store.inbox("finished-helper")
+    assert ask in unread
+    board.clock.advance(7 * HOUR)
+
+    names = _names(board)
+    assert "finished-helper" not in names
+    assert {"task-helper", "room-helper"} <= set(names)
+    assert "finished-helper" in _names(board, include_archived=True)
+    assert store.inbox("finished-helper") == unread
+    assert store._db.execute(
+        "SELECT closed_reason FROM pickups WHERE request_id=?", (int(ask.id[2:]),),
+    ).fetchone()[0] == "done"
+
+
 def test_open_review_protects(board):
     _helper(board, "rev")
     task, claim = board.start()

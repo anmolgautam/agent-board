@@ -47,6 +47,7 @@ def legacy(tmp_path):
 def seed_v4(path, monkeypatch, *, clock=None):
     """Use today's CRUD methods with the frozen v4 layout to seed a temporary board."""
     from agent_board import store as store_module
+    from agent_board import store_roles
 
     def initialize_v4(db, _path, _now):
         db.execute("PRAGMA foreign_keys=ON")
@@ -56,6 +57,8 @@ def seed_v4(path, monkeypatch, *, clock=None):
     with monkeypatch.context() as scoped:
         scoped.setattr(store_module, "initialize", initialize_v4)
         scoped.setattr(store_module.store_pickup, "reconcile", lambda db, written, now: None)
+        # The frozen schema predates pickup obligations and never repositioned an existing inbox row.
+        scoped.setattr(store_roles, "_HANDOVER_POSITION", "inbox.rowid")
         with closing(Store(path, clock=clock)) as store:
             yield store
 

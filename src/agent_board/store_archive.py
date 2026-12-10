@@ -59,7 +59,10 @@ def _blocked_sql(name: str) -> str:
             OR {_pool_member_sql(name)}
             OR EXISTS (SELECT 1 FROM slot_tickets WHERE agent={name} AND held=1)
             OR EXISTS (SELECT 1 FROM docs WHERE reviewer={name} AND status='in_review')
-            OR EXISTS (SELECT 1 FROM questions WHERE target={name} AND answer_event_id IS NULL)
+            OR EXISTS (
+                SELECT 1 FROM questions q WHERE q.target={name} AND q.answer_event_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=q.thread_id AND t.state='cancelled')
+            )
         )"""
 
 

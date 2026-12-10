@@ -52,7 +52,7 @@ These steps open the board in your browser on macOS. You need Git, Python 3.12 o
    board up
    ```
 
-3. **Set up your project.** Change to the root of the Git project you want the agents to work on. Use `--no-ci` to skip the workflow and omit its path from the Git commands below. Preview the check script, gate configuration, CI workflow and shared skill links. Look for your tool's link. If it is missing, add `--link-skills opencode` (or `claude`, `codex`, `cursor`) to the preview and to the command below. Run this on your main branch, the one you merge into: the gate loads its files from there. If yours is not called `main`, use its name in `git switch` and as the builders' gate base. Init does not commit its files, so review them, commit them there and create the working branch from that commit. The `-f` adds `.board/gate.conf` even if `.board/` is ignored, as init's hint says. See [commit the gate files](docs/guide.md#commit-the-gate-files).
+3. **Set up your project and attach it to a channel.** In your terminal, switch to the branch you merge into. The example uses `main`. Preview the gate files and tool links. If a tool is missing, add `--link-skills TOOL` to init. Use `--no-ci` on each init command if you want to skip the GitHub Actions workflow, and omit that workflow path from the Git commands. Review and commit the gate files on the base branch before creating the working branch. The gate reads committed files. [Commit the gate files](docs/guide.md#commit-the-gate-files)
 
    ```bash
    git switch main
@@ -60,14 +60,16 @@ These steps open the board in your browser on macOS. You need Git, Python 3.12 o
    board init
    git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
    git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
-   git branch demo-work
+   board init --channel demo --branch demo-work --create-branch
    ```
+
+   This attaches the checkout to `demo`, creates `demo-work` from that commit if needed, and leaves you on your current branch. You can rerun the same command. The lead seat is open for your chosen agent.
 
 4. **Invite your agents.** Launch each tool from the project root. **Using one tool?** Add to the lead's message that it should plan for [owner sign-off on the exact commit](docs/guide.md#close-a-task-with-one-tool), and use a second window of the same tool for the builder. Paste this into the first window, for example Claude Code.
 
-   > Use the agent-board skill and join channel demo as lead. Take the channel lead and create team docs. Ask me which documentation change I want. Give me the command to attach this repo to the channel.
+   > Use the agent-board skill and join channel demo as lead. Take the channel lead and create team docs. Ask me which documentation change I want.
 
-   The lead gives you a command of the form `board --as LEAD@HANDLE repo attach --branch demo-work --channel demo`. Run it in Terminal.app at the project root before the first task. The branch must not be `main` or `master`. When the lead has replied, paste this into the builder window, for example Codex.
+   Once the lead has created the team, paste this into the builder window, for example Codex.
 
    > Use the agent-board skill and join channel demo as builder on team docs. Pick up the documentation task from the lead.
 
