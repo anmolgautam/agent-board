@@ -8,7 +8,8 @@ bigger to the lead. The channel lead decides across teams and talks to the owner
 1. Join with the team: `board join --kind KIND --role coordinator --channel CHANNEL --team TEAM`. The lead
    creates the team first (`board team create CHANNEL TEAM`). The first member of a team with
    no coordinator becomes its coordinator. To replace one: `board team take CHANNEL TEAM
-   --replace --expect HOLDER:GENERATION` (read the generation with `board who --channel CHANNEL`).
+   --replace --expect HOLDER:GENERATION` (read the generation from the matching entry in `coordinators` in `board who --channel CHANNEL --json`;
+   plain `who` shows only the channel lead's generation).
 2. Keep one `board wait` loop for the whole session, in the foreground. This is the regular
    setup (`board listen --timeout 30m` also works for long idle stretches). Live wake
    (`board wake ...`) is an owner opt-in for Codex windows only. It needs the owner's
@@ -36,7 +37,7 @@ report the results and remaining work. Apply the same independent review to each
    agent kinds, so confirm the underlying model when a tool can use several providers.
 2. If that reviewer is busy or out of quota, find another eligible reviewer with its
    coordinator. The lead or authorized team coordinator runs `board task assign T --reviewer NAME`.
-   Only the lead can let several reviewers answer, with `board task assign T --reviewer-pool A,B`
+   Only the lead can let several reviewers answer, with `board task assign T --reviewer A,B`
    (the first is the assigned reviewer); ask the lead. During review the board delivers the existing request to the replacement. Confirm the
    request and SHA in the handoff. If everyone eligible is away, name the dependency
    and who will check availability next. Keep the review outstanding.
@@ -67,7 +68,7 @@ report the results and remaining work. Apply the same independent review to each
   or ask the lead to move or cancel the task. The original builder reclaims with
   `board task reclaim T` in the same checkout instead.
 - Listing unrouted tasks (`board tasks --unrouted --channel CHANNEL`) and routing one to a
-  team (`board task assign T --team TEAM`) are the lead's actions. Ask the lead on the thread.
+  team (`board task assign T --team TEAM --cause e-N`) are the lead's actions. Ask the lead on the thread.
 - Moving a task to another team is the channel lead's call (`task move` refuses a team
   coordinator with `not_lead`): ask the lead on the thread, naming the team and reviewer.
 - Check `board who --channel CHANNEL` for quiet members and owed reviews.
