@@ -127,7 +127,9 @@ process ideas until the product work in flight has landed.
 - On an eligible stale claim, the channel lead can also use `task assign` with a cause:
   `board task assign T --builder SAME --cause e-N` resets the same builder's recovery limits so it can
   reclaim, `board task assign T --builder OTHER --cause e-N` hands the task to another builder, and
-  `board task assign T --builder SAME --restart --cause e-N` restarts the same builder in a new checkout.
+  `board task assign T --builder SAME --restart --cause e-N` retires the stale claim and returns the task
+  to ready (a `task.move` event). It creates no checkout: the builder then runs
+  `board --as NAME@HANDLE task claim T --new-worktree --cause e-N` from the project root, citing the move event.
   `task assign --builder` is refused on a task that is being worked on and is not stale. Details are in the [builder card](builder.md#stale-claims).
 
 ## Planned quota handover

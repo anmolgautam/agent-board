@@ -26,9 +26,15 @@ After updating the package, `board upgrade` refreshes shared links, including li
 
 ## Commit the gate files
 
-Init writes `.board/gate.conf`, `skills/agent-board/scripts/gate.sh` and, unless you pass `--no-ci`, `.github/workflows/agent-board-gate.yml`. It never commits them. A builder's generated worktree starts at the committed working branch, and the gate reads its script and policy from the base commit. Without a commit, the builder's gate step fails.
+Init writes `.board/gate.conf`, `skills/agent-board/scripts/gate.sh` and, unless you pass `--no-ci`, `.github/workflows/agent-board-gate.yml`. It never commits them. The gate loads its script and policy from the integration branch, the branch you merge into: the target of `origin/HEAD`, else `main`, else `master`. A builder's generated worktree starts at the committed working branch. Without a commit on the integration branch, the builder's gate step fails.
 
-Review the files, then commit them on the branch your team starts from, usually your main branch. If the repository ignores `.board/`, init prints a staging hint such as `git add -f .board/gate.conf .github/workflows/agent-board-gate.yml`. Use it, and add the gate script too. Then create the working branch from that commit, for example `git branch demo-work`.
+Run init on the integration branch, review the files and commit them there. If the repository ignores `.board/`, init prints a staging hint such as `git add -f .board/gate.conf .github/workflows/agent-board-gate.yml`. Use it, and add the gate script too. Name the three paths in the commit so nothing else you staged goes with them:
+
+```bash
+git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
+```
+
+Then create the working branch from that commit, for example `git branch demo-work`.
 
 To introduce the gate in its own reviewed change instead, follow the bootstrap notes in the [gate reference](../skills/agent-board/references/gates-and-runners.md#install-the-gate): the lead reviews the first installation by hand, runs the toolchain checks directly and tries the proposed rules on representative commits. Builders need the gate on their base before they run it.
 
@@ -179,7 +185,7 @@ board --as LEAD@HANDLE decision answer D-N --relayed "yes"
 board --as LEAD@HANDLE task done T --merged <FULL_SHA> --cause <answer-event>
 ```
 
-The lead relays your answer, and it closes the task only for an unconditional yes to that exact commit. The React owner page shows the task as "Merged". The previous owner page at `/legacy` shows "owner sign-off, recorded by LEAD" with the merged commit. To see who recorded it, run `handoff T`: it prints `Owner sign-off recorded by LEAD`. The board refuses the close with `not_allowed: An independent reviewer is available.` if a channel member of another tool is active or waiting, has never held a claim on this task, and can review. The message names that reviewer. The lead assigns them instead. A newer sign-off question or review request replaces an older answer.
+The lead relays your answer, and it closes the task only for an unconditional yes to that exact commit. The React owner page shows the task as "Merged". The previous owner page at `/legacy` shows "owner sign-off, recorded by LEAD" with the merged commit. To see who recorded it, run `board --as LEAD@HANDLE handoff T`: it prints `Owner sign-off recorded by LEAD`. The board refuses the close with `not_allowed: An independent reviewer is available.` if a channel member of another tool is active or waiting, has never held a claim on this task, and can review. The message names that reviewer. The lead assigns them instead. A newer sign-off question or review request replaces an older answer.
 
 If the channel is attached to a repository, merge the signed commit first. The board checks that it is reachable from the integration branch: the target of `origin/HEAD`, else local `main`, else local `master`. A commit that exists only on the working branch is refused with `wrong_branch`.
 
