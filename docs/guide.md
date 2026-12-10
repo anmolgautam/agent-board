@@ -28,13 +28,14 @@ After updating the package, `board upgrade` refreshes shared links, including li
 
 Init writes `.board/gate.conf`, `skills/agent-board/scripts/gate.sh` and, unless you pass `--no-ci`, `.github/workflows/agent-board-gate.yml`. It never commits them. The gate loads its script and policy from the base branch the builder checks against (`BASE` in the [gate command](../skills/agent-board/references/gates-and-runners.md#run-before-requesting-review)). In the Quickstart that is local `main`. A builder's generated worktree starts at the committed working branch. Without a commit on the base branch, the builder's gate step fails.
 
-Run init on that base branch, review the files and commit them there. Tell builders to use `main` as `BASE`. If your team checks against a remote branch such as `origin/main`, push the setup commit first, so the files exist on that exact ref before you create the working branch. If the repository ignores `.board/`, init prints a staging hint such as `git add -f .board/gate.conf .github/workflows/agent-board-gate.yml`. Use it, and add the gate script too. Name the three paths in the commit so nothing else you staged goes with them:
+Run init on that base branch, review the files and commit them there. Tell builders to use `main` as `BASE`. If your team checks against a remote branch such as `origin/main`, push the setup commit first, so the files exist on that exact ref before you create the working branch. Stage the three files with `git add -f`, which works whether or not the repository ignores `.board/` (when it does, init also prints a staging hint). Name the same three paths in the commit so nothing else you staged goes with them:
 
 ```bash
+git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
 git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
 ```
 
-With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both the `git add` and the `git commit`.
+With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`.
 
 Then create the working branch from that commit, for example `git branch demo-work`.
 

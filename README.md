@@ -52,7 +52,7 @@ These steps open the board in your browser on macOS. You need Git, Python 3.12 o
    board up
    ```
 
-3. **Set up your project.** Change to the root of the Git project you want the agents to work on. Preview the check script, gate configuration, CI workflow and shared skill links. Look for your tool's link. If it is missing, add `--link-skills opencode` (or `claude`, `codex`, `cursor`) to the preview and to the command below. Run this on your main branch, the one you merge into: the gate loads its files from there. Init does not commit its files, so review them, commit them there and create the working branch from that commit. The `-f` adds `.board/gate.conf` even if `.board/` is ignored, as init's hint says. See [commit the gate files](docs/guide.md#commit-the-gate-files).
+3. **Set up your project.** Change to the root of the Git project you want the agents to work on. Preview the check script, gate configuration, CI workflow and shared skill links. Look for your tool's link. If it is missing, add `--link-skills opencode` (or `claude`, `codex`, `cursor`) to the preview and to the command below. Run this on your main branch, the one you merge into: the gate loads its files from there. If yours is not called `main`, use its name in `git switch` and as the builders' gate base. Init does not commit its files, so review them, commit them there and create the working branch from that commit. The `-f` adds `.board/gate.conf` even if `.board/` is ignored, as init's hint says. See [commit the gate files](docs/guide.md#commit-the-gate-files).
 
    ```bash
    git switch main
