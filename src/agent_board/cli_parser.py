@@ -308,8 +308,8 @@ def parser() -> argparse.ArgumentParser:
         help=f"link this tool's skill even if it is not detected ({', '.join(TOOLS)}); repeatable",
     )
     init.set_defaults(execute_local=execute_cli)
-    uninstall = _command(commands, "uninstall", "remove what board init installed")
-    uninstall.add_argument("--dry-run", action="store_true", help="preview without removing files or skill links")
+    uninstall = _command(commands, "uninstall", "remove package skill links and list project files")
+    uninstall.add_argument("--dry-run", action="store_true", help="list project files and preview skill link removal")
     uninstall.set_defaults(execute_local=execute_cli)
     upgrade = _command(commands, "upgrade", "refresh the agent-board skill and check the server build")
     upgrade.add_argument("--dev", action="store_true", help="allow skill links to an editable checkout")

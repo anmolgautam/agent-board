@@ -259,9 +259,9 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
     )
     board = sandbox / "bin/board"
 
-    def invoke(*args):
+    def invoke(*args, cwd=git_root):
         result = subprocess.run(
-            [str(board), *args], cwd=git_root, env=env, capture_output=True, text=True, timeout=10,
+            [str(board), *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=10,
         )
         assert result.returncode == 0, result.stderr
         return result.stdout
@@ -276,6 +276,27 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
     assert installed.is_relative_to(sandbox)
     assert installed.joinpath("SKILL.md").read_bytes() == (build / "skills/agent-board/SKILL.md").read_bytes()
 
+    relative = "skills/agent-board/scripts/gate.sh"
+    gate = build / relative
+    packaged_bytes = gate.read_bytes()
+    git = ["git", "-C", str(build), "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid"]
+    for args in (["init", "-q"], ["add", "--", relative, "src/agent_board/skill"], ["commit", "-qm", "Track the gate"]):
+        subprocess.run([*git, *args], env=env, check=True, timeout=5)
+
+    def check_source_gate(*, editable):
+        for edited in (False, True):
+            content = packaged_bytes + (b"# local edit\n" if edited else b"")
+            gate.write_bytes(content)
+            for flags in (["--dry-run"], []):
+                lines = invoke("uninstall", *flags, cwd=build).splitlines()
+                row, = [line for line in lines if line.startswith(relative)]
+                assert ("matches what init writes now" if editable or not edited else "changed since init") in row
+                assert row.endswith(f"git rm -- {relative}")
+                assert gate.read_bytes() == content
+        gate.write_bytes(packaged_bytes)
+
+    check_source_gate(editable=False)
+    invoke("init")  # Restore the wheel link for the upgrade checks below.
     version_cmd = [str(python), "-c", "from agent_board import build_id; print(build_id())"]
     wheel_id = subprocess.check_output(version_cmd, cwd=git_root, env=env, text=True, timeout=10)
     subprocess.run(
@@ -293,6 +314,7 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
     assert link.readlink() == installed
     assert "follow the working tree" in invoke("upgrade", "--dev")
     assert link.resolve(strict=True) == build / "skills/agent-board"
+    check_source_gate(editable=True)
 
 
 def test_explicit_tool_paths_do_not_discover_real_home(git_root, installation, tmp_path, monkeypatch):
@@ -503,3 +525,23 @@ def test_init_link_skills_from_the_cli(git_root, installation, monkeypatch, caps
     assert (home / ".codex/skills/agent-board").resolve(strict=True) == source
     with pytest.raises(SystemExit):
         run("--link-skills", "vim")
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_init_rejects_symlinked_skills_parent_during_planning(git_root, installation, monkeypatch, capsys, dry_run):
+    from agent_board import cli
+
+    home, _ = installation
+    shared = home / "dotfiles"
+    shared.mkdir()
+    (home / ".claude/skills").mkdir(parents=True)
+    (home / ".codex").mkdir()
+    (home / ".codex/skills").symlink_to(shared)
+    monkeypatch.chdir(git_root)
+    monkeypatch.setattr("sys.argv", ["board", "init", *(["--dry-run"] if dry_run else [])])
+    assert cli.main() == 3
+    captured = capsys.readouterr()
+    assert "unsafe_install_path" in captured.err and str(home.parent) not in captured.err
+    assert not captured.out
+    assert list(git_root.iterdir()) == [git_root / ".git"]
+    assert list(shared.iterdir()) == list((home / ".claude/skills").iterdir()) == []

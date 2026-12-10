@@ -1,12 +1,9 @@
-import json
-import os
 from pathlib import Path
 import subprocess
 
 import pytest
 
-from agent_board import release
-from agent_board.errors import NotGitRoot
+from agent_board import cli, install, release
 from agent_board.install import UnsafeInstallPath, init_repository, uninstall_repository
 
 
@@ -36,33 +33,168 @@ def _files(root):
     )
 
 
-def test_uninstall_removes_what_init_created(git_root, installation):
-    home, _ = installation
-    init_repository(git_root)
-    result = uninstall_repository(git_root)
-    assert {change.action for change in result.changes} == {"removed"}
-    assert len(result.changes) == 6
-    assert not (git_root / ".board").exists()
-    for path in _files(git_root):
-        assert not path.exists()
-    assert not (git_root / "skills").exists()
-    assert not (git_root / ".github").exists()
-    assert not (home / ".claude/skills/agent-board").is_symlink()
-    assert (home / ".claude/skills").is_dir()
-    again = uninstall_repository(git_root)
-    assert again.changes == ()
+def _commit(root, *paths):
+    subprocess.run(["git", "-C", str(root), "add", "-f", "--", *paths], check=True, timeout=5)
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid",
+         "commit", "-q", "--no-gpg-sign", "-m", "test"],
+        check=True, timeout=5,
+    )
 
 
-def test_uninstall_leaves_changed_files_and_lists_them(git_root, installation):
+def _source_checkout(git_root):
+    """Lay out a checkout like the Agent Board source, with the package skill linked to skills/."""
+    gate = Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/gate.sh"
+    script = git_root / "skills/agent-board/scripts/gate.sh"
+    script.parent.mkdir(parents=True)
+    script.write_bytes(gate.read_bytes())
+    script.chmod(0o755)
+    (git_root / "skills/agent-board/SKILL.md").write_text("# Agent Board\n")
+    package = git_root / "src/agent_board"
+    package.mkdir(parents=True)
+    (package / "skill").symlink_to("../../skills/agent-board", target_is_directory=True)
+    _commit(git_root, "skills", "src")
+    return script, package / "skill"
+
+
+def _uninstall_cli(directory, monkeypatch, capsys, *, dry_run):
+    monkeypatch.chdir(directory)
+    monkeypatch.setattr("sys.argv", ["board", "uninstall", *(["--dry-run"] if dry_run else [])])
+    assert cli.main() == 0
+    captured = capsys.readouterr()
+    assert not captured.err
+    return captured.out.splitlines()
+
+
+def _listed(lines, relative, *, matches, tracked):
+    status = "matches what init writes now" if matches else "changed since init"
+    command = "git rm" if tracked else "rm"
+    row, = [line for line in lines if str(relative) in line]
+    assert row.startswith(str(relative)) and status in row
+    assert row.endswith(f"  {command} -- {relative}")
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("edited", [False, True])
+def test_uninstall_lists_and_preserves_project_files(git_root, installation, monkeypatch, capsys, dry_run, edited):
+    home, source = installation
     init_repository(git_root)
-    config, script, workflow = _files(git_root)
-    config.write_text("# custom policy\n")
+    paths = _files(git_root)
+    _commit(git_root, str(paths[0].relative_to(git_root)))
+    if edited:
+        for path in paths:
+            path.write_bytes(b"edited bytes\x00\xff")
+    before = {path: path.read_bytes() for path in paths}
+    lines = _uninstall_cli(paths[0].parent, monkeypatch, capsys, dry_run=dry_run)
+    for path in paths:
+        assert path.read_bytes() == before[path]
+        _listed(lines, path.relative_to(git_root), matches=not edited, tracked=path == paths[0])
+    assert lines[-1] == "Uninstall left these project files in place."
+    for tool in (".claude", ".codex"):
+        skills = home / tool / "skills"
+        assert skills.is_dir()
+        link = skills / "agent-board"
+        if dry_run:
+            assert link.readlink() == source
+        else:
+            assert not link.is_symlink()
+
+
+@pytest.mark.parametrize("editable", [False, True], ids=["wheel", "editable"])
+@pytest.mark.parametrize("edited", [False, True])
+def test_source_checkout_keeps_its_tracked_gate_script(git_root, installation, monkeypatch, capsys, editable, edited):
+    script, alias = _source_checkout(git_root)
+    if editable:
+        monkeypatch.setattr(release, "packaged_skill", lambda: alias)
+    if edited:
+        with script.open("a") as stream:
+            stream.write("# local edit\n")
+    content = script.read_bytes()
+    for dry_run in (True, False):
+        lines = _uninstall_cli(git_root, monkeypatch, capsys, dry_run=dry_run)
+        assert script.read_bytes() == content
+        _listed(lines, script.relative_to(git_root), matches=editable or not edited, tracked=True)
+
+
+@pytest.mark.parametrize("missing_git", [True, False], ids=["missing-git", "outside-checkout"])
+def test_uninstall_without_git_root(git_root, installation, tmp_path, monkeypatch, capsys, missing_git):
+    init_repository(git_root)
+    root = tmp_path / "plain-directory"
+    root.mkdir()
+    for src, dst in zip(_files(git_root), _files(root), strict=True):
+        dst.parent.mkdir(parents=True)
+        dst.write_bytes(src.read_bytes())
+    if missing_git:
+        _commit(git_root, ".board/gate.conf")
+        root = git_root
+        monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    before = {path: path.read_bytes() for path in _files(root)}
+    for dry_run in (True, False):
+        lines = _uninstall_cli(root, monkeypatch, capsys, dry_run=dry_run)
+        for path, expected in before.items():
+            assert path.read_bytes() == expected
+            _listed(lines, path.relative_to(root), matches=True, tracked=False)
+
+
+def test_stray_install_record_is_ignored(git_root, installation):
+    record = git_root / ".board/installed.json"
+    record.parent.mkdir()
+    record.write_bytes(b"local notes")
+    for dry_run in (True, False):
+        init_repository(git_root, dry_run=dry_run)
+        assert record.read_bytes() == b"local notes"
+        text = uninstall_repository(git_root, dry_run=dry_run).text()
+        assert "installed.json" not in text
+        assert record.read_bytes() == b"local notes"
+
+
+def test_uninstall_rechecks_skill_link_before_removal(git_root, installation, tmp_path, monkeypatch):
+    home, source = installation
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    ours, swapped, other = (home / name / "skills/agent-board" for name in (".claude", ".codex", ".cursor"))
+    other.parent.mkdir(parents=True)
+    ours.symlink_to(source)
+    swapped.symlink_to(source)
+    other.symlink_to(foreign)
+    remove = install._remove
+
+    def swap_then_remove(step):
+        if swapped.readlink() == source:
+            swapped.unlink()
+            swapped.symlink_to(foreign)
+        return remove(step)
+
+    monkeypatch.setattr(install, "_remove", swap_then_remove)
     result = uninstall_repository(git_root)
-    kept = [change for change in result.changes if change.action == "kept"]
-    assert [change.path for change in kept] == [config]
-    assert config.read_text() == "# custom policy\n"
-    assert not script.exists() and not workflow.exists()
-    assert str(config) in result.text()
+    assert not ours.is_symlink()
+    assert swapped.readlink() == other.readlink() == foreign
+    assert {entry.path for entry in result.changes if entry.action == "kept"} == {swapped, other}
+    assert "project files" not in result.text()
+
+
+def test_case_insensitive_wheel_skill_target(git_root, installation):
+    home, source = installation
+    alias = source.with_name(source.name.upper())
+    if not alias.exists() or not alias.samefile(source):
+        pytest.skip("requires a case-insensitive filesystem")
+    link = home / ".codex/skills/agent-board"
+    link.symlink_to(alias)
+    assert uninstall_repository(git_root, dry_run=True).changes[0].action == "would remove"
+    uninstall_repository(git_root)
+    assert not link.is_symlink()
+
+
+def test_uninstall_keeps_tool_link_inside_project(git_root, installation, monkeypatch):
+    _, source = installation
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(git_root / "config"))
+    link = git_root / "config/opencode/skills/agent-board"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(source)
+    for dry_run in (True, False):
+        result = uninstall_repository(git_root, dry_run=dry_run)
+        assert link.readlink() == source
+        assert result.changes[0].action == "kept"
 
 
 def test_uninstall_never_touches_links_or_directories_pointing_elsewhere(git_root, installation, tmp_path):
@@ -91,16 +223,6 @@ def test_uninstall_finds_links_without_the_tool_present(git_root, installation):
     assert source.is_dir()
 
 
-def test_uninstall_dry_run_changes_nothing(git_root, installation):
-    home, _ = installation
-    init_repository(git_root)
-    before = sorted(str(p) for p in git_root.rglob("*") if ".git/" not in str(p))
-    result = uninstall_repository(git_root, dry_run=True)
-    assert {change.action for change in result.changes} == {"would remove"}
-    assert before == sorted(str(p) for p in git_root.rglob("*") if ".git/" not in str(p))
-    assert (home / ".claude/skills/agent-board").is_symlink()
-
-
 def test_uninstall_text_explains_service_and_state_removal(git_root, installation):
     from agent_board.paths import Paths
 
@@ -119,199 +241,7 @@ def test_uninstall_text_explains_service_and_state_removal(git_root, installatio
         assert sentinel.read_text() == content
 
 
-def test_uninstall_command_runs_from_the_cli(git_root, installation, monkeypatch, capsys):
-    from agent_board import cli
-
-    init_repository(git_root)
-    monkeypatch.chdir(git_root)
-    monkeypatch.setenv("BOARD_HOME", str(git_root.parent / "board-home"))
-    monkeypatch.setenv("BOARD_STATE", str(git_root.parent / "board-state"))
-
-    def run(*arguments):
-        monkeypatch.setattr("sys.argv", ["board", *arguments])
-        return cli.main()
-
-    assert run("uninstall", "--dry-run") == 0
-    assert "Would remove" in capsys.readouterr().out
-    assert _files(git_root)[0].is_file()
-    assert run("uninstall") == 0
-    assert not _files(git_root)[0].exists()
-
-
-
-
-def _record(root):
-    return json.loads((root / ".board/installed.json").read_text())
-
-
-def _commit(root, *paths):
-    subprocess.run(["git", "-C", str(root), "add", "-f", "--", *paths], check=True, timeout=5)
-    subprocess.run(
-        ["git", "-C", str(root), "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid",
-         "commit", "-q", "--no-gpg-sign", "-m", "test"],
-        check=True, timeout=5,
-    )
-
-
-def _source_checkout(git_root, monkeypatch):
-    """Lay out a checkout like the Agent Board source, with the package skill linked to skills/."""
-    gate = Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/gate.sh"
-    script = git_root / "skills/agent-board/scripts/gate.sh"
-    script.parent.mkdir(parents=True)
-    script.write_bytes(gate.read_bytes())
-    script.chmod(0o755)
-    (git_root / "skills/agent-board/SKILL.md").write_text("# Agent Board\n")
-    package = git_root / "src/agent_board"
-    package.mkdir(parents=True)
-    (package / "skill").symlink_to("../../skills/agent-board", target_is_directory=True)
-    _commit(git_root, "skills", "src")
-    monkeypatch.setattr(release, "packaged_skill", (package / "skill").absolute)
-    return script
-
-
-@pytest.mark.parametrize("edited", [False, True])
-def test_source_checkout_keeps_its_tracked_gate_script(git_root, installation, monkeypatch, edited):
-    script = _source_checkout(git_root, monkeypatch)
-    if edited:
-        with script.open("a") as stream:
-            stream.write("# local edit\n")
-    content = script.read_bytes()
-    for dry_run in (True, False):
-        result = uninstall_repository(git_root, dry_run=dry_run)
-        assert script.read_bytes() == content
-        assert all(change.path != script or change.action == "kept" for change in result.changes)
-
-
-def test_source_checkout_init_then_uninstall_keeps_its_gate_script(git_root, installation, monkeypatch):
-    script = _source_checkout(git_root, monkeypatch)
-    content = script.read_bytes()
-    init_repository(git_root)
-    assert "skills/agent-board/scripts/gate.sh" not in {entry["path"] for entry in _record(git_root)["created"]}
-    uninstall_repository(git_root)
-    assert script.read_bytes() == content
-    assert not (git_root / ".board/gate.conf").exists()
-
-
-def test_uninstall_keeps_files_and_directories_that_existed_before_init(git_root, installation):
-    from importlib.resources import files
-
-    workflow = _files(git_root)[2]
-    workflow.parent.mkdir(parents=True)
-    workflow.write_bytes(files("agent_board").joinpath("templates/gate-rules.yml").read_bytes())
-    (git_root / ".board").mkdir()
-    init_repository(git_root, install_ci=False)
-    uninstall_repository(git_root)
-    assert workflow.is_file()
-    assert (git_root / ".board").is_dir()
-    assert not (git_root / ".board/gate.conf").exists()
-    assert not (git_root / ".board/installed.json").exists()
-    assert not (git_root / "skills").exists()
-
-
-def test_uninstall_removes_unchanged_files_after_a_package_upgrade(git_root, installation):
-    _, source = installation
-    init_repository(git_root)
-    with (source / "scripts/gate.sh").open("a") as stream:
-        stream.write("# newer release\n")
-    result = uninstall_repository(git_root)
-    assert not _files(git_root)[1].exists()
-    assert {change.action for change in result.changes} == {"removed"}
-
-
-def test_init_records_only_what_it_created_and_keeps_entries_on_rerun(git_root, installation):
-    import hashlib
-
-    workflow = _files(git_root)[2]
-    workflow.parent.mkdir(parents=True)
-    workflow.write_text("# my own workflow\n")
-    init_repository(git_root)
-    first = _record(git_root)
-    paths = [entry["path"] for entry in first["created"]]
-    assert first["schema"] == 1
-    assert paths == [
-        ".board", ".board/gate.conf",
-        "skills", "skills/agent-board", "skills/agent-board/scripts", "skills/agent-board/scripts/gate.sh",
-    ]
-    script = next(entry for entry in first["created"] if entry["path"].endswith("gate.sh"))
-    assert script["kind"] == "file" and script["mode"] == 0o755
-    assert script["sha256"] == hashlib.sha256(_files(git_root)[1].read_bytes()).hexdigest()
-    init_repository(git_root)
-    assert _record(git_root) == first
-    workflow.unlink()
-    init_repository(git_root)
-    assert [entry["path"] for entry in _record(git_root)["created"]] == [*paths, ".github/workflows/agent-board-gate.yml"]
-    workflow.write_text("# my own workflow\n")
-    result = uninstall_repository(git_root)
-    assert workflow.read_text() == "# my own workflow\n"
-    assert any(change.path == workflow and change.action == "kept" for change in result.changes)
-
-
-def test_init_dry_run_writes_no_record(git_root, installation):
-    init_repository(git_root, dry_run=True)
-    assert not (git_root / ".board").exists()
-
-
-def _legacy_install(git_root):
-    init_repository(git_root)
-    (git_root / ".board/installed.json").unlink(missing_ok=True)
-
-
-def test_legacy_uninstall_removes_matching_untracked_and_clean_tracked_files(git_root, installation):
-    _legacy_install(git_root)
-    config, script, workflow = _files(git_root)
-    _commit(git_root, ".board/gate.conf")
-    result = uninstall_repository(git_root)
-    assert {change.action for change in result.changes} == {"removed"}
-    assert not config.exists() and not script.exists() and not workflow.exists()
-    for directory in (".board", "skills/agent-board/scripts", ".github/workflows"):
-        assert (git_root / directory).is_dir()
-
-
-def test_legacy_uninstall_keeps_a_modified_tracked_file_that_matches_the_template(git_root, installation):
-    _legacy_install(git_root)
-    config = _files(git_root)[0]
-    template = config.read_bytes()
-    config.write_text("# committed policy\n")
-    _commit(git_root, ".board/gate.conf")
-    config.write_bytes(template)
-    result = uninstall_repository(git_root)
-    assert config.read_bytes() == template
-    assert [change.path for change in result.changes if change.action == "kept"] == [config]
-
-
-def test_legacy_uninstall_keeps_files_when_git_cannot_confirm(git_root, installation, monkeypatch):
-    from agent_board import install
-
-    _legacy_install(git_root)
-    real = install.git
-
-    def no_status(root, *args, **kwargs):
-        if args[0] == "status":
-            raise NotGitRoot()
-        return real(root, *args, **kwargs)
-
-    monkeypatch.setattr(install, "git", no_status)
-    result = uninstall_repository(git_root)
-    assert all(path.is_file() for path in _files(git_root))
-    assert {change.action for change in result.changes if change.path in _files(git_root)} == {"kept"}
-
-
-@pytest.mark.parametrize("content", [b"not json", b'{"schema": 1, "created": [{"path": "src/main.py", "kind": "file", "sha256": "' + b"0" * 64 + b'", "mode": 420}]}'])
-def test_unreadable_record_is_kept_and_names_no_other_file(git_root, installation, content):
-    other = git_root / "src/main.py"
-    other.parent.mkdir()
-    other.write_text("print('hello')\n")
-    _legacy_install(git_root)
-    record = git_root / ".board/installed.json"
-    record.write_bytes(content)
-    result = uninstall_repository(git_root)
-    assert record.read_bytes() == content
-    assert other.read_text() == "print('hello')\n"
-    assert any(change.path == record and change.action == "kept" for change in result.changes)
-    assert not _files(git_root)[0].exists()
-
-
-def test_uninstall_refuses_a_symlinked_project_parent(git_root, installation):
+def test_uninstall_lists_through_a_symlinked_project_parent(git_root, installation):
     init_repository(git_root)
     config, script, workflow = _files(git_root)
     relocated = git_root / "ci/workflows"
@@ -321,8 +251,8 @@ def test_uninstall_refuses_a_symlinked_project_parent(git_root, installation):
     workflow.parent.rmdir()
     workflow.parent.symlink_to(relocated, target_is_directory=True)
     for dry_run in (True, False):
-        with pytest.raises(UnsafeInstallPath):
-            uninstall_repository(git_root, dry_run=dry_run)
+        result = uninstall_repository(git_root, dry_run=dry_run)
+        _listed(result.text().splitlines(), workflow.relative_to(git_root), matches=True, tracked=False)
     assert (relocated / workflow.name).is_file()
     assert config.is_file() and script.is_file()
 
@@ -333,16 +263,16 @@ def test_uninstall_refuses_a_symlinked_skills_parent(git_root, installation, tmp
     shared = tmp_path / "shared-skills"
     shared.mkdir()
     (shared / "agent-board").symlink_to(source, target_is_directory=True)
-    claude = home / ".claude/skills"
-    (claude / "agent-board").unlink()
-    claude.rmdir()
-    claude.symlink_to(shared, target_is_directory=True)
+    skills = home / ".codex/skills"
+    (skills / "agent-board").unlink()
+    skills.rmdir()
+    skills.symlink_to(shared, target_is_directory=True)
     for dry_run in (True, False):
         with pytest.raises(UnsafeInstallPath):
             uninstall_repository(git_root, dry_run=dry_run)
     assert (shared / "agent-board").is_symlink()
     assert _files(git_root)[0].is_file()
-    assert (home / ".codex/skills/agent-board").is_symlink()
+    assert (home / ".claude/skills/agent-board").is_symlink()
 
 
 def test_symlinked_skills_parent_without_a_skill_does_not_block(git_root, installation, tmp_path):
@@ -353,7 +283,7 @@ def test_symlinked_skills_parent_without_a_skill_does_not_block(git_root, instal
     (home / ".cursor").mkdir()
     (home / ".cursor/skills").symlink_to(shared, target_is_directory=True)
     uninstall_repository(git_root)
-    assert not _files(git_root)[0].exists()
+    assert _files(git_root)[0].exists()
 
 
 def test_cli_maps_a_path_loop_to_unsafe_install_path(git_root, installation, monkeypatch, capsys, tmp_path):
@@ -372,3 +302,34 @@ def test_cli_maps_a_path_loop_to_unsafe_install_path(git_root, installation, mon
         assert "unsafe_install_path" in captured.err
         assert str(tmp_path) not in captured.err and str(tmp_path) not in captured.out
         assert config.is_file()
+
+
+def test_init_writes_no_install_record(git_root, installation):
+    init_repository(git_root)
+    assert not (git_root / ".board/installed.json").exists()
+
+
+def test_looping_skill_target_blocks_all_removals(git_root, installation, monkeypatch, capsys):
+    home, source = installation
+    ours = home / ".claude/skills/agent-board"
+    ours.symlink_to(source)
+    loop = home / ".codex/skills/agent-board"
+    loop.symlink_to(loop.name)
+    monkeypatch.chdir(git_root)
+    for flags in (["--dry-run"], []):
+        monkeypatch.setattr("sys.argv", ["board", "uninstall", *flags])
+        assert cli.main() == 3
+        captured = capsys.readouterr()
+        assert "unsafe_install_path" in captured.err and str(home.parent) not in captured.err
+        assert not captured.out
+        assert ours.is_symlink()
+
+
+def test_uninstall_lists_only_project_files(git_root, installation):
+    config, _, _ = _files(git_root)
+    config.mkdir(parents=True)
+    (config / "keep").write_bytes(b"local notes")
+    result = uninstall_repository(git_root)
+    assert str(config.relative_to(git_root)) not in result.text()
+    assert "project files" not in result.text()
+    assert (config / "keep").read_bytes() == b"local notes"

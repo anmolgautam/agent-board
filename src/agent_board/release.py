@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from shutil import which
 import re
+import stat
 
 from . import BUILD_HEADER, build_id
 from .errors import BoardError
@@ -83,12 +84,20 @@ def all_skill_locations(*, home: Path | None = None, tool_dirs: tuple[Path, ...]
     return tuple(skills / "agent-board" for _, skills in _skill_parents(home))
 
 
+def skill_target_matches(target: Path, info: os.stat_result, source: Path) -> bool:
+    """Check the target's filesystem identity, preserving the explicit editable alias rule."""
+    if is_dev_skill(source):
+        return target == source and stat.S_ISDIR(info.st_mode)
+    # samestat is the identity comparison used by samefile, also usable with dir_fd lookups.
+    return os.path.samestat(info, source.stat())
+
+
 def matches_skill(path: Path, source: Path) -> bool:
     """Match the active package path, including an explicit editable skill link."""
     try:
-        if is_dev_skill(source):
-            return path.is_symlink() and path.readlink() == source and path.is_dir()
-        return path.resolve(strict=True) == source.resolve(strict=True)
+        if path.is_symlink():
+            return skill_target_matches(path.readlink(), path.stat(), source)
+        return not is_dev_skill(source) and path.samefile(source)
     except (OSError, RuntimeError):
         return False
 
