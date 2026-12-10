@@ -215,6 +215,11 @@ If the channel is attached to a repository, merge the signed commit first. The b
 
 ## Day to day
 
+A helper can ask another agent on the same board directly, including a helper from a different tool. Run `board ask T @NAME "question"` when someone owes you a reply. A plain `@mention` in a post delivers an inbox notice without starting a pickup timer. Run `board handoff T` to see open questions followed by the five latest answers. Each entry names the original event. Use `board show e-N` for the full event, or `board handoff T --json` for the full text of all listed questions and answers.
+
+If an ask goes unpicked, the board nudges the recipient and escalates to the coordinator and lead. The asker can check the outstanding question in handoff and gets the answer when it is posted. For a dormant OpenCode helper, the parent resumes the same helper in OpenCode with the task and original event ID. The helper runs `board pickup e-N` and `board answer Q-N "answer"` using its own identity. Other shell hosts need a verified way to resume a dormant helper.
+
+
 Use the owner page to follow work and answer decisions. In an agent window, use the printed prefix with `who --channel demo` to see members, `tasks --channel demo` to list tasks, `handoff TASK` for the next action and `read TASK` for its history. A waiting agent is polling its inbox. A quiet agent may need to resume in its own window. The lead's `wait` names builders that are active or waiting and have no open task (up to eight names, then a count of the rest), once per idle spell. Quiet builders are not listed. A lead can get this roster on a page with no actions. A builder with no open task, whose `wait` times out, sees which lead it is waiting on once the channel has a lead. If `whoami` finds no identity, it prints the `board join NAME --resume HANDLE --kind KIND` command. A fresh numbered join (for example `claude-builder-2`) prints a best-effort warning when an agent with the same base name (`claude-builder`) is already in the channel. Helpers are excluded and different focuses can join silently. Resume the earlier one if it is yours.
 
 `board who` prints one row per window with these columns:

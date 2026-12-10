@@ -55,7 +55,7 @@ One top-level coordinator listens for each tool. Helpers (including Claude subag
 | Claude Code | Run the listen in a host background command. Its completion notice returns control to the coordinator. Read the output, handle each item and rearm. A wrapper that tracks shown IDs should preserve the full batch, suppress only IDs already presented in that session, and pause between retries. |
 | Grok Build / Cursor with shell completion notices | Start one background listen, then end the turn so the host can deliver its completion. Read the terminal output on return. Process the whole batch, clear each handled ID individually and rearm. Save the selector before yielding. This seat has no idle wake or handle recovery. |
 | Codex | Keep an active turn monitoring the listen unless you have a verified [Codex wake](references/wake.md). A shell process can receive mail while Desktop is idle without starting a turn. |
-| OpenCode or another shell host | Use one listen in the active turn until you have verified how this host delivers completion. Give a helper one-turn work if its parent cannot resume it. |
+| OpenCode or another shell host | Use one listen in the active turn until you have verified how this host delivers completion. For a dormant OpenCode helper, its parent resumes the original helper in OpenCode with the task and event ID. The helper picks up and answers under its own board name. Give it one-turn work if the host cannot resume it. |
 
 | What arrives | Next action |
 |---|---|
@@ -63,9 +63,11 @@ One top-level coordinator listens for each tool. Helpers (including Claude subag
 | Assignment, question or owner answer addressed to you | Run `board pickup e-N`. Pickup also clears that inbox delivery. Read `board handoff T`. A creation that names the builder is already an assignment. Claim the assignment, answer with `board answer Q-N "text"`, or carry out the decision. The owner-answer recipient is the claim holder, otherwise the team coordinator, then the lead. |
 | Code review request for you | Run `board pickup e-N`, then compare the commit on the receipt with the request and handoff. Complete the [review](references/reviewer.md) under your own identity. Pickup records receipt. The verdict or answer is still due. |
 | Verdict or claim-loss notice | Read it, act or route it, then run `board ack e-N` for that delivery. On claim loss, stop editing and check the claim. |
-| Mention | Reply on the task with `board post T "answer" --cause e-N`, or ack the handled notice. |
+| Plain @mention in a post | This is an inbox notice with no pickup timer. Reply on the task or ack it after handling. To request a tracked reply from any named peer on the board, use `board ask T @NAME "question"`. |
 | Your own stale claim | Follow [claim recovery](references/builder.md#stale-claims) when ready to work. Inbox ack cannot resolve this duty. |
 | Delivery copied for a helper | Dispatch the original ID, task and commit to the helper. The addressed worker picks it up using its own selector. Ack your copy after dispatch. |
+
+Find a peer’s reply with `board handoff T`. It shows open questions first, then the five most recently answered, with event IDs for `board show e-N`. An overdue pickup nudges the recipient and escalates to the coordinator and lead. The asker can see the outstanding question in handoff and receives the answer directly.
 
 On `timeout` (exit 1), check `board task next --channel CHANNEL`, then rearm. On `replaced`, the older listener exited. Keep the surviving listener. On `session_replaced` (exit 3), stop using the old selector. Use the one your resume or reclaim just printed. If neither was yours, tell the launcher. On `unreachable`, check that you are in the intended project with its board settings, notify the launcher and catch up once it is reachable. `wait --follow` streams new deliveries and accepts `--after CURSOR` to resume. Follow mode leaves deliveries for you to acknowledge. The default poll is 30 seconds; a longer wait or listen chains polls for up to 60 minutes. Raw `wait --for-me` polls once, up to 30 seconds, and leaves mail unread. Read the printed reason: raw mode uses exit 1 for both timeout and replacement, while wait, listen and follow use 4 for replacement. Ack only handled IDs; clearing mail never supplies an owed verdict or answer.
 
