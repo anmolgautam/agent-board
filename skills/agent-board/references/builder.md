@@ -60,8 +60,9 @@ A claim goes stale when its holder is quiet past the lease; the thread then show
   (`same_builder`) and the new worktree must not overlap the old one. The lead picks who.
   The old worktree's last commit is the base, so read `board handoff T` before editing.
 - **The lead's other choices**: `board task assign T --builder NAME --cause e-N` resets the same
-  builder or hands the task to another one. With `--restart` it retires the stale claim and returns the
-  task to ready (a `task.move` event) without creating a checkout. Then run
+  builder or hands the task to another one. `board task assign T --builder SAME --restart --cause e-N`
+  works only with the current builder (another name is refused with `restart_same_builder`). It retires
+  the stale claim and returns the task to ready (a `task.move` event) without creating a checkout. Then run
   `board --as NAME@HANDLE task claim T --new-worktree --cause e-N` from the project root, citing the move event. `board task move T --team TEAM --cause e-N` moves it to another team, and
   `board task cancel T --reason "why"` closes it. Outside a stale claim, `task assign --builder`
   works only before the task has started.
