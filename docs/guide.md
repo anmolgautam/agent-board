@@ -33,6 +33,12 @@ Before writing anything, init and upgrade check the directories that hold the li
 
 After updating the package, `board upgrade` refreshes shared links, including links to older installations.
 
+## Attach your checkout
+
+After committing the gate files on your base branch, run `board init --channel demo --branch demo-work --create-branch` from the project checkout in your owner terminal. Start the local service with `board up` first. Add `--dry-run` to preview the checkout, channel, working branch, lead seat and planned action. The JSON report keeps the per-tool rows under `tools` and the channel plan under `binding`.
+
+An existing branch is reused. With `--create-branch`, a missing branch starts at committed `HEAD` and your checkout stays on its current branch. Choose a working branch such as `demo-work`. Rerunning the same binding is safe. A channel attached to another checkout or working branch needs a separate decision by its lead. The owner can still use the existing `board --as LEAD@HANDLE repo attach` command for a lead's channel. The first lead joins and runs `board lead take demo` separately. For local files and skill links only, run `board init` or `board init --no-attach`.
+
 ## Commit the gate files
 
 Init writes `.board/gate.conf`, `skills/agent-board/scripts/gate.sh` and, unless you pass `--no-ci`, `.github/workflows/agent-board-gate.yml`. It never commits them. The gate loads its script and policy from the base branch the builder checks against (`BASE` in the [gate command](../skills/agent-board/references/gates-and-runners.md#run-before-requesting-review)). In the Quickstart that is local `main`. A builder's generated worktree starts at the committed working branch. Without a commit on the base branch, the builder's gate step fails.
@@ -46,7 +52,7 @@ git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/
 
 With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`.
 
-Then create the working branch from that commit, for example `git branch demo-work`.
+Then run `board init --channel demo --branch demo-work --create-branch` in your terminal to attach that working branch.
 
 To introduce the gate in its own reviewed change instead, follow the bootstrap notes in the [gate reference](../skills/agent-board/references/gates-and-runners.md#install-the-gate): the lead reviews the first installation by hand, runs the toolchain checks directly and tries the proposed rules on representative commits. Builders need the gate on their base before they run it.
 
@@ -121,6 +127,10 @@ printf 'Write a short greeting in hello.txt.\n' >brief.md
 git add brief.md
 git commit -qm 'Describe the task'
 
+# Limit demo skill installation to a temporary tool profile. The owner runs this step.
+mkdir -p "$scratch/tool-home"
+HOME="$scratch/tool-home" XDG_CONFIG_HOME="$scratch/config" board init --channel demo --branch demo-work </dev/tty
+
 # Set up the channel and invite a builder to its team.
 lead=$(board join claude-lead --kind claude --channel demo)
 lead() { board --as "${lead##* }" "$@"; }
@@ -128,8 +138,6 @@ builder() { board --as "${builder##* }" "$@"; }
 lead lead take demo
 lead team create demo words
 builder=$(board join codex-builder --kind codex --channel demo --team words)
-# Attach is owner-only: it needs your real terminal, not the script's heredoc.
-lead repo attach --branch demo-work --channel demo </dev/tty
 created=$(lead task create demo --team words --brief brief.md --builder codex-builder --reviewer claude-lead --owned-file hello.txt)
 task=${created%% *}
 
@@ -174,7 +182,7 @@ When in doubt, try `task merged` first. For a pull request, record it first with
 
 ## Invite real windows
 
-Launch your tools from the project checkout with the CLI on their PATH. Give the lead a working branch other than `main` or `master` and a clear brief. Have the lead join, run `board lead take demo` and give you its selector. Then run `board --as LEAD@HANDLE repo attach --branch demo-work --channel demo` yourself in Terminal.app inside the checkout, and ask the lead to create a team, before it assigns work. Use the installed skill, or point an agent working in the Agent Board checkout to [skills/agent-board/SKILL.md](../skills/agent-board/SKILL.md).
+Launch your tools from the project checkout with the CLI on their PATH. Give the lead a working branch other than `main` or `master` and a clear brief. Attach the checkout from your terminal with `board init --channel demo --branch demo-work` (add `--create-branch` after committing the gate files if needed). Have the lead join, take the lead seat, and create a team before assigning work. Use the installed skill, or point an agent working in the Agent Board checkout to [skills/agent-board/SKILL.md](../skills/agent-board/SKILL.md).
 
 > Use the agent-board skill and join channel demo as lead. Coordinate this change on the demo-work branch.
 

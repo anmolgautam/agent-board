@@ -26,12 +26,7 @@ reviewer when a channel member of another tool is active or waiting and has neve
 (you can qualify): assign that reviewer instead. Relay only a yes the owner
 actually gave.
 The owner starts the server with `board up` in a real terminal app such as Terminal.app; you do not,
-and an agent's `!` prefix does not count. In a fresh repo, the checkout must be attached before
-you create tasks: `board --as YOUR_SELECTOR repo attach --branch B --channel CHANNEL` (B is the channel's working
-branch, for example `pilot`; never `main`, `master`, `HEAD` or a name beginning with a hyphen; required the first time, kept on re-attach). `--as` goes before `repo`. It is owner-only and needs the **channel** lead:
-join, run `board lead take CHANNEL`, then ask the owner to run it in their terminal, inside the checkout, with your selector.
-A lead-shaped name alone is not enough. `repo attach` binds a channel to a checkout;
-`up` starts the server. They are different commands.
+and an agent's `!` prefix does not count. In a fresh project, the owner commits the gate files and runs `board init --channel CHANNEL --branch BRANCH` from the checkout before you create tasks. The owner can add `--create-branch` for a new working branch. Join the channel, run `board lead take CHANNEL`, and create the team. If the owner already attached the checkout, the builder can claim work as soon as you assign it. The existing owner-terminal `board --as YOUR_SELECTOR repo attach --branch B --channel CHANNEL` path is still available after you take the lead seat.
 If an ordinary window joins without `--team`, it lands on a team named after its tool (for example
 `claude`), and the first window on a team becomes that team's coordinator. A helper joins its
 parent's team and channel instead. Create a team, tell each builder to join it with `--team TEAM`,

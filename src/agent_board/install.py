@@ -598,13 +598,12 @@ class _CommandOutput(Protocol):
 def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
     """Run the local installation command before resolving a board identity."""
     code = 0
+    binding = None
     if args.command == "init":
-        result = init_repository(
-            Path.cwd(), install_ci=not args.no_ci, dry_run=args.dry_run, dev=args.dev, force=args.force,
-            link_skills=tuple(args.link_skills or ()),
-        )
-        text = result.text()
-        if result.blocked:
+        from .install_attach import setup
+
+        result, binding, text, blocked = setup(args, paths)
+        if blocked:
             code = 3
     elif args.command == "uninstall":
         text = uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)
@@ -613,5 +612,7 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
     payload: dict[str, object] = {"text": text}
     if args.command == "init":
         payload["tools"] = [row.json() for row in result.tools]
+    if binding is not None:
+        payload["binding"] = binding
     output.show(payload, text)
     return code

@@ -410,3 +410,87 @@ def read_doc_snapshot(repo: str, git_dir: str, path: str, commit_sha: str, *, li
     except UnicodeDecodeError:
         raise InvalidInput("Committed file must be UTF-8") from None
     return DocSnapshot(body, repo, git_dir, path, sha)
+
+
+def _gate_committed(root: Path, sha: str, deadline: float) -> bool:
+    names = [".board/gate.conf", "skills/agent-board/scripts/gate.sh"]
+    workflow = ".github/workflows/agent-board-gate.yml"
+    try:
+        # A missing optional workflow is valid when the project selected --no-ci.
+        if os.path.lexists(root / workflow) or git(root, "ls-tree", sha, "--", workflow, deadline=deadline):
+            names.append(workflow)
+        for name in names:
+            git(root, "cat-file", "-e", f"{sha}:{name}", deadline=deadline)
+        # Check both the index and working tree, including a staged removal.
+        git(root, "diff", "--cached", "--quiet", sha, "--", *names, deadline=deadline)
+        git(root, "diff", "--quiet", "--", *names, deadline=deadline)
+    except NotGitRoot:
+        return False
+    return True
+
+
+def owner_attach(store: "Store", values: dict[str, object]) -> dict[str, object]:
+    """Preview or bind a channel from an authenticated owner request, preserving its lead seat."""
+    from .store_common import _check_text
+    from .store_identity import ensure_channel
+
+    if values.keys() - {"channel", "repo", "branch", "dry_run", "create_branch"}:
+        raise InvalidInput()
+    channel, checkout, branch = values.get("channel"), values.get("repo"), values.get("branch")
+    preview, create = values.get("dry_run", False), values.get("create_branch", False)
+    if not isinstance(channel, str) or not channel.strip() or not isinstance(checkout, str) or not Path(checkout).is_absolute():
+        raise InvalidInput()
+    if not isinstance(preview, bool) or not isinstance(create, bool) or (branch is not None and not isinstance(branch, str)):
+        raise InvalidInput()
+    _check_text(channel, checkout, branch or "")
+    result: dict[str, object] = {"channel": channel, "checkout": checkout, "branch": branch, "lead": None,
+                                 "action": "refused", "reason": None}
+
+    def refuse(reason: str) -> dict[str, object]:
+        return {**result, "action": "refused", "reason": reason}
+
+    deadline = monotonic() + PREFLIGHT_SECONDS
+    try:
+        repo = Repository.inspect(checkout, deadline=deadline)
+    except NotGitRoot:
+        return refuse("not_git_root")
+    root = Path(repo.root)
+    with store._lock if preview else store._write():
+        row = store._db.execute("SELECT git_dir,repo,branch,lead FROM channels WHERE channel=?", (channel,)).fetchone()
+        if row:
+            result["lead"] = row["lead"]
+        if row and row["git_dir"] is not None:
+            if repo.git_dir != row["git_dir"] or (row["repo"] and not _same_worktree(repo.root, row["repo"])):
+                result["checkout"] = row["repo"]
+                return refuse("channel_bound_elsewhere")
+            if row["branch"] is not None:
+                if branch is not None and branch != row["branch"]:
+                    return refuse("branch_mismatch")
+                return {**result, "branch": row["branch"], "action": "kept"}
+        if branch is None:
+            return refuse("branch_required")
+        if branch in {"main", "master", "HEAD"}:
+            return refuse("protected_branch")
+        if working_branch(repo, branch, deadline=deadline) is None:
+            return refuse("invalid_branch")
+        ref = f"refs/heads/{branch}"
+        # for-each-ref exits successfully for a missing branch, unlike a failed Git command.
+        refs = git(root, "for-each-ref", "--format=%(refname)", "--count=1", ref, deadline=deadline)
+        if refs != ref:
+            if not create:
+                return refuse("branch_missing")
+            try:
+                sha = git(root, "rev-parse", "--verify", "HEAD^{commit}", deadline=deadline)
+            except NotGitRoot:
+                return refuse("gate_files_uncommitted")
+            if not _gate_committed(root, sha, deadline):
+                return refuse("gate_files_uncommitted")
+            result["base_sha"] = sha
+            if not preview:
+                git(root, "branch", "--", branch, sha, deadline=deadline)
+        if not preview:
+            ensure_channel(store._db, channel)
+            store._db.execute("UPDATE channels SET git_dir=?,repo=?,branch=? WHERE channel=?",
+                              (repo.git_dir, repo.root, branch, channel))
+            store._db.execute("INSERT OR IGNORE INTO board_control(singleton,channel) VALUES (1,?)", (channel,))
+        return {**result, "action": "create" if preview else "created"}

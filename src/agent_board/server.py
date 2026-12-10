@@ -298,6 +298,11 @@ class _Handler(BaseHTTPRequestHandler):
             elif write and path == "/owner-login":
                 self._send(HTTPStatus.NOT_FOUND, {"error": NotFound.code, "login_hint": OWNER_SIGN_IN})
                 return
+            elif write and path == "/owner/repo/attach":
+                from .store_repo import owner_attach
+
+                self.board.auth.owner_for_proof(self._owner_token())
+                result = owner_attach(self.board.store, values)
             elif write and path == "/owner/open":
                 result = self._owner_open(values)
             elif not write and path == "/slots/who" and self.headers.get("Authorization", "").partition(" ")[0].lower() != "bearer":
