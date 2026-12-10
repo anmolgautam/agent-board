@@ -50,13 +50,31 @@ class InstallChange:
 
 
 @dataclass(frozen=True)
+class ToolRow:
+    """Explain a tool's skill destination in both the preview and the install report."""
+
+    tool: str
+    evidence: tuple[str, ...]
+    destination: Path
+    action: str
+
+    def text(self) -> str:
+        """Render this tool on a single line."""
+        return f"{self.tool} | {', '.join(self.evidence) or 'no detection signal'} | {self.destination} | {self.action}"
+
+    def json(self) -> dict[str, object]:
+        """Render the same fields as the text row."""
+        return {"tool": self.tool, "evidence": self.evidence, "destination": str(self.destination), "action": self.action}
+
+
+@dataclass(frozen=True)
 class InitResult:
     """Repository and skill install outcome."""
 
     changes: tuple[InstallChange, ...]
     invitation: str = _INVITATION
     staging_hint: str | None = None
-    link_hint: str | None = None
+    tools: tuple[ToolRow, ...] = ()
 
     @property
     def blocked(self) -> bool:
@@ -65,13 +83,13 @@ class InitResult:
 
     def text(self) -> str:
         """Render the planned or completed actions and the agent invitation."""
-        lines = [change.text() for change in self.changes]
+        destinations = {row.destination for row in self.tools}
+        lines = [change.text() for change in self.changes if change.path not in destinations]
+        lines.extend(row.text() for row in self.tools)
         if self.blocked:
             return "\n".join(lines)
         if self.staging_hint is not None:
             lines.append(self.staging_hint)
-        if self.link_hint is not None:
-            lines.append(self.link_hint)
         return "\n".join([*lines, self.invitation])
 
 
@@ -118,21 +136,57 @@ def _write_new(path: Path, data: bytes, *, mode: int, dry_run: bool) -> InstallC
     return InstallChange(path, "created")
 
 
-def _link_skill(path: Path, source: Path, *, dry_run: bool, dev: bool, policy: _LinkPolicy) -> InstallChange:
+def _tracking_reason(path: Path) -> str:
+    # A skills folder, a tool config or HOME itself can be a dotfiles checkout.
+    for parent in path.parents:
+        marker = parent / ".git"
+        if not os.path.lexists(marker):
+            continue
+        try:
+            tracked = git(parent, "--literal-pathspecs", "ls-files", "--cached", "--", path.relative_to(parent).as_posix())
+        except NotGitRoot:
+            return "Cannot verify Git tracking."
+        if tracked:
+            return "Git tracks this destination."
+    return ""
+
+
+def _check_skill_parents(path: Path, home: Path | None) -> None:
+    # Start at HOME for default paths. For an external XDG root, check that root too.
+    base = path.parent.parent.parent
+    if home is not None and path.is_relative_to(home):
+        base = home
+    elif path.parent.parent.name == "opencode":
+        base = base.parent
+    with _path_errors():
+        _check_ancestors(base, path.relative_to(base).parts)
+
+
+def _link_skill(
+    path: Path, source: Path, *, dry_run: bool, dev: bool, policy: _LinkPolicy, home: Path | None, create_config: bool,
+) -> InstallChange:
+    _check_skill_parents(path, home)
     note = _DEV_WARNING if dev else ""
     if release.matches_skill(path, source):
         return InstallChange(path, "kept", note)
+    reason = _tracking_reason(path)
+    if reason:
+        return InstallChange(path, "conflict", reason)
     if path.is_symlink():
+        old_target = path.readlink()
         if policy == "preserve":
             return InstallChange(path, "conflict", "Symlink points elsewhere. To replace it, rerun board init --force.")
+        note = f"Previous target: {old_target}. {note}".rstrip()
         if dry_run:
             return InstallChange(path, "would update", note)
         with TemporaryDirectory(dir=path.parent, prefix=".board-skill-") as staging:
             candidate = Path(staging) / path.name
             candidate.symlink_to(source, target_is_directory=True)
-            if path.is_symlink():
+            _check_skill_parents(path, home)
+            if path.is_symlink() and path.readlink() == old_target and not _tracking_reason(path):
                 candidate.replace(path)
                 return InstallChange(path, "updated", note)
+            return InstallChange(path, "conflict", "Skill destination changed. Rerun board init --dry-run.")
     if path.exists():
         if policy != "upgrade":
             kind = "Directory" if path.is_dir() else "File"
@@ -140,11 +194,21 @@ def _link_skill(path: Path, source: Path, *, dry_run: bool, dev: bool, policy: _
         return InstallChange(path, "kept", "Move this local skill aside and run board upgrade to replace it.")
     if dry_run:
         return InstallChange(path, "would create", note)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _check_skill_parents(path, home)
+    if policy == "upgrade":
+        return InstallChange(path, "skipped", "The link no longer exists.")
+    try:
+        path.parent.mkdir(parents=create_config, exist_ok=True)
+    except FileNotFoundError:
+        return InstallChange(path, "skipped", "Tool configuration no longer exists.")
+    _check_skill_parents(path, home)
+    reason = _tracking_reason(path)
+    if reason:
+        return InstallChange(path, "conflict", reason)
     try:
         path.symlink_to(source, target_is_directory=True)
     except FileExistsError:
-        if policy != "upgrade" and not release.matches_skill(path, source):
+        if not release.matches_skill(path, source):
             return InstallChange(path, "conflict", "Skill destination changed. Rerun board init --dry-run.")
         return InstallChange(path, "kept", note)
     return InstallChange(path, "created", note)
@@ -157,20 +221,24 @@ def install_skills(
     dev: bool = False,
     home: Path | None = None,
     tool_dirs: tuple[Path, ...] | None = None,
-    link: tuple[str, ...] = (),
 ) -> tuple[InstallChange, ...]:
-    """Link detected tools, and any tool named in ``link``, to the packaged skill without replacing local directories."""
-    with _path_errors():
-        for path in release.all_skill_locations(home=home, tool_dirs=tool_dirs):
-            _check_ancestors(path.parent.parent, (path.parent.name, path.name))
+    """Refresh existing skill links, or install into explicitly supplied destinations."""
+    anchor = home if home is not None or tool_dirs is not None else Path.home()
+    locations = release.all_skill_locations(home=home, tool_dirs=tool_dirs)
+    for path in locations:
+        _check_skill_parents(path, anchor)
     source = release.packaged_skill()
     if not (source / "SKILL.md").is_file():
         raise release.MissingSkillPackage()
-    locations = release.skill_locations(home=home, tool_dirs=tool_dirs, link=link)
+    if policy == "upgrade":
+        locations = tuple(path for path in locations if os.path.lexists(path))
     editable = release.is_dev_skill(source)
     if editable and not dev:
         return tuple(InstallChange(path, "skipped", _WHEEL_HINT) for path in locations)
-    return tuple(_link_skill(path, source, dry_run=dry_run, dev=editable, policy=policy) for path in locations)
+    return tuple(
+        _link_skill(path, source, dry_run=dry_run, dev=editable, policy=policy, home=anchor, create_config=True)
+        for path in locations
+    )
 
 
 def _staging_hint(root: Path, *, install_ci: bool) -> str | None:
@@ -227,15 +295,44 @@ def _check_project_path(root: Path, relative: str) -> None:
         _check_ancestors(root, PurePosixPath(relative).parts)
 
 
-def _link_hint(home: Path | None, link: tuple[str, ...]) -> str | None:
-    skipped = release.undetected_tools(home=home, link=link)
-    if not skipped:
-        return None
-    options = " ".join(f"--link-skills {name}" for name in skipped)
-    return (
-        f"No skill link for {', '.join(skipped)}: a config directory exists but the tool was not detected. "
-        f"To link the skill, run board init {options}."
-    )
+def _init_skills(
+    locations: tuple[release.ToolLocation, ...], source: Path, *, policy: _LinkPolicy,
+    dry_run: bool, dev: bool, home: Path, link: tuple[str, ...],
+) -> tuple[tuple[InstallChange, ...], tuple[ToolRow, ...]]:
+    changes = []
+    rows = []
+    editable = release.is_dev_skill(source)
+    for location in locations:
+        path = location.path
+        _check_skill_parents(path, home)
+        explicit = location.tool in link
+        evidence = location.evidence + (("explicit request",) if explicit else ())
+        if not evidence:
+            action = "skipped (tool not detected)"
+        elif not explicit and not path.parent.parent.is_dir():
+            action = f"skipped (missing config {path.parent.parent}; run the tool once or use --link-skills {location.tool})"
+        else:
+            create_parent = not path.parent.exists()
+            create_config = not path.parent.parent.exists()
+            if editable and not dev:
+                change = InstallChange(path, "skipped", _WHEEL_HINT)
+            else:
+                change = _link_skill(
+                    path, source, dry_run=dry_run, dev=editable, policy=policy, home=home, create_config=explicit,
+                )
+            changes.append(change)
+            actions = {
+                "would create": "would create parent and link" if create_parent else "would create link",
+                "created": "created parent and linked" if create_parent else "linked",
+                "kept": "already correct", "updated": "linked", "would update": "would replace link",
+            }
+            action = actions.get(change.action, change.action)
+            if create_config and change.action in ("would create", "created"):
+                action += f" (including config {path.parent.parent})"
+            if change.note:
+                action += f" ({change.note})"
+        rows.append(ToolRow(location.tool, evidence, path, action))
+    return tuple(changes), tuple(rows)
 
 
 def init_repository(
@@ -255,22 +352,26 @@ def init_repository(
     for relative, _, _ in assets:
         _check_project_path(root, relative)
     policy: _LinkPolicy = "force" if force else "preserve"
-    plan = install_skills(policy=policy, dry_run=True, dev=dev, home=home, tool_dirs=tool_dirs, link=link_skills)
-    conflicts = tuple(change for change in plan if change.action == "conflict")
-    if conflicts:
-        return InitResult(conflicts)
+    locations = release.discover_tools(home=home) if tool_dirs is None else ()
+    source = release.packaged_skill()
+    if not (source / "SKILL.md").is_file():
+        raise release.MissingSkillPackage()
+
+    def skills(preview: bool) -> tuple[tuple[InstallChange, ...], tuple[ToolRow, ...]]:
+        if tool_dirs is not None:
+            return install_skills(policy=policy, dry_run=preview, dev=dev, home=home, tool_dirs=tool_dirs), ()
+        return _init_skills(locations, source, policy=policy, dry_run=preview, dev=dev, home=home or Path.home(), link=link_skills)
+
+    plan, rows = skills(True)
+    if any(change.action == "conflict" for change in plan):
+        return InitResult(plan, tools=rows)
     changes = [
         _write_new(root / relative, asset.read_bytes(), mode=mode, dry_run=dry_run)
         for relative, asset, mode in assets
     ]
-    skills = plan if dry_run else install_skills(
-        policy=policy, dev=dev, home=home, tool_dirs=tool_dirs, link=link_skills,
-    )
-    return InitResult(
-        (*changes, *skills),
-        staging_hint=_staging_hint(root, install_ci=install_ci),
-        link_hint=None if tool_dirs is not None else _link_hint(home, link_skills),
-    )
+    if not dry_run:
+        plan, rows = skills(False)
+    return InitResult((*changes, *plan), staging_hint=_staging_hint(root, install_ci=install_ci), tools=rows)
 
 
 def upgrade_installation(
@@ -414,11 +515,13 @@ def _plan_skills(root: Path | None, home: Path | None, tool_dirs: tuple[Path, ..
     source = release.packaged_skill()
     steps: list[InstallChange | _Removal] = []
     for path in release.all_skill_locations(home=home, tool_dirs=tool_dirs):
+        if path.parent.is_dir() and not path.parent.is_symlink():
+            steps.append(InstallChange(path.parent, "kept", "Skill directory ownership is unknown."))
         try:
             info = path.lstat()
         except (FileNotFoundError, NotADirectoryError):
             continue
-        _check_ancestors(path.parent.parent, (path.parent.name, path.name))
+        _check_skill_parents(path, home or (Path.home() if tool_dirs is None else None))
         if not stat.S_ISLNK(info.st_mode):
             steps.append(InstallChange(path, "kept", "Not a link to this package's skill."))
             continue
@@ -426,6 +529,8 @@ def _plan_skills(root: Path | None, home: Path | None, tool_dirs: tuple[Path, ..
             target = _owned_target(directory, path.name, source)
         if target is None:
             steps.append(InstallChange(path, "kept", "Link points elsewhere."))
+        elif reason := _tracking_reason(path):
+            steps.append(InstallChange(path, "kept", reason))
         elif root is not None and _inside_project(path.parent, root):
             steps.append(InstallChange(path, "kept", "Skill link is inside the project."))
         else:
@@ -444,6 +549,8 @@ def _remove(step: _Removal) -> InstallChange:
                 return kept
             if _owned_target(directory, path.name, step.source) != step.target:
                 return kept
+            if reason := _tracking_reason(path):
+                return InstallChange(path, "kept", reason)
             # A swap between this check and unlink is accepted for this local, single-user CLI.
             # This also covers a tool config directory moved into the checkout during uninstall.
             os.unlink(path.name, dir_fd=directory)
@@ -503,5 +610,8 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
         text = uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)
     else:
         text = upgrade_installation(paths, dev=args.dev).text()
-    output.show({"text": text}, text)
+    payload: dict[str, object] = {"text": text}
+    if args.command == "init":
+        payload["tools"] = [row.json() for row in result.tools]
+    output.show(payload, text)
     return code

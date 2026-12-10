@@ -175,7 +175,7 @@ def test_uninstall_rechecks_skill_link_before_removal(git_root, installation, tm
     result = uninstall_repository(git_root)
     assert not ours.is_symlink()
     assert swapped.readlink() == other.readlink() == foreign
-    assert {entry.path for entry in result.changes if entry.action == "kept"} == {swapped, other}
+    assert {entry.path for entry in result.changes if entry.action == "kept" and entry.path.name == "agent-board"} == {swapped, other}
     assert "project files" not in result.text()
 
 
@@ -186,7 +186,7 @@ def test_case_insensitive_wheel_skill_target(git_root, installation):
         pytest.skip("requires a case-insensitive filesystem")
     link = home / ".codex/skills/agent-board"
     link.symlink_to(alias)
-    assert uninstall_repository(git_root, dry_run=True).changes[0].action == "would remove"
+    assert any(c.path == link and c.action == "would remove" for c in uninstall_repository(git_root, dry_run=True).changes)
     uninstall_repository(git_root)
     assert not link.is_symlink()
 
@@ -454,3 +454,38 @@ def test_uninstall_keeps_link_when_readlink_is_denied(git_root, installation, mo
         assert f"Kept {foreign}. Link points elsewhere." in lines
         assert foreign.readlink() == Path("other-skill")
         assert ours.is_symlink() == dry_run
+
+
+def test_uninstall_preserves_indexed_skill_and_lists_retained_parent(git_root, installation):
+    home, source = installation
+    subprocess.run(["git", "init", "-q", str(home)], check=True, timeout=5)
+    tracked = home / ".claude/skills/agent-board"
+    untracked = home / ".codex/skills/agent-board"
+    tracked.symlink_to(source)
+    untracked.symlink_to(source)
+    _commit(home, ".claude")
+    for dry in (True, False):
+        result = uninstall_repository(git_root, dry_run=dry)
+        assert tracked.readlink() == source
+        assert untracked.is_symlink() == dry
+        assert any(c.path == tracked and "track" in c.note.lower() for c in result.skill_links)
+        assert any(c.path == untracked.parent and c.action == "kept" for c in result.skill_links)
+
+
+def test_uninstall_rechecks_index_when_link_is_staged_after_planning(git_root, installation, monkeypatch):
+    from agent_board.store_repo import git
+
+    home, source = installation
+    git(home, "init")
+    link = home / ".codex/skills/agent-board"
+    link.symlink_to(source)
+    remove = install._remove
+
+    def stage_then_remove(step):
+        git(home, "add", str(link))
+        return remove(step)
+
+    monkeypatch.setattr(install, "_remove", stage_then_remove)
+    result = uninstall_repository(git_root)
+    assert link.readlink() == source
+    assert any(row.path == link and "track" in row.note.lower() for row in result.skill_links)

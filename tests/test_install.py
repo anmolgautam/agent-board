@@ -20,6 +20,7 @@ def installation(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setattr(release, "which", lambda _executable: None)
+    monkeypatch.setattr(release, "_SYSTEM_APPS", tmp_path / "Applications")
     source = tmp_path / "site-packages/agent_board/skill"
     (source / "scripts").mkdir(parents=True)
     (source / "SKILL.md").write_text("# Agent Board\n")
@@ -112,21 +113,13 @@ def test_init_places_skill_only_for_present_tool(tool_dir, git_root, installatio
         assert not (home / absent).exists()
 
 
-@pytest.mark.parametrize("executable, tool_dir", [("claude", ".claude/skills"), ("codex", ".codex/skills")])
-def test_cli_presence_without_skills_directory(executable, tool_dir, installation, monkeypatch):
-    home, source = installation
-    monkeypatch.setattr(release, "which", lambda name: f"/bin/{name}" if name == executable else None)
-    assert install_skills()[0].path == home / tool_dir / "agent-board"
-    assert (home / tool_dir / "agent-board").resolve(strict=True) == source
-
-
-def test_opencode_uses_absolute_xdg_config_location(installation, tmp_path, monkeypatch):
+def test_opencode_uses_absolute_xdg_config_location(git_root, installation, tmp_path, monkeypatch):
     _, source = installation
     configuration = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(configuration))
     skills = configuration / "opencode/skills"
     skills.mkdir(parents=True)
-    install_skills()
+    init_repository(git_root)
     assert (skills / "agent-board").resolve(strict=True) == source
 
 
@@ -446,14 +439,14 @@ def test_init_cli_force_is_explicit_and_previewed(git_root, installation, monkey
     assert not other.exists()
     code, preview = invoke("--force", "--dry-run")
     assert code == 0
-    assert f"Would update {link}" in preview
-    assert f"Would create {other}" in preview
+    assert f"{link} | would replace link" in preview and str(target) in preview
+    assert f"{other} | would create link" in preview
     assert not other.exists()
     assert link.readlink() == target
     code, message = invoke("--force")
     assert code == 0
-    assert f"Updated {link}" in message
-    assert f"Created {other}" in message
+    assert f"{link} | linked" in message and str(target) in message
+    assert f"{other} | linked" in message
     assert link.resolve() == other.resolve() == source
     assert target.is_dir()
     inode = link.lstat().st_ino
@@ -461,13 +454,13 @@ def test_init_cli_force_is_explicit_and_previewed(git_root, installation, monkey
     assert link.lstat().st_ino == inode
 
 
-@pytest.mark.parametrize("config_dir", [".claude", ".codex"])
-def test_config_directory_alone_does_not_create_skill_links(config_dir, git_root, installation):
-    home, _ = installation
-    (home / config_dir).mkdir()
+@pytest.mark.parametrize("config_dir", [".claude", ".codex", ".config/opencode", ".cursor"])
+def test_init_detects_existing_config_without_skills(config_dir, git_root, installation):
+    home, source = installation
+    (home / config_dir).mkdir(parents=True)
     assert install_skills() == ()
     init_repository(git_root)
-    assert not (home / config_dir / "skills").exists()
+    assert (home / config_dir / "skills/agent-board").resolve(strict=True) == source
 
 
 @pytest.mark.parametrize("config_dir", [".claude", ".codex"])
@@ -481,7 +474,6 @@ def test_existing_skills_directory_still_gets_a_link(config_dir, git_root, insta
 @pytest.mark.parametrize("tool, skills", [("claude", ".claude/skills"), ("codex", ".codex/skills"), ("cursor", ".cursor/skills")])
 def test_link_skills_links_a_tool_detection_skips(git_root, installation, tool, skills):
     home, source = installation
-    (home / skills).parent.mkdir()
     link = home / skills / "agent-board"
 
     plan = init_repository(git_root, dry_run=True, link_skills=(tool,))
@@ -492,19 +484,6 @@ def test_link_skills_links_a_tool_detection_skips(git_root, installation, tool, 
     assert [change.action for change in result.changes if change.path == link] == ["created"]
     assert link.resolve(strict=True) == source
     assert "--link-skills" not in result.text()
-
-
-def test_init_names_one_way_to_link_tools_detection_skipped(git_root, installation):
-    home, _ = installation
-    (home / ".claude").mkdir()
-    (home / ".codex").mkdir()
-    lines = [line for line in init_repository(git_root, dry_run=True).text().splitlines() if "--link-skills" in line]
-    assert len(lines) == 1
-    assert "board init --link-skills claude --link-skills codex" in lines[0]
-    assert str(home) not in lines[0]
-    linked = init_repository(git_root, link_skills=("claude",)).text()
-    hint, = [line for line in linked.splitlines() if "--link-skills" in line]
-    assert "--link-skills codex" in hint and "claude" not in hint
 
 
 def test_init_link_skills_from_the_cli(git_root, installation, monkeypatch, capsys):
@@ -545,3 +524,155 @@ def test_symlinked_skills_parent_refuses_before_writing_links(git_root, installa
     assert not captured.out
     assert list(git_root.iterdir()) == [git_root / ".git"]
     assert list(shared.iterdir()) == list((home / ".claude/skills").iterdir()) == []
+
+
+@pytest.mark.parametrize("executable,tool", [
+    ("codex", "codex"), ("claude", "claude"), ("opencode", "opencode"),
+    ("cursor", "cursor"), ("cursor-agent", "cursor"),
+])
+def test_path_only_detection_requires_config_or_opt_in(git_root, installation, monkeypatch, executable, tool):
+    home, source = installation
+    monkeypatch.setattr(release, "which", lambda name: executable if name == executable else None)
+    preview = init_repository(git_root, dry_run=True)
+    row = next(entry for entry in preview.tools if entry.tool == tool)
+    assert executable in " ".join(row.evidence)
+    assert row.action.startswith("skipped") and f"--link-skills {tool}" in row.action
+    init_repository(git_root)
+    assert not row.destination.parent.parent.exists()
+    linked = init_repository(git_root, link_skills=(tool,))
+    assert "linked" in next(entry.action for entry in linked.tools if entry.tool == tool)
+    assert row.destination.resolve(strict=True) == source
+
+
+@pytest.mark.parametrize("tool,bundle", [
+    ("claude", "Claude.app"), ("codex", "Codex.app"), ("codex", "ChatGPT.app"),
+    ("opencode", "OpenCode.app"), ("cursor", "Cursor.app"), ("cursor", "Grok Build.app"),
+])
+@pytest.mark.parametrize("user_apps", [False, True])
+def test_bundle_only_detects_on_macos(git_root, installation, monkeypatch, tool, bundle, user_apps):
+    home, _ = installation
+    system_apps = home.parent / "system-apps"
+    apps = home / "Applications" if user_apps else system_apps
+    (apps / bundle).mkdir(parents=True)
+    monkeypatch.setattr(release, "_SYSTEM_APPS", system_apps, raising=False)
+    monkeypatch.setattr("sys.platform", "darwin")
+    row = next(r for r in init_repository(git_root, dry_run=True).tools if r.tool == tool)
+    assert str(apps / bundle) in " ".join(row.evidence) and row.action.startswith("skipped")
+    monkeypatch.setattr("sys.platform", "linux")
+    row = next(r for r in init_repository(git_root, dry_run=True).tools if r.tool == tool)
+    assert not row.evidence
+
+
+def test_init_json_lists_all_tools_and_xdg_plan(git_root, installation, tmp_path, monkeypatch, capsys):
+    import json
+
+    from agent_board import cli
+
+    home, source = installation
+    config = tmp_path / "custom-config/opencode"
+    config.mkdir(parents=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config.parent))
+    monkeypatch.chdir(git_root)
+
+    def rows(*flags):
+        monkeypatch.setattr("sys.argv", ["board", "init", "--json", *flags])
+        assert cli.main() == 0
+        value = json.loads(capsys.readouterr().out)
+        return {row["tool"]: row for row in value["tools"]}
+
+    preview = rows("--dry-run")
+    assert set(preview) == set(release.TOOLS)
+    row = preview["opencode"]
+    destination = config / "skills/agent-board"
+    assert row["destination"] == str(destination)
+    assert str(config) in " ".join(row["evidence"])
+    assert row["action"] == "would create parent and link"
+    assert not destination.parent.exists()
+    real = rows()["opencode"]
+    assert real == {**row, "action": "created parent and linked"}
+    assert destination.resolve(strict=True) == source
+    assert rows()["opencode"]["action"] == "already correct"
+    assert not (home / ".config").exists()
+
+
+def test_force_preserves_git_tracked_dotfile_link(git_root, installation):
+    from agent_board.store_repo import git
+
+    home, _ = installation
+    git(home, "init")
+    link = home / ".codex/skills/agent-board"
+    link.parent.mkdir(parents=True)
+    link.symlink_to("my-other-skill")
+    git(home, "add", "--", str(link))
+    assert init_repository(git_root, force=True).blocked
+    assert link.readlink() == Path("my-other-skill")
+    link.unlink()
+    assert init_repository(git_root, force=True).blocked
+    assert not link.is_symlink()
+
+
+def test_upgrade_only_refreshes_existing_links_including_xdg(git_root, installation, monkeypatch):
+    from agent_board.install import uninstall_repository, upgrade_installation
+    from agent_board.paths import Paths
+
+    home, source = installation
+    xdg = home / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setattr(release, "probe_server_build", lambda _paths: None)
+    all_paths = release.all_skill_locations()
+    init_repository(git_root, link_skills=release.TOOLS)
+    assert all(p.resolve(strict=True) == source for p in all_paths)
+    xdg_link = xdg / "opencode/skills/agent-board"
+    xdg_link.unlink()
+    xdg_link.symlink_to("previous-install")
+    cursor_link = home / ".cursor/skills/agent-board"
+    cursor_link.unlink()
+    upgrade_installation(Paths())
+    assert xdg_link.resolve(strict=True) == source
+    assert not cursor_link.is_symlink()
+    uninstall_repository(git_root)
+    assert not any(p.is_symlink() for p in all_paths)
+
+
+def test_force_rechecks_git_tracking_after_plan(git_root, installation, monkeypatch):
+    from agent_board import install
+    from agent_board.store_repo import git
+
+    home, _ = installation
+    git(home, "init")
+    link = home / ".codex/skills/agent-board"
+    link.parent.mkdir(parents=True)
+    link.symlink_to("foreign-skill")
+    original = install._write_new
+
+    def stage_after_plan(*args, **kwargs):
+        git(home, "add", str(link))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(install, "_write_new", stage_after_plan)
+    assert init_repository(git_root, force=True).blocked
+    assert link.readlink() == Path("foreign-skill")
+
+
+@pytest.mark.parametrize("config", [".codex", ".config"])
+def test_init_refuses_redirected_tool_configuration(git_root, installation, config):
+    from agent_board.install import UnsafeInstallPath
+
+    home, _ = installation
+    redirected = home.parent / "redirected"
+    redirected.mkdir()
+    (home / config).symlink_to(redirected, target_is_directory=True)
+    with pytest.raises(UnsafeInstallPath):
+        init_repository(git_root, link_skills=("codex", "opencode"), force=True)
+    assert not list(redirected.iterdir())
+    assert not (git_root / ".board").exists()
+
+
+def test_relative_xdg_falls_back_to_home_config(git_root, installation, monkeypatch):
+    home, source = installation
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative-xdg")
+    (home / ".config/opencode").mkdir(parents=True)
+    rows = init_repository(git_root).tools
+    row = next(r for r in rows if r.tool == "opencode")
+    assert row.destination == home / ".config/opencode/skills/agent-board"
+    assert row.destination.resolve(strict=True) == source
