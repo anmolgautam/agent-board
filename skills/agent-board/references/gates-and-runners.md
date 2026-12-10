@@ -1,10 +1,10 @@
 # The gate and standing rulings
 
-The gate catches honest mistakes on a committed change. A builder runs it before requesting review. An independent reviewer reads the requested commit. The lead requires green CI on the exact SHA and reads the full diff. The owner merges. Review desks dispatch reviewers through the board.
+The gate catches honest mistakes on a committed change. A builder runs it before requesting review. An independent reviewer reads the requested commit. The lead requires green CI on the exact SHA and reads the full diff. The project or owner names the merger. Review desks dispatch reviewers through the board.
 
 ## Install the gate
 
-Install the CLI (`pipx install git+https://github.com/anmolgautam/agent-board.git`, see the README), then run `board init` inside the repository. It creates `.board/gate.conf`, the gate script and `.github/workflows/agent-board-gate.yml` when those paths are absent. Use `board init --dry-run` to preview changes and `board init --no-ci` to omit the workflow. Add project checks to the policy. Track the policy with `git add -f .board/gate.conf` if the repository ignores `.board/`. Init never commits: commit the files on the base branch before creating the working branch, because generated worktrees and the gate read only committed files. The lead reviews the initial installation by hand. `board uninstall [--dry-run]` (owner terminal) removes only per-user skill links that point at this package's skill. It never deletes the gate files: for each one it finds, it lists the path and its status, and usually a `git rm --` or `rm --` command. Use the command on the row if it has one, from the directory the listing names. The guide lists the statuses and exceptions. It does not stop the board or delete its data. `board init --link-skills TOOL` (`claude`, `codex`, `opencode` or `cursor`; repeatable) links a tool's skill when detection skips it.
+The owner installs the CLI (`pipx install git+https://github.com/anmolgautam/agent-board.git`, or `python -m pip install .` from a checkout; see the README), then runs `board init` inside the repository. It creates `.board/gate.conf`, the gate script and `.github/workflows/agent-board-gate.yml` when those paths are absent. Use `board init --dry-run` to preview changes and `board init --no-ci` to omit the workflow. Add project checks to the policy. Track the policy with `git add -f .board/gate.conf` if the repository ignores `.board/`. Init never commits: commit the files on the base branch before creating the working branch, because generated worktrees and the gate read only committed files. The lead reviews the initial installation by hand. `board uninstall [--dry-run]` (owner terminal) removes only per-user skill links that point at this package's skill. It never deletes the gate files: for each one it finds, it lists the path and its status, and usually a `git rm --` or `rm --` command. Use the command on the row if it has one, from the directory the listing names. The guide lists the statuses and exceptions. It does not stop the board or delete its data. `board init --link-skills TOOL` (`claude`, `codex`, `opencode` or `cursor`; repeatable) links a tool's skill when detection skips it.
 
 Init links the detected tools' Agent Board skills to the package and prints the invitation to paste in an agent. For an editable CLI, pass `--dev` to allow links that follow the working tree. Run `board upgrade` after replacing the CLI package to refresh stale links and check the server build. If it reports an older server, run `board down && board up` in the owner terminal, then rerun `board upgrade` to confirm the builds match.
 
@@ -23,7 +23,7 @@ From the claimed worktree, substitute the integration branch, task and your own 
   head=$(git rev-parse 'HEAD^{commit}')
   checker=$(mktemp)
   trap 'rm -f "$checker"' EXIT
-  git show "$base:skills/agent-board/scripts/gate.sh" > "$checker"
+  git show "${base}:skills/agent-board/scripts/gate.sh" > "$checker"
   GATE_PY="$PWD/.venv/bin/python" board --as NAME@HANDLE run T -- \
     bash "$checker" "$head" --base "$base" --task T --as NAME@HANDLE --post
 )

@@ -8,10 +8,10 @@ the owner's own session and the board. Builders build, reviewers review. The pro
 
 `board lead take CHANNEL` (once; to replace a holder use `--replace --expect HOLDER:GENERATION`
 after the owner approves). Create teams with `board team create CHANNEL TEAM`. Keep one
-`board wait` loop. Your wait names builders that are active or waiting and have no open task (up to eight names, then a count of the rest), once per idle spell. Quiet builders are not listed. Check `board who --channel CHANNEL` for quiet members. Its columns are NAME, KIND,
+`board listen --timeout 10m` loop. Your wait names builders that are active or waiting and have no open task (up to eight names, then a count of the rest), once per idle spell. Quiet builders are not listed. Check `board who --channel CHANNEL` for quiet members. Its columns are NAME, KIND,
 TEAM / ROLE, STATUS (`active`, `waiting`, `quiet` or `not listening`), CLAIM / REVIEW
 (tasks held and reviews owed), UNREAD and PICKUP (an internal tag you can ignore).
-A task needs a reviewer from a different tool than the builder. A same-kind reviewer is refused at
+For independent review, choose a reviewer from a different tool than the builder. A same-kind reviewer is refused at
 creation with `not_allowed: The builder and reviewer are the same kind.` (structured reason `reviewer_kind`). With only one tool on the board, create the task with `--team` and `--builder` and no
 `--reviewer`, have the builder claim it (a never-claimed task cannot close on a yes), then hold the
 review and ask the owner. When the builder and every available
@@ -28,7 +28,7 @@ actually gave.
 The owner starts the server with `board up` in a real terminal app such as Terminal.app; you do not,
 and an agent's `!` prefix does not count. In a fresh repo, the checkout must be attached before
 you create tasks: `board --as YOUR_SELECTOR repo attach --branch B --channel CHANNEL` (B is the channel's working
-branch, never `main` or `master`; required the first time, kept on re-attach). `--as` goes before `repo`. It is owner-only and needs the **channel** lead:
+branch, for example `pilot`; never `main`, `master`, `HEAD` or a name beginning with a hyphen; required the first time, kept on re-attach). `--as` goes before `repo`. It is owner-only and needs the **channel** lead:
 join, run `board lead take CHANNEL`, then ask the owner to run it in their terminal, inside the checkout, with your selector.
 A lead-shaped name alone is not enough. `repo attach` binds a channel to a checkout;
 `up` starts the server. They are different commands.
@@ -38,6 +38,8 @@ parent's team and channel instead. Create a team, tell each builder to join it w
 and create its tasks with `--team TEAM`. A builder must be on the task's team (`not_in_team`).
 
 ## Briefs and tasks
+
+A creation with a named builder already assigns the work. Pick up that event. A repeated assignment can deliver a duplicate without a pickup obligation. On `stale_pickup`, check the handoff, acknowledge the handled duplicate and use the current request.
 
 - `board task create CHANNEL --team TEAM --brief FILE --builder X --reviewer Y --owned-file PATH`
   (TEAM is the builder's team; `--reviewer` must be another tool than the builder; omit it for the
@@ -82,10 +84,11 @@ requirement and request verification against it before presenting the change for
 - Findings are claims to check; the builder reproduces each before changing code.
 - Before reporting a pass to the owner: no open P0 or P1, and CI is green on the exact commit,
   plus read the full diff. Tell the owner the commit, branch and worktree.
+- Publish the passing head and open the PR as lead when authorized by the project. Record it on the task. Follow the merger named by the project or owner. Where Codex is the designated merger, send “ready to merge” after CI and the board verdict pass on the exact head and you have reviewed its diff. The merger posts the resulting SHA.
 - After the owner merges, close the task with one of two commands.
   - `board task merged T --merge-sha FULLSHA`: use it when the merge is on the repository's main
     branch (`origin/HEAD`, `main` or `master`). Git checks that the reviewed commit is an ancestor
-    of the merge and that the merge is on that branch. For a pull request, record it first with
+    of the merge and that the merge is on that branch. For a pull request, record its GitHub URL (`https://github.com/ORG/REPO/pull/NUMBER`) first with
     `board task pr T --url URL --head FULLSHA`.
   - `board task done T --merged FULLSHA --cause <pass event>`: use it when the board cannot check
     the merge (a working branch other than `main`, or a repository it cannot read). It records the
@@ -93,8 +96,7 @@ requirement and request verification against it before presenting the change for
 - If a pool member reviewed a delta in a post instead of a verdict, accept it as the lead:
   `board review accept T --commit FULLSHA --reason "why"`.
 - `@lead` and `@coordinator` work as `board ask` targets. `board coordinator take CHANNEL`
-  is an alias of `board lead take CHANNEL`. A Codex window's live wake is the owner's opt-in
-  (`docs/guide.md`, "Wake a Codex window"): you approve it with `board wake approve NAME`.
+  is an alias of `board lead take CHANNEL`. For a Codex wake approval and its possible replies, use the [wake procedure](wake.md).
 
 ## Fix rounds
 
@@ -102,7 +104,7 @@ requirement and request verification against it before presenting the change for
   another patch. After two rounds, the next goes to a stronger model, another builder or
   a changed approach, never the same builder looping. Record why.
 - Your agents make honest mistakes, they are not attackers. Gates catch mistakes; the real
-  protection is CI, your read of the diff, and the owner merging.
+  protection is CI, your read of the diff, and the designated merger acting on the reviewed head.
 
 ## Hard design calls and new models
 

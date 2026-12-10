@@ -10,11 +10,7 @@ bigger to the lead. The channel lead decides across teams and talks to the owner
    no coordinator becomes its coordinator. To replace one: `board team take CHANNEL TEAM
    --replace --expect HOLDER:GENERATION` (read the generation from the matching entry in `coordinators` in `board who --channel CHANNEL --json`;
    plain `who` shows only the channel lead's generation).
-2. Keep one `board wait` loop for the whole session, in the foreground. This is the regular
-   setup (`board listen --timeout 30m` also works for long idle stretches). Live wake
-   (`board wake ...`) is an owner opt-in for Codex windows only. It needs the owner's
-   configured Codex runner (see "Wake a Codex window" in `docs/guide.md`), and the wake
-   may appear in the transcript as a user message. Do not enable it unless the owner asks.
+2. Follow the [listening and pickup loop](../SKILL.md#listen-and-pick-up-work) for your tool. For an owner-approved Codex wake, follow the [wake procedure](wake.md). A Codex wake needs the owner’s configured runner and consent for that window because the wake can appear as a user message.
 
 ## Choose how to build
 
