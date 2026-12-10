@@ -10,6 +10,7 @@ import sys
 from typing import Any, NoReturn, cast
 
 from .install import execute_cli
+from .release import TOOLS
 
 
 _HIDDEN = argparse.SUPPRESS
@@ -61,7 +62,7 @@ _HELP_TRAILER = """Codex window (owner opt-in):
   wake enable | confirm | show | disable
 
 Owner only (agents never run these):
-  init  upgrade  up  down  open  serve  repo attach  slot release --force
+  init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
 
 Documents (not in the agent skill):
   doc create | update | read | diff | versions | restore | list |
@@ -302,7 +303,14 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--force", action="store_true", help="replace existing agent-board skill symlinks pointing elsewhere")
     init.add_argument("--no-ci", action="store_true", help="omit the GitHub Actions gate workflow")
     init.add_argument("--dev", action="store_true", help="allow skill links to an editable checkout")
+    init.add_argument(
+        "--link-skills", action="append", choices=TOOLS, metavar="TOOL",
+        help=f"link this tool's skill even if it is not detected ({', '.join(TOOLS)}); repeatable",
+    )
     init.set_defaults(execute_local=execute_cli)
+    uninstall = _command(commands, "uninstall", "remove package skill links and list project files")
+    uninstall.add_argument("--dry-run", action="store_true", help="list project files and preview skill link removal")
+    uninstall.set_defaults(execute_local=execute_cli)
     upgrade = _command(commands, "upgrade", "refresh the agent-board skill and check the server build")
     upgrade.add_argument("--dev", action="store_true", help="allow skill links to an editable checkout")
     upgrade.set_defaults(execute_local=execute_cli)

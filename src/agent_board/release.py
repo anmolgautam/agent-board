@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 from shutil import which
 import re
+import stat
 
 from . import BUILD_HEADER, build_id
 from .errors import BoardError
 from .paths import Paths
 
 RESTART_COMMAND = "board down && board up"
+TOOLS = ("claude", "codex", "opencode", "cursor")
 
 
 class MissingSkillPackage(BoardError):
@@ -34,31 +36,68 @@ def is_dev_skill(source: Path) -> bool:
     return source.is_symlink() or (source / "SKILL.md").is_symlink()
 
 
-def skill_locations(*, home: Path | None = None, tool_dirs: tuple[Path, ...] | None = None) -> tuple[Path, ...]:
-    """Find agent skill destinations, with optional explicit skill parent directories."""
-    if tool_dirs is not None:
-        return tuple(directory / "agent-board" for directory in tool_dirs)
+def _skill_parents(home: Path | None) -> tuple[tuple[str, Path], ...]:
     xdg = Path(os.environ.get("XDG_CONFIG_HOME", "")) if home is None else Path()
     home = home or Path.home()
     if not xdg.is_absolute():
         xdg = home / ".config"
-    locations = []
-    for executable in ("claude", "codex"):
-        config = home / f".{executable}"
-        if config.is_dir() or which(executable):
-            locations.append(config / "skills")
-    for config in (xdg / "opencode/skills", home / ".cursor/skills"):
-        if config.is_dir():
-            locations.append(config)
+    return (
+        ("claude", home / ".claude/skills"), ("codex", home / ".codex/skills"),
+        ("opencode", xdg / "opencode/skills"), ("cursor", home / ".cursor/skills"),
+    )
+
+
+def skill_locations(
+    *,
+    home: Path | None = None,
+    tool_dirs: tuple[Path, ...] | None = None,
+    link: tuple[str, ...] = (),
+) -> tuple[Path, ...]:
+    """Find agent skill destinations, with optional explicit skill parent directories.
+
+    Claude and Codex count when their command is on PATH or their skills directory exists;
+    a bare config directory does not. OpenCode and Cursor need their skills directory.
+    A tool named in ``link`` counts whether or not it is detected.
+    """
+    if tool_dirs is not None:
+        return tuple(directory / "agent-board" for directory in tool_dirs)
+    locations = [
+        skills for name, skills in _skill_parents(home)
+        if name in link or skills.is_dir() or (name in ("claude", "codex") and which(name))
+    ]
     return tuple(location / "agent-board" for location in locations)
+
+
+def undetected_tools(*, home: Path | None = None, link: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Name tools whose config directory exists but whose skill link detection skips."""
+    selected = set(skill_locations(home=home, link=link))
+    return tuple(
+        name for name, skills in _skill_parents(home)
+        if skills.parent.is_dir() and skills / "agent-board" not in selected
+    )
+
+
+def all_skill_locations(*, home: Path | None = None, tool_dirs: tuple[Path, ...] | None = None) -> tuple[Path, ...]:
+    """List every place a skill link could have been installed, whether or not the tool is present."""
+    if tool_dirs is not None:
+        return tuple(directory / "agent-board" for directory in tool_dirs)
+    return tuple(skills / "agent-board" for _, skills in _skill_parents(home))
+
+
+def skill_target_matches(target: Path, info: os.stat_result, source: Path) -> bool:
+    """Check the target's filesystem identity, preserving the explicit editable alias rule."""
+    if is_dev_skill(source):
+        return target == source and stat.S_ISDIR(info.st_mode)
+    # samestat is the identity comparison used by samefile, also usable with dir_fd lookups.
+    return os.path.samestat(info, source.stat())
 
 
 def matches_skill(path: Path, source: Path) -> bool:
     """Match the active package path, including an explicit editable skill link."""
     try:
-        if is_dev_skill(source):
-            return path.is_symlink() and path.readlink() == source and path.is_dir()
-        return path.resolve(strict=True) == source.resolve(strict=True)
+        if path.is_symlink():
+            return skill_target_matches(path.readlink(), path.stat(), source)
+        return not is_dev_skill(source) and path.samefile(source)
     except (OSError, RuntimeError):
         return False
 
