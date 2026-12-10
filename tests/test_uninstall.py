@@ -1,3 +1,5 @@
+import errno
+import os
 from pathlib import Path
 import subprocess
 
@@ -86,6 +88,10 @@ def test_uninstall_lists_and_preserves_project_files(git_root, installation, mon
             path.write_bytes(b"edited bytes\x00\xff")
     before = {path: path.read_bytes() for path in paths}
     lines = _uninstall_cli(paths[0].parent, monkeypatch, capsys, dry_run=dry_run)
+    hint, = [line for line in lines if "checkout root" in line]
+    assert hint.startswith("Run these commands from the checkout root")
+    assert str(git_root) not in hint
+    assert lines[lines.index(hint) + 1].startswith(".board/gate.conf ")
     for path in paths:
         assert path.read_bytes() == before[path]
         _listed(lines, path.relative_to(git_root), matches=not edited, tracked=path == paths[0])
@@ -185,16 +191,45 @@ def test_case_insensitive_wheel_skill_target(git_root, installation):
     assert not link.is_symlink()
 
 
-def test_uninstall_keeps_tool_link_inside_project(git_root, installation, monkeypatch):
+@pytest.mark.parametrize("checkout", ["none", "home", "parent"])
+def test_uninstall_from_home_removes_owned_links(installation, monkeypatch, capsys, checkout):
+    home, source = installation
+    if checkout != "none":
+        root = home if checkout == "home" else home.parent
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=5)
+    links = [home / tool / "skills/agent-board" for tool in (".claude", ".codex")]
+    for link in links:
+        link.symlink_to(source)
+    for dry_run in (True, False):
+        lines = _uninstall_cli(home, monkeypatch, capsys, dry_run=dry_run)
+        action = "Would remove" if dry_run else "Removed"
+        for link in links:
+            assert f"{action} {link}" in lines
+            assert link.is_symlink() == dry_run
+
+
+def test_uninstall_outside_checkout_removes_owned_xdg_link(installation, tmp_path, monkeypatch, capsys):
+    _, source = installation
+    directory = tmp_path / "settings"
+    xdg = directory / "config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    link = xdg / "opencode/skills/agent-board"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(source)
+    _uninstall_cli(directory, monkeypatch, capsys, dry_run=False)
+    assert not link.is_symlink()
+
+
+def test_uninstall_keeps_tool_link_inside_project(git_root, installation, monkeypatch, capsys):
     _, source = installation
     monkeypatch.setenv("XDG_CONFIG_HOME", str(git_root / "config"))
     link = git_root / "config/opencode/skills/agent-board"
     link.parent.mkdir(parents=True)
     link.symlink_to(source)
     for dry_run in (True, False):
-        result = uninstall_repository(git_root, dry_run=dry_run)
+        lines = _uninstall_cli(git_root, monkeypatch, capsys, dry_run=dry_run)
         assert link.readlink() == source
-        assert result.changes[0].action == "kept"
+        assert f"Kept {link}. Skill link is inside the project." in lines
 
 
 def test_uninstall_never_touches_links_or_directories_pointing_elsewhere(git_root, installation, tmp_path):
@@ -309,20 +344,28 @@ def test_init_writes_no_install_record(git_root, installation):
     assert not (git_root / ".board/installed.json").exists()
 
 
-def test_looping_skill_target_blocks_all_removals(git_root, installation, monkeypatch, capsys):
+@pytest.mark.parametrize("loop", [True, False], ids=["loop", "permission-denied"])
+def test_unresolvable_target_keeps_only_the_foreign_link(git_root, installation, monkeypatch, capsys, loop):
     home, source = installation
     ours = home / ".claude/skills/agent-board"
     ours.symlink_to(source)
-    loop = home / ".codex/skills/agent-board"
-    loop.symlink_to(loop.name)
-    monkeypatch.chdir(git_root)
-    for flags in (["--dry-run"], []):
-        monkeypatch.setattr("sys.argv", ["board", "uninstall", *flags])
-        assert cli.main() == 3
-        captured = capsys.readouterr()
-        assert "unsafe_install_path" in captured.err and str(home.parent) not in captured.err
-        assert not captured.out
-        assert ours.is_symlink()
+    foreign = home / ".codex/skills/agent-board"
+    target = foreign.name if loop else "private-skill"
+    foreign.symlink_to(target)
+    if not loop:
+        stat = os.stat
+
+        def deny_target(path, *args, **kwargs):
+            if path == target and kwargs.get("dir_fd") is not None:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", deny_target)
+    for dry_run in (True, False):
+        lines = _uninstall_cli(git_root, monkeypatch, capsys, dry_run=dry_run)
+        assert f"Kept {foreign}. Link points elsewhere." in lines
+        assert foreign.readlink() == Path(target)
+        assert ours.is_symlink() == dry_run
 
 
 def test_uninstall_lists_only_project_files(git_root, installation):
@@ -331,5 +374,5 @@ def test_uninstall_lists_only_project_files(git_root, installation):
     (config / "keep").write_bytes(b"local notes")
     result = uninstall_repository(git_root)
     assert str(config.relative_to(git_root)) not in result.text()
-    assert "project files" not in result.text()
+    assert "project files" not in result.text() and "checkout root" not in result.text()
     assert (config / "keep").read_bytes() == b"local notes"

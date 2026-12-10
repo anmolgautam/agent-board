@@ -527,8 +527,8 @@ def test_init_link_skills_from_the_cli(git_root, installation, monkeypatch, caps
         run("--link-skills", "vim")
 
 
-@pytest.mark.parametrize("dry_run", [True, False])
-def test_init_rejects_symlinked_skills_parent_during_planning(git_root, installation, monkeypatch, capsys, dry_run):
+@pytest.mark.parametrize("arguments", [("init", "--dry-run"), ("init",), ("upgrade",)])
+def test_symlinked_skills_parent_refuses_before_writing_links(git_root, installation, monkeypatch, capsys, arguments):
     from agent_board import cli
 
     home, _ = installation
@@ -538,7 +538,7 @@ def test_init_rejects_symlinked_skills_parent_during_planning(git_root, installa
     (home / ".codex").mkdir()
     (home / ".codex/skills").symlink_to(shared)
     monkeypatch.chdir(git_root)
-    monkeypatch.setattr("sys.argv", ["board", "init", *(["--dry-run"] if dry_run else [])])
+    monkeypatch.setattr("sys.argv", ["board", *arguments])
     assert cli.main() == 3
     captured = capsys.readouterr()
     assert "unsafe_install_path" in captured.err and str(home.parent) not in captured.err

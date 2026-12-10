@@ -30,7 +30,7 @@ _LinkPolicy = Literal["preserve", "force", "upgrade"]
 
 
 class UnsafeInstallPath(BoardError):
-    """A project install destination leads outside the checkout."""
+    """An install path loops, traverses a symlinked parent, or escapes the project checkout."""
 
     code = "unsafe_install_path"
 
@@ -160,6 +160,9 @@ def install_skills(
     link: tuple[str, ...] = (),
 ) -> tuple[InstallChange, ...]:
     """Link detected tools, and any tool named in ``link``, to the packaged skill without replacing local directories."""
+    with _path_errors():
+        for path in release.all_skill_locations(home=home, tool_dirs=tool_dirs):
+            _check_ancestors(path.parent.parent, (path.parent.name, path.name))
     source = release.packaged_skill()
     if not (source / "SKILL.md").is_file():
         raise release.MissingSkillPackage()
@@ -251,9 +254,6 @@ def init_repository(
     assets = _assets(install_ci=install_ci)
     for relative, _, _ in assets:
         _check_project_path(root, relative)
-    with _path_errors():
-        for path in release.all_skill_locations(home=home, tool_dirs=tool_dirs):
-            _check_ancestors(path.parent.parent, (path.parent.name, path.name))
     policy: _LinkPolicy = "force" if force else "preserve"
     plan = install_skills(policy=policy, dry_run=True, dev=dev, home=home, tool_dirs=tool_dirs, link=link_skills)
     conflicts = tuple(change for change in plan if change.action == "conflict")
@@ -309,6 +309,7 @@ class UninstallResult:
         paths = paths or Paths()
         lines.extend(f"  {directory}" for directory in (paths.home, paths.state))
         if self.project_files:
+            lines.append("Run these commands from the checkout root, or from the current directory if Git could not find a checkout.")
             lines.extend(f"{file.path.relative_to(self.root)}  {file.note}" for file in self.project_files)
             lines.append("Uninstall left these project files in place.")
         return "\n".join(lines)
@@ -375,7 +376,11 @@ def _owned_target(directory: int, name: str, source: Path) -> str | None:
     """Verify the link in the open directory and preserve its original target spelling."""
     try:
         target = os.readlink(name, dir_fd=directory)
-        if release.skill_target_matches(Path(target), os.stat(target, dir_fd=directory), source):
+        try:
+            target_stat = os.stat(target, dir_fd=directory)
+        except OSError:
+            return None
+        if release.skill_target_matches(Path(target), target_stat, source):
             return target
     except FileNotFoundError:
         pass
@@ -385,13 +390,19 @@ def _owned_target(directory: int, name: str, source: Path) -> str | None:
     return None
 
 
-def _inside_project(path: Path, root: Path) -> bool:
+def _inside_project(directory: Path, root: Path) -> bool:
     # Compare directory identities so case variants and config-root aliases also count.
-    parent = path.parent.resolve(strict=True)
-    return any(root.samefile(directory) for directory in (parent, *parent.parents))
+    directory = directory.resolve()
+    for ancestor in (directory, *directory.parents):
+        try:
+            if root.samefile(ancestor):
+                return True
+        except FileNotFoundError:
+            continue
+    return False
 
 
-def _plan_skills(root: Path, home: Path | None, tool_dirs: tuple[Path, ...] | None) -> list[InstallChange | _Removal]:
+def _plan_skills(root: Path | None, home: Path | None, tool_dirs: tuple[Path, ...] | None) -> list[InstallChange | _Removal]:
     source = release.packaged_skill()
     steps: list[InstallChange | _Removal] = []
     for path in release.all_skill_locations(home=home, tool_dirs=tool_dirs):
@@ -407,7 +418,7 @@ def _plan_skills(root: Path, home: Path | None, tool_dirs: tuple[Path, ...] | No
             target = _owned_target(directory, path.name, source)
         if target is None:
             steps.append(InstallChange(path, "kept", "Link points elsewhere."))
-        elif _inside_project(path, root):
+        elif root is not None and _inside_project(path.parent, root):
             steps.append(InstallChange(path, "kept", "Skill link is inside the project."))
         else:
             steps.append(_Removal(path, source, info, target))
@@ -445,12 +456,14 @@ def uninstall_repository(
     """
     with _path_errors():
         try:
-            root = Path(git(directory, "rev-parse", "--show-toplevel"))
+            root = Path(git(directory, "rev-parse", "--show-toplevel")).resolve(strict=True)
         except NotGitRoot:
-            root = directory
-        root = root.resolve(strict=True)
+            root = directory.resolve(strict=True)
+            protected_root = None
+        else:
+            protected_root = None if _inside_project(home or Path.home(), root) else root
         project_files = _list_project(root)
-        steps = _plan_skills(root, home, tool_dirs)
+        steps = _plan_skills(protected_root, home, tool_dirs)
         links = []
         for step in steps:
             if isinstance(step, InstallChange):
