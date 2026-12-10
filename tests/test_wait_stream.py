@@ -303,3 +303,55 @@ def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_
             if follower.poll() is None:
                 follower.kill()
                 follower.wait(timeout=5)
+
+
+@pytest.mark.parametrize("http_board", [("other-project",)], indirect=True)
+def test_restored_membership_does_not_replay_an_earlier_hidden_row(http_board):
+    from agent_board import store_roles
+    from helpers_server import CHANNEL
+
+    board = http_board
+    subject = board.create()["task_id"]
+    cursor = page(board, REVIEWER)["cursor"]
+    with closing(Store(board.database, clock=board.clock)) as store:
+        question = store.ask(BUILDER, subject, f"@{REVIEWER}", "Ready to check the notes?")
+        with store._write():
+            # Model loss of channel membership, as in the existing stale-inbox visibility test.
+            store._db.execute("DELETE FROM team_members WHERE channel=? AND agent=?", (CHANNEL, REVIEWER))
+        other_room = store._db.execute(
+            "SELECT id FROM threads WHERE channel='other-project' AND kind='room' AND name='leads'",
+        ).fetchone()[0]
+        visible = store.post(COORDINATOR, f"R{other_room}", f"@{REVIEWER} Other project update")
+        advanced = page(board, REVIEWER, cursor)
+        ids = [row["id"] for row in advanced["entries"]]
+        assert visible.id in ids and question.id not in ids
+        with store._write():
+            store_roles.enroll(store._db, CHANNEL, REVIEWER, "claude", "reviewer", task=int(subject[1:]))
+
+    # The original delivery is still present and readable. Resume from the cursor actually printed.
+    assert question.id in [row["id"] for row in page(board, REVIEWER, 0)["entries"]]
+    resumed = page(board, REVIEWER, advanced["cursor"])
+    assert question.id not in [row["id"] for row in resumed.get("entries", [])]
+
+
+@pytest.mark.parametrize("settled", [None, "picked_up", "answered"])
+def test_returning_lead_receives_only_open_pickups_through_follow(http_board, settled):
+    from conftest import REPLACEMENT
+    from helpers_server import CHANNEL
+
+    board = http_board
+    subject = board.create()["task_id"]
+    with closing(Store(board.database, clock=board.clock)) as store:
+        question = store.ask(BUILDER, subject, "@lead", "Which change should ship?")
+        if settled == "picked_up":
+            store.pickup(COORDINATOR, question.id)
+        elif settled == "answered":
+            store.answer(COORDINATOR, question.data["question_id"], "The docs.")
+        # This follower starts after the initial delivery. The same agent later reacquires the duty.
+        cursor = page(board, COORDINATOR)["cursor"]
+        store.coordinator_take(REPLACEMENT, CHANNEL, replace=True, expect=f"{COORDINATOR}:1")
+        untouched = page(board, REPLACEMENT)["cursor"]
+        store.coordinator_take(COORDINATOR, CHANNEL, replace=True, expect=f"{REPLACEMENT}:2")
+    entries = page(board, COORDINATOR, cursor).get("entries", [])
+    assert [row["id"] for row in entries].count(question.id) == (1 if settled is None else 0)
+    assert question.id not in [row["id"] for row in page(board, REPLACEMENT, untouched).get("entries", [])]
