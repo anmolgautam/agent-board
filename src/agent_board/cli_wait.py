@@ -57,6 +57,8 @@ def dispatch(args: Namespace, session: _Session, output: _Output) -> int:
         return whoami(session, output)
     total = float(args.timeout_total if args.command == "wait" else args.timeout)
     mode = "needs_me" if getattr(args, "needs_me", False) else "all"
+    if getattr(args, "directed", False):
+        mode = "directed"
     return wait(session.client, output, total=total, mode=mode)
 
 
@@ -74,7 +76,7 @@ def wait(client: Client, output: _Output, *, total: float, mode: str) -> int:
         try:
             result = client.request("POST", "/wait", deadline=reply_deadline, **fields)
         except InvalidInput:
-            # The CLI checks its own timeout and mode; only a server from before show_once refuses the body.
+            # The CLI has validated the request; an older server may lack the mode or show_once.
             output.show({"error": "server_outdated", "fix": RESTART_COMMAND}, _OUTDATED_LINE, stream=sys.stderr)
             return EXIT_ERROR
         except Unreachable as error:
@@ -88,7 +90,7 @@ def wait(client: Client, output: _Output, *, total: float, mode: str) -> int:
             output.show(result, _REPLACED_LINE)
             return EXIT_REPLACED
         if result.get("timeout") is not True:
-            text, _ = render(result)
+            text, _ = render(result, directed=mode == "directed")
             output.show(result, text)
             return 0
         # A server that ends a poll early must not cause a busy retry loop.
@@ -97,16 +99,18 @@ def wait(client: Client, output: _Output, *, total: float, mode: str) -> int:
             sleep(remaining)
         if monotonic() >= deadline:
             break
-    output.show(result, _timeout_line(result))
+    output.show(result, _timeout_line(result, directed=mode == "directed"))
     return EXIT_TIMEOUT
 
 
-def _timeout_line(result: dict[str, object]) -> str:
+def _timeout_line(result: dict[str, object], *, directed: bool = False) -> str:
     """Say how many pending actions the server already showed this window, if any."""
     backlog = result.get("backlog", 0)
     if type(backlog) is not int or backlog < 0:
         raise InvalidResponse()
     line = "timeout"
+    if directed and backlog:
+        return f"timeout. Already shown: {backlog}. Check board whoami for duties or board wait --for-me --timeout 0 for mail."
     if backlog == 1:
         line += "; 1 pending action was already shown. See it with board whoami"
     elif backlog:
@@ -130,7 +134,7 @@ def whoami(session: _Session, output: _Output) -> int:
     return 0
 
 
-def render(result: dict[str, object]) -> tuple[str, list[str]]:
+def render(result: dict[str, object], *, directed: bool = False) -> tuple[str, list[str]]:
     """Render a page and return its text and the action ids it shows.
 
     Every event line starts with its id, and each action is followed by its clear line. Each
@@ -142,14 +146,18 @@ def render(result: dict[str, object]) -> tuple[str, list[str]]:
     routed = _record(result.get("routed", {}))
     lines, actions = [], []
     for event in entries:
-        line = _event(event, short=True, helpers=_routed_helpers(event, routed))
+        helpers = _routed_helpers(event, routed)
+        line = _event(event, short=True, helpers=helpers)
         delivery = event.get("delivery")
         if delivery in ("action", "info"):
             event_id = _event_id(event)
             line = f"{event_id} {delivery}{line.removeprefix(event_id)}"
         lines.append(line)
         if delivery == "action":
-            event["clear"] = clear_line(event)
+            event["clear"] = (
+                f"dispatch the original request to the named helper, then board ack {event_id} for your copy"
+                if directed and helpers else clear_line(event)
+            )
             lines.append(f"{_event_id(event)} clear: {event['clear']}")
             actions.append(_event_id(event))
     if "roster" in result:

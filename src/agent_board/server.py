@@ -491,6 +491,7 @@ class BoardService:
         self.task_lists = web.TaskLists(store, now=clock.now if clock is not None else monotonic, presence=self.read_owner_presence)
         self._started_at = store._clock.now()
         self._changed = Condition()
+        self._notification_generation = 0
         self.build_id = build_id()
         self._max_waiters = server_wait.waiter_limit(_MAX_CONNECTIONS)
         self._waits: dict[str, WaitTicket] = {}
@@ -713,6 +714,7 @@ class BoardService:
     def notify_waiters(self) -> None:
         """Wake polls so they can check the inbox after a committed operation."""
         with self._changed:
+            self._notification_generation += 1
             self._changed.notify_all()
 
     def server_close(self) -> None:

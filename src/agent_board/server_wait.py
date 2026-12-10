@@ -7,6 +7,7 @@ from itertools import batched
 import json
 import math
 import os
+from pathlib import Path
 import re
 import select
 import socket
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING, cast
 from .errors import InvalidInput, NotAllowed, NotFound, TooManyWaiters
 from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
 from .store import Store
-from . import api_pickup, lease_presence, server_presence, store_actions, store_roster, store_threads
+from . import api_pickup, lease_presence, server_presence, store_actions, store_directed, store_roster, store_threads
 from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
 from .store_records import _PUBLIC_TYPES
@@ -217,7 +218,11 @@ def action_page(board: "BoardService", actor: str, session: Session, mode: str, 
         hidden = board._reported.hidden(actor, session.handle)
         entries = store.wait_page(session.name, needs_me=mode == "needs_me", proof=session, shown=hidden)
         page = store_actions.ClassifiedPage(entries, [], None)
-    payload = api_pickup.wait_payload(store, session.name, [entry.event for entry in page.entries])
+    return _action_payload(store, actor, page)
+
+
+def _action_payload(store: Store, actor: str, page: store_actions.ClassifiedPage) -> ActionPage:
+    payload = api_pickup.wait_payload(store, actor, [entry.event for entry in page.entries])
     for row, entry in zip(cast(list[dict[str, object]], payload["entries"]), page.entries, strict=True):
         row["delivery"] = entry.delivery
     actions = [entry.event.id for entry in page.entries if entry.delivery == "action"]
@@ -317,8 +322,12 @@ def wait_for_page(
     next_heartbeat = board._episode_clock() + lease_presence.COALESCE_SECONDS
     ticket = WaitTicket(session.handle)
     inherited_since = None
+    reader_path = None
+    expired = False
 
     def terminal_timeout() -> dict[str, object]:
+        if mode == "directed":
+            return {"timeout": True}
         if mode is not None and show_once:
             count, lead = store_actions.timeout_status(board.store, session)
             reply: dict[str, object] = {"timeout": True, "backlog": count}
@@ -332,6 +341,8 @@ def wait_for_page(
             if board._closing:
                 return terminal_timeout()
             actor = agent.name
+            if mode == "directed":
+                reader_path = board._database_path or Path(board.store._db.execute("PRAGMA database_list").fetchone()["file"])
             observation = board.capture_seen(actor, session.handle) if observe is not None else None
         previous = board._waits.get(actor)
         if previous is None and len(board._waits) >= board._max_waiters:
@@ -358,7 +369,7 @@ def wait_for_page(
                     return {"timeout": True}
                 # Keep the inbox read and entry into the wait under the condition,
                 # and check the window while ordered with competing resumes.
-                with board.store.authenticated(session):
+                with board.store.authenticated(session) as agent:
                     if board._waits.get(actor) is not ticket:
                         return {"replaced": True}
                     if ticket.blocked_since is not None and board._episode_clock() >= next_heartbeat and now() < deadline:
@@ -372,13 +383,46 @@ def wait_for_page(
                         entries = board.store.inbox(actor, event_types=event_types, task_id=task_id)
                         if entries:
                             return api_pickup.wait_payload(board.store, actor, entries)
-                    else:
+                    elif reader_path is None:
                         classified = action_page(board, actor, session, mode, seen, show_once=show_once)
-                        if classified.reported:
-                            board._shown.record(actor, ticket.handle, classified.reported)
-                        seen = ()  # A parked request consumes its legacy report only once.
-                        if classified.ready:
-                            break
+                if reader_path is not None:
+                    generation = board._notification_generation
+                    history = board._shown if show_once else board._reported
+                    hidden = history.hidden(actor, ticket.handle)
+                    reports = board._shown.new_reports(actor, ticket.handle, seen) if show_once else set()
+                    # Neither a Store lock nor the notification condition may span this WAL snapshot.
+                    board._changed.release()
+                    try:
+                        snapshot = store_directed.read(
+                            reader_path, actor, agent.channels, hidden, reports, show_once=show_once, now=board.store._clock.now(),
+                        )
+                    finally:
+                        board._changed.acquire()
+                    with board.store.authenticated(session) as current:
+                        if board._waits.get(actor) is not ticket:
+                            return {"replaced": True}
+                        if board._closing or (disconnected is not None and disconnected()):
+                            return {"timeout": True}
+                        if snapshot.due and not expired:
+                            board.store.expire_due()
+                            expired = True
+                            continue
+                        # A ready snapshot need not wait for a quiet room. Check its recipients
+                        # against current membership even if the committing request has yet to notify.
+                        missed = not snapshot.page.entries and generation != board._notification_generation
+                        if missed or not store_directed.page_visible(board.store, actor, current.channels, snapshot.page):
+                            if now() < deadline:
+                                continue
+                            return {"timeout": True}
+                        if snapshot.missing_receipts:
+                            store_directed.record_verdict_receipts(board.store, actor, snapshot.missing_receipts)
+                        classified = _action_payload(board.store, actor, snapshot.page)
+                if classified is not None:
+                    if classified.reported:
+                        board._shown.record(actor, ticket.handle, classified.reported)
+                    seen = ()  # A parked request consumes its legacy report only once.
+                    if classified.ready:
+                        break
                 remaining = deadline - now()
                 if remaining <= 0:
                     break

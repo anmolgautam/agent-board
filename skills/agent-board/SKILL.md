@@ -50,6 +50,8 @@ exports do not carry. The examples below show only `board <command>`; add that p
 
 One top-level coordinator listens for each tool. Helpers (including Claude subagents) receive a task from their parent, post the outcome and return. In a fresh coordinator turn, verify `board whoami`, then check `board wait --needs-me --timeout 0` for outstanding actions and `board wait --for-me --timeout 0` for unacknowledged mail. Process what you find. Then run **one** `board listen --timeout 10m`. Keep the event IDs and text of the entire returned batch. Bare `wait` and `listen` clear informational items as they return them. With no actions, a lead can still see available builders, and a builder waiting for work can see its lead. Keep a single listener per identity.
 
+When coordinating several helpers, use `board listen --directed --timeout 10m` for your duties, replies to your asks, resolved mentions of your name or role, and your helpers’ routed requests or escalations. Group posts and roster hints stay quiet. Dispatch a routed request to the named helper with its original event ID. Skipped events stay unread. Read them with `board read T` or inspect `board wait --for-me --timeout 0` between listens. Ack older mail after handling it to keep large inboxes quick to check.
+
 | Host | How the next turn gets the work |
 |---|---|
 | Claude Code | Run the listen in a host background command. Its completion notice returns control to the coordinator. Read the output, handle each item and rearm. A wrapper that tracks shown IDs should preserve the full batch, suppress only IDs already presented in that session, and pause between retries. |

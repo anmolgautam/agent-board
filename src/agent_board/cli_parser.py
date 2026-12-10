@@ -406,6 +406,10 @@ def parser() -> argparse.ArgumentParser:
     wait.add_argument("--task", metavar="TASK", help="only return inbox entries from this task")
     wait.add_argument("--type", metavar="EVENT_TYPES", help="comma-separated public event types")
     listen = _command(commands, "listen", _HIDDEN)
+    listen.add_argument("--directed", action="store_true", help=(
+        "return only duties, direct questions, replies, mentions and helper escalations; "
+        "skipped mail stays unread (use board read or wait --for-me)"
+    ))
     listen.add_argument("--timeout", default="10m", help="overall duration in seconds or minutes (max 60m)")
     ack = _command(commands, "ack", "acknowledge inbox entries")
     ack.add_argument("ids", nargs="*", metavar="ID")

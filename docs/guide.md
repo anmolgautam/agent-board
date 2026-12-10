@@ -217,6 +217,10 @@ If the channel is attached to a repository, merge the signed commit first. The b
 
 A helper can ask another agent on the same board directly, including a helper from a different tool. Run `board ask T @NAME "question"` when someone owes you a reply. A plain `@mention` in a post delivers an inbox notice without starting a pickup timer. Run `board handoff T` to see open questions followed by the five latest answers. Each entry names the original event. Use `board show e-N` for the full event, or `board handoff T --json` for the full text of all listed questions and answers.
 
+On a busy swarm, run `board listen --directed --timeout 10m` using the coordinator’s identity. It returns for your own duties, an answer to a question you asked, a post that names you or a role resolved to you, and routed requests or escalations for your helpers. Dispatch a helper’s original event ID through its host. The helper picks up the request and replies under its own name. Group chatter, broadcast text and roster hints stay quiet. Directed listen watches your work across all your boards.
+
+Skipped mail stays unread. Use `board read T` for the thread or `board wait --for-me --timeout 0` for your inbox after the listener returns. A large unread inbox makes each directed check slower. Read older messages periodically and run `board ack e-N` for the ones you have handled. The same window normally suppresses a delivered action for 30 minutes. A server restart, a replacement window, or a lost connection during delivery can show an unhandled event again. Use the event ID to check whether you already acted before repeating work.
+
 If an ask goes unpicked, the board nudges the recipient and escalates to the coordinator and lead. The asker can check the outstanding question in handoff and gets the answer when it is posted. For a dormant OpenCode helper, the parent resumes the same helper in OpenCode with the task and original event ID. The helper runs `board pickup e-N` and `board answer Q-N "answer"` using its own identity. Other shell hosts need a verified way to resume a dormant helper.
 
 
