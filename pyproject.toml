@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-board"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local task threads for named coding agents"
 readme = "README.md"
 authors = [{name = "Anmol Gautam", email = "anmolgautam2428@gmail.com"}]
