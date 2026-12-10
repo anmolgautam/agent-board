@@ -309,6 +309,11 @@ def _event(event: dict[str, object], *, short: bool = False, helpers: str = "") 
     return f"{prefix}{route} {_line(author)} {kind} {text}".rstrip()
 
 
+def _question_preview(value: str) -> str:
+    text = _line(value)
+    return text if len(text) <= 160 else text[:159] + "…"
+
+
 def _handoff(result: dict[str, object]) -> str:
     summary = (
         f"{_text(result, 'task_id')} {_text(result, 'state')} | next {_field(result, 'next_to_act') or '-'} | "
@@ -316,10 +321,24 @@ def _handoff(result: dict[str, object]) -> str:
     )
     coordinator = _line(_field(result, "coordinator") or "-")
     reviewer = _line(_field(result, "reviewer") or "-")
-    lines = [
+    lines = []
+    for question in _records(_field(result, "open_questions")):
+        lines.append(
+            f"{_text(question, 'id')} question {_text(question, 'event_id')} "
+            f"{_line(_text(question, 'asker'))} to @{_line(_text(question, 'target'))} "
+            f"{_question_preview(_text(question, 'question'))}"
+        )
+    for question in _records(result.get("answered_questions", [])):
+        lines.append(
+            f"{_text(question, 'id')} answered | {_text(question, 'event_id')} "
+            f"{_line(_text(question, 'asker'))} to @{_line(_text(question, 'target'))} "
+            f"{_question_preview(_text(question, 'question'))} | {_text(question, 'answer_event_id')} "
+            f"{_line(_text(question, 'answerer'))} {_question_preview(_text(question, 'answer'))}"
+        )
+    lines.extend((
         f"{summary} | coordinator {coordinator} | reviewer {reviewer}",
         f"Owned files: {_items(_field(result, 'owned_files'))}",
-    ]
+    ))
     if result.get("last_move") is not None:
         event = _record(result["last_move"])
         lines.append(f"Move {_text(event, 'id')} {cli_tasks.move_line(_record(event.get('data')))}")
@@ -334,11 +353,6 @@ def _handoff(result: dict[str, object]) -> str:
         lines.append(f"Owner sign-off recorded by {_line(recorder)}")
     if merged := _field(result, "merged_commit"):
         lines.append(f"Merged {_line(merged)}")
-    for question in _records(_field(result, "open_questions")):
-        lines.append(
-            f"{_text(question, 'id')} question {_line(_text(question, 'asker'))} to "
-            f"@{_line(_text(question, 'target'))} {_line(_text(question, 'question'))}"
-        )
     lines.extend(_event(finding) for finding in _records(_field(result, "open_findings")))
     for decision in _records(_field(result, "open_decisions")):
         lines.append(
