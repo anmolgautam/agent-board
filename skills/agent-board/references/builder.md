@@ -51,14 +51,19 @@ A claim goes stale when its holder is quiet past the lease; the thread then show
 - **Same builder, same checkout** (restart, crashed session): from inside that worktree run
   `board task reclaim T --cause e-N`. It works only inside 24 hours of the lease running out,
   at most three times per review cycle, and only if you hold no other claim.
-  Errors `stale_too_old`, `reclaim_limit` and `holds_claim` mean ask the lead to reassign.
+  A refusal prints `not_allowed:` and a reason. `The claim is too old to recover.` or
+  `This review cycle used its recoveries.`: post once on T and stop; the lead resets you with
+  `board task assign T --builder YOU --cause e-N`. `You hold another live claim.`: finish or hand
+  back that task first.
 - **A different builder**: `board takeover T --new-worktree --cause e-N`, run by an eligible
   builder from the project root. The first builder cannot take over its own claim
   (`same_builder`) and the new worktree must not overlap the old one. The lead picks who.
   The old worktree's last commit is the base, so read `board handoff T` before editing.
-- **The lead's other choices**: `board task move T --team TEAM --cause e-N` for another team,
-  or `board task cancel T --reason "why"`. `board task assign T --builder X` does not work
-  once the task has started.
+- **The lead's other choices**: `board task assign T --builder NAME --cause e-N` resets the same
+  builder or hands the task to another one; add `--restart` to restart the same builder in a new
+  checkout. `board task move T --team TEAM --cause e-N` moves it to another team, and
+  `board task cancel T --reason "why"` closes it. Outside a stale claim, `task assign --builder`
+  works only before the task has started.
 
 ## Do not
 
