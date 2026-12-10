@@ -1,4 +1,5 @@
 import type { TaskDetail } from "./api-types";
+import { isCloseWithoutMerge } from "./story-model";
 import type { BoardEvent, Stage } from "./types";
 
 /** The board's actor name for the owner (`agent_board.store._OWNER`). */
@@ -19,6 +20,10 @@ export interface HistoryFacts {
   commit?: string;
   /** Why a cancelled task was cancelled, when the cancellation is loaded. */
   cancelReason?: string;
+  /** The close reason (possibly empty) when a loaded merge entry is a close without merge. */
+  closedWithoutMerge?: string;
+  /** True when a loaded merge entry carries a SHA. */
+  merged?: boolean;
 }
 
 function clamp(text: string, max = 260): string {
@@ -33,7 +38,9 @@ export function historyFacts(detail: TaskDetail, events: readonly BoardEvent[]):
   const id = detail.review_request_id;
   const commit = id === null ? undefined : events.find((event) => event.id === id)?.sha;
   const cancel = detail.state === "cancelled" ? [...events].reverse().find((event) => event.type === "cancel") : undefined;
-  return { commit, cancelReason: cancel?.reason };
+  const closed = detail.state === "done" ? events.find(isCloseWithoutMerge) : undefined;
+  const merged = detail.state === "done" && events.some((event) => event.type === "merge" && !isCloseWithoutMerge(event));
+  return { commit, cancelReason: cancel?.reason, closedWithoutMerge: closed?.reason, merged };
 }
 
 /**
@@ -92,7 +99,8 @@ function stateStep(detail: TaskDetail, facts: HistoryFacts): { lead: string; det
       return { lead: `${result} ${next}`, detail: verdict?.payload.text };
     }
     case "done":
-      return { lead: "Done: merged." };
+      if (facts.closedWithoutMerge !== undefined) return { lead: "Closed without merge.", detail: facts.closedWithoutMerge };
+      return { lead: facts.merged === true ? "Done: merged." : "Done." };
     case "cancelled":
       return { lead: "Cancelled: nothing left to do.", detail: facts.cancelReason };
   }

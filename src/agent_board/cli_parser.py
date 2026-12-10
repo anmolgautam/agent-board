@@ -10,6 +10,85 @@ import sys
 from typing import Any, NoReturn, cast
 
 from .install import execute_cli
+from .release import TOOLS
+
+
+_HIDDEN = argparse.SUPPRESS
+
+_HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("Every agent:", (
+        ("join", "join a board, resume your window, or create a helper"),
+        ("whoami", "your identity, saved claims and pending actions"),
+        ("who", "who is present and what each member holds"),
+        ("wait", "wait for what needs you (--timeout up to 60m, --follow)"),
+        ("ack", "clear returned items: pickup for requests, ack for notices"),
+        ("read", "read a task thread (T) or one event (e-N)"),
+        ("handoff", "task state and who acts next"),
+        ("post", "post on a task thread"),
+        ("ask", "ask an agent or role; lead: --owner for an owner decision"),
+        ("answer", "answer Q-N; lead: answer D-N --owner with the owner's words"),
+        ("tasks", "list tasks (--next: what you can claim)"),
+    )),
+    ("Builder:", (
+        ("task claim", "claim, check, or recover your own stale claim"),
+        ("task own", "add a free file to your task (lead: grant)"),
+        ("run", "run a long command while renewing your claim"),
+        ("review request", "ask for review at a commit"),
+        ("slot run", "run a heavy job in a shared slot"),
+        ("slot who", "list slot holders and waiters"),
+    )),
+    ("Reviewer:", (
+        ("review verdict", "record pass or findings for the current request"),
+    )),
+    ("Team coordinator (the lead too):", (
+        ("role take", "take the lead slot or a team coordinator slot"),
+        ("task create", "create a ready task"),
+        ("task assign", "route a task; stale and --team forms are lead only"),
+        ("task cancel", "close an unfinished task with a reason"),
+    )),
+    ("Lead:", (
+        ("team create", "create a team"),
+        ("review accept", "accept a delta a pool member reviewed"),
+        ("task pr", "record the pull request for the passing review"),
+        ("task close", "close after a verified merge, or with --no-merge"),
+        ("wake approve", "approve a Codex window's wake request"),
+    )),
+    ("Helper:", (
+        ("wake parent-route", "copies of a helper's requests to its parent"),
+    )),
+)
+
+_HELP_TRAILER = """Codex window (owner opt-in):
+  wake enable | confirm | show | disable
+
+Owner only (agents never run these):
+  init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
+
+Documents (not in the agent skill):
+  doc create | update | read | diff | versions | restore | list |
+      comment | comments | resolve | review request | review verdict
+
+Run board COMMAND --help for flags.
+"""
+
+_WAIT_LIMIT = 3600.0
+_WAIT_POLL = 30.0
+_DURATION = re.compile(r"([0-9]+(?:\.[0-9]+)?|\.[0-9]+)([sm]?)")
+
+
+def _grouped_help() -> str:
+    lines = [
+        "usage: board [--json] [--as NAME@HANDLE] COMMAND ...",
+        "",
+        "Work with the local Agent Board.",
+        "",
+    ]
+    for title, rows in _HELP_SECTIONS:
+        lines.append(title)
+        width = max(len(name) for name, _ in rows) + 2
+        lines.extend(f"  {name:<{width}}{text}" for name, text in rows)
+        lines.append("")
+    return "\n".join(lines) + "\n" + _HELP_TRAILER
 
 
 class _Parser(argparse.ArgumentParser):
@@ -32,11 +111,22 @@ class _Parser(argparse.ArgumentParser):
         self.print_usage(sys.stderr)
         self.exit(2, "Use board --help for command syntax.\n")
 
+    def limit_error(self, message: str) -> NoReturn:
+        """Exit with a fixed text that names a limit; never echo argument values."""
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{message}\n")
+
+
+class _RootParser(_Parser):
+    def format_help(self) -> str:
+        return _grouped_help()
+
 
 def _command(
     group: argparse._SubParsersAction[_Parser], name: str, help_text: str,
 ) -> _Parser:
-    result = group.add_parser(name, help=help_text)
+    # Without a help entry argparse leaves the command out of its listing; it still parses.
+    result = group.add_parser(name) if help_text is argparse.SUPPRESS else group.add_parser(name, help=help_text)
     result.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                         help="emit JSON output")
     return result
@@ -45,7 +135,7 @@ def _command(
 def _group(
     commands: argparse._SubParsersAction[_Parser], name: str, help_text: str,
 ) -> argparse._SubParsersAction[_Parser]:
-    return _command(commands, name, help_text).add_subparsers(required=True, dest="action")
+    return _command(commands, name, help_text).add_subparsers(required=True, dest="action", metavar="ACTION")
 
 
 def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
@@ -55,7 +145,7 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     read.add_argument("task")
     read.add_argument("--all", action="store_true")
 
-    show = _command(commands, "show", "show one event in full")
+    show = _command(commands, "show", _HIDDEN)
     show.add_argument("event")
 
     tasks = _command(commands, "tasks", "list recent tasks on your channels")
@@ -65,13 +155,11 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     tasks.add_argument("--all", action="store_true", help="include completed tasks")
 
     task = _group(commands, "task", "create, assign, discover, claim or complete tasks")
-    claim = _command(task, "claim", "claim an assigned task")
-    target = claim.add_mutually_exclusive_group(required=True)
-    target.add_argument("task", nargs="?")
-    target.add_argument("--ready", metavar="CHANNEL")
-    checkout = claim.add_mutually_exclusive_group(required=True)
-    checkout.add_argument("--worktree")
-    checkout.add_argument("--new-worktree", action="store_true")
+    claim = _command(task, "claim", "claim, check, or recover your own stale claim")
+    claim.add_argument("task")
+    checkout = claim.add_mutually_exclusive_group()
+    checkout.add_argument("--worktree", help="a fresh claim in this checkout")
+    checkout.add_argument("--new-worktree", action="store_true", help="a fresh claim in a generated checkout")
     claim.add_argument("--cause")
     create = _command(task, "create", "create a ready task")
     create.add_argument("channel")
@@ -81,17 +169,17 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     create.add_argument("--group")
     create.add_argument("--reviewer")
     create.add_argument("--owned-file", action="append", default=[])
-    upcoming = _command(task, "next", "list claimable tasks")
+    upcoming = _command(task, "next", _HIDDEN)
     upcoming.add_argument("--channel")
-    assign = _command(task, "assign", "set the task's builder or reviewer")
+    assign = _command(task, "assign", "route a task by its state (builder, team or reviewer)")
     assign.add_argument("task")
     assign.add_argument("--builder")
-    assign.add_argument("--team")
-    assign.add_argument("--claim")
-    assign.add_argument("--reviewer")
-    assign.add_argument("--reviewer-pool", metavar="A,B,...",
-                        help="any eligible member may give the verdict; the first is the assigned reviewer")
-    move = _command(task, "move", "move a ready or stale task to another team as channel lead")
+    assign.add_argument("--team", help="move to this team (needs --cause)")
+    assign.add_argument("--reviewer", metavar="NAME or A,B,...",
+                        help="a comma list sets a pool: any eligible member may give the verdict; the first is assigned")
+    assign.add_argument("--restart", action="store_true", help="stale task: the same builder starts a new checkout")
+    assign.add_argument("--cause", help="event on this task that prompted a stale or team change")
+    move = _command(task, "move", _HIDDEN)
     move.add_argument("task")
     move.add_argument("--team", required=True, help="existing destination team")
     move.add_argument("--builder", help="reserve the task for this eligible destination builder")
@@ -105,14 +193,14 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     own.add_argument("task")
     own.add_argument("path")
     own.add_argument("--cause", required=True)
-    grant = _command(task, "grant", "grant one free file to a task as channel lead")
+    grant = _command(task, "grant", _HIDDEN)
     grant.add_argument("task")
     grant.add_argument("path")
     grant.add_argument("--cause", required=True)
-    reclaim = _command(task, "reclaim", "recover your stale claim in the same checkout")
+    reclaim = _command(task, "reclaim", _HIDDEN)
     reclaim.add_argument("task")
     reclaim.add_argument("--cause")
-    done = _command(task, "done", "record the merge of the current passing review")
+    done = _command(task, "done", _HIDDEN)
     done.add_argument("task")
     done.add_argument("--merged", required=True)
     done.add_argument("--cause", required=True)
@@ -122,15 +210,15 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     pr.add_argument("--url", required=True)
     pr.add_argument("--head", required=True)
 
-    merged = _command(task, "merged", "verify the reviewed commit is an ancestor and close the task")
+    merged = _command(task, "merged", _HIDDEN)
     merged.add_argument("task")
     merged.add_argument("--merge-sha", required=True)
 
 
 def _role_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     for role in ("lead", "coordinator", "team"):
-        roles = _group(commands, role, "manage channel or team roles")
-        take = _command(roles, "take", "take or replace the role holder")
+        roles = _group(commands, role, "manage team roles" if role == "team" else _HIDDEN)
+        take = _command(roles, "take", _HIDDEN)
         take.add_argument("channel")
         take.add_argument("--replace", action="store_true")
         take.add_argument("--expect", metavar="HOLDER:GENERATION")
@@ -163,7 +251,7 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     accept.add_argument("--commit", required=True, help="the current review request's commit")
     accept.add_argument("--reason", required=True)
 
-    decision = _group(commands, "decision", "request an owner decision")
+    decision = _group(commands, "decision", _HIDDEN)
     ask = _command(decision, "ask", "ask the owner to choose an option")
     ask.add_argument("task")
     ask.add_argument("question")
@@ -186,7 +274,7 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
 
 
 def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
-    pickup = _command(commands, "pickup", "pick up an exact request")
+    pickup = _command(commands, "pickup", _HIDDEN)
     pickup.add_argument("event")
     pickup.add_argument("--commit")
 
@@ -204,10 +292,10 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
 
 def parser() -> argparse.ArgumentParser:
     """Construct the board command parser."""
-    parser = _Parser(prog="board", description="Work with the local Agent Board.")
+    parser = _RootParser(prog="board", description="Work with the local Agent Board.")
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     parser.add_argument("--as", dest="selector", metavar="NAME@HANDLE")
-    commands = parser.add_subparsers(required=True, dest="command")
+    commands = parser.add_subparsers(required=True, dest="command", metavar="COMMAND", parser_class=_Parser)
     _doc_commands(commands)
 
     init = _command(commands, "init", "set up a Git repository and install the agent-board skill")
@@ -215,7 +303,14 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--force", action="store_true", help="replace existing agent-board skill symlinks pointing elsewhere")
     init.add_argument("--no-ci", action="store_true", help="omit the GitHub Actions gate workflow")
     init.add_argument("--dev", action="store_true", help="allow skill links to an editable checkout")
+    init.add_argument(
+        "--link-skills", action="append", choices=TOOLS, metavar="TOOL",
+        help=f"link this tool's skill even if it is not detected ({', '.join(TOOLS)}); repeatable",
+    )
     init.set_defaults(execute_local=execute_cli)
+    uninstall = _command(commands, "uninstall", "remove package skill links and list project files")
+    uninstall.add_argument("--dry-run", action="store_true", help="list project files and preview skill link removal")
+    uninstall.set_defaults(execute_local=execute_cli)
     upgrade = _command(commands, "upgrade", "refresh the agent-board skill and check the server build")
     upgrade.add_argument("--dev", action="store_true", help="allow skill links to an editable checkout")
     upgrade.set_defaults(execute_local=execute_cli)
@@ -247,7 +342,8 @@ def parser() -> argparse.ArgumentParser:
         command_parser.add_argument("--role", help="role in a new agent name")
         command_parser.add_argument("--focus", help="optional 2–20 letters in a new agent name")
     mode = join.add_mutually_exclusive_group()
-    mode.add_argument("--resume", metavar="HANDLE")
+    mode.add_argument("--resume", metavar="HANDLE", nargs="?", const="",
+                      help="resume your window; without HANDLE, recover it from this host window")
     mode.add_argument("--helper", action="store_true")
     _command(commands, "whoami", "show window identity and saved claims")
     who = _command(commands, "who", "show who is present and what each member holds")
@@ -256,7 +352,7 @@ def parser() -> argparse.ArgumentParser:
     who.add_argument("--all", action="store_true", help="include archived (long idle) helpers")
 
     slots = _group(commands, "slot", "take turns running shared jobs")
-    take = _command(slots, "take", "wait in order for a named job slot")
+    take = _command(slots, "take", _HIDDEN)
     run_slot = _command(slots, "run", "hold a renewable slot while running a command")
     for acquiring in (take, run_slot):
         acquiring.add_argument("name")
@@ -275,9 +371,9 @@ def parser() -> argparse.ArgumentParser:
     _task_commands(commands)
     _role_commands(commands)
 
-    claims = _group(commands, "claim", "check a saved claim")
+    claims = _group(commands, "claim", _HIDDEN)
     _command(claims, "check", "verify this session can resume").add_argument("task")
-    _command(commands, "renew", "renew the current claim").add_argument("task")
+    _command(commands, "renew", _HIDDEN).add_argument("task")
     run = _command(commands, "run", "run a command while renewing the claim")
     run.add_argument("--max-seconds", type=float, default=3600.0,
                      help="runtime limit in seconds (default 3600, maximum 14400), before TASK")
@@ -300,10 +396,11 @@ def parser() -> argparse.ArgumentParser:
     wait.add_argument("--after", type=int, metavar="CURSOR", help="resume --follow after this delivery cursor (0 replays history)")
     wait.add_argument("--page-size", type=int, metavar="N", help="deliver up to N events per --follow request (1–50, default 16)")
     wait.add_argument("--retry-delay", type=float, metavar="SECONDS", help="pause between --follow reconnects (0.1–30, default 1)")
-    wait.add_argument("--timeout", default="30s")
+    wait.add_argument("--timeout", default="30s", metavar="D",
+                      help="seconds or minutes, 0 to 60m (default 30s; 0 checks once), for example 45s or 10m")
     wait.add_argument("--task", metavar="TASK", help="only return inbox entries from this task")
     wait.add_argument("--type", metavar="EVENT_TYPES", help="comma-separated public event types")
-    listen = _command(commands, "listen", "wait for inbox entries across consecutive short waits")
+    listen = _command(commands, "listen", _HIDDEN)
     listen.add_argument("--timeout", default="10m", help="overall duration in seconds or minutes (max 60m)")
     ack = _command(commands, "ack", "acknowledge inbox entries")
     ack.add_argument("ids", nargs="*", metavar="ID")
@@ -311,7 +408,7 @@ def parser() -> argparse.ArgumentParser:
     ack.add_argument("--type", metavar="EVENT_TYPES", help="filter --all by comma-separated public event types")
     ack.add_argument("--task", metavar="TASK", help="filter --all by task id")
 
-    takeover = _command(commands, "takeover", "take over a stale task")
+    takeover = _command(commands, "takeover", _HIDDEN)
     takeover.add_argument("task")
     checkout = takeover.add_mutually_exclusive_group(required=True)
     checkout.add_argument("--worktree")
@@ -321,6 +418,18 @@ def parser() -> argparse.ArgumentParser:
     takeover.add_argument("--base")
 
     return parser
+
+
+def _wait_duration(parser: argparse.ArgumentParser, text: str) -> float:
+    """Parse a wait duration (seconds or minutes, 0 to 60m); refuse with the limit named, never clamp."""
+    match = _DURATION.fullmatch(text)
+    if match is None:
+        cast(_Parser, parser).limit_error(
+            "--timeout takes seconds or minutes from 0 to 60m, for example 45s or 10m (0 checks once).")
+    seconds = float(match[1]) * (60 if match[2] == "m" else 1)
+    if not math.isfinite(seconds) or seconds > _WAIT_LIMIT:
+        cast(_Parser, parser).limit_error("--timeout is at most 60m. Use a value from 0 to 60m, for example 10m.")
+    return seconds
 
 
 def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -336,16 +445,19 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         if not argv:
             parser.error("missing command")
         args.argv = argv
-    if args.command == "join" and (args.helper or args.resume is not None) and args.kind is None:
-        parser.error("helper creation and resume require --kind")
+    if args.command == "join" and (args.helper or args.resume) and args.kind is None:
+        parser.error("helper creation and resume with a handle require --kind")
+    if args.command == "join" and args.resume == "" and args.name is None:
+        parser.error("join --resume without a handle needs the agent name")
     if args.command == "serve" and not 0 <= args.port <= 65535:
         parser.error("invalid port")
-    if args.command == "task" and args.action == "claim" and args.ready is not None and args.cause is not None:
-        parser.error("a caused claim must name its task")
-    if args.command == "task" and args.action == "assign" and args.reviewer_pool is not None and any(
-        value is not None for value in (args.builder, args.reviewer, args.team, args.claim)
-    ):
-        parser.error("--reviewer-pool is set on its own; assign the builder or team separately")
+    if args.command == "task" and args.action == "assign":
+        if args.builder is None and args.team is None and args.reviewer is None and not args.restart:
+            parser.error("name --builder, --team or --reviewer")
+        if args.reviewer is not None and "," in args.reviewer and (
+            args.builder is not None or args.team is not None or args.restart
+        ):
+            parser.error("a reviewer pool is set on its own; assign the builder or team separately")
     if getattr(args, "new_worktree", False) and (not args.task or not args.cause):
         parser.error("--new-worktree needs a named task and a cause")
     if args.command == "ack":
@@ -354,7 +466,7 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         if not args.all and (args.type is not None or args.task is not None):
             parser.error("ack filters require --all")
     if args.command == "listen":
-        duration = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?|\.[0-9]+)([sm]?)", args.timeout)
+        duration = _DURATION.fullmatch(args.timeout)
         if duration is None:
             parser.error("invalid listen duration")
         seconds = float(duration[1]) * (60 if duration[2] == "m" else 1)
@@ -364,13 +476,9 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.command == "wait":
         if not args.for_me and (args.type is not None or args.task is not None):
             parser.error("--type and --task require --for-me")
-        try:
-            timeout = float(args.timeout.removesuffix("s"))
-        except ValueError:
-            parser.error("invalid timeout")
-        if not math.isfinite(timeout) or timeout < 0:
-            parser.error("invalid timeout")
-        args.timeout = min(timeout, 30.0)
+        args.timeout_total = _wait_duration(parser, args.timeout)
+        # Dispatch still makes one server poll; chained polls up to timeout_total land with the new wait.
+        args.timeout = min(args.timeout_total, _WAIT_POLL)
         if args.follow:
             from . import cli_wait
 

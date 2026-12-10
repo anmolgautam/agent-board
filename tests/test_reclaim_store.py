@@ -19,6 +19,7 @@ from conftest import BUILDER, COORDINATOR, OWNER, REPLACEMENT, REVIEWER, add_wor
 
 CHANNEL = "#reclaim"
 DAY = 24 * 60 * 60
+OTHER_REVIEWER = "claude-reviewer-2"
 
 
 @dataclass
@@ -212,14 +213,23 @@ def test_reclaim_refuses_different_checkout_in_same_repository(recovery):
     assert recovery.store.authenticate(recovery.proof).name == BUILDER
 
 
-def test_assignment_after_acquisition_refuses_stale_reclaim(recovery):
+def test_reviewer_assignment_after_acquisition_keeps_stale_reclaim(recovery):
+    recovery.store.join(OTHER_REVIEWER, "claude", channels=[CHANNEL], team=recovery.handoff().team)
     recovery.expire()
-    recovery.store.task_assign(COORDINATOR, recovery.task, reviewer=REVIEWER)
-    with pytest.raises(ClaimChanged):
-        recovery.reclaim()
-    assert recovery.handoff().state == "stale"
-    assert recovery.events("claim.reclaimed") == []
-    assert recovery.store.authenticate(recovery.proof).name == BUILDER
+    recovery.store.task_assign(COORDINATOR, recovery.task, reviewer=OTHER_REVIEWER)
+    claim, proof = recovery.reclaim()
+    assert recovery.handoff().state == "building"
+    assert recovery.handoff().claim_id == claim.id
+    assert recovery.store.authenticate(proof).name == BUILDER
+
+
+def test_same_reviewer_assignment_is_refused_and_keeps_stale_reclaim(recovery):
+    recovery.expire()
+    with pytest.raises(BoardError) as refusal:
+        recovery.store.task_assign(COORDINATOR, recovery.task, reviewer=REVIEWER)
+    assert refusal.value.details.get("why") == "noop_assign"
+    claim, _ = recovery.reclaim()
+    assert recovery.handoff().claim_id == claim.id
 
 
 def test_cancellation_refuses_explicit_reclaim(recovery):
@@ -265,6 +275,7 @@ def test_reclaim_rolls_back_on_failed_event_append(recovery, monkeypatch):
 
 @pytest.mark.parametrize("other", ["reclaim", "takeover", "assign", "cancel"])
 def test_reclaim_races_other_task_writes(recovery, other):
+    recovery.store.join(OTHER_REVIEWER, "claude", channels=[CHANNEL], team=recovery.handoff().team)
     recovery.expire()
     barrier = Barrier(2, timeout=5)
 
@@ -280,7 +291,7 @@ def test_reclaim_races_other_task_writes(recovery, other):
                         from_claim=recovery.claim.id, base=head(recovery.checkout),
                     )
                 if operation == "assign":
-                    return store.task_assign(COORDINATOR, recovery.task, reviewer=REVIEWER)
+                    return store.task_assign(COORDINATOR, recovery.task, reviewer=OTHER_REVIEWER)
                 return store.task_cancel(COORDINATOR, recovery.task, "Superseded")
             except BoardError as error:
                 return error
@@ -301,11 +312,10 @@ def test_reclaim_races_other_task_writes(recovery, other):
     elif other == "takeover":
         assert len(reclaimed) + len(recovery.events("takeover")) == 1
     elif other == "assign":
+        # A reviewer change leaves the builder's claim recoverable in either order.
         assignment, = recovery.events("task.assign")
-        if reclaimed:
-            assert int(reclaimed[0].id[2:]) < int(assignment.id[2:])
-        else:
-            assert recovery.handoff().state == "stale"
+        assert assignment.data["reviewer"] == OTHER_REVIEWER
+        assert len(reclaimed) == 1 and recovery.handoff().state == "building"
         with pytest.raises(BoardError):
             recovery.reclaim()
     else:

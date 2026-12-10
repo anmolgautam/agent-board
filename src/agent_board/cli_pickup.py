@@ -1,9 +1,8 @@
-"""CLI requests and output for pickup and wake commands."""
+"""CLI requests and output for the wake commands (pickup moved to cli_ack)."""
 
 import argparse
 from collections.abc import Callable
 import re
-from urllib.parse import quote
 
 from .client import Client, InvalidResponse
 from .errors import BoardError
@@ -31,38 +30,6 @@ def _text(record: dict[str, object], key: str) -> str:
     if not isinstance(value, str):
         raise InvalidResponse()
     return value
-
-
-def pickup(
-    args: argparse.Namespace, client: Client,
-) -> tuple[dict[str, object], dict[str, object], str]:
-    """Request pickup and validate the exact event before rendering."""
-    event = quote(args.event, safe="")
-    result = client.request("POST", f"/events/{event}/pickup", commit=args.commit)
-    request = _record(_field(result, "request"))
-    data = _record(_field(request, "data"))
-    subject = _line(_text(request, "subject"))
-    match _text(request, "type"):
-        case "review.request":
-            label = f"review request {subject} at {_line(_text(data, 'commit'))}"
-        case "doc.review.request":
-            version = _field(data, "version")
-            if type(version) is not int or version <= 0:
-                raise InvalidResponse()
-            label = f"review request {subject} at v{version}"
-        case "question.ask":
-            label = f"question {_line(_text(data, 'question_id'))} on {subject}"
-        case "decision.answer":
-            label = f"owner answer {_line(_text(data, 'decision_id'))} on {subject}"
-        case "task.create" | "task.assign" | "task.move":
-            label = f"assignment on {subject}"
-        case _:
-            raise InvalidResponse()
-    receipt = _record(_field(result, "receipt"))
-    request_id = _text(request, "id")
-    if request_id != args.event or _text(receipt, "type") != "pickup" or _text(receipt, "cause") != request_id:
-        raise InvalidResponse()
-    return result, request, f"picked up {_line(request_id)} ({label})"
 
 
 def _wake_value(reply: dict[str, object], key: str) -> str:
@@ -146,9 +113,7 @@ def wake(
 
 
 def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
-    """Explain how to recover from pickup and wake errors."""
-    if args.command == "pickup" and error.code == "not_found":
-        return "Check the event id. If the board predates W2, ask the lead to restart it on the current version."
+    """Explain how to recover from wake errors."""
     if args.command != "wake":
         return None
     if error.code == "not_found":

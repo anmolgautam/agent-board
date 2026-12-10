@@ -20,14 +20,14 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 | Control-channel lead | `wake approve` authorize a Codex window's wake handshake |
 | Helper or its parent | `wake parent-route` change delivery of helper request copies |
 | Codex window | `wake enable` request a binding · `wake confirm` prove delivery in this chat · `wake show` inspect status · `wake disable` turn off the binding |
-| Owner operations | `init` set up a project and skill links · `upgrade` refresh links and check server build · `up` start the service · `open` open the owner UI · `repo attach` bind the project and working branch · `down` stop the service · `serve` run the service in the foreground |
+| Owner operations | `init` set up a project and skill links · `uninstall` remove matching user skill links and list retained project files · `upgrade` refresh links and check server build · `up` start the service · `open` open the owner UI · `repo attach` bind the project and working branch · `down` stop the service · `serve` run the service in the foreground |
 
 ## Names and selectors
 
 New names follow `<tool>-<role>[-<focus>]`. Use lead, coordinator, builder, reviewer,
 designer, planner, security or helper. To request `codex-builder-ui`, use `--kind codex
 --role builder --focus ui`, or give the matching name. Focus takes 2–20 letters.
-Grok Build uses `grok`. With `--kind other` the prefix is the first alphanumeric word of
+Grok Build uses `grok`. A shell tool without a named kind can join with `--kind other --tool "Gemini CLI"`. The optional display name accepts 1–40 ASCII letters, digits, spaces, periods or hyphens. With `--kind other` the prefix is the first alphanumeric word of
 `--tool` in lowercase. Use the prefix `other` when the word is missing, reserved
 (claude, codex, cursor, grok, opencode, or starting with owner), or over 27 characters.
 For review independence, two generic tools count as separate models when their original
@@ -46,7 +46,7 @@ The message says what to do. The common ones:
 | `stale_verdict` / `stale_pickup` | A newer request exists. Read the thread; use its commit and event. |
 | `already_claimed`, `worktree_in_use` | Check the handoff. If a failed claim left your own generated checkout, confirm no other claim holds it, then retry with the correct cause and `--worktree DIR`. Leave another holder’s checkout alone. |
 | `no_reviewer` | Ask the lead to assign one. |
-| `files_overlap`, `not_allowed` | For a refused reviewer, check vendor independence and ask the lead for an eligible reviewer. Otherwise ask the lead about route or ownership. |
+| `files_overlap`, `not_allowed` | For a refused reviewer, check vendor independence and ask the lead for an eligible reviewer. The `reviewer_kind` reason means both agents use the same tool. For a one-tool task, see the lead card’s owner sign-off procedure. Otherwise ask the lead about route or ownership. |
 | `claim_changed` | Read the handoff. After a stale reassignment, follow the builder card’s recovery table. |
 | `stale_pass` | Cite the current passing verdict as `--cause`. |
 | `cause_reused` | Repeat the original arguments, or use a new `--cause` event. |
@@ -58,4 +58,6 @@ The message says what to do. The common ones:
 | `session_replaced` | After your own resume or reclaim, use the new selector it printed. Otherwise stop and notify the launcher. |
 | `sandbox_denied` | Tell the launcher which board or Git operation was denied so they can grant access to the selected checkout or socket. Keep the task in its claimed checkout. |
 
-Exit codes: 0 ok, 1 wait timeout or lost claim, 2 usage, 3 board error, 130 interrupt.
+A successful numbered join can warn of another agent with the same base name. Helpers are excluded and different focuses can join silently. Resume the earlier identity if it is yours.
+
+Exit codes: 0 success, 1 wait timeout (also raw wait replacement), lost claim or uncleared ack, 2 usage, 3 board error, 4 replaced listener, 124 run time limit, 130 interrupt.

@@ -200,14 +200,14 @@ def test_ten_short_timeouts_and_ten_reconnects_keep_cursor_and_retry_pacing(monk
     ["wait"], ["wait", "--needs-me"], ["wait", "--for-me"], ["listen"],
 ])
 def test_legacy_wait_cli_retries_admission_once_per_streak(argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    from agent_board import cli, client
+    from agent_board import cli, cli_wait, client
     from agent_board.clock import FakeClock
     from agent_board.errors import TooManyWaiters
     from agent_board.store_identity import Session
 
     clock = FakeClock()
     monkeypatch.setattr(client, "monotonic", clock.now)
-    monkeypatch.setattr(cli, "monotonic", clock.now)
+    monkeypatch.setattr(cli_wait, "monotonic", clock.now)
     monkeypatch.setattr(client, "sleep", clock.advance)
     monkeypatch.setattr(Paths, "read_session", lambda *args: Session("worker", "abc", "unused"))
     attempts: list[float] = []
@@ -325,3 +325,18 @@ def test_listen_carries_retry_after_across_short_poll_boundary(monkeypatch: pyte
     assert window.request("GET", "/wait", timeout=5, deadline=10) == {"entries": []}
     assert len(attempts) == 2 and 4 <= attempts[1] <= 4.5
     assert capsys.readouterr().err.count("too_many_waiters") == 1
+
+
+def test_follow_exits_four_when_another_wait_replaces_it(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_board import cli
+    from agent_board.store_identity import Session
+
+    monkeypatch.setattr(Paths, "read_session", lambda *args: Session("worker", "abc", "unused"))
+    events = [{"id": "e-1", "task_id": "T1", "type": "post", "author": "worker", "data": {"text": "x"}, "cursor": 3},
+              {"replaced": True}]
+    monkeypatch.setattr(Client, "wait_stream", lambda self, **kwargs: iter(events))
+    monkeypatch.setattr(sys, "argv", ["board", "--as", "worker@abc", "wait", "--follow"])
+    assert cli.main() == 4
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("e-1 T1 worker post x [cursor 3]")
+    assert lines[1].startswith("replaced") and "stop this loop" in lines[1]

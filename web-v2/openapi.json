@@ -1359,6 +1359,53 @@
         "title": "Listing",
         "type": "object"
       },
+      "NotListeningItem": {
+        "additionalProperties": false,
+        "description": "A live agent with pending actions and no open wait past the threshold.",
+        "properties": {
+          "idle_seconds": {
+            "title": "Idle Seconds",
+            "type": "integer"
+          },
+          "oldest_at": {
+            "format": "date-time",
+            "title": "Oldest At",
+            "type": "string"
+          },
+          "oldest_event": {
+            "title": "Oldest Event",
+            "type": "string"
+          },
+          "oldest_task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Task"
+          },
+          "reason": {
+            "enum": [
+              "action",
+              "inbox_backlog"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idle_seconds",
+          "oldest_event",
+          "oldest_task",
+          "oldest_at",
+          "reason"
+        ],
+        "title": "NotListeningItem",
+        "type": "object"
+      },
       "OpenDecision": {
         "additionalProperties": false,
         "description": "An unresolved owner decision and its thread event.",
@@ -1642,6 +1689,16 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "not_listening": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotListeningItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "pickup": {
             "$ref": "#/components/schemas/PresenceCount"
@@ -2852,6 +2909,23 @@
             ],
             "title": "Builder"
           },
+          "close_basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "merge_verified",
+                  "lead_recorded",
+                  "owner_signoff",
+                  "closed_unmerged"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Basis"
+          },
           "coordinator": {
             "anyOf": [
               {
@@ -2947,6 +3021,17 @@
             ],
             "title": "Reviewer"
           },
+          "signoff_recorded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signoff Recorded By"
+          },
           "state": {
             "enum": [
               "ready",
@@ -2980,6 +3065,8 @@
           "coordinator",
           "next_to_act",
           "review_request_id",
+          "close_basis",
+          "signoff_recorded_by",
           "current_verdict",
           "open_findings",
           "open_decisions"
@@ -3060,11 +3147,18 @@
       },
       "TaskDonePayload": {
         "additionalProperties": false,
-        "description": "Reviewed task's merge commit.",
+        "description": "Merge commit, or null when the lead closed without a merge.",
         "properties": {
           "merged_commit": {
-            "title": "Merged Commit",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Commit"
           }
         },
         "required": [

@@ -185,7 +185,7 @@ def refusal_text(
     if team and recovery == "move":
         # Only a move may change the builder of a task that is no longer ready.
         destination = to_team or "<team>"
-        return f"Task {task_id} is on team {team}. Fix: board task move {task_id} --team {destination} --builder {agent} --cause <event>"
+        return f"Task {task_id} is on team {team}. Fix: board task assign {task_id} --team {destination} --builder {agent} --cause <event>"
     if team:
         return f"Task {task_id} is on team {team}. Fix: board task assign {task_id} --{role} {agent}"
     return f"Task {task_id} is not on a team. Fix: board task assign {task_id} --team <team>"

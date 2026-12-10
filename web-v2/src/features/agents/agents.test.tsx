@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentsTab } from "./index";
 
-const { longRoster } = vi.hoisted(() => ({ longRoster: { value: false } }));
+const { longRoster, notListening } = vi.hoisted(() => ({ longRoster: { value: false }, notListening: { value: false } }));
 
 vi.mock("../../data", () => ({
   usePresence: ({ before }: { before?: string }) => {
@@ -15,6 +15,21 @@ vi.mock("../../data", () => ({
         data: {
           items: [{ ...agent, name: `agent-${page}`, status: "active" }],
           next_cursor: page < 11 ? String(page + 1) : null,
+        },
+      };
+    }
+    if (notListening.value) {
+      return {
+        status: "success",
+        data: {
+          items: [
+            { ...agent, name: "ola", status: "active", team: "claude",
+              not_listening: { idle_seconds: 720, oldest_event: "e-41", oldest_task: "T7", oldest_at: "2026-12-08T10:00:00Z", reason: "action" } },
+            { ...agent, name: "wen", status: "waiting", team: "claude", not_listening: null },
+            { ...agent, name: "uma", status: "active", team: "claude",
+              not_listening: { idle_seconds: 900, oldest_event: "e-3", oldest_task: null, oldest_at: "2026-12-08T10:00:00Z", reason: "inbox_backlog" } },
+          ],
+          next_cursor: null,
         },
       };
     }
@@ -45,6 +60,7 @@ const agent = {
 afterEach(() => {
   cleanup();
   longRoster.value = false;
+  notListening.value = false;
 });
 
 it("lists active and inactive agents with visible work, identity, last seen and capped unread", () => {
@@ -104,4 +120,22 @@ it("shows Grok Build and the supplied or fallback tool name", async () => {
   expect(screen.getByText(/Grok Build/)).toBeTruthy();
   expect(screen.getByText(/Other agent/)).toBeTruthy();
   expect(screen.getByText(/Gemini CLI/).classList.contains("agent-meta")).toBe(true);
+});
+
+it("shows a not-listening agent with its oldest pending action and never flags one in a wait", async () => {
+  notListening.value = true;
+  const user = userEvent.setup();
+  render(<AgentsTab />);
+  const ola = screen.getByText("ola").closest("li");
+  expect(within(ola as HTMLElement).getByText("Not listening · 12 min")).toBeTruthy();
+  expect(within(ola as HTMLElement).getByText(/Oldest pending action e-41/)).toBeTruthy();
+  expect(within(ola as HTMLElement).getByText("T7")).toBeTruthy();
+  const wen = screen.getByText("wen").closest("li") as HTMLElement;
+  expect(within(wen).getByText("Waiting")).toBeTruthy();
+  expect(within(wen).queryByText(/Not listening/)).toBeNull();
+  const uma = screen.getByText("uma").closest("li") as HTMLElement;
+  expect(within(uma).getByText(/Unread backlog too large to check; oldest unread e-3/)).toBeTruthy();
+  await user.selectOptions(screen.getByLabelText("Status"), "not listening");
+  expect(screen.queryByText("wen")).toBeNull();
+  expect(screen.getByText("ola")).toBeTruthy();
 });

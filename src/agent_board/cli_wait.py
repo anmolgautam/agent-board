@@ -1,21 +1,232 @@
-"""Long-lived Unix inbox delivery for board wait --follow."""
+"""CLI for `wait` (chained polls, shown-once actions), the `whoami` pending list and `wait --follow`.
+
+`wait` chains server polls of at most 30 s up to `--timeout` and returns on the first page
+that brings an action, info line or roster notice. Each event line starts with its id;
+each action is followed by a `clear:` line built from fixed text and validated ids only.
+Every classified poll opts in to server show-once (`show_once: true`): the server hides an
+action from this window for 30 minutes after it wrote it, and reports how many pending
+actions a page or timeout left out (`backlog`). The client keeps no record of its own.
+"""
+from __future__ import annotations
 
 from argparse import Namespace
 import os
+import re
+import sys
+from time import monotonic, sleep
 from typing import TYPE_CHECKING
+from urllib.error import URLError
 
+from . import cli_ack
 from .cli_identity import resolve_acting
-from .client import Client
-from .errors import IdentityConflict
+from .client import Client, InvalidResponse, Unreachable
+from .errors import IdentityConflict, InvalidInput, NotAllowed
 from .paths import Paths
-from .store_identity import window
+from .release import RESTART_COMMAND
+from .store_identity import canonical_name, window
 
 if TYPE_CHECKING:
-    from .cli import _Output
+    from .cli import _Output, _Session
+
+COMMANDS = frozenset({"wait", "listen", "ack", "pickup", "whoami"})
+EXIT_TIMEOUT = 1
+EXIT_ERROR = 3
+EXIT_REPLACED = 4
+_TIMEOUT: dict[str, object] = {"timeout": True}
+_REPLACED: dict[str, object] = {"replaced": True}
+_POLL_SECONDS = 30.0
+# Give the final poll time to deliver its reply after the server-side wait ends.
+_REPLY_GRACE_SECONDS = 2.0
+_REPLACED_LINE = "replaced: another wait for this identity took over; stop this loop"
+_OUTDATED_LINE = f"server_outdated: the board server is older than this CLI. Fix: restart it with {RESTART_COMMAND}"
+
+_EVENT = re.compile(r"e-[1-9][0-9]{0,18}")
+_TASK = re.compile(r"T[1-9][0-9]{0,18}")
+_DOC = re.compile(r"DOC-[1-9][0-9]{0,18}")
+_QUESTION = re.compile(r"Q-[1-9][0-9]{0,18}")
+_COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
+_ASSIGNMENTS = frozenset({"task.create", "task.assign", "task.move"})
+_STALE = frozenset({"state.stale", "claim.stale"})
 
 
-def execute(args: Namespace, paths: Paths, output: "_Output") -> int:
-    """Render and flush one event at a time using the selected agent's proof."""
+def dispatch(args: Namespace, session: _Session, output: _Output) -> int:
+    """Run one of ``COMMANDS`` for the selected window and return its exit status."""
+    if args.command in {"ack", "pickup"}:
+        return cli_ack.run(args, session.client, output)
+    if args.command == "whoami":
+        return whoami(session, output)
+    total = float(args.timeout_total if args.command == "wait" else args.timeout)
+    mode = "needs_me" if getattr(args, "needs_me", False) else "all"
+    return wait(session.client, output, total=total, mode=mode)
+
+
+def wait(client: Client, output: _Output, *, total: float, mode: str) -> int:
+    """Chain polls for up to ``total`` seconds: 0 with a page, 1 on timeout, 4 when replaced.
+
+    Returns 3 when the server is older than this CLI and refuses ``show_once``.
+    """
+    deadline = monotonic() + total
+    reply_deadline = deadline + _REPLY_GRACE_SECONDS
+    while True:
+        started = monotonic()
+        poll_end = min(started + _POLL_SECONDS, deadline)
+        fields: dict[str, object] = {"timeout": max(0.0, poll_end - started), "mode": mode, "show_once": True}
+        try:
+            result = client.request("POST", "/wait", deadline=reply_deadline, **fields)
+        except InvalidInput:
+            # The CLI checks its own timeout and mode; only a server from before show_once refuses the body.
+            output.show({"error": "server_outdated", "fix": RESTART_COMMAND}, _OUTDATED_LINE, stream=sys.stderr)
+            return EXIT_ERROR
+        except Unreachable as error:
+            # The final long poll can hit the socket deadline before its timeout reply arrives.
+            cause = error.__context__
+            reason = cause.reason if isinstance(cause, URLError) else cause
+            if not (isinstance(reason, TimeoutError) and monotonic() >= deadline):
+                raise
+            result = _TIMEOUT
+        if result.get("replaced") is True:
+            output.show(result, _REPLACED_LINE)
+            return EXIT_REPLACED
+        if result.get("timeout") is not True:
+            text, _ = render(result)
+            output.show(result, text)
+            return 0
+        # A server that ends a poll early must not cause a busy retry loop.
+        remaining = poll_end - monotonic()
+        if remaining > 0:
+            sleep(remaining)
+        if monotonic() >= deadline:
+            break
+    output.show(result, _timeout_line(result))
+    return EXIT_TIMEOUT
+
+
+def _timeout_line(result: dict[str, object]) -> str:
+    """Say how many pending actions the server already showed this window, if any."""
+    backlog = result.get("backlog", 0)
+    if type(backlog) is not int or backlog < 0:
+        raise InvalidResponse()
+    line = "timeout"
+    if backlog == 1:
+        line += "; 1 pending action was already shown. See it with board whoami"
+    elif backlog:
+        line += f"; {backlog} pending actions were already shown. See them with board whoami"
+    if "waiting_for" in result:
+        line += f"\nwaiting on {_agent_name(result['waiting_for'])} to assign you a task"
+    return line
+
+
+def whoami(session: _Session, output: _Output) -> int:
+    """Show the identity, saved claims and every pending action with its clear line.
+
+    Reads ``GET /pending``, which is not a wait: it never replaces a running wait and never acks.
+    """
+    from .cli import _identity_line
+
+    agent = session.with_saved_claims()
+    pending = session.client.request("GET", "/pending")
+    text, _ = render(pending)
+    output.show({**agent, "pending": pending.get("entries")}, f"{_identity_line(agent)}\n{text or 'no pending actions'}")
+    return 0
+
+
+def render(result: dict[str, object]) -> tuple[str, list[str]]:
+    """Render a page and return its text and the action ids it shows.
+
+    Every event line starts with its id, and each action is followed by its clear line. Each
+    action entry also gains a ``clear`` field, so the JSON form carries the same command.
+    """
+    from .cli import _event, _record, _records, _routed_helpers
+
+    entries = _records(result.get("entries"))
+    routed = _record(result.get("routed", {}))
+    lines, actions = [], []
+    for event in entries:
+        line = _event(event, short=True, helpers=_routed_helpers(event, routed))
+        delivery = event.get("delivery")
+        if delivery in ("action", "info"):
+            event_id = _event_id(event)
+            line = f"{event_id} {delivery}{line.removeprefix(event_id)}"
+        lines.append(line)
+        if delivery == "action":
+            event["clear"] = clear_line(event)
+            lines.append(f"{_event_id(event)} clear: {event['clear']}")
+            actions.append(_event_id(event))
+    if "roster" in result:
+        roster = _record(result["roster"])
+        builders, more = roster.get("builders"), roster.get("more")
+        if not isinstance(builders, list) or type(more) is not int or more < 0:
+            raise InvalidResponse()
+        for value in builders:
+            name = _agent_name(value)
+            lines.append(f"{name} joined, not assigned (board task create ... --builder {name})")
+        if more:
+            lines.append(f"{more} more unassigned. See board who")
+    return "\n".join(lines), actions
+
+
+def _agent_name(value: object) -> str:
+    if not isinstance(value, str):
+        raise InvalidResponse()
+    try:
+        return canonical_name(value)
+    except (InvalidInput, NotAllowed) as error:
+        raise InvalidResponse() from error
+
+
+def clear_line(event: dict[str, object]) -> str:
+    """Return the command that clears one action, from fixed text and validated ids only."""
+    event_id = _event_id(event)
+    data = event.get("data")
+    values = data if isinstance(data, dict) else {}
+    subject = event.get("subject")
+    task = _valid(subject, _TASK)
+    fallback = f"board ack {event_id}"
+    match event.get("type"):
+        case "review.request":
+            commit = _valid(values.get("commit"), _COMMIT)
+            if task is None or commit is None:
+                return fallback
+            return (f"board ack {event_id} now, then board review verdict {task} --commit {commit} "
+                    f'--cause {event_id} pass|findings "..."')
+        case "doc.review.request":
+            doc, version = _valid(subject, _DOC), values.get("version")
+            if doc is None or type(version) is not int or version <= 0:
+                return fallback
+            return f'board doc review verdict {doc} --version {version} pass|findings "..."'
+        case "question.ask":
+            question = _valid(values.get("question_id"), _QUESTION)
+            return fallback if question is None else f'board answer {question} "..."'
+        case "decision.answer":
+            return f"act with --cause {event_id}, or {fallback}"
+        case kind if task is None:
+            return fallback
+        case kind if kind in _ASSIGNMENTS:
+            return f"board task claim {task} --new-worktree --cause {event_id}, or {fallback}"
+        case "verdict":
+            return f"{fallback} after board read {task}"
+        case "claim.lost":
+            return f"{fallback}; stop editing {task}"
+        case "post":
+            return f'reply with board post {task} "..." --cause {event_id}, or {fallback}'
+        case kind if kind in _STALE:
+            return f"board task claim {task} from your worktree; if refused, post once and wait for the lead"
+    return fallback
+
+
+def _valid(value: object, pattern: re.Pattern[str]) -> str | None:
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
+
+
+def _event_id(event: dict[str, object]) -> str:
+    event_id = _valid(event.get("id"), _EVENT)
+    if event_id is None:
+        raise InvalidResponse()
+    return event_id
+
+
+def execute(args: Namespace, paths: Paths, output: _Output) -> int:
+    """Stream deliveries one flushed line at a time; exit 4 when another wait replaces this one."""
     from .cli import _event
 
     selectors = {"@".join(window(value)) for value in (args.selector, os.environ.get("BOARD_AS")) if value is not None}
@@ -28,8 +239,9 @@ def execute(args: Namespace, paths: Paths, output: "_Output") -> int:
     client = Client(paths.socket, session)
     events = client.wait_stream(after=args.after, page_size=args.page_size or 16, timeout=args.timeout, retry_delay=args.retry_delay or 1)
     for event in events:
-        if event == {"replaced": True}:
-            output.show(event, "replaced")
-            return 1
+        if event == _REPLACED:
+            # Same exit as a plain wait, so two follow loops for one identity do not trade places forever.
+            output.show(event, _REPLACED_LINE)
+            return EXIT_REPLACED
         output.show(event, f"{_event(event, short=True)} [cursor {event['cursor']}]")
     return 0

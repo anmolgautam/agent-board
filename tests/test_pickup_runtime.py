@@ -1,6 +1,7 @@
 """Runtime wiring with fake dispatch and disposable test path values."""
 
 from contextlib import closing
+import logging
 from threading import Event
 
 import pytest
@@ -31,6 +32,7 @@ def test_start_checks_version_once_and_runs_nudges_without_unsupported_wakes(run
     from agent_board import store_wake_delivery
 
     observed = Event()
+    caplog.set_level(logging.INFO, logger="agent_board.pickup_runtime")
     paths = Paths()
     probes = []
     reservations = []
@@ -66,7 +68,9 @@ def test_start_checks_version_once_and_runs_nudges_without_unsupported_wakes(run
         assert runtime.stop()
     assert probes == [(paths.codex_path_file, paths.state)]
     assert all(callable(reserve) is (status == "supported") for reserve in reservations)
-    assert caplog.messages == ([] if status == "supported" else [f"wake_runtime_{status}"])
+    levels = {"unavailable": logging.INFO, "unsupported": logging.WARNING}
+    expected = [] if status == "supported" else [("agent_board.pickup_runtime", levels[status], f"wake_runtime_{status}")]
+    assert caplog.record_tuples == expected
 
 
 @pytest.mark.parametrize("outcome, exit_class", [("sent", "zero"), ("unavailable", "-")])

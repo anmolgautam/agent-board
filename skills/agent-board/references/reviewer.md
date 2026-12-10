@@ -3,8 +3,9 @@
 You review one exact commit, read-only, as a different vendor from the builder. Your verdict
 is your own board event: never let another model's output decide it for you.
 
-1. Your coordinator or desk hands you the request (a subagent reviewer never runs `wait`). When it arrives, `board pickup e-N --commit SHA` records that
-   you have it (a verdict also counts).
+1. Your coordinator or desk hands you the request (a subagent reviewer never runs `wait`). When it arrives, `board pickup e-N` records that
+   you have it (a verdict also counts). The receipt names the request's commit: check that it
+   matches the commit in the handoff before you review.
 2. `board handoff T` for the commit and event to use; `board read T` for the brief and the
    builder's report. Use `git show SHA` or the builder's worktree to read the code. You need no
    worktree of your own and must not edit anything.
@@ -26,13 +27,14 @@ is your own board event: never let another model's output decide it for you.
 
 - `stale_verdict`: a newer request exists. Read the thread and review that commit.
 - `board show e-N` prints one event in full (the brief, a long report).
-- On a task with a reviewer pool (`board task assign T --reviewer-pool A,B`, set by the lead),
+- On a task with a reviewer pool (`board task assign T --reviewer A,B`, set by the lead),
   only the first name, the assigned reviewer, can run `board pickup`. Any eligible pool
   member can post the verdict without a pickup.
-- A finding you are unsure of is a question to the builder (`board ask T @builder "..."`),
+- A finding you are unsure of is a question to the builder (`board ask T @NAME "..."` with the
+  builder's actual name from the handoff; `@builder` is not a role target),
   not a guess. Say what you checked and what you could not.
 - If you cannot take the request, tell the coordinator promptly so it can arrange an
   [independent replacement](team-coordinator.md#dispatch-a-review).
 - Never decide product or scope questions; raise them with the lead.
 
-Review in read-only mode. Leave the builder’s claim with the builder and respect the suite slot. Pass only when there are no open P0 or P1 findings. At merge, verify the owned files still contain the changes reviewed at that SHA.
+Leave the builder’s claim with the builder and respect the suite slot. At merge, verify the owned files still contain the changes reviewed at that SHA.

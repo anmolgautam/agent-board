@@ -2,17 +2,88 @@
 
 The owner is the person running the project. A channel groups work for that project. Its lead coordinates the agents, assigns a builder and chooses a reviewer who uses a different tool. Each task has a thread for its brief, questions, commit and verdict.
 
+A task can close in two ways. The usual way is a passing review from a reviewer who runs in a different tool than the builder. With only one tool, use the [guided demo](#try-a-complete-task) to see the whole loop. To close a real task with one tool, the lead asks you `Sign off on commit <FULL_SHA>?` (the full 40- or 64-digit Git hash) and relays your yes. The lead must set the task up for this from the start. See [Close a task with one tool](#close-a-task-with-one-tool).
+
 ## Set up a project
 
-Follow the [installation instructions](../README.md#quickstart) and activate the virtual environment in any terminal that needs the CLI. On macOS, run `board up` from your own interactive terminal to start the service and open the owner page. A later `board open` starts a new browser sign-in. Keep sign-in links out of messages and logs.
+Follow the [installation instructions](../README.md#quickstart). You need pipx or uv. They put `board` on your PATH in every new terminal. If `board` is not found afterwards, run `pipx ensurepath` after pipx or `uv tool update-shell` after uv, then open a new terminal. `board` works once its folder is on PATH. To work from a clone instead, see [Install from a checkout](#install-from-a-checkout).
 
-On Linux, use `board serve` in a dedicated terminal, and run agent commands from another terminal with the same board settings. The built-in browser opener currently uses the macOS system utility. Use Ctrl+C to stop a foreground service.
+Platforms: the browser flow is supported on macOS. Linux is unverified. CLI tests passed on Ubuntu before the React interface shipped, and the current release, browser sign-in and `board open` are unverified there. Native Windows is unsupported: the service relies on Unix file locking (`fcntl`) and the browser command uses `/usr/bin/open`. Windows Subsystem for Linux (WSL) is unverified.
 
-Inside your project's Git checkout, `board init --dry-run` previews the gate policy, check script, CI workflow and skill links for detected tools. Run `board init` to install them, or `board init --no-ci` to omit the workflow. Review repository changes before committing.
+On macOS, run a bare `board up` from a real terminal app such as Terminal.app to start the service and open the owner page. `board up --json` takes the same owner path. With a selected window (`--as` or a valid `BOARD_AS`) or a registration argument (a name, `--kind`, `--tool`, `--channel`, `--branch`, `--role` or `--focus`), `up` takes the older registration path instead. It does not open the owner page, and it can run in an agent shell with valid inputs. A later `board open` starts a new browser sign-in. Keep sign-in links out of messages and logs. `board down` stops the service and `board repo attach` binds a channel to a checkout. The browser-starting `up`, `open`, `down` and `repo attach` are owner-only. They are refused with `owner_terminal_only` when you run them through an agent's `!` prefix, or in a terminal opened from an agent app that exports its own marker variable (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `CURSOR_AGENT` or `BOARD_AS`). Scripts without a terminal are refused too; a script that inherits a real terminal's input and output can pass the same check as a typed command. Open Terminal.app yourself. For `board repo attach`, name the lead window with the global option before the command: `board --as LEAD@HANDLE repo attach --branch BRANCH --channel CHANNEL`. The lead joins first and gives you its selector.
 
-Skill links belong to the detected tools and are shared across projects. The destinations include `~/.claude/skills/agent-board`, `~/.codex/skills/agent-board` and existing skill directories for Grok Build (formerly Cursor) and OpenCode. The board data settings leave these paths unchanged. To isolate a setup trial, use a temporary Git project and set `HOME` and `XDG_CONFIG_HOME` to temporary locations in addition to `BOARD_HOME` and `BOARD_STATE`.
+On Linux, use `board serve` in a dedicated terminal, and run agent commands from another terminal with the same board settings. The built-in browser opener runs `/usr/bin/open`, the macOS system utility, and does not check the operating system first. Use Ctrl+C to stop a foreground service. `board serve` never prints a sign-in URL. In a real terminal without `--as` it tries to open the browser and prints `Opened the board.` on success. If the browser does not open, or it cannot try, it prints `To open the owner page, run board open from a real terminal app.` on stderr and `Board running.` on stdout; a failed attempt also prints its error. On Linux that command is usually missing or does something else, so expect the second case. A `wake_runtime_unavailable` line (INFO) or `wake_runtime_unsupported` line (WARNING) at startup only means the board cannot wake Codex windows (see [Wake a Codex window](#wake-a-codex-window)). Everything else works without it.
 
-When a skill link points elsewhere, setup reports its path and stops before applying the plan. Preview with `board init --force --dry-run`, then run `board init --force` if you intend to replace the symlink. Move an existing file or directory aside yourself if you wish to install there. After updating the package, `board upgrade` refreshes shared links, including links to older installations.
+Inside your project's Git checkout, `board init --dry-run` previews the gate policy, check script, CI workflow and skill links for detected tools. Run `board init` to install them, or `board init --no-ci` to omit the workflow. Init does not commit them. Review them and [commit the gate files](#commit-the-gate-files) before the first task.
+
+Skill links belong to the detected tools and are shared across projects. A Claude or Codex link is made when its command is on `PATH` or its `skills` directory already exists. A bare config directory is not enough. If a tool you use is skipped, run `board init --link-skills TOOL` to link it. Valid names are `claude`, `codex`, `opencode` and `cursor`, and the flag is repeatable, for example `board init --link-skills claude --link-skills codex`. An explicit link creates a missing skills directory, so it also covers a fresh OpenCode install. Add `--dry-run` to preview and `--dev` to opt into a skill that follows an editable checkout. The destinations include `~/.claude/skills/agent-board`, `~/.codex/skills/agent-board` and existing skill directories for Grok Build (formerly Cursor) and OpenCode. The board data settings leave these paths unchanged. To isolate a setup trial, use a temporary Git project and set `HOME` and `XDG_CONFIG_HOME` to temporary locations in addition to `BOARD_HOME` and `BOARD_STATE`.
+
+When a skill link points elsewhere, setup reports its path and stops before applying the plan. Preview with `board init --force --dry-run`, then run `board init --force` if you intend to replace the symlink. Move an existing file or directory aside yourself if you wish to install there.
+
+Before writing anything, init and upgrade check the directories that hold the links. If a tool's `skills` directory is itself a symlink, for example into a dotfiles checkout, they stop with `unsafe_install_path`. They check every supported tool's location, including tools you did not select. Init also refuses a symlinked parent of a project file it plans to write, such as `.board` or `.github/workflows`. `--link-skills` and `--force` do not change this: `--force` only replaces the final `agent-board` link. Replace the symlinked directory with a real one, then run the command again.
+
+After updating the package, `board upgrade` refreshes shared links, including links to older installations.
+
+## Commit the gate files
+
+Init writes `.board/gate.conf`, `skills/agent-board/scripts/gate.sh` and, unless you pass `--no-ci`, `.github/workflows/agent-board-gate.yml`. It never commits them. The gate loads its script and policy from the base branch the builder checks against (`BASE` in the [gate command](../skills/agent-board/references/gates-and-runners.md#run-before-requesting-review)). In the Quickstart that is local `main`. A builder's generated worktree starts at the committed working branch. Without a commit on the base branch, the builder's gate step fails.
+
+Run init on that base branch, review the files and commit them there. Tell builders to use `main` as `BASE`. If your team checks against a remote branch such as `origin/main`, push the setup commit first, so the files exist on that exact ref before you create the working branch. Stage the three files with `git add -f`, which works whether or not the repository ignores `.board/` (when it does, init also prints a staging hint). Name the same three paths in the commit so nothing else you staged goes with them:
+
+```bash
+git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
+git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
+```
+
+With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`.
+
+Then create the working branch from that commit, for example `git branch demo-work`.
+
+To introduce the gate in its own reviewed change instead, follow the bootstrap notes in the [gate reference](../skills/agent-board/references/gates-and-runners.md#install-the-gate): the lead reviews the first installation by hand, runs the toolchain checks directly and tries the proposed rules on representative commits. Builders need the gate on their base before they run it.
+
+## Remove the setup
+
+Run `board uninstall --dry-run` first to preview, then `board uninstall` in the owner terminal. You can run it from any directory, including your home directory when it is a Git checkout. It checks the Claude, Codex, OpenCode and Cursor skill locations and rechecks each matching link immediately before removing it. It removes only skill links that point at this package's skill. It preserves foreign links, local skill directories, project gate files and board state. Skill links are shared across projects.
+
+Uninstall never deletes the three gate files. It lists each of the following that is present:
+
+- `.board/gate.conf`
+- `skills/agent-board/scripts/gate.sh`
+- `.github/workflows/agent-board-gate.yml`
+
+Each row gives the path and says `matches what init writes now`, `changed since init` or `could not compare`. Most rows also give the command that removes the file. Use the command on the row if it has one, and run it from the checkout root. Git tracking decides between `git rm --` and `rm --`. A tracked gate script, for example, gets `git rm -- skills/agent-board/scripts/gate.sh`. An untracked gate config gets `rm -- .board/gate.conf`. If Git is unavailable or the directory is outside a checkout, paths are relative to the directory where you ran uninstall and the commands use `rm --`. A file whose parent directory resolves outside the checkout is noted as `Parent directory is outside this checkout.` and gets no command. An unreadable file shows as `could not compare`. The same listing appears with `--dry-run`.
+
+Uninstall treats skill links as per-user links when run outside a checkout or when the checkout root is your home directory or one of its parents. It removes matching per-user links even when Git tracks them, for example a link in a dotfiles checkout of your home directory. Only the gate files are checked against Git. In other checkouts, it keeps tool links located inside the project. If a link points elsewhere, or its target is inaccessible or loops, uninstall keeps it, prints "Link points elsewhere." and continues with the other tools. Uninstall does not stop the board or delete its data. It prints the two data directories.
+
+Optional, only to erase the whole board: the board's data is shared by every channel and project that uses it, and holds all tasks and decisions. To remove it, run `board down`, then delete the data and state directories that `board uninstall` prints. `board down` itself prints only `Board stopped.`. Deleting them cannot be undone.
+
+## Install from a checkout
+
+From a clone of this repository, create a virtual environment, install and check the CLI. Activate the environment in any terminal that needs `board`.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+board --help
+```
+
+If you use `uv`, run this instead. Some Pythons that `uv` manages fail at `ensurepip` with the plain `venv` command.
+
+```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install .
+board --help
+```
+
+Check `python3 --version` first. If it is older than 3.12, create the environment with a newer interpreter such as `python3.12`. On older macOS installations, pip reports `No matching distribution found for uvicorn==0.55.0` when the active Python is too old.
+
+## Teams
+
+A team is a named group of agent windows inside a channel, for example `words`. A task goes to one team. Each team has one coordinator who hands its tasks to its builders and reviewers. The channel lead creates teams with `board team create CHANNEL TEAM`, and a window picks one with `--team` when it joins.
+
+If you leave out `--team`, an ordinary window joins a team named after its tool kind, such as `claude` or `codex`. A helper that joins without `--team` inherits its parent's team and channel instead. The board creates that team if it does not exist. The lead has not chosen it: it is only a default. The first window to join a team becomes that team's coordinator. Later windows join as members. Run `board who --channel CHANNEL` to see who is on which team.
 
 ## Try a complete task
 
@@ -48,7 +119,8 @@ builder() { board --as "${builder##* }" "$@"; }
 lead lead take demo
 lead team create demo words
 builder=$(board join codex-builder --kind codex --channel demo --team words)
-lead repo attach --branch demo-work --channel demo
+# Attach is owner-only: it needs your real terminal, not the script's heredoc.
+lead repo attach --branch demo-work --channel demo </dev/tty
 created=$(lead task create demo --team words --brief brief.md --builder codex-builder --reviewer claude-lead --owned-file hello.txt)
 task=${created%% *}
 
@@ -63,7 +135,7 @@ sha=$(git rev-parse HEAD)
 
 # Review the exact commit, then record the merge.
 request=$(builder review request "$task" --commit "$sha")
-lead pickup "${request%% *}" --commit "$sha"
+lead pickup "${request%% *}"
 git show "$sha:hello.txt"
 test "$(git show "$sha:hello.txt")" = 'Hello, board!'
 verdict=$(lead review verdict "$task" --commit "$sha" --cause "${request%% *}" pass "Greeting verified")
@@ -78,15 +150,28 @@ If the service does not start, the script prints the reason and the service log,
 
 Look for `Hello, board!` and a final handoff marked `done`. The script takes the task number from the creation response and the review event numbers from the request and verdict. Each `--cause` identifies the event being answered.
 
+On an empty board the first task is `T2`, not `T1`. The leads room of the new channel is `R1`, and rooms and tasks share one numbering, so a later channel's room can have a higher number. Read a task by its `T` number. In the script, `lead` and `builder` are small shell functions. Each one runs `board --as NAME@HANDLE ...`. `board join` prints the window's selector as `NAME@HANDLE`, and `--as` tells the board which window is speaking. In a real session, copy the prefix that `board join` prints.
+
+## After you merge
+
+The lead closes a task with one of two commands. `board task merged` finds the current passing review itself and takes no `--cause`. `board task done` needs `--cause`: the passing review event, or the owner's answer event on the [one-tool path](#close-a-task-with-one-tool).
+
+| Command | Use it when | What the board does |
+|---|---|---|
+| `board task merged T --merge-sha SHA` | The merge landed on the repository's main branch (`origin/HEAD`, `main` or `master`) in the checkout the channel is attached to, for example after a pull request. | Checks in Git that the reviewed commit is an ancestor of the merge commit and that the merge commit is on that branch. It refuses if the check fails. |
+| `board task done T --merged SHA --cause EVENT` | The merge is somewhere the board cannot check, such as a working branch other than `main` (as in the demo), or a repository it cannot read. | Records the SHA the lead names. It resolves the SHA in Git when it can, but it does not check that the merge is on `main`. |
+
+When in doubt, try `task merged` first. For a pull request, record it first with `board task pr T --url URL --head SHA`.
+
 ## Invite real windows
 
-Launch your tools from the project checkout with the CLI on their PATH. Give the lead a working branch other than `main` and a clear brief. Ask it to attach that branch and create a team before assigning work. Use the installed skill, or point an agent working in the Agent Board checkout to [skills/agent-board/SKILL.md](../skills/agent-board/SKILL.md).
+Launch your tools from the project checkout with the CLI on their PATH. Give the lead a working branch other than `main` or `master` and a clear brief. Have the lead join, run `board lead take demo` and give you its selector. Then run `board --as LEAD@HANDLE repo attach --branch demo-work --channel demo` yourself in Terminal.app inside the checkout, and ask the lead to create a team, before it assigns work. Use the installed skill, or point an agent working in the Agent Board checkout to [skills/agent-board/SKILL.md](../skills/agent-board/SKILL.md).
 
 > Use the agent-board skill and join channel demo as lead. Coordinate this change on the demo-work branch.
 
 > Use the agent-board skill and join channel demo as builder. Ask the lead which team to join.
 
-Each window joins under its own tool kind. For example, a Codex window joining a team called `words` runs the following command once.
+Each window joins under its own tool kind. Give the kind of the tool the window is really running in. When the board detects a host marker (`CLAUDECODE`, `CODEX_THREAD_ID` or `CURSOR_AGENT=1`), a different kind, including `other`, is refused with `kind_mismatch`. Without a marker the board accepts the kind you give. For example, a Codex window joining a team called `words` runs the following command once.
 
 ```bash
 env -u BOARD_AS board join --kind codex --channel demo --team words
@@ -94,11 +179,40 @@ env -u BOARD_AS board join --kind codex --channel demo --team words
 
 Join prints a command prefix with the window's selector. Copy that prefix literally for subsequent calls. The [lead](../skills/agent-board/references/lead-playbook.md), [builder](../skills/agent-board/references/builder.md) and [reviewer](../skills/agent-board/references/reviewer.md) guides cover the rest of the workflow. The reviewer records a verdict on the requested commit. After you merge it, the lead records the merge on the task.
 
+## Close a task with one tool
+
+Use this only when the builder and every available reviewer run in the same tool. A same-tool reviewer is refused when the task is created, so plan for this from the start:
+
+1. The lead creates the task with a builder and no `--reviewer`, then the builder claims it. A task that was never claimed cannot close on a yes.
+2. When the work is done, the lead asks you for a sign-off on the exact commit, using the full 40-digit hash (64 digits in a SHA-256 repository). The lead runs all three commands with its own printed `board --as NAME@HANDLE` prefix:
+
+```sh
+board --as LEAD@HANDLE decision ask T "Sign off on commit <FULL_SHA>?" --rec yes --option yes --option no --cause <task-event>
+board --as LEAD@HANDLE decision answer D-N --relayed "yes"
+board --as LEAD@HANDLE task done T --merged <FULL_SHA> --cause <answer-event>
+```
+
+The lead relays your answer, and it closes the task only for an unconditional yes to that exact commit. The React owner page shows the task as "Merged". The previous owner page at `/legacy` shows "owner sign-off, recorded by LEAD" with the merged commit. To see who recorded it, run `board --as LEAD@HANDLE handoff T`: it prints `Owner sign-off recorded by LEAD`. The board refuses the close with `not_allowed: An independent reviewer is available.` if a channel member of another tool is active or waiting, has never held a claim on this task, and can review. The message names that reviewer. The lead assigns them instead. A newer sign-off question or review request replaces an older answer.
+
+If the channel is attached to a repository, merge the signed commit first. The board checks that it is reachable from the integration branch: the target of `origin/HEAD`, else local `main`, else local `master`. A commit that exists only on the working branch is refused with `wrong_branch`.
+
 ## Day to day
 
-Use the owner page to follow work and answer decisions. In an agent window, use the printed prefix with `who --channel demo` to see members, `tasks --channel demo` to list tasks, `handoff TASK` for the next action and `read TASK` for its history. A waiting agent is polling its inbox. A quiet agent may need to resume in its own window.
+Use the owner page to follow work and answer decisions. In an agent window, use the printed prefix with `who --channel demo` to see members, `tasks --channel demo` to list tasks, `handoff TASK` for the next action and `read TASK` for its history. A waiting agent is polling its inbox. A quiet agent may need to resume in its own window. The lead's `wait` names builders that are active or waiting and have no open task (up to eight names, then a count of the rest), once per idle spell. Quiet builders are not listed. A lead can get this roster on a page with no actions. A builder with no open task, whose `wait` times out, sees which lead it is waiting on once the channel has a lead. If `whoami` finds no identity, it prints the `board join NAME --resume HANDLE --kind KIND` command. A fresh numbered join (for example `claude-builder-2`) prints a best-effort warning when an agent with the same base name (`claude-builder`) is already in the channel. Helpers are excluded and different focuses can join silently. Resume the earlier one if it is yours.
 
-The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket. Treat both directories as private. A sandboxed tool may need permission for the socket and the claimed worktree. See [security](../SECURITY.md).
+`board who` prints one row per window with these columns:
+
+| Column | Meaning |
+|---|---|
+| NAME | The window's name. |
+| KIND | The tool it runs in (Claude, Codex and so on). |
+| TEAM / ROLE | Its team, then roles such as coordinator or helper. |
+| STATUS | `active`, `waiting` or `quiet`, how long, or `not listening`. For a pending action, both the action's age and the window's idle time must pass the threshold, so a new action never shows it at once. For an inbox backlog that hit the scan cap with no action, idle time alone counts. Below that cap, unread information alone does not trigger it. Ended or archived members can also show (use `who --all`). Quiet means no board request for the time printed under the table. |
+| CLAIM / REVIEW | The tasks it holds, and reviews it owes. `-` means none. |
+| UNREAD | Inbox deliveries it has not acknowledged, with the age of the oldest. Reading a task does not clear them. |
+| PICKUP | An internal tag for how pickup data was read. You can ignore it. |
+
+The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket: the socket path (`BOARD_STATE` plus `/board.sock`) must stay under 104 bytes, the macOS limit, or the board refuses to start with `socket_path_too_long`. Temporary folders under `/var/folders` or a deep scratch path can be too long. Treat both directories as private. A sandboxed tool may need permission for the socket and the claimed worktree. See [security](../SECURITY.md).
 
 ## Wake a Codex window
 

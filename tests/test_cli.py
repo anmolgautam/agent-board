@@ -110,10 +110,8 @@ def test_whoami_reports_unreachable_without_reflecting_the_request(cli):
 
 
 def test_ready_claim_saves_only_session_metadata(cli, http_board):
-    result = cli.call(BUILDER, "task", "claim", "--ready", CHANNEL, "--worktree", ".")
-    assert result.returncode == 1 and result.stdout.strip() == "nothing ready"
     task = http_board.create()["task_id"]
-    claim = cli.data(BUILDER, "task", "claim", "--ready", CHANNEL, "--worktree", ".")
+    claim = cli.data(BUILDER, "task", "claim", task, "--worktree", ".")
     assert claim["task_id"] == task
     saved = Path(cli.env["BOARD_STATE"]) / "claims" / BUILDER / f"{task}.json"
     assert json.loads(saved.read_text()) == {
@@ -169,8 +167,8 @@ def test_wait_outputs_timeout_and_returns_entries_without_acking(cli, http_board
     entries = cli.data(BUILDER, "wait", "--for-me", "--timeout", "1")["entries"]
     event, = entries
     assert printed == f"{event['id']} {event['task_id']} {COORDINATOR} task.create Clear old tool results"
-    assert cli.data(BUILDER, "ack", event["id"]) == {"acked": 1}
-    assert cli.data(BUILDER, "ack", event["id"]) == {"acked": 0}
+    assert cli.data(BUILDER, "ack", event["id"])["results"][0]["acked"] == 1
+    assert cli.data(BUILDER, "ack", event["id"])["results"][0]["acked"] == 0
 
 
 def test_wait_type_selects_multiple_event_types_without_acking(cli, http_board):
@@ -239,7 +237,13 @@ def test_replayed_claim_does_not_replace_a_newer_saved_takeover(cli, http_board,
     add_worktree(http_board.repo, newer_tree)
     newest = cli.data(BUILDER, "takeover", task, "--from", second["id"], "--worktree", str(newer_tree), cwd=newer_tree)
 
-    assert cli.data(BUILDER, *original_args) == first
+    # A historical replay from the old checkout is now a check of the live claim there, which refuses.
+    saved = Path(os.environ["BOARD_STATE"]) / "claims" / BUILDER / f"{task}.json"
+    before = saved.read_text()
+    replay = cli.call(BUILDER, *original_args)
+    assert replay.returncode == 3 and replay.stderr.startswith("worktree_mismatch"), replay.stderr
+    assert saved.read_text() == before
+    assert cli.data(COORDINATOR, "handoff", task)["claim_id"] == newest["id"]
     assert cli.data(BUILDER, "claim", "check", task, cwd=newer_tree)["id"] == newest["id"]
 
 

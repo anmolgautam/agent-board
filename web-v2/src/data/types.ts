@@ -125,6 +125,14 @@ export interface PresenceCount {
   count: number;
 }
 
+export interface NotListening {
+  idle_seconds: number;
+  oldest_at: string;
+  oldest_event: string;
+  oldest_task: string | null;
+  reason: "action" | "inbox_backlog";
+}
+
 export interface PresenceItem {
   claims: Array<PresenceClaim>;
   claims_more: boolean;
@@ -132,6 +140,7 @@ export interface PresenceItem {
   tool_name?: string | null;
   last_seen_at: string | null;
   name: string;
+  not_listening?: NotListening | null;
   pickup: PresenceCount;
   reviews_more: boolean;
   reviews_owed: Array<PresenceReview>;

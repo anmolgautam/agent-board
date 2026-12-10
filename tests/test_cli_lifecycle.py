@@ -7,7 +7,7 @@ import pytest
 
 from agent_board.auth import RequestAuth, Unauthorized
 from agent_board.paths import Paths
-from agent_board import server
+from agent_board import cli_lifecycle, server
 from agent_board.store import Store
 
 
@@ -114,9 +114,40 @@ def test_private_lifecycle_routes_order_authorization_and_shut_down(tmp_path, mo
             assert "login_url" not in leader.request("POST", "/up")
             with pytest.raises(NotAllowed):
                 follower.request("POST", "/down")
+            monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
             assert down(paths, f"{lead.name}@{lead.handle}") == {"stopped": True}
         finally:
             if thread.is_alive():
                 listener.shutdown()
             thread.join(timeout=5)
         assert not thread.is_alive()
+
+
+def test_down_by_an_agent_window_is_refused_before_any_request(tmp_path, monkeypatch):
+    from agent_board.cli_owner import OwnerTerminalOnly
+
+    monkeypatch.setenv("BOARD_HOME", str(tmp_path))
+    monkeypatch.setenv("BOARD_STATE", str(tmp_path))
+    paths = Paths()
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: False)
+    monkeypatch.setattr(cli_lifecycle, "Client", lambda *_: pytest.fail("agent down reached the listener"))
+    monkeypatch.setattr(Paths, "read_session", lambda *_: pytest.fail("agent down read a session"))
+    with pytest.raises(OwnerTerminalOnly):
+        cli_lifecycle.down(paths, "lead-test@abcd")
+
+
+def test_cli_down_in_an_agent_window_stops_nothing(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from agent_board import cli
+
+    monkeypatch.setenv("BOARD_HOME", str(tmp_path))
+    monkeypatch.setenv("BOARD_STATE", str(tmp_path))
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: False)
+    monkeypatch.setattr(cli_lifecycle, "Client", lambda *_: pytest.fail("agent down reached the listener"))
+    monkeypatch.setattr(sys, "argv", ["board", "--as", "lead-test@abcd", "down"])
+    assert cli.main() == 3
+    err = capsys.readouterr().err
+    assert err.startswith("owner_terminal_only") and "board down" in err
+    assert "real terminal app" in err
+    assert "board open" not in err and "board up" not in err

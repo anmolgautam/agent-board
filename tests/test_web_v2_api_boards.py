@@ -242,3 +242,124 @@ def test_presence_emits_cursor_and_rejects_unrecognized_kind(board_db, tmp_path)
     assert alice.kind == "cursor"
     with pytest.raises(ValidationError):
         type(alice).model_validate({**alice.model_dump(), "kind": "unregistered"})
+
+
+def test_presence_item_carries_not_listening_for_a_live_agent_with_pending_action(board):
+    from agent_board.presence import WaitEpisode
+    from conftest import BUILDER, COORDINATOR
+    task, claim = board.start()
+    board.question(task, claim)
+    board.clock.advance(700)
+    handle = board.store._db.execute("SELECT handle FROM sessions WHERE name=?", (COORDINATOR,)).fetchone()[0]
+    activity = PresenceActivity({}, {}, {COORDINATOR: WaitEpisode(handle, 0.0, 0.0)}, 1000.0, 0.0)
+
+    items = {item.name: item for item in read_presence(
+        board.store._db, AllBoards(), board="#ctx-fix", before=None, limit=20, now=board.clock.now(), activity=activity,
+    )}
+
+    alert = items[COORDINATOR].not_listening
+    assert alert is not None
+    assert (alert.idle_seconds, alert.oldest_event, alert.oldest_task) == (700, "e-3", "T2")
+    assert alert.oldest_at.timestamp() == 100.0
+    assert items[BUILDER].not_listening is None
+    assert items[COORDINATOR].status == "quiet"
+    quiet = read_presence(board.store._db, AllBoards(), board="#ctx-fix", before=None, limit=20, now=board.clock.now())
+    assert all(item.not_listening is None for item in quiet)
+
+
+def test_presence_route_reads_pending_actions_on_the_real_read_pool(board):
+    from agent_board.presence import WaitEpisode
+    from conftest import COORDINATOR
+    task, claim = board.start()
+    board.question(task, claim)
+    board.clock.advance(700)
+    handle = board.store._db.execute("SELECT handle FROM sessions WHERE name=?", (COORDINATOR,)).fetchone()[0]
+    activity = PresenceActivity({}, {}, {COORDINATOR: WaitEpisode(handle, 0.0, 0.0)}, 1000.0, 0.0)
+    pool = ReadPool(board.path)
+    pool.start()
+
+    async def check():
+        context = ApiContext(
+            AllBoards(), "test-generation", CursorCodec(b"x" * 32, "test-generation"),
+            board.clock.now(), BootstrapCache().bind(b"principal"), lambda: activity, pool, lambda: None,
+        )
+        page = await list_presence(context, BoardPageQuery(board="#ctx-fix", limit=20))
+        return {item.name: item for item in page.items}
+
+    try:
+        items = asyncio.run(check())
+    finally:
+        pool.close()
+        pool.wait_closed()
+    assert items[COORDINATOR].not_listening is not None
+
+
+@pytest.mark.parametrize("board_filter", ["#ctx-fix", None])
+def test_presence_route_stays_within_the_read_budget_with_foreign_duties(board, board_filter):
+    from time import perf_counter
+    from test_store_presence import _flood_other_board
+    names = [f"a{index:02}" for index in range(46)]
+    for name in names:
+        board.store.join(name, "codex", channels=["#ctx-fix"], team="claude")
+    task = board.create()
+    for start in range(0, len(names), 10):
+        board.store.post("ctx-lead", task, " ".join(f"@{name}" for name in names[start:start + 10]))
+    _flood_other_board(board)
+    board.clock.advance(700)
+    activity = PresenceActivity({}, {}, {}, 1000.0, 0.0)
+    pool = ReadPool(board.path)
+    pool.start()
+
+    async def check():
+        context = ApiContext(
+            AllBoards(), "test-generation", CursorCodec(b"x" * 32, "test-generation"),
+            board.clock.now(), BootstrapCache().bind(b"principal"), lambda: activity, pool, lambda: None,
+        )
+        started = perf_counter()
+        page = await list_presence(context, BoardPageQuery(board=board_filter, limit=50))
+        return page.items, (perf_counter() - started) * 1000
+
+    try:
+        items, elapsed = asyncio.run(check())
+    finally:
+        pool.close()
+        pool.wait_closed()
+    print(f"Presence route, 50 idle agents, 10k foreign duties, board={board_filter}: {elapsed:.1f} ms")
+    mentioned = [item for item in items if item.name in names]
+    assert len(mentioned) >= 40 and all(item.not_listening is not None for item in mentioned)
+
+
+def test_all_boards_presence_answers_with_fifty_idle_agents_and_large_inboxes(board):
+    from time import perf_counter
+    from conftest import legacy_channels
+    from test_store_presence import _unread_posts
+    channels = ["#ctx-fix", *(f"board-{index}" for index in range(39))]
+    names = [f"reader-{index:02}" for index in range(50)]
+    for name in names:
+        board.store.join(name, "codex", channels=["#ctx-fix"], team="claude")
+        legacy_channels(board.store, name, channels, team="claude")
+    first = _unread_posts(board.store, names, 10_000, channel="#ctx-fix")
+    board.clock.advance(700)
+    activity = PresenceActivity({}, {}, {}, 1000.0, 0.0)
+    pool = ReadPool(board.path)
+    pool.start()
+
+    async def check():
+        context = ApiContext(
+            AllBoards(), "test-generation", CursorCodec(b"x" * 32, "test-generation"),
+            board.clock.now(), BootstrapCache().bind(b"principal"), lambda: activity, pool, lambda: None,
+        )
+        started = perf_counter()
+        page = await list_presence(context, BoardPageQuery(board=None, limit=50))
+        return page.items, (perf_counter() - started) * 1000
+
+    try:
+        items, elapsed = asyncio.run(check())
+    finally:
+        pool.close()
+        pool.wait_closed()
+    print(f"All boards, 50 idle agents on 40 boards, 10k unacked each: {elapsed:.1f} ms")
+    flagged = {item.name: item.not_listening for item in items if item.name in names}
+    assert len(flagged) == 50
+    assert all(alert is not None and alert.reason == "inbox_backlog" and alert.oldest_event == f"e-{first}"
+               for alert in flagged.values())

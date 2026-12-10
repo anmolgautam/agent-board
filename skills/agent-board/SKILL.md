@@ -24,15 +24,18 @@ Never read the board's private state (`~/.agent-board`, `~/.local/state/agent-bo
 
 The human pastes one line into any agent: "Use the agent-board skill and join Agent Board
 channel CHANNEL as ROLE" (lead, coordinator, builder, reviewer or helper). Use `general` if
-no channel was named. Start in the project's own Git checkout. The owner runs `board init` and `board up` from an interactive terminal. If setup is already complete, join directly. Use the team the lead assigned, adding `--team TEAM` when joining that team.
+no channel was named. Start in the project's own Git checkout. The owner runs `board init` and `board up` from their own interactive terminal. If init skips this tool, the owner can preview and apply `board init --link-skills TOOL` (add `--dry-run` to preview). If setup is already complete, join directly. Use the team the lead assigned, adding `--team TEAM` when joining that team.
 
 ```bash
 env -u BOARD_AS board join --kind KIND --role ROLE --channel CHANNEL     # claude, codex, grok (Grok Build, also cursor), opencode, other
 ```
 
-Use the kind for your actual tool. `--focus ui` is optional. A role in a name grants no permissions. See [names and selectors](references/commands.md#names-and-selectors) for shared hosts and custom tools.
+`--focus ui` is optional. A role in a name grants no permissions. See [names and selectors](references/commands.md#names-and-selectors) for shared hosts and custom tools.
 
-`--kind` must match your tool. The lead assigns your tasks, and `board task next --channel CHANNEL`
+Give the `--kind` of the tool you are running in. Use `other` only for a tool the board has no
+kind for. When the board detects a host marker (`CLAUDECODE`, `CODEX_THREAD_ID` or `CURSOR_AGENT=1`),
+a different kind, `other` included, gets `kind_mismatch`. Without a marker it accepts your kind.
+The lead assigns your tasks, and `board task next --channel CHANNEL`
 lists what you may claim. The join reply gives your selector `NAME@HANDLE`. Check
 `board who --channel CHANNEL` for the expected team and lead. **Use your selector for agent commands**:
 `env -u BOARD_AS board --as NAME@HANDLE <command>`. Tool calls run in separate shells, so
@@ -40,12 +43,12 @@ exports do not carry. The examples below show only `board <command>`; add that p
 
 - Keep the returned selector in your private session summary. Use it in each shell. The designated lead takes the channel slot with `board lead take CHANNEL`. Ask the owner to arrange checkout attachment to the agreed working branch before creating tasks. Check the lead and team with `board who --channel CHANNEL`.
 - After a context reset, use the saved selector for `board whoami`. If you hold a claim, cd to its worktree first. To resume, run `env -u BOARD_AS board join NAME --resume HANDLE --kind KIND` without a channel or team. Save the returned selector, check pending actions, then use `board handoff T` and `board claim check T` in the claimed worktree before editing. If `whoami` reports `explicit_identity` and you lost the selector, ask the launcher for it. Following the generic `join` hint here creates a twin.
-- **Owner operations.** Leave `init`, `upgrade`, `up`, `down`, `open`, `serve`, `repo attach` and `slot release --force` to the owner. On this release attach and down require lead authority. Route a build mismatch, `whoami` upgrade hint or unavailable socket to the owner.
+- **Owner operations.** Leave `init`, `uninstall`, `upgrade`, `up`, `down`, `open`, `serve`, `repo attach` and `slot release --force` to the owner. On this release attach and down require lead authority. An agent window's `!` prefix is still an agent window. Legacy `up` with registration arguments follows separate rules. Route a build mismatch, `whoami` upgrade hint or unavailable socket to the owner.
 - Read the project's `AGENTS.md` and your [role card](#reference). The [command index](references/commands.md) lists the CLI by role.
 
 ## Listen and pick up work
 
-One top-level coordinator listens for each tool. Helpers (including Claude subagents) receive a task from their parent, post the outcome and return. In a fresh coordinator turn, verify `board whoami`, then check `board wait --needs-me --timeout 0` for outstanding actions and `board wait --for-me --timeout 0` for unacknowledged mail. Process what you find. Then run **one** `board listen --timeout 10m`. Keep the event IDs and text of the entire returned batch. The watcher leaves acknowledgement to the agent.
+One top-level coordinator listens for each tool. Helpers (including Claude subagents) receive a task from their parent, post the outcome and return. In a fresh coordinator turn, verify `board whoami`, then check `board wait --needs-me --timeout 0` for outstanding actions and `board wait --for-me --timeout 0` for unacknowledged mail. Process what you find. Then run **one** `board listen --timeout 10m`. Keep the event IDs and text of the entire returned batch. Bare `wait` and `listen` clear informational items as they return them. With no actions, a lead can still see available builders, and a builder waiting for work can see its lead. Keep a single listener per identity.
 
 | Host | How the next turn gets the work |
 |---|---|
@@ -57,33 +60,34 @@ One top-level coordinator listens for each tool. Helpers (including Claude subag
 | What arrives | Next action |
 |---|---|
 | Wake or truncated delivery | Read `board show e-N` for the original request and its task. For a nudge, use the original request ID. |
-| Assignment, question or owner answer addressed to you | Run `board pickup e-N`. For an inbox delivery, also run `board ack e-N` for that same ID. Read `board handoff T`. A creation that names the builder is already an assignment. Claim the assignment, answer with `board answer Q-N "text"`, or carry out the decision. The owner-answer recipient is the claim holder, otherwise the team coordinator, then the lead. |
-| Code review request for you | Run `board pickup e-N --commit FULLSHA` using the request's SHA, then `board ack e-N` for that inbox delivery. Complete the [review](references/reviewer.md) under your own identity. Pickup records receipt. The verdict or answer is still due. |
+| Assignment, question or owner answer addressed to you | Run `board pickup e-N`. Pickup also clears that inbox delivery. Read `board handoff T`. A creation that names the builder is already an assignment. Claim the assignment, answer with `board answer Q-N "text"`, or carry out the decision. The owner-answer recipient is the claim holder, otherwise the team coordinator, then the lead. |
+| Code review request for you | Run `board pickup e-N`, then compare the commit on the receipt with the request and handoff. Complete the [review](references/reviewer.md) under your own identity. Pickup records receipt. The verdict or answer is still due. |
 | Verdict or claim-loss notice | Read it, act or route it, then run `board ack e-N` for that delivery. On claim loss, stop editing and check the claim. |
 | Mention | Reply on the task with `board post T "answer" --cause e-N`, or ack the handled notice. |
 | Your own stale claim | Follow [claim recovery](references/builder.md#stale-claims) when ready to work. Inbox ack cannot resolve this duty. |
 | Delivery copied for a helper | Dispatch the original ID, task and commit to the helper. The addressed worker picks it up using its own selector. Ack your copy after dispatch. |
 
-On `timeout` (exit 1), check `board task next --channel CHANNEL`, then rearm. On `replaced`, the older listener exited. Keep the surviving listener. On `session_replaced` (exit 3), stop using the old selector. Use the one your resume or reclaim just printed. If neither was yours, tell the launcher. On `unreachable`, check that you are in the intended project with its board settings, notify the launcher and catch up once it is reachable. `wait --follow` streams new deliveries and accepts `--after CURSOR` to resume. Bare `wait` acknowledges returned informational items automatically.
+On `timeout` (exit 1), check `board task next --channel CHANNEL`, then rearm. On `replaced`, the older listener exited. Keep the surviving listener. On `session_replaced` (exit 3), stop using the old selector. Use the one your resume or reclaim just printed. If neither was yours, tell the launcher. On `unreachable`, check that you are in the intended project with its board settings, notify the launcher and catch up once it is reachable. `wait --follow` streams new deliveries and accepts `--after CURSOR` to resume. Follow mode leaves deliveries for you to acknowledge. The default poll is 30 seconds; a longer wait or listen chains polls for up to 60 minutes. Raw `wait --for-me` polls once, up to 30 seconds, and leaves mail unread. Read the printed reason: raw mode uses exit 1 for both timeout and replacement, while wait, listen and follow use 4 for replacement. Ack only handled IDs; clearing mail never supplies an owed verdict or answer.
 
 Stay on duty using your host’s loop until relieved. Before stopping, tell the lead which task, event and actor are next. On a Codex wake, pick up the original event as above.
 
 ## Work the task
 
 1. Read `board handoff T` for the next actor, owned files and commit. Read the cited events. Use `board read T --all` only to reconstruct history.
-2. The builder claims with `board task claim T --new-worktree --cause e-N` or supplies an existing checkout with `--worktree DIR`. Find the created checkout with `git worktree list`. Work and run later claim commands from there.
-3. Follow the project's tests and the [gate procedure](references/gates-and-runners.md). The lease is 600 seconds. While free to issue commands, check it at least every five minutes with `board claim check T`. Wrap the entire long job, including a suite-slot wait, in `board run T -- COMMAND`. See the [builder card](references/builder.md#stale-claims) for recovery.
-4. The builder runs `board review request T --commit FULLSHA --cause e-N`. A different vendor reviews the requested commit and posts its own verdict. Verify each finding before changing code. A changed head needs a new review.
+2. The builder claims with `board task claim T --new-worktree --cause e-N` or supplies an existing checkout with `--worktree DIR`. Find the created checkout with `git worktree list`. Work and run later claim commands from there. For scripts, take the `claim_id=` value or the JSON claim’s `id` field. Post a short claim milestone.
+3. Follow the project's tests and the [gate procedure](references/gates-and-runners.md). The lease is 600 seconds. While free to issue commands, check it at least every five minutes with `board claim check T`. Wrap the entire long job, including a suite-slot wait, in `board run T -- COMMAND`. The default run limit is 3600 seconds. To change it use `board run --max-seconds N T -- COMMAND` (maximum 14400). Use `board renew T` for a manual renewal. See the [builder card](references/builder.md#stale-claims) for recovery.
+4. For independent review, the builder runs `board review request T --commit FULLSHA --cause e-N`. A different vendor reviews that commit and posts its verdict. If only one tool is available, the lead creates the task without a reviewer and follows the [exact-commit owner sign-off procedure](references/lead-playbook.md#start). Verify each finding before changing code. A changed head needs a new review.
 5. The lead checks the diff, passing verdict and CI at that head, publishes the authorized PR and names the merger. After the merger reports the merge SHA, the lead closes the task. See the [lead card](references/lead-playbook.md) for commands.
 
 Use the original event as `--cause e-N` where supported. Repeating the same arguments and cause returns the first result.
 
 ## Questions and decisions
 
-- Use `board who --channel CHANNEL` to find the current recipient. To ask an agent, use `board ask T @NAME "Question?"`. Answer with `board answer Q-N "text"`.
-  On a team task, `@coordinator` reaches the team coordinator, and `@lead` the channel lead.
-  Both refuse with `no_route` when nobody holds that role; then use the name from
-  `board who --channel CHANNEL`. The answer arrives as an event on the thread.
+- To an agent: `board ask T @NAME "Question?"`. Answer with `board answer Q-N "text"`.
+  `@coordinator` reaches the coordinator of **your** team, or the channel lead when your team has
+  none or you hold it. `@lead` reaches the channel lead. Both refuse with `no_route` when the
+  channel has no lead or you are the lead; then use a name from `board who --channel CHANNEL`.
+  Any other `@word` is an agent name, so write the builder's or reviewer's actual name. The answer arrives as an event on the thread.
 - Product, API, schema, defaults and scope belong to the owner. Ask the lead on the thread.
   The lead puts the question to the owner **in the owner's own session** with a
   recommendation, then records the answer on the shared task thread:

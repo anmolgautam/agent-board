@@ -14,6 +14,7 @@ from .store_common import MAX_PAGE_SIZE
 
 if TYPE_CHECKING:
     from .store import Store
+    from .store_identity import Session
 
 
 DEFAULT_TTL = 600
@@ -187,17 +188,23 @@ def _last_lease_expired(db: sqlite3.Connection, actor: str, name: str, ticket: i
     return last is not None and last[0] == "slot.expire" and (ticket is None or last[1] == ticket)
 
 
-def renew(store: Store, actor: str, name: str, ticket: int, *, attempt: str | None = None) -> Ticket:
-    """Renew only this invocation's current lease, never a successor."""
+def renew(store: Store, actor: str, name: str, ticket: int, *, attempt: str | None = None, proof: Session | None = None) -> Ticket:
+    """Renew this invocation's held ticket and editing claims on a suite heartbeat."""
+    from .lease_presence import renew_from_slot
+
     _name(name)
     _attempt(attempt)
     _bound(ticket, 1, _MAX_TICKET)
     with store._write() as now:
         _expire(store, now)
+        if proof is not None and store.authenticate(proof).name != actor:
+            raise NotAllowed()
         row = store._db.execute("""UPDATE slot_tickets SET expires_at=?+ttl WHERE id=? AND name=? AND agent=? AND held=1
                                    AND id IN (SELECT ticket FROM slot_requests WHERE ticket=? AND attempt IS ?) RETURNING *""",
                                 (now, ticket, name, actor, ticket, attempt)).fetchone()
         if row is not None:
+            if name == "suite" and proof is not None:
+                renew_from_slot(store, actor, now, row["ttl"])
             return _ticket(row)
         expired = _last_lease_expired(store._db, actor, name, ticket)
     if expired:

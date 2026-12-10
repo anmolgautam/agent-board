@@ -26,7 +26,7 @@ function StageRing({ done, total }: { done: number; total: number }): ReactEleme
 }
 
 function ChipView({ chip, current, owner }: { chip: Chip; current: boolean; owner: boolean }): ReactElement {
-  const label = STAGE_LABEL[chip.stage];
+  const label = chip.label ?? STAGE_LABEL[chip.stage];
   if (current) {
     const icon = chip.stage === "merge" ? <MergeIcon className="task-chip-icon" /> : null;
     // A current step that already has a milestone keeps its link.

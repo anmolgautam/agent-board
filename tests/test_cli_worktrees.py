@@ -72,19 +72,64 @@ def test_generated_claim_creates_from_working_branch(repository):
     assert _git(target, "rev-parse", "HEAD") == _git(repository, "rev-parse", "working")
 
 
-def test_unrelated_existing_path_is_retained(repository):
+def _name(root, suffix=""):
+    return root / f".board/worktrees/T2-builder{suffix}"
+
+
+def test_unrelated_existing_path_is_retained_and_next_suffix_is_used(repository):
     target = _target(repository)
     target.mkdir(parents=True)
     marker = target / "keep"
     marker.touch()
     session = _Session(_handoff(repository))
 
-    with pytest.raises(WorktreeInUse) as refused:
-        cli_worktrees.acquire(_args(), session)
+    claim = cli_worktrees.acquire(_args(), session)
 
-    assert refused.value.details["checkout"] == str(target)
+    second = _name(repository, "-2")
+    assert claim["worktree"] == str(second)
+    assert _git(second, "branch", "--show-current") == "board/T2-builder-2"
     assert marker.is_file()
-    assert all(method == "GET" for method, _, _ in session.calls)
+
+
+def test_existing_branch_with_free_path_takes_next_suffix(repository):
+    _git(repository, "branch", "board/T2-builder", "working")
+    claim = cli_worktrees.acquire(_args(), _Session(_handoff(repository)))
+
+    assert claim["worktree"] == str(_name(repository, "-2"))
+    assert _git(_name(repository, "-2"), "branch", "--show-current") == "board/T2-builder-2"
+
+
+def test_retired_worktree_path_is_skipped_even_when_removed(repository):
+    retired = _target(repository)
+    session = _Session(_handoff(repository, worktree=str(retired), claim_id="c-1", builder="other"))
+
+    claim = cli_worktrees.acquire(_args(), session)
+
+    assert claim["worktree"] == str(_name(repository, "-2"))
+
+
+def test_replay_finds_own_suffixed_checkout(repository):
+    _target(repository).mkdir(parents=True)
+    second = _name(repository, "-2")
+    _git(repository, "worktree", "add", "-b", "board/T2-builder-2", str(second), "working")
+    session = _Session(_handoff(repository, builder="builder", worktree=str(second),
+                                claim_id="c-2", claim_cause="e-1", claim_generated=True))
+
+    claim = cli_worktrees.acquire(_args(), session)
+
+    assert claim["id"] == "c-2"
+    assert [route for _, route, _ in session.calls] == ["/tasks/T2/handoff", "/tasks/T2/claim/check"]
+
+
+def test_ninth_suffix_is_last_then_refuses(repository):
+    for k in range(1, 9):
+        _name(repository, "" if k == 1 else f"-{k}").mkdir(parents=True)
+
+    claim = cli_worktrees.acquire(_args(), _Session(_handoff(repository)))
+    assert claim["worktree"] == str(_name(repository, "-9"))
+
+    with pytest.raises(WorktreeInUse):
+        cli_worktrees.acquire(_args(), _Session(_handoff(repository)))
 
 
 def test_recover_existing_only_with_current_matching_claim(repository):
@@ -175,3 +220,41 @@ def test_cleanup_hints_only_delete_recorded_generated_branch(repository):
 
     assert manual == f"git -C {repository} worktree remove {target}"
     assert generated == f"{manual}\ngit -C {repository} branch -d board/T2-builder"
+
+
+def test_cleanup_hint_accepts_suffixed_generated_names(repository):
+    target = _name(repository, "-3")
+    _git(repository, "worktree", "add", "-b", "board/T2-builder-3", str(target), "working")
+    handoff = _handoff(repository, worktree=str(target), builder="builder", claim_generated=True)
+
+    hint = cli_worktrees.cleanup_hint(handoff)
+
+    assert hint.endswith(f"git -C {repository} branch -d board/T2-builder-3")
+
+    wrong = _name(repository, "-4")
+    _git(repository, "worktree", "add", "-b", "board/T2-builder-3x", str(wrong), "working")
+    assert "branch -d" not in cli_worktrees.cleanup_hint(handoff | {"worktree": str(wrong)})
+
+
+def test_symlinked_parent_refuses_before_creating_anything(repository, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (repository / ".board").symlink_to(elsewhere)
+
+    with pytest.raises(WorktreeInUse) as refused:
+        cli_worktrees.acquire(_args(), _Session(_handoff(repository)))
+
+    assert "checkout" in refused.value.details
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_exhausted_suffixes_name_a_taken_checkout_not_the_retired_one(repository):
+    retired = _target(repository)
+    for k in range(2, 10):
+        _name(repository, f"-{k}").mkdir(parents=True)
+    session = _Session(_handoff(repository, worktree=str(retired), claim_id="c-1", builder="other"))
+
+    with pytest.raises(WorktreeInUse) as refused:
+        cli_worktrees.acquire(_args(), session)
+
+    assert refused.value.details["checkout"] == str(_name(repository, "-9"))

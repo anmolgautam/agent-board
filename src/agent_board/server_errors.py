@@ -4,10 +4,11 @@ from http import HTTPStatus
 import re
 
 from .auth import Unauthorized
+from .store_signoff import blocking_reviewer
 from .errors import (
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
-    NoRoute, NoTeam, NotATask, UseDocCommand,
+    NoRoute, NoTeam, NotATask, UseDocCommand, IdentityConflict,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, InvalidInput,
     CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
     SlotFull, SlotExpired, SlotLost, TooManyWaiters,
@@ -37,7 +38,7 @@ STATUS_BY_CODE: dict[str, HTTPStatus] = {
     Busy.code: HTTPStatus.SERVICE_UNAVAILABLE,
     **{error.code: HTTPStatus.CONFLICT for error in (
         AlreadyClaimed, AlreadyExists, CauseReused, ClaimLost, CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer,
-        NoRoute, NotATask, UseDocCommand, LeadTaken, TeamTaken, RoleChanged, HoldsClaim, FilesOverlap, ClaimChanged,
+        NoRoute, NotATask, UseDocCommand, IdentityConflict, LeadTaken, TeamTaken, RoleChanged, HoldsClaim, FilesOverlap, ClaimChanged,
         SessionReplaced, StalePass, StalePickup, StaleVerdict, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
     )},
     TooManyWaiters.code: HTTPStatus.SERVICE_UNAVAILABLE,
@@ -59,6 +60,8 @@ def refusal(error: BoardError, path: str) -> tuple[HTTPStatus, dict[str, object]
             details["suggestion"] = suggestion
     if (why := error_why(error.code, error.details.get("why"))) is not None:
         details["why"] = why
+        if reviewer := blocking_reviewer(error.code, error.details):
+            details["reviewer"] = reviewer
     if isinstance(error, ClaimLost):
         details.update({key: error.details[key] for key in ("agent", "worktree") if key in error.details})
     if isinstance(error, FilesOverlap) and path.endswith(("/own", "/grant")):

@@ -36,6 +36,8 @@ export interface Chip {
   state: ChipState;
   anchor?: string;
   count?: number;
+  /** Replaces the stage's usual label, for a close without merge. */
+  label?: string;
 }
 
 export interface Story {
@@ -80,7 +82,12 @@ function stageOf(event: BoardEvent, rounds: ReviewRounds, hasFix: boolean): Stag
   }
 }
 
-function groupTitle(stage: Stage, round: number): string {
+/** A merge entry with no SHA is a close without merge; `reason` is set (possibly empty) only for that. */
+export function isCloseWithoutMerge(event: BoardEvent): boolean {
+  return event.type === "merge" && event.sha === undefined && event.reason !== undefined;
+}
+
+function groupTitle(stage: Stage, round: number, event: BoardEvent): string {
   switch (stage) {
     case "brief":
       return "Brief";
@@ -99,7 +106,7 @@ function groupTitle(stage: Stage, round: number): string {
     case "pr":
       return "Lead gate passed, PR opened";
     case "merge":
-      return "Merged";
+      return isCloseWithoutMerge(event) ? "Closed without merge" : "Merged";
   }
 }
 
@@ -128,7 +135,7 @@ export function buildStory(input: BoardEvent[]): Story {
     const group: StoryGroup = {
       stage,
       anchor: round === 1 ? `m-${stage}` : `m-${stage}-${round}`,
-      title: groupTitle(stage, titleRound ?? round),
+      title: groupTitle(stage, titleRound ?? round, event),
       sha: event.sha,
       startAt: event.at,
       endAt: event.at,
@@ -233,7 +240,10 @@ function chipsFor(groups: StoryGroup[], holders: Map<string, Holder>): Pick<Stor
     const group = has(stage);
     const anchor = group?.anchor;
     if (stage === "findings" && group !== undefined && unfixed > 0) return { stage, state: "open", anchor, count: unfixed };
-    if (group !== undefined) return { stage, state: "done", anchor };
+    if (group !== undefined) {
+      const closed = stage === "merge" && group.entries.some((entry) => entry.type === "message" && isCloseWithoutMerge(entry.event));
+      return closed ? { stage, state: "done", anchor, label: "Closed without merge" } : { stage, state: "done", anchor };
+    }
     if ((stage === "findings" || stage === "fix") && has("findings") === undefined && has("fix") === undefined) {
       return { stage, state: "skipped" };
     }

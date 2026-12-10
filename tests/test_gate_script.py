@@ -3,9 +3,11 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import stat
 import subprocess
 import textwrap
+import venv
 
 import pytest
 
@@ -233,6 +235,49 @@ def test_env_words_before_the_command_are_environment(repo: Repo) -> None:
     repo.reconf("step e :: . :: FOO=bar bash -c 'test \"$FOO\" = bar'\n")
     sha = repo.commit({"a": "1\n"})
     assert run_gate(repo, sha).returncode == 0
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["policy", "pass-env"])
+def test_pytest_step_imports_candidate_sources_from_any_directory(repo: Repo, tmp_path: Path, inline: bool) -> None:
+    virtualenv = tmp_path / "venv"
+    venv.create(virtualenv, symlinks=True)
+    python = virtualenv / "bin" / "python"
+    site = Path(subprocess.check_output(
+        [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True,
+    ).strip())
+    # Share the existing pytest dependencies and install a local stand-in for the stale build.
+    write(site, {
+        "agent_board/__init__.py": "BUILD = 'installed'\n",
+        "pytest.pth": f"{Path(pytest.__file__).resolve().parents[1]}\n",
+    })
+    absolute = tmp_path / "absolute sources"
+    write(absolute, {"absolute_module.py": "VALUE = 'absolute'\n"})
+    pythonpath = f"src:more sources:{absolute}:"
+    assignment = f"PYTHONPATH={shlex.quote(pythonpath)} " if inline else ""
+    repo.reconf(f"step pytest :: checks :: {assignment}PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ${{GATE_PY}} -m pytest -q\n")
+    sha = repo.commit({
+        "src/agent_board/__init__.py": "BUILD = 'candidate'\n",
+        "more sources/extra_module.py": "VALUE = 'relative'\n",
+        "root_module.py": "VALUE = 'root'\n",
+        "checks/test_build.py": textwrap.dedent('''\
+            import subprocess
+            import sys
+
+            import agent_board
+
+            def test_build(tmp_path):
+                assert agent_board.BUILD == "candidate"
+                command = (
+                    "import agent_board, extra_module, absolute_module, root_module; "
+                    "print(agent_board.BUILD, extra_module.VALUE, absolute_module.VALUE, root_module.VALUE)"
+                )
+                output = subprocess.check_output([sys.executable, "-c", command], cwd=tmp_path, text=True)
+                assert output.strip() == "candidate relative absolute root"
+        '''),
+    })
+    env = {"GATE_PY": str(python), "GATE_PASS_ENV": "PYTHONPATH", "PYTHONPATH": "unused" if inline else pythonpath}
+    done = run_gate(repo, sha, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_step_directory_symlink_cannot_leave_the_checkout(repo: Repo, tmp_path: Path) -> None:

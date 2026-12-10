@@ -118,7 +118,14 @@ const cases: Case[] = [
     detail: detail({ state: "building", next_to_act: "owner" }),
     want: { needsOwner: true, awaitsMerge: false },
   },
-  { name: "done", detail: detail({ state: "done", current_verdict: pass }), want: { lead: "Done: merged.", detail: "", needsOwner: false, awaitsMerge: false } },
+  {
+    name: "done, closed without a merge",
+    detail: detail({ state: "done" }),
+    facts: { closedWithoutMerge: "Already resolved" },
+    want: { lead: "Closed without merge.", detail: "Already resolved", needsOwner: false, awaitsMerge: false },
+  },
+  { name: "done, close event not loaded yet", detail: detail({ state: "done", current_verdict: pass }), want: { lead: "Done.", detail: "", needsOwner: false, awaitsMerge: false } },
+  { name: "done, merge event loaded", detail: detail({ state: "done", current_verdict: pass }), facts: { merged: true }, want: { lead: "Done: merged.", detail: "", needsOwner: false, awaitsMerge: false } },
   {
     name: "cancelled, even with a decision still listed",
     detail: detail({ state: "cancelled", open_decisions: [decision], next_to_act: "owner" }),
@@ -184,5 +191,20 @@ describe("historyFacts", () => {
     expect(historyFacts(detail({ state: "cancelled" }), events).cancelReason).toBe("Not needed.");
     expect(historyFacts(detail({ state: "building" }), events).cancelReason).toBeUndefined();
     expect(historyFacts(detail({ state: "cancelled" }), []).cancelReason).toBeUndefined();
+  });
+});
+
+describe("historyFacts for a close without merge", () => {
+  const closed: BoardEvent = { id: "e-90", type: "merge", at: "2026-12-06T01:00:00Z", author: "lead-a", text: "Closed without merge", reason: "Already resolved" };
+  const merged: BoardEvent = { id: "e-91", type: "merge", at: "2026-12-06T01:00:00Z", author: "lead-a", text: "Merged.", sha: "abc1234" };
+
+  it("reads the close reason from a merge entry that has no sha", () => {
+    expect(historyFacts(detail({ state: "done" }), [closed]).closedWithoutMerge).toBe("Already resolved");
+  });
+
+  it("leaves a merged close alone", () => {
+    expect(historyFacts(detail({ state: "done" }), [merged]).closedWithoutMerge).toBeUndefined();
+    expect(historyFacts(detail({ state: "done" }), [merged]).merged).toBe(true);
+    expect(historyFacts(detail({ state: "done" }), [closed]).merged).toBe(false);
   });
 });

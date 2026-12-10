@@ -1,22 +1,26 @@
 """Pull request reporting and task closure after a merge."""
 
+from collections.abc import Callable
 from contextlib import suppress
 from math import isfinite
 from pathlib import Path
 import re
 import sqlite3
 from time import monotonic
+from unicodedata import category
 from typing import TYPE_CHECKING
 
-from . import store_repo
-from .errors import BranchRequired, InvalidInput, InvalidTransition, NotAllowed, NotGitRoot, StalePass, WrongBranch, WrongRepo
-from .states import transition
-from .store_common import REVIEW_COMMIT_SHA
+from . import store_repo, store_signoff
+from .errors import BranchRequired, InvalidInput, InvalidTransition, NotAllowed, NotGitRoot, StalePass, TooLarge, WrongBranch, WrongRepo
+from .states import is_closed, transition
+from .store_common import REVIEW_COMMIT_SHA, _check_message
+from .store_task_close import close_obligations
 from .store_identity import Session
-from .store_records import Event, EventValue, same_commit
+from .store_records import CloseBasis, Event, EventValue, same_commit
 
 if TYPE_CHECKING:
     from .store import Store
+    from .store_presence import PresenceActivity
 
 
 _PULL_URL = re.compile(r"https://github\.com/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/(?!\.{1,2}/)[A-Za-z0-9_.-]+/pull/[1-9][0-9]*/?")
@@ -53,6 +57,10 @@ def _verified_merge(git_dir: str, reviewed: str, merged: str, deadline: float) -
         _merge_git(git_dir, deadline, "merge-base", "--is-ancestor", head, commit)
     except NotGitRoot:
         raise InvalidInput("Cannot verify merge ancestry in the attached repository") from None
+    return _verify_integrated(git_dir, commit, deadline)
+
+
+def _verify_integrated(git_dir: str, commit: str, deadline: float) -> str:
     tip = _integration_tip(git_dir, deadline)
     try:
         _merge_git(git_dir, deadline, "merge-base", "--is-ancestor", commit, tip)
@@ -133,42 +141,125 @@ def mark_merged(
         _require_merge_authority(store, actor, task)
         if _merge_basis(store, task) != basis:
             raise StalePass()
-        return _close_merged_task(store, task, actor, commit, f"e-{verdict}", now)
+        return _close_merged_task(store, task, actor, commit, f"e-{verdict}", now, "merge_verified")
 
-def mark_done(store: "Store", actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None) -> Event:
-    """Record the lead's merge confirmation, resolving its SHA locally when available."""
+def _done_basis(
+    store: "Store", actor: str, task: sqlite3.Row, cause: str, commit: str, activity: "PresenceActivity | None",
+) -> CloseBasis | Event:
+    answer = store_signoff.check_answer(store, actor, task, cause, commit, activity)
+    if answer is not None:
+        return answer
+    if cause != f"e-{_passing_verdict(store, task)}":
+        raise StalePass()
+    return "lead_recorded"
+
+
+def mark_done(
+    store: "Store", actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None,
+    presence: Callable[[], "PresenceActivity"] | None = None,
+) -> Event:
+    """Close against a current pass or the owner's decision on this exact commit."""
+    activity = presence() if presence else None
     with store._read():
         if proof is not None and store.authenticate(proof).name != actor:
             raise NotAllowed()
         task = store._select_thread(actor, task_id, None, None, None, False)
         _require_merge_authority(store, actor, task)
-        if cause != f"e-{_passing_verdict(store, task)}":
-            raise StalePass()
         if REVIEW_COMMIT_SHA.fullmatch(merged) is None:
             raise InvalidInput("Expected a 7–64 character hexadecimal merged SHA", why="bad_commit")
+        commit = merged.lower()
+        basis = _done_basis(store, actor, task, cause, commit, activity)
+        if isinstance(basis, Event):
+            return basis
         git_dir = store_repo.bound_git_dir(store._db, task["channel"])
-    commit = merged.lower()
-    # Manual confirmation also supports repos where the attested SHA is unavailable locally.
-    if git_dir is not None and task["merged_commit"] != commit:
+    if git_dir is not None and basis == "owner_signoff":
+        # A signed SHA is a full object id. Verify the commit in the attached repository.
+        deadline = monotonic() + store_repo.PREFLIGHT_SECONDS
+        try:
+            resolved = _resolve_merge_commit(git_dir, commit, deadline)
+        except NotGitRoot:
+            raise InvalidInput("Cannot verify signed commit in the attached repository", why="signoff_commit_unavailable") from None
+        if resolved != commit:
+            raise InvalidInput("signoff_commit_mismatch", why="signoff_commit_mismatch")
+        _verify_integrated(git_dir, commit, deadline)
+    elif git_dir is not None and task["merged_commit"] != commit:
+        # Manual confirmation also supports repos where the attested SHA is unavailable locally.
         with suppress(NotGitRoot):
             commit = _resolve_merge_commit(git_dir, commit, monotonic() + store_repo.PREFLIGHT_SECONDS)
+    # Copy live wait/seen overlays outside the Store lock, as board who does.
+    activity = presence() if presence and basis == "owner_signoff" else None
     with store._thread_write(actor, task_id, proof=proof) as (task, now):
         _require_merge_authority(store, actor, task)
-        if cause != f"e-{_passing_verdict(store, task)}":
+        current = _done_basis(store, actor, task, cause, merged.lower(), activity)
+        if isinstance(current, Event):
+            return current
+        if current != basis:
             raise StalePass()
         if store_repo.bound_git_dir(store._db, task["channel"]) != git_dir:
             raise WrongRepo()
-        return _close_merged_task(store, task, actor, commit, cause, now)
+        return _close_merged_task(store, task, actor, commit, cause, now, basis)
 
-def _close_merged_task(store: "Store", task: sqlite3.Row, actor: str, merged: str, cause: str, now: float) -> Event:
+def _close_merged_task(
+    store: "Store", task: sqlite3.Row, actor: str, merged: str, cause: str, now: float, basis: CloseBasis,
+) -> Event:
     payload: dict[str, EventValue] = {"text": "merged", "merged_commit": merged}
     cause_number, saved = store._cause(task, actor, "task.done", cause, payload)
     if saved is not None:
         return saved
-    state = transition(task["state"], "mark_done")
+    payload["close_basis"] = basis
+    state = "done" if basis == "owner_signoff" else transition(task["state"], "mark_done")
     store._db.execute("UPDATE tasks SET state = ?, merged_commit = ? WHERE id = ?", (state, merged, task["id"]))
-    event = store._append(store._task(task["id"]), "task.done", actor, now, payload, cause=cause_number)
+    closed = store._task(task["id"])
+    if basis == "owner_signoff":
+        store._set_lease(closed, now)
+        close_obligations(store, task["id"], now)
+    event = store._append(closed, "task.done", actor, now, payload, cause=cause_number)
     claim = store._current_claim(task)
     if claim is not None:
         store._ended_claims.append(store._claim_record(claim))
     return store._record_result(actor, event, cause_number)
+
+
+def _clean_reason(reason: str) -> str:
+    # Local import: store_tasks reaches store_pr's package through store_threads at import time.
+    from .store_tasks import _BIDI_CONTROLS, _DISALLOWED_REASON_CATEGORIES, _MAX_CANCEL_REASON
+
+    if any(category(c) in _DISALLOWED_REASON_CATEGORIES or c in _BIDI_CONTROLS for c in reason):
+        raise InvalidInput("Reason cannot contain control characters or line separators")
+    reason = reason.strip()
+    if not reason:
+        raise InvalidInput("Closing without a merge needs a reason")
+    if len(reason) > _MAX_CANCEL_REASON:
+        raise TooLarge("Reason exceeds 500 characters", limit=_MAX_CANCEL_REASON)
+    _check_message(reason)
+    return reason
+
+
+def close_unmerged(store: "Store", actor: str, task_id: str, reason: str) -> Event:
+    """Close an open task as done with no merge, when no commit is waiting for a merge."""
+    reason = _clean_reason(reason)
+    with store._thread_write(actor, task_id) as (task, now):
+        _require_merge_authority(store, actor, task)
+        payload: dict[str, EventValue] = {"text": "closed without merge", "merged_commit": None, "reason": reason}
+        if task["state"] == "done":
+            previous = store._db.execute(
+                "SELECT id FROM events WHERE thread_id=? AND type='task.done' ORDER BY id DESC LIMIT 1", (task["id"],),
+            ).fetchone()
+            if previous is not None:
+                event = store._event(previous["id"])
+                if all(event.data.get(key) == value for key, value in payload.items()):
+                    return event
+        if is_closed(task["state"]):
+            raise InvalidTransition(state=task["state"], action="close_unmerged")
+        if task["review_commit"] is not None:
+            raise InvalidTransition(
+                "A reviewed commit is waiting. Fix: merge it and run `board task close T --merge-sha SHA`, "
+                "or `board task cancel T --reason R`.", why="has_reviewed_commit",
+            )
+        payload["close_basis"] = "closed_unmerged"
+        task = store._set_state(task, "done")
+        row = store._current_claim(task)
+        if row is not None:
+            store._retire_claim(task, row, now)
+        close_obligations(store, task["id"], now)
+        return store._append(task, "task.done", actor, now, payload)

@@ -30,6 +30,7 @@ from .store_records import (
     read_events, same_commit, stored_event_type,
 )
 from .store_migrate import initialize
+from .store_presence import PresenceActivity
 from .store_slots import SlotLimits
 from . import store_sidebar
 from .store_sidebar import PendingItem
@@ -38,8 +39,6 @@ from .states import closed_states_json, is_closed, lease_runs, transition
 LEASE_SECONDS = 600
 FINDINGS_GRACE_SECONDS = 1800
 _OWNER = "owner"
-_COORDINATOR = "coordinator"
-_MENTION = store_actions.TASK_MENTION
 
 
 def open_read_connection(path: str | Path, *, busy_timeout: float = 5.0) -> sqlite3.Connection:
@@ -143,11 +142,17 @@ class Store(IdentityStore):
             addressed = store_actions.room_mentions(self._db, task["channel"], text) if kind == "post" else set()
         else:
             recipients = set(targets) if targets is not None else self._recipients(task, kind)
-            addressed = self._mentioned(task["channel"], text)
+            resolved = store_threads.resolve_mentions(self, task, author, text)
+            addressed = set().union(*resolved.values())
             recipients.update(addressed)
             recipients.intersection_update(store_threads.task_recipients(self._db, task["channel"], recipients))
         if kind == "post":
             data = {**data, "mentions": sorted(n for n in addressed & recipients if n is not None and n != author)}
+            if task["kind"] != "room":
+                reached = recipients | {author}
+                unmatched = sorted(token for token, names in resolved.items() if not names & reached)
+                if unmatched:
+                    data["unmatched_mentions"] = unmatched
         return self._write_event(task["id"], kind, author, task["state"], now, data, recipients, cause=cause)
 
     def _write_event(
@@ -185,24 +190,6 @@ class Store(IdentityStore):
             team = task["team"]
             holder = store_roles.team_slot(self._db, task["channel"], team)["holder"] if team else None
             recipients.add(holder or self._coordinator(task["channel"]))
-        return recipients
-
-    def _mentioned(self, channel: str, text: Sequence[str]) -> set[str | None]:
-        recipients: set[str | None] = set()
-        mentions = {mention.lower() for value in text for mention in _MENTION.findall(value)}
-        if _COORDINATOR in mentions:
-            mentions.remove(_COORDINATOR)
-            recipients.add(self._coordinator(channel))
-        names = sorted(mentions)
-        batch_size = self._db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
-        for start in range(0, len(names), batch_size):
-            batch = names[start:start + batch_size]
-            placeholders = ", ".join("?" for _ in batch)
-            recipients.update(
-                row["name"] for row in self._db.execute(
-                    f"SELECT name FROM agents WHERE name IN ({placeholders})", batch,
-                )
-            )
         return recipients
 
     def _cause(
@@ -327,9 +314,12 @@ class Store(IdentityStore):
         return store_tasks.cancel(self, actor, task_id, reason, cause)
 
     def task_assign(self, actor: str, task_id: str, *, builder: str | None = None,
-                    reviewer: str | None = None, team: str | None = None, claim_id: str | None = None) -> Event:
+                    reviewer: str | None = None, team: str | None = None, claim_id: str | None = None,
+                    cause: str | None = None, restart: bool = False, expected_state: str | None = None,
+                    expected_claim: str | None = None) -> Event:
         """Assign or route a task under its current binding."""
-        return store_tasks.assign(self, actor, task_id, builder, reviewer, team, claim_id)
+        return store_tasks.assign(self, actor, task_id, builder, reviewer, team, claim_id, cause=cause,
+                                  restart=restart, expected_state=expected_state, expected_claim=expected_claim)
 
     def move_snapshot(self, actor: str, task_id: str) -> MoveSnapshot:
         """Observe the state, claim and team a lead proposes to move."""
@@ -343,10 +333,11 @@ class Store(IdentityStore):
     def task_move(
         self, actor: str, task_id: str, *, team: str, cause: str, builder: str | None = None,
         reviewer: str | None = None, expected: MoveSnapshot | None = None, proof: Session | None = None,
+        restart: bool = False,
     ) -> Event:
         """Move a task on behalf of the channel lead, fencing the observed assignment."""
         snapshot = expected if expected is not None else self.move_snapshot(actor, task_id)
-        return store_tasks.move(self, actor, task_id, team, builder, reviewer, cause, snapshot, proof)
+        return store_tasks.move(self, actor, task_id, team, builder, reviewer, cause, snapshot, proof, restart=restart)
 
     def task_next(self, actor: str, *, channel: str | None = None) -> list[TaskSummary]:
         """Return up to twenty eligible tasks, prioritizing the caller's named assignments."""
@@ -802,6 +793,8 @@ class Store(IdentityStore):
         return condition + ")", args
 
     pending_actions = store_actions.pending_actions
+    pending_count = store_actions.pending_count
+    classified_page = store_actions.classified_page
     wait_page = store_actions.wait_page
 
 
@@ -979,9 +972,16 @@ class Store(IdentityStore):
         """Close the task after verifying that the reviewed change reached the integration branch."""
         return store_pr.mark_merged(self, actor, task_id, merge_sha=merge_sha, proof=proof, deadline=deadline)
 
-    def mark_done(self, actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None) -> Event:
+    def close_unmerged(self, actor: str, task_id: str, reason: str) -> Event:
+        """Close an open task as done with no merge, when no reviewed commit is waiting."""
+        return store_pr.close_unmerged(self, actor, task_id, reason)
+
+    def mark_done(
+        self, actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None,
+        presence: Callable[[], PresenceActivity] | None = None,
+    ) -> Event:
         """Record the lead's merge confirmation, resolving its SHA locally when available."""
-        return store_pr.mark_done(self, actor, task_id, merged=merged, cause=cause, proof=proof)
+        return store_pr.mark_done(self, actor, task_id, merged=merged, cause=cause, proof=proof, presence=presence)
 
     def handoff(self, actor: str, task_id: str, *, claim_id: str | None = None, snapshot: bool = False) -> Handoff:
         """Read the task handoff, including this caller's unread count."""

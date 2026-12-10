@@ -277,3 +277,95 @@ def test_first_check_delivery_does_not_start_wait_episode(presence_board, monkey
     assert status == 200
     assert event.id in {delivery["id"] for delivery in payload["entries"]}
     assert session.name not in board._last_wait
+
+
+def test_owner_batch_flags_agent_with_pending_action_and_no_wait(presence_board):
+    from agent_board import server_presence
+    board, store, clock, session = presence_board
+    channel = store._agent(session.name).channels[0]
+    store.join("second", "codex", channels=[channel])
+    store.post("first", "R1", "@second please look")
+    assert server_presence.snapshot_activity(board).started_at == board._started_at
+    clock.advance(30)
+    quiet = server_presence.who_owner(board, [channel])[channel]
+    assert all(row.not_listening is None for row in quiet.agents)
+    clock.advance(600)
+    flagged = {row.name: row for row in server_presence.who_owner(board, [channel])[channel].agents}
+    assert flagged["second"].not_listening is not None
+    assert flagged["first"].not_listening is None
+
+
+def _flagged(board, channel):
+    from agent_board import server_presence
+    page = server_presence.who_owner(board, [channel])[channel]
+    return {alert.name for alert in page.alerts}
+
+
+def test_wait_that_returns_at_once_records_its_end(presence_board):
+    from agent_board import server_presence
+    board, store, clock, session = presence_board
+    channel = store._agent(session.name).channels[0]
+    second = store.join("second", "codex", channels=[channel])
+    store.post("first", "R1", "@second please look")
+    clock.advance(700)
+    assert "second" in _flagged(board, channel)
+    reply = board.wait(second, 0)
+    assert reply.get("entries") or reply.get("actions") or reply.get("timeout") is not None
+    assert "second" in server_presence.snapshot_activity(board).listened
+    assert "second" not in _flagged(board, channel)
+
+
+def test_resumed_window_does_not_inherit_idle_time_from_before_it_existed(presence_board):
+    board, store, clock, session = presence_board
+    channel = store._agent(session.name).channels[0]
+    second = store.join("second", "codex", channels=[channel])
+    store.post("first", "R1", "@second please look")
+    board.record_seen(board.capture_seen("second", second.handle))
+    clock.advance(700)
+    assert "second" in _flagged(board, channel)
+    resumed = store.resume(second, "codex")
+    board.record_seen(board.capture_seen("second", resumed.handle))
+    assert "second" not in _flagged(board, channel)
+    clock.advance(601)
+    assert "second" in _flagged(board, channel)
+
+
+def test_resume_after_an_accepted_wait_is_not_flagged_until_the_threshold_after_issue(presence_board):
+    board, store, clock, session = presence_board
+    channel = store._agent(session.name).channels[0]
+    second = store.join("second", "codex", channels=[channel])
+    store.post("first", "R1", "@second please look")
+    clock.advance(700)
+    board.wait(second, 0)  # accepted, returns at once with the pending action
+    assert "second" not in _flagged(board, channel)
+    clock.advance(1)
+    store.resume(second, "codex")  # the new window makes no request of its own yet
+    assert "second" not in _flagged(board, channel)
+    clock.advance(599)
+    assert "second" not in _flagged(board, channel)
+    clock.advance(1)
+    assert "second" in _flagged(board, channel)
+
+
+def test_restart_preserves_the_issue_time_of_a_resumed_window(tmp_path):
+    from agent_board import server_presence
+    clock = FakeClock(100)
+    path = tmp_path / "board.db"
+    with closing(Store(path, clock=clock)) as store:
+        token = store.bootstrap_owner()
+    with create_server(path, port=0, owner_token=token, clock=clock) as board:
+        board.store.join("author", "codex")
+        board.store.join("first", "codex")
+        session = board.store.join("resumed", "codex")
+        board.store.post("author", "R1", "@resumed @first please look")
+        clock.advance(100)
+        board.store.resume(session, "codex")
+        clock.advance(700)
+        assert _flagged(board, "general") == {"resumed", "first"}
+
+    with create_server(path, port=0, owner_token=token, clock=clock) as restarted:
+        page = server_presence.who_owner(restarted, ["general"])["general"]
+        assert [(entry.name, entry.alert.idle_seconds) for entry in page.alerts] == [("resumed", 700)]
+        rows = {row.name: row for row in page.agents}
+        assert rows["resumed"].not_listening == page.alerts[0].alert
+        assert rows["first"].not_listening is None

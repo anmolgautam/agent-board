@@ -578,3 +578,27 @@ def test_move_and_recovery_have_one_winner(recovery, rival_op, rival_first, monk
         assert len(rows) == 2 and not rows[1]["superseded"]
         assert h.claim_id == f"c-{rows[1]['id']}" == results[winner].id
         assert (h.team, h.state, h.builder) == ("claude", "building", results[winner].agent)
+
+
+def test_stale_move_within_the_same_team(moving):
+    from agent_board import store_tasks
+
+    board, task, cause = moving
+    s = board.store
+    claim = start(moving)
+    board.clock.advance(600)
+
+    def same_team(**options):
+        return store_tasks.move(s, COORDINATOR, task, "claude", options.pop("builder", None), None, cause,
+                                s.move_snapshot(COORDINATOR, task), None, **options)
+
+    assert denied("invalid_input", same_team)["why"] == "same_team"
+    assert denied("invalid_input", same_team, builder=BUILDER)["why"] == "same_team"
+    assert denied("invalid_input", same_team, builder=REPLACEMENT, restart=True)["why"] == "restart_same_builder"
+    restarted = same_team(restart=True)
+    assert (restarted.data["team"], restarted.data["builder"], restarted.data["retired_claim"]) == ("claude", BUILDER, claim.id)
+    assert s.handoff(COORDINATOR, task).state == "ready"
+    # The same cause replays the saved move; a new cause on the now ready task is refused.
+    assert same_team(restart=True) == restarted
+    cause = s.post(COORDINATOR, task, "again").id
+    assert denied("invalid_transition", same_team, restart=True)["why"] == "restart_not_stale"

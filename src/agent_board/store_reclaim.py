@@ -20,7 +20,12 @@ _MAX_RECLAIMS = 3
 _MAX_STALE_SECONDS = 24 * 60 * 60
 
 
-def _acquisition(db: sqlite3.Connection, task: int, old_id: str) -> sqlite3.Row:
+def _acquisition(db: sqlite3.Connection, task: int, old_id: str, holder: str) -> sqlite3.Row:
+    """Find the event that began the old claim and refuse if its routing changed since.
+
+    A ``task.assign`` that kept the holder as builder and the team it had at acquisition (a reviewer
+    change or a lead's recovery reset) is not a change.
+    """
     acquisition: sqlite3.Row | None = db.execute(
         """SELECT id,data FROM events WHERE thread_id=?
            AND type IN ('claim','claim.taken_over','claim.reclaimed')
@@ -29,10 +34,19 @@ def _acquisition(db: sqlite3.Connection, task: int, old_id: str) -> sqlite3.Row:
     ).fetchone()
     if acquisition is None or json.loads(acquisition["data"]).get("claim_id") != old_id:
         raise ClaimChanged()
-    changed = db.execute(
-        """SELECT 1 FROM events WHERE thread_id=? AND id>?
-           AND type IN ('claim.released','task.assign') LIMIT 1""",
+    routed = db.execute(
+        """SELECT json_extract(data,'$.team') AS team FROM events WHERE thread_id=? AND id<?
+           AND type IN ('task.create','task.assign','task.move') ORDER BY id DESC LIMIT 1""",
         (task, acquisition["id"]),
+    ).fetchone()
+    # Without a routing record every later assignment counts as a change.
+    changed = db.execute(
+        """SELECT 1 FROM events WHERE thread_id=:task AND id>:acquired
+           AND (type='claim.released' OR (type='task.assign' AND (:unknown
+                OR json_extract(data,'$.builder') IS NOT :holder OR json_extract(data,'$.team') IS NOT :team)))
+           LIMIT 1""",
+        {"task": task, "acquired": acquisition["id"], "unknown": routed is None, "holder": holder,
+         "team": routed["team"] if routed is not None else None},
     ).fetchone()
     if changed:
         raise ClaimChanged()
@@ -40,6 +54,7 @@ def _acquisition(db: sqlite3.Connection, task: int, old_id: str) -> sqlite3.Row:
 
 
 def _limits(db: sqlite3.Connection, task: sqlite3.Row, acquisition: int, old_id: str, now: float) -> None:
+    """Refuse a reclaim past the age or count limit; a lead's recovery reset restarts both."""
     stale = db.execute(
         """SELECT data FROM events WHERE thread_id=? AND id>? AND type='claim.stale'
            ORDER BY id DESC LIMIT 1""",
@@ -48,12 +63,22 @@ def _limits(db: sqlite3.Connection, task: sqlite3.Row, acquisition: int, old_id:
     data = json.loads(stale["data"]) if stale is not None else {}
     deadline = data.get("lease_until")
     if (data.get("claim_id") != old_id or isinstance(deadline, bool)
-            or not isinstance(deadline, (int, float)) or not 0 <= now - deadline < _MAX_STALE_SECONDS):
+            or not isinstance(deadline, (int, float)) or now < deadline):
         raise NotAllowed(reason="stale_too_old")
+    reset = db.execute(
+        """SELECT id,created_at FROM events WHERE thread_id=? AND type='task.assign'
+           AND json_extract(data,'$.recovery')='reset' ORDER BY id DESC LIMIT 1""",
+        (task["id"],),
+    ).fetchone()
+    # A reset during this stale period measures the age from the reset instead of the lease deadline.
+    since = max(deadline, reset["created_at"]) if reset is not None and reset["id"] > acquisition else deadline
+    if now - since >= _MAX_STALE_SECONDS:
+        raise NotAllowed(reason="stale_too_old")
+    cycle = max(task["review_request_id"] or 0, reset["id"] if reset is not None else 0)
     attempts = db.execute(
         """SELECT id FROM events WHERE thread_id=? AND id>?
            AND type='claim.reclaimed' ORDER BY id DESC LIMIT ?""",
-        (task["id"], task["review_request_id"] or 0, _MAX_RECLAIMS),
+        (task["id"], cycle, _MAX_RECLAIMS),
     ).fetchall()
     if len(attempts) == _MAX_RECLAIMS:
         raise NotAllowed(reason="reclaim_limit")
@@ -90,7 +115,7 @@ def reclaim(
             raise ClaimChanged()
         if path != old["worktree"]:
             raise ClaimChanged()
-        acquisition = _acquisition(db, task["id"], from_claim)
+        acquisition = _acquisition(db, task["id"], from_claim, actor)
         _limits(db, task, acquisition["id"], from_claim, now)
         _check_other_claim(db, task["id"], actor, now)
         try:

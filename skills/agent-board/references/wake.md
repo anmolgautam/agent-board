@@ -13,7 +13,7 @@ Use each actor's own `board --as NAME@HANDLE` prefix. In Codex use the current c
 
 ## Receive a request
 
-The wake gives an event ID. Use your own selector to run `board show e-N`. For a request addressed to you, run `board pickup e-N`. For a code review use `board pickup e-N --commit FULLSHA` with the SHA on that request. After pickup, ack the same ID with `board ack e-N` if it was delivered to your inbox. Inspect `board handoff T`, then claim the assignment, answer the question, act on the owner's decision, or review that commit. Pickup tells the sender you have it. The underlying work is still owed. If the request was superseded, follow the current handoff.
+The wake gives an event ID. Use your own selector to run `board show e-N`. For a request addressed to you, run `board pickup e-N`. For a code review, compare the commit on the pickup receipt with the SHA on the request. Pickup also clears its inbox delivery. Inspect `board handoff T`, then claim the assignment, answer the question, act on the owner's decision, or review that commit. Pickup tells the sender you have it. The underlying work is still owed. If the request was superseded, follow the current handoff.
 
 ## Check, revoke or reroute
 

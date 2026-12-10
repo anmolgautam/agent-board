@@ -152,6 +152,8 @@ def test_manual_and_verified_merge_repeat_across_spellings(reviewed_repo, manual
         replay = store.mark_done(COORDINATOR, task, merged=abbreviated, cause=passed.id)
 
     assert replay == first
+    basis = "lead_recorded" if manual_first else "merge_verified"
+    assert first.data["close_basis"] == store.handoff(BUILDER, task).close_basis == basis
     assert first.data["merged_commit"] == merged
     assert [event for event in store.read_thread(BUILDER, task) if event.type == "task.done"] == [first]
 
@@ -352,3 +354,17 @@ def test_new_pass_between_git_and_write_fences_merge(reviewed_repo):
             process.terminate()
             process.join(timeout=2)
         results.close()
+
+
+def test_merged_close_is_refused_after_a_close_without_merge(tmp_path):
+    root = tmp_path / "repo"
+    init_committed_git(root)
+    with closing(Store(tmp_path / "board.sqlite", clock=FakeClock(100))) as store:
+        store.join(COORDINATOR, "claude", channels=[CHANNEL], repository=Repository.inspect(root))
+        store.lead_take(COORDINATOR, CHANNEL)
+        task = store.create_task(COORDINATOR, CHANNEL, "Nothing to ship").task_id
+        event = store.close_unmerged(COORDINATOR, task, "Already on the integration branch")
+        assert event.data["merged_commit"] is None
+        with pytest.raises(BoardError):
+            store.mark_merged(COORDINATOR, task, merge_sha=_git(root, "rev-parse", "HEAD"))
+        assert store.handoff(COORDINATOR, task).merged_commit is None

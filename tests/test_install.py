@@ -186,7 +186,7 @@ def test_editable_links_require_opt_in(git_root, installation, monkeypatch):
     checkout_skill.symlink_to(tracked, target_is_directory=True)
     monkeypatch.setattr(release, "packaged_skill", lambda: checkout_skill)
     tool = home / ".codex"
-    tool.mkdir()
+    (tool / "skills").mkdir(parents=True)
     link = tool / "skills/agent-board"
 
     plan = init_repository(git_root)
@@ -228,8 +228,13 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
     (home / ".codex").mkdir(parents=True)
     sandbox = tmp_path / "venv"
     wheels = tmp_path / "wheels"
+    stubs = tmp_path / "stub-bin"
+    stubs.mkdir()
+    (stubs / "codex").write_text("#!/bin/sh\nexit 0\n")
+    (stubs / "codex").chmod(0o755)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), PIP_DISABLE_PIP_VERSION_CHECK="1")
+    env["PATH"] = os.pathsep.join((str(stubs), env.get("PATH", os.defpath)))
     subprocess.run(
         [sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(wheels), str(build)],
         cwd=tmp_path, env=env, check=True, capture_output=True, text=True, timeout=75,
@@ -254,9 +259,9 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
     )
     board = sandbox / "bin/board"
 
-    def invoke(*args):
+    def invoke(*args, cwd=git_root):
         result = subprocess.run(
-            [str(board), *args], cwd=git_root, env=env, capture_output=True, text=True, timeout=10,
+            [str(board), *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=10,
         )
         assert result.returncode == 0, result.stderr
         return result.stdout
@@ -271,6 +276,27 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
     assert installed.is_relative_to(sandbox)
     assert installed.joinpath("SKILL.md").read_bytes() == (build / "skills/agent-board/SKILL.md").read_bytes()
 
+    relative = "skills/agent-board/scripts/gate.sh"
+    gate = build / relative
+    packaged_bytes = gate.read_bytes()
+    git = ["git", "-C", str(build), "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid"]
+    for args in (["init", "-q"], ["add", "--", relative, "src/agent_board/skill"], ["commit", "-qm", "Track the gate"]):
+        subprocess.run([*git, *args], env=env, check=True, timeout=5)
+
+    def check_source_gate(*, editable):
+        for edited in (False, True):
+            content = packaged_bytes + (b"# local edit\n" if edited else b"")
+            gate.write_bytes(content)
+            for flags in (["--dry-run"], []):
+                lines = invoke("uninstall", *flags, cwd=build).splitlines()
+                row, = [line for line in lines if line.startswith(relative)]
+                assert ("matches what init writes now" if editable or not edited else "changed since init") in row
+                assert row.endswith(f"git rm -- {relative}")
+                assert gate.read_bytes() == content
+        gate.write_bytes(packaged_bytes)
+
+    check_source_gate(editable=False)
+    invoke("init")  # Restore the wheel link for the upgrade checks below.
     version_cmd = [str(python), "-c", "from agent_board import build_id; print(build_id())"]
     wheel_id = subprocess.check_output(version_cmd, cwd=git_root, env=env, text=True, timeout=10)
     subprocess.run(
@@ -288,6 +314,7 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
     assert link.readlink() == installed
     assert "follow the working tree" in invoke("upgrade", "--dev")
     assert link.resolve(strict=True) == build / "skills/agent-board"
+    check_source_gate(editable=True)
 
 
 def test_explicit_tool_paths_do_not_discover_real_home(git_root, installation, tmp_path, monkeypatch):
@@ -360,7 +387,7 @@ def test_init_prints_copyable_channel_invitation(git_root, installation, dry_run
 @pytest.mark.parametrize("broken", [False, True])
 def test_init_conflict_blocks_entire_install(git_root, installation, dry_run, broken):
     home, _ = installation
-    (home / ".claude").mkdir()
+    (home / ".claude/skills").mkdir(parents=True)
     link = home / ".codex/skills/agent-board"
     link.parent.mkdir(parents=True)
     target = home / "previous"
@@ -372,7 +399,7 @@ def test_init_conflict_blocks_entire_install(git_root, installation, dry_run, br
     assert str(link) in result.text()
     assert "--force" in result.text()
     assert link.readlink() == target
-    assert not (home / ".claude/skills").exists()
+    assert list((home / ".claude/skills").iterdir()) == []
     assert list(git_root.iterdir()) == [git_root / ".git"]
 
 
@@ -403,7 +430,7 @@ def test_init_cli_force_is_explicit_and_previewed(git_root, installation, monkey
     target = home / "previous"
     target.mkdir()
     link.symlink_to(target)
-    (home / ".claude").mkdir()
+    (home / ".claude/skills").mkdir(parents=True)
     other = home / ".claude/skills/agent-board"
     monkeypatch.chdir(git_root)
     monkeypatch.setenv("BOARD_HOME", str(home / "data"))
@@ -432,3 +459,89 @@ def test_init_cli_force_is_explicit_and_previewed(git_root, installation, monkey
     inode = link.lstat().st_ino
     assert invoke()[0] == 0
     assert link.lstat().st_ino == inode
+
+
+@pytest.mark.parametrize("config_dir", [".claude", ".codex"])
+def test_config_directory_alone_does_not_create_skill_links(config_dir, git_root, installation):
+    home, _ = installation
+    (home / config_dir).mkdir()
+    assert install_skills() == ()
+    init_repository(git_root)
+    assert not (home / config_dir / "skills").exists()
+
+
+@pytest.mark.parametrize("config_dir", [".claude", ".codex"])
+def test_existing_skills_directory_still_gets_a_link(config_dir, git_root, installation):
+    home, source = installation
+    (home / config_dir / "skills").mkdir(parents=True)
+    init_repository(git_root)
+    assert (home / config_dir / "skills/agent-board").resolve(strict=True) == source
+
+
+@pytest.mark.parametrize("tool, skills", [("claude", ".claude/skills"), ("codex", ".codex/skills"), ("cursor", ".cursor/skills")])
+def test_link_skills_links_a_tool_detection_skips(git_root, installation, tool, skills):
+    home, source = installation
+    (home / skills).parent.mkdir()
+    link = home / skills / "agent-board"
+
+    plan = init_repository(git_root, dry_run=True, link_skills=(tool,))
+    assert [change.action for change in plan.changes if change.path == link] == ["would create"]
+    assert not (home / skills).exists()
+
+    result = init_repository(git_root, link_skills=(tool,))
+    assert [change.action for change in result.changes if change.path == link] == ["created"]
+    assert link.resolve(strict=True) == source
+    assert "--link-skills" not in result.text()
+
+
+def test_init_names_one_way_to_link_tools_detection_skipped(git_root, installation):
+    home, _ = installation
+    (home / ".claude").mkdir()
+    (home / ".codex").mkdir()
+    lines = [line for line in init_repository(git_root, dry_run=True).text().splitlines() if "--link-skills" in line]
+    assert len(lines) == 1
+    assert "board init --link-skills claude --link-skills codex" in lines[0]
+    assert str(home) not in lines[0]
+    linked = init_repository(git_root, link_skills=("claude",)).text()
+    hint, = [line for line in linked.splitlines() if "--link-skills" in line]
+    assert "--link-skills codex" in hint and "claude" not in hint
+
+
+def test_init_link_skills_from_the_cli(git_root, installation, monkeypatch, capsys):
+    from agent_board import cli
+
+    home, source = installation
+    monkeypatch.chdir(git_root)
+
+    def run(*arguments):
+        monkeypatch.setattr("sys.argv", ["board", "init", *arguments])
+        return cli.main()
+
+    assert run("--dry-run", "--link-skills", "codex", "--link-skills", "claude") == 0
+    out = capsys.readouterr().out
+    assert "Would create" in out and ".codex/skills/agent-board" in out and ".claude/skills/agent-board" in out
+    assert not (home / ".codex").exists()
+    assert run("--link-skills", "codex") == 0
+    assert (home / ".codex/skills/agent-board").resolve(strict=True) == source
+    with pytest.raises(SystemExit):
+        run("--link-skills", "vim")
+
+
+@pytest.mark.parametrize("arguments", [("init", "--dry-run"), ("init",), ("upgrade",)])
+def test_symlinked_skills_parent_refuses_before_writing_links(git_root, installation, monkeypatch, capsys, arguments):
+    from agent_board import cli
+
+    home, _ = installation
+    shared = home / "dotfiles"
+    shared.mkdir()
+    (home / ".claude/skills").mkdir(parents=True)
+    (home / ".codex").mkdir()
+    (home / ".codex/skills").symlink_to(shared)
+    monkeypatch.chdir(git_root)
+    monkeypatch.setattr("sys.argv", ["board", *arguments])
+    assert cli.main() == 3
+    captured = capsys.readouterr()
+    assert "unsafe_install_path" in captured.err and str(home.parent) not in captured.err
+    assert not captured.out
+    assert list(git_root.iterdir()) == [git_root / ".git"]
+    assert list(shared.iterdir()) == list((home / ".claude/skills").iterdir()) == []

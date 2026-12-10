@@ -1,6 +1,7 @@
 """Authenticated wait stream requests on the Unix listener."""
 
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import batched
 import json
@@ -9,13 +10,13 @@ import os
 import re
 import select
 import socket
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from .errors import InvalidInput, NotAllowed, NotFound
-from .presence import SeenObservation
+from .errors import InvalidInput, NotAllowed, NotFound, TooManyWaiters
+from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
 from .store import Store
-from . import store_threads
-from .store_common import MAX_PAGE_SIZE, _optional_event_id, thread_subject
+from . import api_pickup, lease_presence, server_presence, store_actions, store_roster, store_threads
+from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
 from .store_records import _PUBLIC_TYPES
 
@@ -24,6 +25,203 @@ if TYPE_CHECKING:
 
 
 _MAX_WAIT_SECONDS = 30.0
+_WINDOW_LIMIT = 256
+_SHOWN_SECONDS = 30 * 60.0
+
+
+@dataclass(slots=True)
+class WaitWindow:
+    """Shared by overlapping waits until their handle retires or all requests finish."""
+
+    handle: str
+    requests: int = 0
+
+
+@dataclass(slots=True)
+class _Window:
+    handle: str
+    shown_at: dict[str, float]
+    builders: store_roster.BuilderReceipts | None = None
+
+    def close(self) -> None:
+        if self.builders is not None:
+            self.builders.close()
+
+
+class _WindowHistory:
+    """Track ids by agent and window handle under the board's wait condition."""
+
+    def __init__(self, now: Callable[[], float]) -> None:
+        self._now = now
+        self._windows: OrderedDict[str, _Window] = OrderedDict()
+
+    def hidden(self, actor: str, handle: str) -> frozenset[str]:
+        """Return unexpired ids and forget the previous handle's history."""
+        window = self._windows.get(actor)
+        if window is None:
+            return frozenset()
+        if window.handle != handle:
+            window.close()
+            del self._windows[actor]
+            return frozenset()
+        cutoff = self._now() - _SHOWN_SECONDS
+        return frozenset(key for key, at in window.shown_at.items() if at > cutoff)
+
+    def forget(self, actor: str, handle: str) -> None:
+        window = self._windows.get(actor)
+        if window is not None and window.handle == handle:
+            window.close()
+            del self._windows[actor]
+
+    def clear(self) -> None:
+        """Forget every window, as a restart would."""
+        for window in self._windows.values():
+            window.close()
+        self._windows.clear()
+
+
+class ReportedActions(_WindowHistory):
+    """Legacy wait history. A client report refreshes its ids for thirty minutes."""
+
+    def record(self, actor: str, handle: str, seen: Iterable[str]) -> None:
+        window = self._windows.get(actor)
+        if window is None or window.handle != handle:
+            window = self._windows[actor] = _Window(handle, {})
+        now = self._now()
+        for event_id in seen:
+            window.shown_at.pop(event_id, None)
+            window.shown_at[event_id] = now
+        while len(window.shown_at) > MAX_PAGE_SIZE:
+            del window.shown_at[next(iter(window.shown_at))]
+
+    def hidden(self, actor: str, handle: str) -> frozenset[str]:
+        hidden = super().hidden(actor, handle)
+        if not hidden:
+            self.forget(actor, handle)
+        return hidden
+
+
+class ShownActions(_WindowHistory):
+    """Remember opted-in actions for 30 minutes from the first completed write.
+
+    A reply lost after a complete write may hide an action for up to 30 minutes.
+    It stays pending and visible through whoami and GET /pending. A replaced window
+    or restarted server starts fresh. Opted-in clients can also report current duties.
+    """
+
+    def hidden(self, actor: str, handle: str) -> frozenset[str]:
+        hidden = super().hidden(actor, handle)
+        if actor in self._windows:
+            self._windows.move_to_end(actor)
+        return hidden
+
+    def shown_builders(self, actor: str, handle: str) -> store_roster.BuilderReceipts | None:
+        """Return the lead window's current idle-spell receipts."""
+        window = self._windows.get(actor)
+        return window.builders if window is not None and window.handle == handle else None
+
+    def new_reports(self, actor: str, handle: str, seen: Iterable[str]) -> set[str]:
+        """An old client report cannot restart the clock for a known display."""
+        window = self._windows.get(actor)
+        if window is None or window.handle != handle:
+            return set(seen)
+        self._windows.move_to_end(actor)
+        return {key for key in seen if key not in window.shown_at}
+
+    def record(self, actor: str, handle: str, event_ids: Iterable[str], *, at: float | None = None) -> None:
+        """Keep first-display times and evict the least recently used window at capacity."""
+        window = self._windows.get(actor)
+        if window is None or window.handle != handle:
+            if window is None and len(self._windows) >= _WINDOW_LIMIT:
+                self._windows.popitem(last=False)[1].close()
+            elif window is not None:
+                window.close()
+            window = self._windows[actor] = _Window(handle, {})
+        self._windows.move_to_end(actor)
+        now = self._now() if at is None else at
+        for event_id in event_ids:
+            previous = window.shown_at.get(event_id)
+            if previous is not None:
+                if previous > now - _SHOWN_SECONDS:
+                    # The earlier write may acquire the condition second. Keep the
+                    # first completion in this interval, ignoring superseded intervals.
+                    if previous - _SHOWN_SECONDS < now < previous:
+                        window.shown_at[event_id] = now
+                    continue
+                del window.shown_at[event_id]
+            window.shown_at[event_id] = now
+        overflow = len(window.shown_at) - store_actions.MAX_SHOWN_ACTIONS
+        if overflow > 0:
+            oldest = sorted(window.shown_at, key=window.shown_at.__getitem__)[:overflow]
+            for event_id in oldest:
+                del window.shown_at[event_id]
+
+    def record_roster(self, store: Store, actor: str, page: store_roster.WaitRoster) -> None:
+        """Attach the successfully written snapshot to the same window as its actions."""
+        window = self._windows[actor]
+        if window.builders is None:
+            window.builders = store_roster.BuilderReceipts(page.through)
+        window.builders.record(store, page)
+
+
+def seen_ids(values: Mapping[str, object]) -> tuple[tuple[str, ...], dict[str, object]]:
+    """Split and validate the optional ``seen`` list from a classified wait body.
+
+    The list names the action ids the client received on its previous page: at most
+    ``MAX_PAGE_SIZE`` well-formed event ids. The rest of the body is returned unchanged.
+    """
+    rest = dict(values)
+    raw = rest.pop("seen", [])
+    if not isinstance(raw, list) or len(raw) > MAX_PAGE_SIZE or not all(isinstance(item, str) for item in raw):
+        raise InvalidInput()
+    for event_id in raw:
+        _id_number(event_id, "e-")
+    return tuple(dict.fromkeys(cast(list[str], raw))), rest
+
+
+@dataclass(slots=True)
+class ActionPage:
+    payload: dict[str, object]
+    actions: list[str]
+    reported: list[str]
+    pending_count: int | None
+    roster: store_roster.WaitRoster
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.payload["entries"] or self.roster.builders)
+
+    def response(self) -> dict[str, object]:
+        """Construct the opted-in backlog only for the page or timeout being returned."""
+        reply: dict[str, object] = self.payload if self.ready else {"timeout": True}
+        if self.roster.builders:
+            reply["roster"] = {"builders": list(self.roster.builders), "more": self.roster.more}
+        if self.roster.waiting_for is not None:
+            reply["waiting_for"] = self.roster.waiting_for
+        if self.pending_count is not None:
+            reply["backlog"] = self.pending_count - len(self.actions)
+        return reply
+
+
+def action_page(board: "BoardService", actor: str, session: Session, mode: str, seen: Sequence[str], *, show_once: bool) -> ActionPage:
+    """Project the store's atomic classified page onto the Unix wait response."""
+    store = board.store
+    if show_once:
+        hidden = board._shown.hidden(actor, session.handle)
+        reports = board._shown.new_reports(actor, session.handle, seen)
+        page = store.classified_page(
+            session.name, needs_me=mode == "needs_me", proof=session, shown=hidden, reports=reports,
+            activity=lambda: server_presence.snapshot_activity(board), show_once=True, shown_builders=board._shown.shown_builders(actor, session.handle),
+        )
+    else:
+        hidden = board._reported.hidden(actor, session.handle)
+        entries = store.wait_page(session.name, needs_me=mode == "needs_me", proof=session, shown=hidden)
+        page = store_actions.ClassifiedPage(entries, [], None)
+    payload = api_pickup.wait_payload(store, session.name, [entry.event for entry in page.entries])
+    for row, entry in zip(cast(list[dict[str, object]], payload["entries"]), page.entries, strict=True):
+        row["delivery"] = entry.delivery
+    actions = [entry.event.id for entry in page.entries if entry.delivery == "action"]
+    return ActionPage(payload, actions, page.reported, page.pending_count, page.roster)
 
 
 def wait_timeout(query: dict[str, str]) -> float:
@@ -106,6 +304,121 @@ class StreamPage:
             return None
 
 
+def wait_for_page(
+    board: "BoardService", session: Session, timeout: float, *, now: Callable[[], float], recheck_seconds: float,
+    event_types: list[str] | None, task_id: str | None, observe: Callable[[SeenObservation], None] | None,
+    mode: str | None, stream: StreamPage | None, disconnected: Callable[[], bool] | None, seen: Sequence[str],
+    write_page: Callable[[dict[str, object]], bool] | None, show_once: bool,
+) -> dict[str, object]:
+    """Own the ticket from admission through delivery, recording completed writes for its live window."""
+    if task_id is not None:
+        _id_number(task_id, "T")  # Reject an invalid filter before replacing a pending wait.
+    deadline = now() + timeout
+    next_heartbeat = board._episode_clock() + lease_presence.COALESCE_SECONDS
+    ticket = WaitTicket(session.handle)
+    inherited_since = None
+
+    def terminal_timeout() -> dict[str, object]:
+        if mode is not None and show_once:
+            count, lead = store_actions.timeout_status(board.store, session)
+            reply: dict[str, object] = {"timeout": True, "backlog": count}
+            if lead is not None:
+                reply["waiting_for"] = lead
+            return reply
+        return {"timeout": True}
+
+    with board._changed:
+        with board.store.authenticated(session) as agent:
+            if board._closing:
+                return terminal_timeout()
+            actor = agent.name
+            observation = board.capture_seen(actor, session.handle) if observe is not None else None
+        previous = board._waits.get(actor)
+        if previous is None and len(board._waits) >= board._max_waiters:
+            raise TooManyWaiters()
+        if previous is not None:
+            if previous.handle == ticket.handle and previous.blocked_since is not None:
+                inherited_since = previous.blocked_since
+                board._last_wait[actor] = WaitEpisode(ticket.handle, board._episode_clock(), inherited_since)
+            board._changed.notify_all()
+        board._waits[actor] = ticket
+        window = board._wait_windows.get(actor)
+        if window is None or window.handle != ticket.handle:
+            window = board._wait_windows[actor] = WaitWindow(ticket.handle)
+        window.requests += 1
+        if seen and mode is not None and not show_once:
+            board._reported.record(actor, ticket.handle, seen)
+    try:
+        if observation is not None and observe is not None:
+            observe(observation)
+        classified: ActionPage | None = None
+        with board._changed:
+            while not board._closing:
+                if disconnected is not None and disconnected():
+                    return {"timeout": True}
+                # Keep the inbox read and entry into the wait under the condition,
+                # and check the window while ordered with competing resumes.
+                with board.store.authenticated(session):
+                    if board._waits.get(actor) is not ticket:
+                        return {"replaced": True}
+                    if ticket.blocked_since is not None and board._episode_clock() >= next_heartbeat and now() < deadline:
+                        lease_presence.renew_due(board.store, session)
+                        next_heartbeat = board._episode_clock() + lease_presence.COALESCE_SECONDS
+                    if stream is not None:
+                        page = stream.read(board.store, session)
+                        if page is not None:
+                            return page
+                    elif mode is None:
+                        entries = board.store.inbox(actor, event_types=event_types, task_id=task_id)
+                        if entries:
+                            return api_pickup.wait_payload(board.store, actor, entries)
+                    else:
+                        classified = action_page(board, actor, session, mode, seen, show_once=show_once)
+                        if classified.reported:
+                            board._shown.record(actor, ticket.handle, classified.reported)
+                        seen = ()  # A parked request consumes its legacy report only once.
+                        if classified.ready:
+                            break
+                remaining = deadline - now()
+                if remaining <= 0:
+                    break
+                if ticket.blocked_since is None:
+                    since = inherited_since
+                    if since is None:
+                        since = waiting_since(
+                            live_handle=ticket.handle, monotonic_now=board._episode_clock(),
+                            last_wait=board._last_wait.get(actor),
+                        )
+                    ticket.blocked_since = board.store._clock.now() if since is None else since
+                board._changed.wait(min(remaining, recheck_seconds))
+            if board._closing or classified is None:
+                return terminal_timeout()
+            reply = classified.response()
+            if not show_once or not classified.ready:
+                return reply
+        # Never hold the shared wait condition or Store lock during socket I/O.
+        if write_page is not None and write_page(reply) and (classified.actions or classified.roster.builders):
+            displayed_at = board._episode_clock()
+            with board._changed:
+                # A later poll can already own (or have released) the ticket.
+                # A completed write belongs to the still-live window.
+                if board._wait_windows.get(actor) is window:
+                    board._shown.record(actor, ticket.handle, classified.actions, at=displayed_at)
+                    if classified.roster.builders:
+                        board._shown.record_roster(board.store, actor, classified.roster)
+        return reply
+    finally:
+        with board._changed:
+            window.requests -= 1
+            if not window.requests and board._wait_windows.get(actor) is window:
+                del board._wait_windows[actor]
+            if board._waits.get(actor) is ticket:
+                del board._waits[actor]
+                board._listened[actor] = WaitEpisode(ticket.handle, board._episode_clock(), 0.0)
+                if ticket.blocked_since is not None:
+                    board._last_wait[actor] = WaitEpisode(ticket.handle, board._episode_clock(), ticket.blocked_since)
+
+
 def _bounded_integer(raw: str, low: int, high: int) -> int:
     if not re.fullmatch(r"[0-9]{1,19}", raw) or not low <= int(raw) <= high:
         raise InvalidInput()
@@ -118,6 +431,13 @@ def waiter_limit(max_connections: int) -> int:
     return _bounded_integer(os.environ.get("BOARD_MAX_WAITERS", str(default_waiters)), 1, max_connections - 1)
 
 
+def peer_disconnected(connection: socket.socket) -> Callable[[], bool]:
+    """Check for a closed wait client without consuming its socket data."""
+    peer = select.poll()
+    peer.register(connection, select.POLLHUP | select.POLLERR)
+    return lambda: bool(peer.poll(0))
+
+
 def wait_stream(
     board: "BoardService", session: Session, query: dict[str, str], connection: socket.socket, observe: Callable[[SeenObservation], None],
 ) -> dict[str, object]:
@@ -125,6 +445,4 @@ def wait_stream(
     stream = StreamPage.parse(query)
     if query.keys() - {"timeout"}:
         raise InvalidInput()
-    peer = select.poll()
-    peer.register(connection, select.POLLHUP | select.POLLERR)
-    return board.wait(session, wait_timeout(query), stream=stream, observe=observe, disconnected=lambda: bool(peer.poll(0)))
+    return board.wait(session, wait_timeout(query), stream=stream, observe=observe, disconnected=peer_disconnected(connection))

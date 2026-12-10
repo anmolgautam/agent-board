@@ -159,7 +159,7 @@ def test_stale_refusal_points_to_a_move_and_round_trips(teams, tmp_path):
     teams._db.execute("UPDATE tasks SET state='stale' WHERE id=?", (int(task[1:]),))
     row = teams._db.execute("SELECT * FROM tasks WHERE id=?", (int(task[1:]),)).fetchone()
     refused = store_roles.membership_refusal(teams._db, row, "nia", "builder")
-    command = f"board task move {task} --team cursor --builder nia --cause <event>"
+    command = f"board task assign {task} --team cursor --builder nia --cause <event>"
     assert str(refused) == f"Task {task} is on team claude. Fix: {command}"
     assert refused.details == {
         "task": task, "team": "claude", "agent": "nia", "role": "builder", "recovery": "move", "to_team": "cursor",

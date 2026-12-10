@@ -7,9 +7,10 @@ from typing import Any
 
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
     "invalid_input": ("vague_name",),
-    "identity_conflict": ("other_window",),
+    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings"),
+    "no_window": ("no_binding",),
     "not_allowed": ("not_lead", "same_builder", "other_worktree", "reviewer_kind",
-                    "reclaim_limit", "stale_too_old", "holds_claim"),
+                    "reclaim_limit", "stale_too_old", "holds_claim", "helper"),
 }
 
 
@@ -17,6 +18,20 @@ _ERROR_REASONS: dict[str, tuple[str, ...]] = {
 # reason can never carry a secret, a token, private text or another owner's data.
 _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
     "invalid_input": {
+        "signoff_commit_mismatch": (
+            "The owner decision does not sign this exact commit.",
+            "Use the full signed SHA or ask the owner about the intended commit.",
+        ),
+        "signoff_commit_unavailable": (
+            "Git could not resolve the signed commit in the attached repository.",
+            "Make the signed commit available in that repository and retry.",
+        ),
+        "noop_assign": ("Nothing would change.", "Name a different builder, team or reviewer."),
+        "same_team": ("The task is already on that team.", "Use --builder NAME to hand over or reset within the team."),
+        "cause_required": ("A stale or team change needs a cause.", "Add --cause e-N from board handoff T."),
+        "restart_with_team": ("--restart keeps the team.", "Use --team TEAM alone to move, or --restart without --team."),
+        "restart_needs_builder": ("--restart needs the builder.", "Add --builder NAME naming the stale holder."),
+        "restart_same_builder": ("--restart is for the same builder.", "Drop --restart for a new builder."),
         "cause_other_task": (
             "The cause event belongs to a different task.",
             "Use an event from this task as --cause (board read T).",
@@ -35,11 +50,38 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Name either a task or a ready channel, not both and not neither.",
             "Pass one task id, or --channel for the oldest ready task.",
         ),
+        "checkout_required": ("A fresh claim needs a checkout.", "board task claim T --new-worktree --cause e-N."),
+        "pool_cause": ("A reviewer pool takes no cause.", "Drop --cause. Set the pool with board task assign T --reviewer A,B."),
+    },
+    "invalid_transition": {
+        "signoff_not_yes": ("The owner answer is not an unconditional yes.", "Ask for a new owner decision before closing."),
+        "signoff_superseded": ("A newer sign-off or review request superseded this decision.", "Use the current owner answer or passing verdict."),
+        "signoff_needs_builder": ("The task has no named builder.", "Assign the builder before requesting sign-off."),
+        "signoff_never_claimed": ("No builder has claimed the task.", "Have the builder claim and complete the work before sign-off."),
+        "builder_active": ("The builder holds a live claim.", "Wait until the claim is stale, or board task cancel T --reason R."),
+        "builder_paused": ("The task is in review or waiting on the owner.", "Change the reviewer, or cancel."),
+        "restart_not_stale": ("Only a stale task can restart.", "Check board handoff T."),
+        "has_reviewed_commit": ("A reviewed commit is waiting.",
+                                "Merge it and run board task close T --merge-sha SHA, or board task cancel T --reason R."),
+    },
+    "claim_changed": {
+        "source_unreadable": ("The stale checkout has no readable commit.",
+                              "Ask its builder to commit there, or board task cancel T --reason R."),
     },
     "not_allowed": {
+        "signoff_not_owner": ("The cause is not a linked owner answer.", "Use the answer event from the relayed owner decision."),
+        "independent_reviewer_available": ("An independent reviewer is available.", "Assign the reviewer and obtain a passing verdict."),
         "builds_elsewhere": (
             "The agent still builds an open task on its current team.",
             "Finish, move or reassign that task first, then assign the agent here.",
+        ),
+        "reclaim_same_checkout": (
+            "Recover from the checkout you used.",
+            "Run it from that worktree, or ask the lead for board task assign T --builder YOU --restart --cause e-N.",
+        ),
+        "stale_other": (
+            "Another builder's claim on this task is stale.",
+            "Ask the lead for board task assign T --builder YOU --cause e-N.",
         ),
     },
     "not_found": {

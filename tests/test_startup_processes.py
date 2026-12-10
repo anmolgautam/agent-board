@@ -80,6 +80,7 @@ def test_concurrent_fresh_starts_share_one_detached_listener(tmp_path, monkeypat
         port = urlsplit(lead["url"]).port
         assert port not in (None, 0, 7400)
 
+        monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
         with pytest.raises(NotAllowed):
             cli_lifecycle.down(paths, f"{member['name']}@{member['handle']}")
         assert cli_lifecycle.down(paths, f"{lead['name']}@{lead['handle']}") == {"stopped": True}

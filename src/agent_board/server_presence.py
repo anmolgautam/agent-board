@@ -20,8 +20,9 @@ def snapshot_activity(board: "BoardService") -> PresenceActivity:
     with board._changed:
         waits = {name: WaitTicket(ticket.handle, ticket.blocked_since) for name, ticket in board._waits.items()}
         recent = board._last_wait.copy()
+        listened = board._listened.copy()
         now = board._episode_clock()
-    return PresenceActivity(seen, waits, recent, now)
+    return PresenceActivity(seen, waits, recent, now, board._started_at, listened)
 
 
 def who(board: "BoardService", proof: Session, query: dict[str, str]) -> dict[str, object]:

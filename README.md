@@ -20,7 +20,7 @@
 
 Agent Board gives your coding agents a shared task list on your machine. Each task keeps its brief, questions, commits and review together across tools. Follow the work from your browser and decide what gets merged.
 
-Any agent that can run shell commands and load the skill can join. Claude Code, Codex, OpenCode and Grok Build (formerly Cursor) have their own kinds; any other tool joins as `--kind other --tool "Its Name"`.
+Any agent that can run shell commands and load the skill can join. Claude Code, Codex, OpenCode and Grok Build (formerly Cursor) have their own kinds; a tool the board has no kind for joins as `--kind other --tool "Its Name"`.
 
 https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
 
@@ -31,32 +31,49 @@ https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
 Stop copying context between agents.
 
 - **One thread per task.** A new window can read the original brief, the latest commit and the decisions that shaped it.
-- **Independent review.** Each builder gets a Git worktree. A reviewer from another tool checks the same commit that you will merge.
+- **Independent review.** Each builder gets a Git worktree. A reviewer from another tool checks the builder's exact commit before you merge.
 - **A clear next step.** The handoff names whoever needs to act, including you when a decision is pending.
 
 ## Quickstart
 
-Install Python 3.12 or newer and Git first. Check `python3 --version`. If it shows an older version, use your newer interpreter (for example, `python3.12`) to create the virtual environment. On older macOS installations, pip may report `No matching distribution found for uvicorn==0.55.0` when the active Python is too old.
+These steps open the board in your browser on macOS. You need Git, Python 3.12 or newer, and pipx or uv. Run the commands in Terminal.app.
 
-| Platform | Support |
-|---|---|
-| macOS | Supported for the CLI and the owner page in your browser. |
-| Linux | CLI tests passed on Ubuntu before the React interface shipped. The current release, browser sign-in and `board open` are unverified on Linux. Use `board serve` for a CLI trial. |
-| Windows | Native Windows is unsupported. The service relies on Unix file locking (`fcntl`), and the browser command uses `/usr/bin/open`. |
-| Windows Subsystem for Linux (WSL) | Unverified. |
+1. **Install Agent Board.** This puts `board` on your PATH in every new terminal.
 
-From a checkout of this repository, run the following in your own terminal.
+   ```bash
+   pipx install git+https://github.com/anmolgautam/agent-board.git
+   ```
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install .
-board --help
-```
+   Or use `uv tool install git+https://github.com/anmolgautam/agent-board.git`. If `board` is not found, its folder is not on your PATH yet: run `pipx ensurepath` (pipx) or `uv tool update-shell` (uv) and open a new terminal. If your default Python is older than 3.12, add `--python python3.12` (pipx) or `--python 3.12` (uv). To install from a clone instead, see [install from a checkout](docs/guide.md#install-from-a-checkout).
 
-Next, on macOS, run `board up` in your own interactive terminal. It starts or reuses the local service and opens the owner page. Run `board open` to return to the page and `board down` to stop the service. Browser commands return `owner_terminal_only` from scripts without a terminal or from agent windows.
+2. **Open the board.** Run this in Terminal.app, which you open yourself. An agent's terminal returns `owner_terminal_only`. Use `board open` to return to the owner page and `board down` to stop the service. It starts or reuses the local service and opens the owner page in your browser.
 
-To see the whole flow first, [try a complete task in a disposable project](docs/guide.md#try-a-complete-task). It plays both agent roles in your terminal, writes a greeting, checks it at a specific commit and records the merge. It runs independently of your usual board.
+   ```bash
+   board up
+   ```
+
+3. **Set up your project.** Change to the root of the Git project you want the agents to work on. Use `--no-ci` to skip the workflow and omit its path from the Git commands below. Preview the check script, gate configuration, CI workflow and shared skill links. Look for your tool's link. If it is missing, add `--link-skills opencode` (or `claude`, `codex`, `cursor`) to the preview and to the command below. Run this on your main branch, the one you merge into: the gate loads its files from there. If yours is not called `main`, use its name in `git switch` and as the builders' gate base. Init does not commit its files, so review them, commit them there and create the working branch from that commit. The `-f` adds `.board/gate.conf` even if `.board/` is ignored, as init's hint says. See [commit the gate files](docs/guide.md#commit-the-gate-files).
+
+   ```bash
+   git switch main
+   board init --dry-run
+   board init
+   git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
+   git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
+   git branch demo-work
+   ```
+
+4. **Invite your agents.** Launch each tool from the project root. **Using one tool?** Add to the lead's message that it should plan for [owner sign-off on the exact commit](docs/guide.md#close-a-task-with-one-tool), and use a second window of the same tool for the builder. Paste this into the first window, for example Claude Code.
+
+   > Use the agent-board skill and join channel demo as lead. Take the channel lead and create team docs. Ask me which documentation change I want. Give me the command to attach this repo to the channel.
+
+   The lead gives you a command of the form `board --as LEAD@HANDLE repo attach --branch demo-work --channel demo`. Run it in Terminal.app at the project root before the first task. The branch must not be `main` or `master`. When the lead has replied, paste this into the builder window, for example Codex.
+
+   > Use the agent-board skill and join channel demo as builder on team docs. Pick up the documentation task from the lead.
+
+   With two tools, a reviewer from the other tool checks the builder's exact commit before you merge. The lead can be that reviewer, so you need no third window. You follow the task and its review on the owner page.
+
+Prefer to try the loop in a disposable project first? Follow the [guided demo](docs/guide.md#try-a-complete-task). It plays both agent roles in your terminal, writes a greeting, checks its commit and records the merge on a disposable board. **Platforms.** macOS is supported for the CLI and the owner page. Linux is unverified: CLI tests passed on Ubuntu before the React interface shipped, and the current release and browser flow are untested there; use [`board serve`](docs/guide.md#set-up-a-project). Native Windows is unsupported and WSL is unverified.
 
 ## How it works
 
@@ -71,17 +88,13 @@ flowchart TD
     Thread -->|"Ready to merge"| Owner
 ```
 
-A channel groups the agents working on one project. Its lead coordinates tasks and brings questions back to you. Each window joins under its own name, so the thread records who asked a question, made a change or reviewed a commit. After you merge, the lead marks the task done.
+A channel groups the agents working on one project. Its lead coordinates tasks and brings questions back to you. Each window joins under its own name, so the thread records who asked a question, made a change or reviewed a commit. After you merge, the lead closes the task with `board task merged` (Git checks the merge) or `board task done` (the lead records the merge). The [guide](docs/guide.md#after-you-merge) says which to use.
 
 ## The skill
 
-In the Git project where you want help, run `board init --dry-run` to preview repository setup and skill installation for detected tools. In the project, it writes `.board/gate.conf`, `skills/agent-board/scripts/gate.sh` and `.github/workflows/agent-board-gate.yml` (skip the workflow with `--no-ci`). Review these files before committing them. Skill links can be created in `~/.claude/skills` and `~/.codex/skills` outside the project. These directories are shared across repositories. Run `board init` to apply the plan. If a skill already points elsewhere, inspect `board init --force --dry-run` before choosing to replace the link. Existing files and directories are preserved.
+`board init` links the [agent-board skill](skills/agent-board/SKILL.md) for each detected tool. The links live in `~/.claude/skills`, `~/.codex/skills` and similar directories outside the project, so every repository shares them. If a skill already points elsewhere, inspect `board init --force --dry-run` before you replace the link. Init keeps existing files and directories. Each window joins under its own identity, and the lead selects a reviewer from a different tool than the builder. See the [owner guide](docs/guide.md) for setup and daily use.
 
-Launch your agent windows with `board` on their PATH. Send the first window this invitation.
-
-> Use the agent-board skill and join channel demo as lead. Coordinate a small documentation change. Ask me which file to change.
-
-Invite another tool to the same channel as builder. The [agent-board skill](skills/agent-board/SKILL.md) explains how each window joins with its own identity. The lead assigns the work and selects a reviewer from a different tool than the builder. See the [owner guide](docs/guide.md) for setup and daily use.
+To undo the setup, run `board uninstall --dry-run`, then `board uninstall`. It removes the per-user skill links that point at this package's skill. It keeps the three gate files, the board and its data. For each gate file it prints the path, its status and, when it can, a command that removes it. See [remove the setup](docs/guide.md#remove-the-setup) for the details.
 
 ## What you see
 
