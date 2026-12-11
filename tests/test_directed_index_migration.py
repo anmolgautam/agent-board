@@ -63,6 +63,7 @@ def test_v10_backfill_preserves_all_routes_and_reopens_old_acked_mail(tmp_path, 
         assert [r[0] for r in db.execute("SELECT count(*) FROM directed_backfill")] == [0]
         for actor in actors:
             assert store_actions._actions(db, params(actor), directed=True) == expected[actor]
+        assert db.execute("SELECT directed_candidate FROM inbox WHERE agent=? AND event_id=?", (COORDINATOR, acked)).fetchone() == (1,)
         with db:
             db.execute("UPDATE inbox SET acked_at=NULL WHERE agent=? AND event_id=?", (COORDINATOR, acked))
         assert acked in store_actions._actions(db, params(), directed=True)
@@ -72,12 +73,15 @@ def test_v10_backfill_preserves_all_routes_and_reopens_old_acked_mail(tmp_path, 
             store_migrate.initialize(db, path, 100)
 
 
-def test_large_backfill_commits_and_resumes_at_batch_boundary(tmp_path, monkeypatch):
+@pytest.mark.parametrize("half_read", [False, True], ids=["unread", "mixed"])
+def test_large_backfill_commits_and_resumes_at_batch_boundary(tmp_path, monkeypatch, half_read):
     path = tmp_path / "large.sqlite"
     old, t, _ = legacy(path)
     with closing(old):
         with old._write():
             seed_posts(old._db, t, 100_000)
+            if half_read:
+                old._db.execute("UPDATE inbox SET acked_at=100 WHERE event_id % 2=0")
         tail = old.post(BUILDER, f"T{t}", "@lead at the end")
     from agent_board import store_directed_index
 
@@ -102,7 +106,7 @@ def test_large_backfill_commits_and_resumes_at_batch_boundary(tmp_path, monkeypa
         assert db.execute("SELECT last_rowid FROM directed_backfill").fetchone() == (1024,)
         assert db.execute("PRAGMA user_version").fetchone() == (11,)
         store_migrate.initialize(db, path, 101)
-        print("100,000 peer rows + mixed mail upgrade seconds (including backup and interruption):",
+        print("100,000 peer rows + mixed mail upgrade seconds (including backup and interruption), half_read =", half_read,
               round(perf_counter() - start, 3))
         assert not db.execute("SELECT 1 FROM directed_backfill").fetchone()
         assert store_actions._actions(db, params(), directed=True) == reference(db)

@@ -42,11 +42,7 @@ DDL = (
         last_rowid INTEGER NOT NULL,
         upper_rowid INTEGER NOT NULL CHECK(upper_rowid >= last_rowid)
     )""",
-    f"""CREATE TRIGGER directed_delivery AFTER INSERT ON inbox
-        WHEN NEW.acked_at IS NULL BEGIN {_MARK_DELIVERY} END""",
-    f"""CREATE TRIGGER directed_reopened AFTER UPDATE OF acked_at ON inbox
-        WHEN OLD.acked_at IS NOT NULL AND NEW.acked_at IS NULL AND NEW.directed_candidate=0
-        BEGIN {_MARK_DELIVERY} END""",
+    f"""CREATE TRIGGER directed_delivery AFTER INSERT ON inbox BEGIN {_MARK_DELIVERY} END""",
     """CREATE TRIGGER directed_copy AFTER INSERT ON parent_copies BEGIN
         UPDATE inbox SET directed_candidate=1 WHERE agent=NEW.parent AND event_id=NEW.event_id AND directed_candidate=0;
     END""",
@@ -84,7 +80,7 @@ def backfill_batch(db: sqlite3.Connection) -> bool:
         """, (last, upper, _BATCH_SIZE)).fetchone()[0]
         if end is not None:
             db.execute(f"""UPDATE inbox SET directed_candidate=1
-                           WHERE rowid>? AND rowid<=? AND acked_at IS NULL AND directed_candidate=0 AND ({_CANDIDATE})""",
+                           WHERE rowid>? AND rowid<=? AND directed_candidate=0 AND ({_CANDIDATE})""",
                        (last, end))
         if end is None or end >= upper:
             db.execute("DELETE FROM directed_backfill WHERE singleton=1")

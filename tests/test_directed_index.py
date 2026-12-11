@@ -99,19 +99,60 @@ def test_random_event_logs_match_v10(waits):
     s = waits.store
     task = waits.task()
     rng = random.Random(21013)  # noqa: S311 - deterministic fixture
-    for step in range(80):
+    child = s.join("copy-helper", "claude", parent=waits.sessions[COORDINATOR])
+
+    def equivalent():
+        for actor in (BUILDER, REVIEWER, COORDINATOR):
+            assert store_actions._actions(s._db, params(actor), directed=True) == reference(s._db, actor)
+
+    def round_trip_ack(event):
+        s.ack(COORDINATOR, [event.id])
+        equivalent()
+        with s._write():
+            s._db.execute("UPDATE inbox SET acked_at=NULL WHERE agent=? AND event_id=?",
+                          (COORDINATOR, int(event.id[2:])))
+        equivalent()
+
+    # Shuffle all operations; ensure each operation appears in every run.
+    kinds = list(range(7)) * 10
+    rng.shuffle(kinds)
+    for kind in kinds:
         author, target = rng.sample([BUILDER, REVIEWER, COORDINATOR], 2)
-        kind = rng.randrange(5)
         if kind <= 2:
             s.post(author, task, ["Peer update", "@" + target, "@lead"][kind])
         elif kind == 3:
             ask = s.ask(author, task, target, "Status?")
             if rng.randrange(3):
                 s.answer(target, ask.data["question_id"], "Done")
-        else:
+        elif kind == 4:
             s.ack_all(target)
-        for actor in (BUILDER, REVIEWER, COORDINATOR):
-            assert store_actions._actions(s._db, params(actor), directed=True) == reference(s._db, actor), step
+        elif kind == 5:
+            ask = s.ask(COORDINATOR, task, REVIEWER, "Awaiting a linked answer")
+            equivalent()
+            question = ask.data["question_id"]
+            with s._write() as now:
+                reply = s._write_event(int(task[1:]), "question.answer", REVIEWER, "ready", now,
+                                       {"question_id": question, "answer": "Done"}, {COORDINATOR})
+                equivalent()
+                s._db.execute("UPDATE questions SET answer_event_id=? WHERE id=?",
+                              (int(reply.id[2:]), int(question[2:])))
+                equivalent()
+            round_trip_ack(reply)
+        else:
+            post = s.post(BUILDER, task, "Ordinary until copied")
+            equivalent()
+            # A late routing label can arrive while the parent delivery is read.
+            s.ack(COORDINATOR, [post.id])
+            equivalent()
+            with s._write():
+                s._db.execute("INSERT INTO parent_copies(parent,event_id,for_agent) VALUES(?,?,?)",
+                              (COORDINATOR, int(post.id[2:]), child.name))
+                equivalent()
+                s._db.execute("UPDATE inbox SET acked_at=NULL WHERE agent=? AND event_id=?",
+                              (COORDINATOR, int(post.id[2:])))
+            equivalent()
+            round_trip_ack(post)
+        equivalent()
 
 
 def test_inbox_insert_cost_is_bounded_per_delivery(waits):
@@ -162,3 +203,32 @@ def test_invalid_legacy_json_does_not_abort_delivery_or_following_post(waits):
                              (COORDINATOR, row.lastrowid)).fetchone()[0] == 0
     good = s.post(BUILDER, task, "@lead")
     assert int(good.id[2:]) in store_actions._actions(s._db, params(), directed=True)
+
+
+def test_bulk_ack_invokes_no_sqlite_triggers(waits):
+    s = waits.store
+    task = waits.task()
+    for _ in range(64):
+        s.post(BUILDER, task, "@lead")
+    statements = []
+    origins = set()
+
+    def origin(_action, _arg, _second, _database, trigger):
+        if trigger:
+            origins.add(trigger)
+        return sqlite3.SQLITE_OK
+
+    s._db.set_authorizer(origin)
+    s._db.set_trace_callback(statements.append)
+    try:
+        # Positive control proves this connection observes actual trigger origins.
+        s.post(BUILDER, task, "@lead once more")
+        assert "directed_delivery" in origins
+        origins.clear()
+        statements.clear()
+        assert s.ack_all(COORDINATOR) >= 65
+        assert not origins
+        assert sum("UPDATE INBOX" in statement.upper() for statement in statements) == 1
+    finally:
+        s._db.set_trace_callback(None)
+        s._db.set_authorizer(None)
