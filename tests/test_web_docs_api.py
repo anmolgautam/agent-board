@@ -262,9 +262,12 @@ def test_diff_complete_both_directions_and_restore(api):
 def test_diff_cap_and_one_beyond(api, monkeypatch):
     from agent_board import doc_compare
 
-    doc = make(api.db, "x\n" * 19_999)
-    update(api.db, doc, "Y\n" + "x\n" * 19_998)
-    update(api.db, doc, "x\n" * 20_000, 2)
+    # Exercise the HTTP envelope at both edges. The pure comparator tests the
+    # full 20,000-field cap without a web request's scheduling deadline.
+    monkeypatch.setattr(doc_compare, "DOC_DIFF_LINES", 20)
+    doc = make(api.db, "x\n" * 19)
+    update(api.db, doc, "Y\n" + "x\n" * 18)
+    update(api.db, doc, "x\n" * 20, 2)
     path = f"/{doc}/diff?from=1&to="
     resp, data = api.raw(path + "2")
     assert resp.status == 200 and json.loads(data)["status"] == "changed"

@@ -65,3 +65,33 @@ def test_single_listener_per_database(http_board, tmp_path, monkeypatch):
 def test_tcp_only_advertises_page_reads(http_board):
     reply = http_board.call("OPTIONS", "/", headers=http_board.owner_headers())
     assert reply.status == 405 and reply.headers["Allow"] == "GET"
+
+
+def test_owner_headers_recovers_from_busy_after_code_exchange(http_board, monkeypatch):
+    from agent_board.errors import Busy
+    from agent_board.web_workers import LegacyWorkers
+    from helpers_server import BoardHTTP
+
+    run = LegacyWorkers.run
+    login = BoardHTTP.login
+    statuses = []
+    delays = []
+
+    async def lose_first_result(self, render):
+        result = await run(self, render)
+        if not statuses:
+            # This is the outcome of a late result: the one-time code was consumed.
+            raise Busy()
+        return result
+
+    def observed_login(self):
+        response = login(self)
+        statuses.append(response.status)
+        return response
+
+    monkeypatch.setattr(LegacyWorkers, "run", lose_first_result)
+    monkeypatch.setattr(BoardHTTP, "login", observed_login)
+    monkeypatch.setattr("helpers_server.sleep", delays.append, raising=False)
+    headers = http_board.owner_headers()
+    assert statuses == [503, 303] and delays == [2]
+    assert headers["Origin"] == http_board.origin
