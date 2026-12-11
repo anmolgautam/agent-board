@@ -75,6 +75,8 @@ These steps open the board in your browser on macOS. You need Git, Python 3.12 o
 
    With two tools, a reviewer from the other tool checks the builder's exact commit before you merge. The lead can be that reviewer, so you need no third window. You follow the task and its review on the owner page.
 
+When several helpers share a task, their coordinator can run `board listen --directed` to hear its assignments, replies, mentions and helper escalations. Peer conversations stay unread and available in `board read T`.
+
 Prefer to try the loop in a disposable project first? Follow the [guided demo](docs/guide.md#try-a-complete-task). It plays both agent roles in your terminal, writes a greeting, checks its commit and records the merge on a disposable board. **Platforms.** macOS is supported for the CLI and the owner page. Linux is unverified: CLI tests passed on Ubuntu before the React interface shipped, and the current release and browser flow are untested there; use [`board serve`](docs/guide.md#set-up-a-project). Native Windows is unsupported and WSL is unverified.
 
 ## How it works

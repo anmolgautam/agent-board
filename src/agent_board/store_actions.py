@@ -170,30 +170,49 @@ CASE
     ELSE 0
 END
 """
-_NOTICES = (
-    """
+_LOST_CLAIM = """
+    EXISTS (SELECT 1 FROM claims c WHERE c.id=CAST(substr(json_extract(e.data,'$.claim_id'),3) AS INTEGER)
+        AND json_extract(e.data,'$.claim_id')='c-'||c.id AND c.agent=:actor AND c.task_id=th.id)
+"""
+
+_NOTICES = """
 notices AS (
     SELECT i.event_id AS id FROM inbox i INDEXED BY inbox_unacked
     CROSS JOIN events e ON e.id=i.event_id
     CROSS JOIN threads th ON th.id=e.thread_id
-    WHERE i.agent=:actor AND i.acked_at IS NULL {notice_filter} AND e.type IN ('claim.lost','post')
+    WHERE i.agent=:actor AND i.acked_at IS NULL {notice_filter}
       AND th.channel IN (SELECT channel FROM visible)
-      AND CASE WHEN e.type='claim.lost' THEN EXISTS (
-          SELECT 1 FROM claims c WHERE c.id=CAST(substr(json_extract(e.data,'$.claim_id'),3) AS INTEGER)
-          AND json_extract(e.data,'$.claim_id')='c-'||c.id AND c.agent=:actor AND c.task_id=th.id
-      ) ELSE e.author IS NOT :actor AND """
-    + _ADDRESSED
-    + """
-          AND NOT EXISTS (
-              SELECT 1 FROM events reply INDEXED BY thread_posters
-              WHERE reply.thread_id=th.id AND reply.author=:actor AND reply.id>e.id
-                AND reply.type IN ('task.create','post') AND reply.type='post'
-          )
-      END
+      AND ({match})
     ORDER BY i.event_id LIMIT :size
 )
 """
-)
+
+_LEGACY_NOTICES = f"""
+    e.type IN ('claim.lost','post') AND CASE WHEN e.type='claim.lost' THEN {_LOST_CLAIM}
+    ELSE e.author IS NOT :actor AND {_ADDRESSED}
+       AND NOT EXISTS (
+           SELECT 1 FROM events reply INDEXED BY thread_posters
+           WHERE reply.thread_id=th.id AND reply.author=:actor AND reply.id>e.id
+             AND reply.type IN ('task.create','post') AND reply.type='post')
+    END
+"""
+
+_DIRECTED_NOTICES = f"""
+    e.type='claim.lost' AND {_LOST_CLAIM}
+    OR e.type='post' AND e.author IS NOT :actor AND json_type(e.data,'$.mentions')='array'
+       AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') WHERE value=:actor)
+    OR e.type='question.answer' AND e.author IS NOT :actor AND EXISTS (
+        SELECT 1 FROM questions q WHERE q.id=CAST(substr(json_extract(e.data,'$.question_id'),3) AS INTEGER)
+          AND q.thread_id=e.thread_id AND q.answer_event_id=e.id AND q.asker=:actor)
+    OR EXISTS (
+        SELECT 1 FROM parent_copies pc
+        JOIN agents child ON child.name=pc.for_agent AND child.joined_by=:actor
+        JOIN team_members member ON member.channel=th.channel AND member.agent=child.name
+        WHERE pc.parent=:actor AND pc.event_id=e.id)
+    OR e.type='pickup.nudge' AND EXISTS (
+        SELECT 1 FROM agents child JOIN team_members member ON member.channel=th.channel AND member.agent=child.name
+        WHERE child.name=json_extract(e.data,'$.target') AND child.joined_by=:actor)
+"""
 
 _PENDING_TEMPLATE = (
     "WITH "
@@ -207,7 +226,7 @@ _PENDING_TEMPLATE = (
 )
 
 
-def _pending_query(predicate: str = "") -> str:
+def _pending_query(predicate: str = "", *, directed: bool = False) -> str:
     """Apply a fixed id predicate before each duty source's ordering and limit."""
     def restrict(column: str) -> str:
         return f"AND {column} {predicate}" if predicate else ""
@@ -216,12 +235,16 @@ def _pending_query(predicate: str = "") -> str:
         event_filter=restrict("e.id"), question_filter=restrict("q.ask_event_id"),
         verdict_filter=restrict("v.event_id"), stale_filter=restrict("id"),
         pickup_filter=restrict("p.request_id"), notice_filter=restrict("i.event_id"),
+        match=_DIRECTED_NOTICES if directed else _LEGACY_NOTICES,
     )
 
 
 _PENDING = _pending_query()
 _REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))")
 _COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after") + ")"
+_DIRECTED_PENDING = _pending_query(directed=True)
+_DIRECTED_REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))", directed=True)
+_DIRECTED_COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after", directed=True) + ")"
 
 
 def _params(store: "Store", actor: str, channel_ids: Sequence[str] | None, limit: int) -> dict[str, str | int]:
@@ -231,10 +254,10 @@ def _params(store: "Store", actor: str, channel_ids: Sequence[str] | None, limit
     return {"actor": actor, "channels": json.dumps(sorted(channels)), "size": _limit(limit), "include_answered": 0}
 
 
-def _actions(db: sqlite3.Connection, params: dict[str, str | int]) -> list[int]:
+def _actions(db: sqlite3.Connection, params: dict[str, str | int], *, directed: bool = False) -> list[int]:
     if params["channels"] == "[]":
         return []
-    return [row[0] for row in db.execute(_PENDING, params)]
+    return [row[0] for row in db.execute(_DIRECTED_PENDING if directed else _PENDING, params)]
 
 
 def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | None = None, limit: int = MAX_PAGE_SIZE) -> list[Event]:
@@ -245,8 +268,8 @@ def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | Non
         return store._events(_actions(store._db, params))
 
 
-def _count_after(db: sqlite3.Connection, params: dict[str, str | int], last: int) -> int:
-    (total,) = db.execute(_COUNT_AFTER, {**params, "size": -1, "after": last}).fetchone()
+def _count_after(db: sqlite3.Connection, params: dict[str, str | int], last: int, *, directed: bool = False) -> int:
+    (total,) = db.execute(_DIRECTED_COUNT_AFTER if directed else _COUNT_AFTER, {**params, "size": -1, "after": last}).fetchone()
     return int(total)
 
 
@@ -308,6 +331,31 @@ class ClassifiedPage:
     roster: store_roster.WaitRoster = store_roster.EMPTY
 
 
+def select_actions(
+    db: sqlite3.Connection, params: dict[str, str | int], hidden: set[int], reported_ids: set[int],
+    *, show_once: bool, directed: bool = False,
+) -> tuple[list[int], list[int], set[int], int | None]:
+    """Read a bounded pending prefix, visible actions, confirmed reports and optional backlog size."""
+    # Read past the hidden ids so they cannot crowd newer duties off the page.
+    size = int(params["size"])
+    probe_limit = size + len(hidden) + int(show_once)
+    pending = _actions(db, {**params, "size": probe_limit}, directed=directed)
+    reported = reported_ids.intersection(pending)
+    total = len(pending) if show_once else None
+    if len(pending) == probe_limit:
+        # Even if every hidden id matched, this snapshot returns a full page.
+        # Restrict both follow-up queries to ids outside the bounded prefix.
+        last = pending[-1]
+        if show_once:
+            total = len(pending) + _count_after(db, params, last, directed=directed)
+        distant = [number for number in reported_ids if number > last]
+        if distant:
+            bindings = {**params, "size": len(distant), "reports": json.dumps(distant)}
+            reported.update(row[0] for row in db.execute(_DIRECTED_REPORTED if directed else _REPORTED, bindings))
+    actions = [number for number in pending if number not in hidden][:size]
+    return pending, actions, reported, total
+
+
 def classified_page(
     store: "Store", actor: str, *, needs_me: bool = False, limit: int = MAX_PAGE_SIZE, proof: Session | None = None,
     shown: Collection[str] = (), reports: Collection[str] = (), show_once: bool = False,
@@ -331,22 +379,7 @@ def classified_page(
         params = _params(store, actor, None, limit)
         size = int(params["size"])
         db = store._db
-        # Read past the hidden ids so they cannot crowd newer duties off the page.
-        probe_limit = size + len(hidden) + int(show_once)
-        pending = _actions(db, {**params, "size": probe_limit})
-        reported = reported_ids.intersection(pending)
-        total = len(pending) if show_once else None
-        if len(pending) == probe_limit:
-            # Even if every hidden id matched, this snapshot returns a full page.
-            # Restrict both follow-up queries to ids outside the bounded prefix.
-            last = pending[-1]
-            if show_once:
-                total = len(pending) + _count_after(db, params, last)
-            distant = [number for number in reported_ids if number > last]
-            if distant:
-                bindings = {**params, "size": len(distant), "reports": json.dumps(distant)}
-                reported.update(row[0] for row in db.execute(_REPORTED, bindings))
-        actions = [number for number in pending if number not in hidden][:size]
+        pending, actions, reported, total = select_actions(db, params, hidden, reported_ids, show_once=show_once)
         remaining = size - len(actions)
         info = []
         if remaining and not needs_me:
