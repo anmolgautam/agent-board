@@ -27,8 +27,8 @@ class LegacyWorkers:
         self._closed = False
         self._working = 0
 
-    async def run(self, render: Callable[[], _T]) -> _T:
-        """Return a complete render within budget or reject the request as busy."""
+    async def run(self, render: Callable[[], _T], *, login_exchange: bool = False) -> _T:
+        """Bound admission for all work and apply the render deadline to page reads."""
         if self._closed or self._waiting >= _WAITING:
             raise Busy()
         self._waiting += 1
@@ -55,9 +55,13 @@ class LegacyWorkers:
         loop = asyncio.get_running_loop()
         # The concurrent future owns its slot even after the async caller leaves.
         job.add_done_callback(lambda _: self._finished(loop))
+        result = asyncio.wrap_future(job)
+        if login_exchange:
+            # An admitted exchange can already have consumed its one-time code.
+            return await result
         try:
             async with asyncio.timeout(_RESULT_SECONDS):
-                return await asyncio.wrap_future(job)
+                return await result
         except TimeoutError:
             raise Busy() from None
 
