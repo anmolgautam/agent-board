@@ -21,7 +21,7 @@ from urllib.parse import quote
 from .cli_parser import parser as _parser, validate as _validate
 from .client import Client, InvalidResponse, StorageError, check_server_build
 from .errors import (
-    BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, TooLarge, WorktreeMismatch,
+    AttachmentTypeRefused, BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, TooLarge, WorktreeMismatch,
 )
 from .paths import LocalFiles, Paths, SavedClaim
 from .server import serve
@@ -144,6 +144,11 @@ class _Output:
         if hint is not None:
             self._print(f"{error.code} {_line(hint)}", sys.stderr)
             return
+        if error.code == AttachmentTypeRefused.code:
+            reason = error.details.get("reason")
+            if isinstance(reason, str) and (attachment_hint := cli_attachments.PATH_REFUSAL_HINTS.get(reason)) is not None:
+                self._print(f"{error.code} {attachment_hint}", sys.stderr)
+                return
         if error.code == "doc_conflict":
             from . import cli_docs
 

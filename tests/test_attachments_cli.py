@@ -1,13 +1,15 @@
 """Exercise attachment path and output handling with disposable user files."""
 
+from collections.abc import Callable
 import os
 from pathlib import Path
 import stat
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
-from agent_board.errors import AttachmentTypeRefused, BoardError
+from agent_board.errors import AttachmentTypeRefused, BoardError, InvalidInput
 from agent_board.store_attachments import MAX_FILES
 from conftest import BUILDER, REVIEWER
 from helpers_server import http_board  # noqa: F401
@@ -67,6 +69,78 @@ def test_snapshot_refuses_unsupported_file_type(tmp_path: Path) -> None:
         pytest.fail("an unsupported file entered the attachment snapshot")
 
 
+@pytest.mark.parametrize("directory_link", [False, True], ids=["file-link", "directory-link"])
+def test_snapshot_reports_the_symlink_rule(tmp_path: Path, directory_link: bool) -> None:
+    from agent_board.cli_attachments import snapshot_files
+
+    original = tmp_path / "original"
+    original.mkdir()
+    note = original / "note.md"
+    note.write_bytes(b"# Harmless note\n")
+    if directory_link:
+        alias = tmp_path / "alias"
+        alias.symlink_to(original, target_is_directory=True)
+        selected = alias / note.name
+    else:
+        selected = tmp_path / "alias.md"
+        selected.symlink_to(note)
+
+    with pytest.raises(AttachmentTypeRefused, match="symlink"), snapshot_files([selected]):
+        pytest.fail("a symlink entered the attachment snapshot")
+
+
+def test_snapshot_refuses_a_reserved_basename_before_opening(tmp_path: Path) -> None:
+    from agent_board.cli_attachments import snapshot_files
+
+    # Use a synthetic name only. No file exists at this path.
+    selected = tmp_path / "credentials.json"
+    with pytest.raises(AttachmentTypeRefused, match="Credential-like"), snapshot_files([selected]):
+        pytest.fail("a reserved basename entered the attachment snapshot")
+
+
+def _mock_source_stat(
+    monkeypatch: pytest.MonkeyPatch, source: Path, transform: Callable[[os.stat_result], SimpleNamespace],
+) -> None:
+    selected = source.stat()
+    fstat = os.fstat
+
+    def observed(fd: int) -> os.stat_result | SimpleNamespace:
+        actual = fstat(fd)
+        if (actual.st_dev, actual.st_ino) == (selected.st_dev, selected.st_ino):
+            return transform(actual)
+        return actual
+
+    monkeypatch.setattr(os, "fstat", observed)
+
+
+def test_snapshot_refuses_fifo_metadata_on_the_selected_descriptor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_board.cli_attachments import snapshot_files
+
+    source = tmp_path / "note.md"
+    source.write_bytes(b"# Harmless note\n")
+    # A regular fixture keeps the test bounded even if the no-block open is lost.
+    _mock_source_stat(monkeypatch, source, lambda info: SimpleNamespace(
+        st_mode=stat.S_IFIFO | 0o600, st_size=info.st_size, st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns,
+    ))
+
+    with pytest.raises(AttachmentTypeRefused, match="Regular attachment file required"), snapshot_files([source]):
+        pytest.fail("a nonregular descriptor entered the attachment snapshot")
+
+
+def test_snapshot_refuses_a_source_that_changes_during_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_board.cli_attachments import snapshot_files
+
+    source = tmp_path / "note.md"
+    source.write_bytes(b"# Harmless note\n")
+    changes = iter((0, 1))
+    _mock_source_stat(monkeypatch, source, lambda info: SimpleNamespace(
+        st_mode=info.st_mode, st_size=info.st_size, st_mtime_ns=info.st_mtime_ns + next(changes, 1), st_ctime_ns=info.st_ctime_ns,
+    ))
+
+    with pytest.raises(InvalidInput, match="Attachment changed while reading"), snapshot_files([source]):
+        pytest.fail("a changing file entered the attachment snapshot")
+
+
 def test_extract_creates_a_private_caller_owned_file(tmp_path: Path) -> None:
     from agent_board.cli_attachments import extract_file
 
@@ -110,6 +184,67 @@ def test_extract_default_directory_supports_a_system_temp_alias(tmp_path: Path, 
     assert output.resolve().parent.parent == real_root
     assert output.read_bytes() == content
     assert stat.S_IMODE(output.parent.stat().st_mode) & 0o077 == 0
+
+
+def test_extract_accepts_an_explicit_output_directory_alias(tmp_path: Path) -> None:
+    from agent_board.cli_attachments import extract_file
+
+    target = tmp_path / "download"
+    target.mkdir()
+    alias = tmp_path / "system-temp"
+    alias.symlink_to(target, target_is_directory=True)
+    content = b"# Extracted note\n"
+
+    output = extract_file(alias, "note.md", content)
+
+    assert output.resolve() == target / "note.md"
+    assert output.read_bytes() == content
+    assert stat.S_IMODE(output.stat().st_mode) & 0o077 == 0
+
+
+def test_extract_reports_that_output_must_be_a_directory(tmp_path: Path) -> None:
+    from agent_board.cli_attachments import extract_file
+
+    output = tmp_path / "not-a-directory"
+    original = b"Existing harmless file\n"
+    output.write_bytes(original)
+
+    with pytest.raises(AttachmentTypeRefused, match="directory"):
+        extract_file(output, "note.md", b"# Extracted note\n")
+
+    assert output.read_bytes() == original
+
+
+def test_cli_reports_the_attachment_source_symlink_rule(cli, http_board, tmp_path: Path) -> None:
+    task = http_board.create()["task_id"]
+    source = tmp_path / "note.md"
+    source.write_bytes(b"# Harmless note\n")
+    alias = tmp_path / "alias.md"
+    alias.symlink_to(source)
+
+    refusal = cli.call(BUILDER, "post", task, "Harmless note", "--attach", str(alias))
+
+    assert refusal.returncode == 3
+    assert refusal.stderr.startswith("attachment_type_refused")
+    assert "symlink" in refusal.stderr
+    assert str(alias) not in refusal.stderr
+
+
+def test_cli_reports_the_attachment_output_directory_rule(cli, http_board, tmp_path: Path) -> None:
+    task = http_board.create()["task_id"]
+    source = tmp_path / "note.md"
+    original = b"# Harmless note\n"
+    source.write_bytes(original)
+    posted = cli.data(BUILDER, "post", task, "Harmless note", "--attach", str(source))
+    attachment, = posted["attachments"]
+
+    refusal = cli.call(REVIEWER, "attachment", "get", attachment["id"], "--out", str(source))
+
+    assert refusal.returncode == 3
+    assert refusal.stderr.startswith("attachment_type_refused")
+    assert "output directory" in refusal.stderr
+    assert str(source) not in refusal.stderr
+    assert source.read_bytes() == original
 
 
 @pytest.mark.parametrize("action", ["post", "ask"])

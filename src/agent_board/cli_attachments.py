@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
+from errno import ELOOP, ENOTDIR
 import os
 from pathlib import Path
 import secrets
@@ -16,6 +17,18 @@ from .store_attachments import MAX_EVENT_BYTES, MAX_FILES
 
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _SOURCE_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+PATH_REFUSAL_HINTS = {
+    "attachment_source_path": "Choose a regular attachment file through a path without symlinks.",
+    "attachment_output_directory": "Choose an existing attachment output directory without a symlink loop.",
+}
+
+
+def _path_refusal(error: OSError, *, source: bool) -> AttachmentTypeRefused | LocalFiles:
+    # No-follow directory opens can report ENOTDIR rather than ELOOP.
+    if error.errno not in (ELOOP, ENOTDIR):
+        return LocalFiles()
+    reason = "attachment_source_path" if source else "attachment_output_directory"
+    return AttachmentTypeRefused(PATH_REFUSAL_HINTS[reason], reason=reason)
 
 
 @contextmanager
@@ -53,8 +66,8 @@ def _snapshot(path: Path, remaining: int) -> tuple[str, bytes]:
                 data = source.read(before.st_size + 1)
                 if len(data) != before.st_size or _version(os.fstat(fd)) != _version(before):
                     raise InvalidInput("Attachment changed while reading")
-    except OSError:
-        raise LocalFiles() from None
+    except OSError as error:
+        raise _path_refusal(error, source=True) from None
     name, _ = classify(name, data)
     return name, data
 
@@ -95,16 +108,19 @@ def extract_file(out_dir: Path | None, filename: str, content: bytes) -> Path:
     if not content or len(content) > MAX_ATTACHMENT_BYTES:
         raise InvalidInput("Invalid attachment download length")
     try:
-        directory = (Path(tempfile.mkdtemp(prefix="board-attachment-", dir=Path(tempfile.gettempdir()).resolve(strict=True)))
-                     if out_dir is None else out_dir.absolute())
-    except OSError:
-        raise LocalFiles() from None
+        if out_dir is None:
+            temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
+            directory = Path(tempfile.mkdtemp(prefix="board-attachment-", dir=temp_root))
+        else:
+            directory = Path(os.path.realpath(out_dir, strict=True))
+    except OSError as error:
+        raise _path_refusal(error, source=False) from None
     try:
         with _directory(directory, source=False) as parent:
             _publish(parent, name, content)
-    except OSError:
+    except OSError as error:
         if out_dir is None:
             with suppress(OSError):
                 directory.rmdir()
-        raise LocalFiles() from None
+        raise _path_refusal(error, source=False) from None
     return directory / name
