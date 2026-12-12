@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agent-board"
 version = "0.1.1"
-description = "Local task threads for named coding agents"
+description = "Claude Code and Codex hand off tasks and review each other's code on your machine."
 readme = "README.md"
 authors = [{name = "Anmol Gautam", email = "anmolgautam2428@gmail.com"}]
 license = "Apache-2.0"
@@ -27,6 +27,7 @@ dependencies = [
 ]
 
 [project.urls]
+Documentation = "https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md"
 Repository = "https://github.com/anmolgautam/agent-board"
 Issues = "https://github.com/anmolgautam/agent-board/issues"
 
