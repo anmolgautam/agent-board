@@ -228,6 +228,80 @@ def test_stopped_follower_releases_capacity_while_idle(single_slot, http_board, 
     assert page(http_board, BUILDER)["entries"] == []
 
 
+@pytest.mark.parametrize("hold_permit_during_retry", [False, True], ids=["queue-head", "physical-permit"])
+def test_refused_waiter_keeps_priority_over_newcomer(single_slot, request, monkeypatch, hold_permit_during_retry):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+
+    from agent_board import server
+    from agent_board.client import UnixConnection
+    from agent_board.paths import Paths
+
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "1")
+    monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 0.01)
+    board = request.getfixturevalue("http_board")
+    parked, finishing, released = Event(), Event(), Event()
+    short_reply_started, finish_short_reply, release_waiter = Event(), Event(), Event()
+    read, send, release = StreamPage.read, server._Handler._send, server._BoundedThreads._release_request
+    waiter_thread = None
+
+    def observe(self, store, session):
+        nonlocal waiter_thread
+        result = read(self, store, session)
+        if session.name == OBSERVER and result is None:
+            waiter_thread = current_thread()
+            parked.set()
+        return result
+
+    def hold_short_reply(handler, status, payload=None, **headers):
+        if handler.path == "/whoami":
+            short_reply_started.set()
+            assert finish_short_reply.wait(5)
+        return send(handler, status, payload, **headers)
+
+    def hold_waiter_release(self):
+        if current_thread() is not waiter_thread:
+            return release(self)
+        finishing.set()
+        try:
+            assert release_waiter.wait(5)
+        finally:
+            release(self)
+            released.set()
+
+    def poll(actor):
+        reply = board.call("GET", "/wait/stream?after=0&timeout=0", as_agent=actor)
+        return reply.status, reply.data
+
+    monkeypatch.setattr(StreamPage, "read", observe)
+    monkeypatch.setattr(server._Handler, "_send", hold_short_reply)
+    monkeypatch.setattr(server._BoundedThreads, "_release_request", hold_waiter_release)
+    refusal = (503, {"error": "too_many_waiters"})
+    with ThreadPoolExecutor(1) as executor, closing(UnixConnection(Paths().socket, timeout=5)) as listener:
+        try:
+            listener.request("GET", "/wait/stream?after=0&timeout=10", headers={"Authorization": "Bearer " + board.tokens[OBSERVER]})
+            assert parked.wait(2)
+            assert poll(REVIEWER) == refusal
+            if hold_permit_during_retry:
+                short = executor.submit(board.call, "GET", "/whoami", as_agent=COORDINATOR)
+                assert short_reply_started.wait(2)
+            listener.close()
+            assert finishing.wait(2)
+            if hold_permit_during_retry:
+                # The logical wait ended while the short request held the only short
+                # permit. Its socket still holds the physical wait permit at teardown.
+                finish_short_reply.set()
+                assert short.result(timeout=2).status == 200
+                assert poll(REVIEWER) == refusal
+            release_waiter.set()
+            assert released.wait(2)
+            assert poll(BUILDER) == refusal, "the newcomer bypassed the previously refused queue head"
+            assert poll(REVIEWER)[0] == 200
+        finally:
+            finish_short_reply.set()
+            release_waiter.set()
+
+
 def test_replaced_session_cannot_receive_next_page_after_parking(http_board, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event

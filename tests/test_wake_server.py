@@ -412,6 +412,60 @@ def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypat
     assert board.call("GET", "/wait?timeout=0", as_agent=BUILDER).status == 200
 
 
+def test_disconnected_terminal_poll_releases_wait_permit_with_short_pool_full(monkeypatch, request):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+    from threading import Event, current_thread
+
+    from agent_board import server
+    from agent_board.client import UnixConnection
+    from agent_board.paths import Paths
+    from agent_board.wake_channel_registry import ChannelRegistry
+
+    monkeypatch.setenv("BOARD_MAX_WAITERS", "1")
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "1")
+    board = request.getfixturevalue("http_board")
+    parked, released, short_reply_started, finish_short_reply = Event(), Event(), Event(), Event()
+    receive, send, release = ChannelRegistry.receive, server._Handler._send, server._BoundedThreads._release_request
+    poll_thread = None
+
+    def observe(self, connector, **kwargs):
+        nonlocal poll_thread
+        poll_thread = current_thread()
+        parked.set()
+        return receive(self, connector, timeout=4, **kwargs)
+
+    def hold_short_reply(handler, status, payload=None, **headers):
+        if handler.path == "/whoami":
+            short_reply_started.set()
+            assert finish_short_reply.wait(5)
+        return send(handler, status, payload, **headers)
+
+    def observe_release(self):
+        release(self)
+        if current_thread() is poll_thread:
+            released.set()
+
+    monkeypatch.setattr(ChannelRegistry, "receive", observe)
+    monkeypatch.setattr(server._Handler, "_send", hold_short_reply)
+    monkeypatch.setattr(server._BoundedThreads, "_release_request", observe_release)
+    fields = {"binding": _THREAD, "instance": "bbbbbbbb-cccc-4ddd-8eee-eeeeeeeeeeee"}
+    headers = {"Authorization": "Bearer " + board.tokens[REVIEWER], "Content-Type": "application/json"}
+    with ThreadPoolExecutor(1) as executor, closing(UnixConnection(Paths().socket, timeout=5)) as client:
+        try:
+            client.request("POST", "/wake/channel/next", body=json.dumps(fields), headers=headers)
+            assert parked.wait(2)
+            short = executor.submit(board.call, "GET", "/whoami", as_agent=COORDINATOR)
+            assert short_reply_started.wait(2)
+            client.close()
+            assert released.wait(2), "the disconnected poll did not exit while the short request was held"
+        finally:
+            finish_short_reply.set()
+        assert short.result(timeout=2).status == 200
+    reply = board.call("GET", "/wait/stream?timeout=0", as_agent=BUILDER)
+    assert reply.status == 200, "the disconnected terminal poll leaked the only wait permit"
+
+
 def test_persisted_claude_holder_refused_after_volatile_registry_is_empty(http_board, monkeypatch):
     from agent_board.store import Store
     from agent_board.wake_channel_registry import ChannelRegistry
