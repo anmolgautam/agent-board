@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from itertools import batched
 import json
 import math
-import os
 from pathlib import Path
 import re
 import select
@@ -346,8 +345,9 @@ def wait_for_page(
                 reader_path = board._database_path or Path(board.store._db.execute("PRAGMA database_list").fetchone()["file"])
             observation = board.capture_seen(actor, session.handle) if observe is not None else None
         previous = board._waits.get(actor)
-        if previous is None and len(board._waits) + board._channel_waits >= board._max_waiters:
-            raise TooManyWaiters()
+        if previous is None:
+            board._admit_wait(actor)
+        board._park_connection(ticket, previous)
         if previous is not None:
             if previous.handle == ticket.handle and previous.blocked_since is not None:
                 inherited_since = previous.blocked_since
@@ -454,6 +454,8 @@ def wait_for_page(
         return reply
     finally:
         with board._changed:
+            board._finish_wait()
+            board._parked_connections.pop(ticket, None)
             window.requests -= 1
             if not window.requests and board._wait_windows.get(actor) is window:
                 del board._wait_windows[actor]
@@ -470,10 +472,25 @@ def _bounded_integer(raw: str, low: int, high: int) -> int:
     return int(raw)
 
 
-def waiter_limit(max_connections: int) -> int:
-    """Read the waiter cap, reserving a connection for other requests."""
-    default_waiters = min(32, max_connections - 1)
-    return _bounded_integer(os.environ.get("BOARD_MAX_WAITERS", str(default_waiters)), 1, max_connections - 1)
+class WaitAdmission:
+    """Reserve free wait slots for recently refused identities in arrival order."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self._expires: dict[str, float] = {}
+
+    def admit(self, actor: str, *, available: int, now: float) -> None:
+        """Advance the bounded queue under the board's wait condition."""
+        for name in tuple(self._expires):
+            if self._expires[name] <= now:
+                del self._expires[name]
+        position = next((index for index, name in enumerate(self._expires) if name == actor), len(self._expires))
+        if position < available:
+            self._expires.pop(actor, None)
+            return
+        if actor in self._expires or len(self._expires) < self.limit:
+            self._expires[actor] = now + 8.0
+        raise TooManyWaiters()
 
 
 def peer_disconnected(connection: socket.socket) -> Callable[[], bool]:
@@ -500,8 +517,10 @@ def channel_poll(
     """Hold an authenticated terminal poll within the same budget as ordinary listeners."""
     channels = board.pickup_runtime.channels
     with board._changed, board.store.authenticated(session) as agent:
-        if board._closing or len(board._waits) + board._channel_waits >= board._max_waiters:
+        if board._closing:
             raise TooManyWaiters()
+        board._admit_wait(agent.name)
+        board._park_connection()
         lease = api_wake.register_channel(board.store, channels, agent.name, session.handle, values, capacity=board._max_waiters)
         board._channel_waits += 1
     try:
@@ -524,4 +543,5 @@ def channel_poll(
             channels.complete(offer, outcome)
     finally:
         with board._changed:
+            board._finish_wait()
             board._channel_waits -= 1

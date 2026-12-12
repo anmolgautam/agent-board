@@ -108,7 +108,10 @@ def test_four_processes_compete_for_one_slot_and_slot_is_reusable(single_slot, h
         for _, status, data, retry in replies:
             if status == 503:
                 assert (data, retry) == ({"error": "too_many_waiters"}, "1")
-        assert page(http_board, REVIEWER)["entries"] == []
+        refused = [actor for actor, status, _, _ in replies if status == 503]
+        # The first previously refused identity in the server's queue has priority.
+        assert any(http_board.call("GET", "/wait/stream?after=0&timeout=0", as_agent=actor).status == 200
+                   for actor in refused)
     finally:
         for worker in workers:
             worker.join(timeout=5)
@@ -119,7 +122,7 @@ def test_four_processes_compete_for_one_slot_and_slot_is_reusable(single_slot, h
         results.close()
 
 
-@pytest.mark.parametrize("setting", ["0", "64", "100000000000000000000", "broken"])
+@pytest.mark.parametrize("setting", ["0", "1025", "100000000000000000000", "broken"])
 def test_bad_cap_refused_before_opening_a_listener(tmp_path, monkeypatch, setting):
     from agent_board.errors import InvalidInput
     from agent_board.server import create_server
@@ -132,6 +135,7 @@ def test_bad_cap_refused_before_opening_a_listener(tmp_path, monkeypatch, settin
 @pytest.fixture
 def forty_slots(monkeypatch):
     monkeypatch.setenv("BOARD_MAX_WAITERS", "40")
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "2")
 
 
 def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slots, http_board, monkeypatch):
@@ -355,3 +359,22 @@ def test_returning_lead_receives_only_open_pickups_through_follow(http_board, se
     entries = page(board, COORDINATOR, cursor).get("entries", [])
     assert [row["id"] for row in entries].count(question.id) == (1 if settled is None else 0)
     assert question.id not in [row["id"] for row in page(board, REPLACEMENT, untouched).get("entries", [])]
+
+
+def test_answered_question_can_return_as_a_notice_until_its_ack_arrives(http_board):
+    task = http_board.create()["task_id"]
+    ask = http_board.ok("POST", f"/tasks/{task}/ask", as_agent=BUILDER,
+                        body={"target": REVIEWER, "text": "Can I proceed?"})
+    fields = {"mode": "all", "timeout": 0, "show_once": True}
+    first = http_board.ok("POST", "/wait", as_agent=REVIEWER, body=fields)
+    assert [event["delivery"] for event in first["entries"] if event["id"] == ask["id"]] == ["action"]
+    route = f"/questions/{ask['data']['question_id']}/answer"
+    http_board.ok("POST", route, as_agent=REVIEWER, body={"text": "Yes"})
+    # The answer committed; the first wait's separate acknowledgment never arrived.
+    repeated = http_board.ok("POST", "/wait", as_agent=REVIEWER, body=fields)
+    assert [event["delivery"] for event in repeated["entries"] if event["id"] == ask["id"]] == ["info"]
+    again = http_board.call("POST", route, as_agent=REVIEWER, body={"text": "Yes"})
+    assert again.data["error"] == "invalid_transition"
+    assert http_board.ack(REVIEWER, ask["id"]) == 0  # Info delivery already acknowledged it.
+    last = http_board.ok("POST", "/wait", as_agent=REVIEWER, body=fields)
+    assert ask["id"] not in [event["id"] for event in last.get("entries", [])]

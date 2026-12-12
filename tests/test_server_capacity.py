@@ -68,3 +68,31 @@ def test_missing_socket_and_refused_connect_have_different_messages():
     absent = client._unreachable(FileNotFoundError(ENOENT, "missing"))
     refused = client._unreachable(ConnectionRefusedError(ECONNREFUSED, "refused"))
     assert fix_line(absent, Namespace(command="wait")) != fix_line(refused, Namespace(command="wait"))
+
+
+def test_waiters_reserve_free_slots_in_order_and_retries_keep_position():
+    from agent_board.errors import TooManyWaiters
+    from agent_board.server_wait import WaitAdmission
+
+    queue = WaitAdmission(2)
+    for actor in ("first", "second", "third", "first"):
+        with pytest.raises(TooManyWaiters):
+            queue.admit(actor, available=0, now=0.0)
+    for actor in ("newcomer", "second"):
+        with pytest.raises(TooManyWaiters):
+            queue.admit(actor, available=1, now=1.0)
+    queue.admit("first", available=1, now=1.0)
+    queue.admit("second", available=1, now=1.0)
+    queue.admit("newcomer", available=1, now=1.0)
+
+
+def test_abandoned_wait_reservation_expires_after_eight_seconds():
+    from agent_board.errors import TooManyWaiters
+    from agent_board.server_wait import WaitAdmission
+
+    queue = WaitAdmission(1)
+    with pytest.raises(TooManyWaiters):
+        queue.admit("gone", available=0, now=0.0)
+    with pytest.raises(TooManyWaiters):
+        queue.admit("active", available=1, now=7.9)
+    queue.admit("active", available=1, now=8.0)

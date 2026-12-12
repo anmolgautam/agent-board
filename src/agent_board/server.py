@@ -18,18 +18,18 @@ import socket
 from socketserver import TCPServer, ThreadingMixIn, UnixStreamServer
 import sqlite3
 import sys
-from threading import BoundedSemaphore, Condition, Event, Lock, Thread, current_thread, main_thread
+from threading import BoundedSemaphore, Condition, Event, Lock, Thread, current_thread, local, main_thread
 from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
 from urllib.parse import parse_qs
 
-from . import BUILD_HEADER, api, build_id, lease_presence, server_errors, server_presence, server_wait, web
+from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
 from .api import dispatch, join
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
 from .errors import (
     BoardError, Busy, ClaimLost, InvalidInput, InvalidTransition, NotAllowed, NotFound, PickupRuntimeStartFailed,
-    TooLarge,
+    TooLarge, TooManyWaiters,
 )
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
@@ -51,7 +51,6 @@ _MAX_BODY_BYTES = 64 * 1024
 # Six JSON bytes per escaped control character, plus ordinary request metadata.
 _MAX_DOC_REQUEST_BYTES = 6 * 262144 + _MAX_BODY_BYTES
 _MAX_TASK_BODY_BYTES = 160 * 1024
-_MAX_CONNECTIONS = 64
 _REQUEST_READ_SECONDS = 5.0
 _RESPONSE_WRITE_SECONDS = 5.0
 _WAIT_RECHECK_SECONDS = 1.0
@@ -409,6 +408,11 @@ class _Handler(BaseHTTPRequestHandler):
                     self.board.flush_seen(self._seen)
 
 
+@dataclass(slots=True)
+class _ConnectionSlot:
+    pool: BoundedSemaphore
+
+
 class _BoundedThreads(ThreadingMixIn):
     daemon_threads = True
     board: "BoardService"
@@ -437,13 +441,21 @@ class _BoundedThreads(ThreadingMixIn):
 
     def process_request_thread(self, request: socket.socket | tuple[bytes, socket.socket],
                                client_address: tuple[str, int]) -> None:
+        self.board._worker_slot.current = _ConnectionSlot(self._slots)
         try:
             super().process_request_thread(request, client_address)
         finally:
             self._release_request()
 
     def _release_request(self) -> None:
-        self._slots.release()
+        # Admission failures are released by the listener before a worker exists.
+        with self.board._changed:
+            slot: _ConnectionSlot | None = getattr(self.board._worker_slot, "current", None)
+            if slot is None:
+                self._slots.release()
+            else:
+                slot.pool.release()
+                del self.board._worker_slot.current
         with self.board._requests:
             self.board._active -= 1
             if self.board._active == 0:
@@ -501,7 +513,12 @@ class BoardService:
         self._notification_generation = 0
         self.build_id = build_id()
         self._channel_waits = 0
-        self._max_waiters = server_wait.waiter_limit(_MAX_CONNECTIONS)
+        self._max_waiters, self._max_requests = server_capacity.connection_limits()
+        self._wait_admission = server_wait.WaitAdmission(self._max_waiters)
+        self._short_pool = BoundedSemaphore(self._max_requests)
+        self._wait_pool = BoundedSemaphore(self._max_waiters)
+        self._worker_slot = local()
+        self._parked_connections: dict[WaitTicket, _ConnectionSlot] = {}
         self._waits: dict[str, WaitTicket] = {}
         self._wait_windows: dict[str, server_wait.WaitWindow] = {}
         self._last_wait: dict[str, WaitEpisode] = {}
@@ -540,8 +557,36 @@ class BoardService:
         """Deliver the completed login once the page lane admits the exchange."""
         return await self._pages.run(exchange, login_exchange=True)
 
+    def _admit_wait(self, actor: str) -> None:
+        free = self._max_waiters - len(self._waits) - self._channel_waits
+        self._wait_admission.admit(actor, available=free, now=self._episode_clock())
+
+    def _park_connection(self, ticket: WaitTicket | None = None, previous: WaitTicket | None = None) -> None:
+        # Called under _changed after authentication. A direct, in-process wait has no socket.
+        current: _ConnectionSlot | None = getattr(self._worker_slot, "current", None)
+        if current is None:
+            return
+        prior = self._parked_connections.get(previous) if previous is not None else None
+        if prior is not None:
+            # The replaced worker finishes on the newcomer's short-request permit.
+            prior.pool, current.pool = current.pool, prior.pool
+        else:
+            if not self._wait_pool.acquire(blocking=False):
+                raise TooManyWaiters()
+            current.pool.release()
+            current.pool = self._wait_pool
+        if ticket is not None:
+            self._parked_connections[ticket] = current
+
+    def _finish_wait(self) -> None:
+        # Return the wait permit before writing the reply if a short permit is free.
+        slot: _ConnectionSlot | None = getattr(self._worker_slot, "current", None)
+        if slot is not None and slot.pool is self._wait_pool and self._short_pool.acquire(blocking=False):
+            slot.pool = self._short_pool
+            self._wait_pool.release()
+
     def _unix_slots(self) -> BoundedSemaphore:
-        return BoundedSemaphore(_MAX_CONNECTIONS)
+        return self._short_pool
 
     def _bind_tcp(self, host: str, port: int) -> None:
         raise NotImplementedError
@@ -825,7 +870,7 @@ class _BoardServer(BoardService, _BoundedThreads, HTTPServer):
 
     def _bind_tcp(self, host: str, port: int) -> None:
         self.board: BoardService = self
-        self._slots = BoundedSemaphore(_MAX_CONNECTIONS)
+        self._slots = self._short_pool
         if ":" in host:
             self.address_family = socket.AF_INET6
         HTTPServer.__init__(self, (host, port), _Handler)

@@ -367,7 +367,7 @@ def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypat
     from conftest import OBSERVER
 
     monkeypatch.setenv("BOARD_MAX_WAITERS", "3")
-    monkeypatch.setattr(server, "_MAX_CONNECTIONS", 4)
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "4")
     board = request.getfixturevalue("http_board")
     released = Event()
     release = server._BoundedThreads._release_request
@@ -456,7 +456,8 @@ def test_last_connector_check_and_slot_release_on_response_paths(tmp_path, monke
                 (worker.name, "cancelled" if scenario == "settled" else "dispatching"),
             ).lastrowid
         service = SimpleNamespace(store=store, pickup_runtime=SimpleNamespace(channels=registry),
-                                  _changed=Condition(), _channel_waits=0, _waits={}, _max_waiters=1, _closing=False)
+                                  _changed=Condition(), _channel_waits=0, _waits={}, _max_waiters=1, _closing=False,
+                                  _admit_wait=lambda actor: None, _park_connection=lambda: None, _finish_wait=lambda: None)
         offer = Offer(ChannelNotice(attempt, nonce=nonce), taken=True)
         monkeypatch.setattr(registry, "receive", lambda *args, **kwargs: offer)
         replies = []

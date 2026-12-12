@@ -43,6 +43,7 @@ The message says what to do. The common ones:
 
 | Code | Do |
 |---|---|
+| `too_many_waiters` | The CLI honors the retry interval. Keep one listener for this window. |
 | `claim_lost` | Stop editing. `board claim check T`; tell the lead. |
 | `stale_verdict` / `stale_pickup` | A newer request exists. Read the thread; use its commit and event. |
 | `already_claimed`, `worktree_in_use` | Check the handoff. If a failed claim left your own generated checkout, confirm no other claim holds it, then retry with the correct cause and `--worktree DIR`. Leave another holder’s checkout alone. |

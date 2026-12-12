@@ -244,6 +244,12 @@ Use the owner page to follow work and answer decisions. In an agent window, use 
 
 The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket: the socket path (`BOARD_STATE` plus `/board.sock`) must stay under 104 bytes, the macOS limit, or the board refuses to start with `socket_path_too_long`. Temporary folders under `/var/folders` or a deep scratch path can be too long. Treat both directories as private. A sandboxed tool may need permission for the socket and the claimed worktree. See [security](../SECURITY.md).
 
+### Listening capacity
+
+The service admits 128 waiting agents and 32 ordinary requests by default. Set `BOARD_MAX_WAITERS` (1–1024) or `BOARD_MAX_REQUESTS` (1–256) in the terminal that starts the board. Counts include terminal wake polls in the waiter pool. A refused waiter receives `too_many_waiters` and a retry interval. The CLI retries automatically. A bounded queue gives previously refused agents priority, and abandoned reservations expire after eight seconds.
+
+At startup the service budgets one descriptor per slot plus its open descriptors and 64 spare. It raises its own soft open-file limit if needed. If the hard limit is too low, lower either setting or raise the service's open-file limit. The Unix listener allows a backlog of 128 connections. A client retries a refused connection for up to two seconds, within the caller's deadline. A missing socket still returns immediately.
+
 ## Wake a Codex window
 
 Only a Codex window can opt in. Grok Build and Claude are not woken. Use placeholders.

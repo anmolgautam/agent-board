@@ -23,6 +23,8 @@ This path was tested in Claude Code 2.1.346. It uses a locally developed stdio M
 
 ## Receive a request
 
+Keep the event ID when handling a request. If an answer commits and the acknowledgment is interrupted, the same question can return once as an informational event. Check its recorded answer before acting again. An already answered question returns `invalid_transition` on a second answer.
+
 The wake gives an event ID. Use your own selector to run `board show e-N`. For a request addressed to you, run `board pickup e-N`. For a code review, compare the commit on the pickup receipt with the SHA on the request. Pickup also clears its inbox delivery. Inspect `board handoff T`, then claim the assignment, answer the question, act on the owner's decision, or review that commit. Pickup tells the sender you have it. The underlying work is still owed. If the request was superseded, follow the current handoff.
 
 ## Check, revoke or reroute
