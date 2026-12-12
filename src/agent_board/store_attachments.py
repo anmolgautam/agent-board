@@ -11,6 +11,7 @@ import time
 from typing import TYPE_CHECKING, BinaryIO, Literal
 
 from .attachment_files import BlobFiles, StagedBlob, SweepResult
+from .attachment_types import normalize_filename
 from .errors import (AttachmentQuotaExceeded, AttachmentsScopeUnsupported, AttachmentTooLarge,
                      AttachmentUnavailable, CauseReused, InvalidInput, NotAllowed, NotFound)
 from .store_common import MAX_PAGE_SIZE, _id_number
@@ -73,11 +74,13 @@ def stage_attachments(store: "Store", files: Sequence[tuple[str, bytes]]) -> Ite
 
 def replay(store: "Store", event: Event, files: Sequence[Prepared]) -> Event:
     """Refuse a replay whose ordered names, types or contents have changed."""
+    if files and event.task_id is None:
+        raise AttachmentsScopeUnsupported("Attachments require a task")
     recorded = store._db.execute(
         "SELECT filename,media_type,byte_size,sha256 FROM attachments WHERE event_id=? ORDER BY ordinal",
         (_id_number(event.id, "e-"),),
     )
-    if [tuple(row) for row in recorded] != [(f.filename, f.media_type, f.blob.byte_size, f.blob.digest) for f in files]:
+    if [tuple(row) for row in recorded] != [(normalize_filename(f.filename), f.media_type, f.blob.byte_size, f.blob.digest) for f in files]:
         raise CauseReused(why="cause_payload_differs")
     return event
 
@@ -103,9 +106,10 @@ def attach(store: "Store", task: sqlite3.Row, event: Event, files: Sequence[Prep
         raise AttachmentQuotaExceeded("Board attachment quota exceeded")
     number = _id_number(event.id, "e-")
     for ordinal, f in enumerate(files, start=1):
+        filename = normalize_filename(f.filename)
         store.blobs.publish(f.blob)
         db.execute("""INSERT INTO attachments(event_id,ordinal,filename,media_type,byte_size,sha256)
-                    VALUES(?,?,?,?,?,?)""", (number, ordinal, f.filename, f.media_type, f.blob.byte_size, f.blob.digest))
+                    VALUES(?,?,?,?,?,?)""", (number, ordinal, filename, f.media_type, f.blob.byte_size, f.blob.digest))
 
 
 def metadata(db: sqlite3.Connection, authorized_event_ids: Sequence[int]) -> dict[int, list[Attachment]]:
@@ -146,7 +150,7 @@ def _open_record(blobs: BlobFiles, row: sqlite3.Row) -> tuple[Attachment, Binary
     if row["pruned_at"] is not None:
         raise AttachmentUnavailable("Attachment unavailable")
     meta = Attachment(f"a-{row['id']}", row["filename"], row["media_type"], row["byte_size"], "available")
-    return meta, blobs.open(row["sha256"], row["byte_size"])
+    return meta, blobs.open_descriptor(row["sha256"], row["byte_size"])
 
 
 def open_scoped_attachment(
@@ -158,19 +162,26 @@ def open_scoped_attachment(
     row = _lookup_attachment(db, attachment_id)
     if isinstance(scope, Boards) and row["channel"] not in scope.channels:
         raise NotFound("Unknown attachment")
-    return _open_record(blobs, row)
+    meta, stream = _open_record(blobs, row)
+    return meta, blobs.verify(stream, row["sha256"])
 
 
 def open_attachment_record(store: "Store", actor: str, attachment_id: str) -> tuple[Attachment, BinaryIO]:
     """Authorize the parent event, then open the same file described by the metadata."""
-    with store._read():
-        store._agent(actor)
-        row = _lookup_attachment(store._db, attachment_id)
-        try:
-            store._authorize_event(actor, row["event_id"])
-        except NotFound as error:
-            raise NotFound("Unknown attachment") from error
-        return _open_record(store.blobs, row)
+    with ExitStack() as pending:
+        with store._read():
+            store._agent(actor)
+            row = _lookup_attachment(store._db, attachment_id)
+            try:
+                store._authorize_event(actor, row["event_id"])
+            except NotFound as error:
+                raise NotFound("Unknown attachment") from error
+            meta, stream = _open_record(store.blobs, row)
+            pending.callback(stream.close)
+        store.blobs.verify(stream, row["sha256"])
+        pending.pop_all()
+        return meta, stream
+
 
 
 @dataclass(frozen=True, slots=True)
