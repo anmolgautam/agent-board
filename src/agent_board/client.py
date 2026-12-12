@@ -1,6 +1,6 @@
 """HTTP client for the local Agent Board."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from errno import EAGAIN, ECONNREFUSED, ENOENT
@@ -12,7 +12,7 @@ import re
 import socket
 import sys
 from time import monotonic, sleep
-from typing import IO, BinaryIO, cast
+from typing import IO, TYPE_CHECKING, BinaryIO, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote_to_bytes, urlencode
 from urllib.request import HTTPHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -34,6 +34,11 @@ from .release import ReleaseStatus, check_release, response_build
 from .store_common import MAX_PAGE_SIZE
 from .store_identity import Session
 from .store_signoff import blocking_reviewer
+
+if TYPE_CHECKING:
+    from _typeshed import ReadableBuffer, SupportsRead
+
+    type _HttpBody = SupportsRead[bytes] | Iterable[ReadableBuffer] | ReadableBuffer
 
 _RETRY_DELAYS = (0.05, 0.1)
 _MAX_WAIT_RETRY_SECONDS = 5
@@ -178,15 +183,44 @@ class UnixConnection(HTTPConnection):
                 return
 
 
+class _AttachmentConnection(UnixConnection):
+    _write_failure: ConnectionError | None = None
+
+    def endheaders(self, message_body: "_HttpBody | None" = None, *, encode_chunked: bool = False) -> None:
+        try:
+            super().endheaders(message_body, encode_chunked=encode_chunked)
+        except (BrokenPipeError, ConnectionResetError) as error:
+            if self.sock is None:
+                raise
+            # urllib closes the connection on a request error. Give it a chance
+            # to read the board's early refusal from this same connection first.
+            self._write_failure = error
+
+    def getresponse(self) -> HTTPResponse:
+        failure = self._write_failure
+        if failure is None:
+            return super().getresponse()
+        try:
+            reply = super().getresponse()
+        except (OSError, HTTPException):
+            raise failure from None
+        if 400 <= reply.status < 600:
+            return reply
+        reply.close()
+        raise failure
+
+
 class _UnixHandler(HTTPHandler):
     def __init__(self, path: Path) -> None:
         super().__init__()
         self.path = path
 
     def http_open(self, req: Request) -> HTTPResponse:
+        connection_type = _AttachmentConnection if req.get_header("Content-type") == attachment_envelope.MEDIA_TYPE else UnixConnection
+
         def connection(host: str, /, *, port: int | None = None, timeout: float = 10.0,
                        source_address: tuple[str, int] | None = None, blocksize: int = 8192) -> UnixConnection:
-            return UnixConnection(self.path, timeout)
+            return connection_type(self.path, timeout)
         return self.do_open(connection, req)
 
 
