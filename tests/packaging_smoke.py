@@ -35,6 +35,10 @@ def test_source_and_wheel_install(scratch, monkeypatch):
                    check=True, timeout=180)
     source, = artifacts.glob("*.tar.gz")
     wheel, = artifacts.glob("*.whl")
+    version = tomllib.loads((_ROOT / "pyproject.toml").read_text())["project"]["version"]
+    artifact_prefix = f"agent_board_cli-{version}"
+    assert source.name == f"{artifact_prefix}.tar.gz"
+    assert wheel.name.startswith(f"{artifact_prefix}-")
     subprocess.run([sys.executable, "-m", "twine", "check", "--strict", source, wheel],
                    check=True, timeout=30)
 
@@ -60,8 +64,12 @@ def test_source_and_wheel_install(scratch, monkeypatch):
     python = env_dir / "bin/python"
     subprocess.run([python, "-m", "pip", "--disable-pip-version-check", "install", wheel],
                    check=True, timeout=180)
+    name = subprocess.check_output(
+        [python, "-c", "from importlib.metadata import metadata; print(metadata('agent-board-cli')['Name'])"],
+        text=True, timeout=15,
+    )
+    assert name.strip() == "agent-board-cli"
     board = env_dir / "bin/board"
-    version = tomllib.loads((_ROOT / "pyproject.toml").read_text())["project"]["version"]
     actual = subprocess.check_output([board, "--version"], text=True, timeout=15)
     assert actual.strip() == version
 

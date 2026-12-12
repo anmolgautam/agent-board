@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from collections.abc import Iterable
 import math
 import re
@@ -123,7 +123,10 @@ class _RootParser(_Parser):
     @property
     def version(self) -> str:
         """Read installed distribution metadata only for the version action."""
-        return version("agent-board")
+        try:
+            return version("agent-board-cli")
+        except PackageNotFoundError:
+            return version("agent-board")
 
     def format_help(self) -> str:
         return _grouped_help()
