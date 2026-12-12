@@ -65,6 +65,7 @@ for (const phone of [false, true]) {
         await expect(page.getByText("Attachment pruned")).toBeVisible();
         await expect(page.getByText("This file is too large to preview. Download it to open it.")).toBeVisible();
         await expect(page.getByText("Download to open this PDF.")).toBeVisible();
+        await expect(page.getByText("Markdown · 128.1 KiB")).toBeVisible();
         await expect(page.getByRole("button", { name: "Download pruned.md" })).toHaveCount(0);
         if (phone) {
           const photo = await thumbnail.boundingBox();
@@ -122,6 +123,18 @@ for (const phone of [false, true]) {
             await expect(page).toHaveURL(taskUrl);
             expect(failed).toBeUndefined();
           }
+        }
+        if (phone && theme === "dark") {
+          const download = page.getByRole("button", { name: "Download busy.md" });
+          const card = page.locator(".task-attachment").filter({ has: download });
+          await download.click();
+          const issue = card.getByText("Attachment unavailable.");
+          await expect(issue).toBeVisible();
+          await expect(card.getByRole("button", { name: "Retry" })).toBeVisible();
+          const control = await download.boundingBox();
+          const notice = await issue.boundingBox();
+          expect(control?.height).toBe(44);
+          expect(control && notice && control.y + control.height <= notice.y).toBe(true);
         }
         expect(foreign).toEqual([]);
       } finally {

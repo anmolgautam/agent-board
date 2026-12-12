@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { DataProvider } from "../../data/hooks";
 import type { EventAttachment } from "../../data/types";
 import { AttachmentList } from "./attachments";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function file(id: number, filename: string, media_type: string, byte_size = 16): EventAttachment {
@@ -131,4 +133,74 @@ it.each([
   expect(await screen.findByText("Attachment unavailable.")).toBeTruthy();
   expect(request).toHaveBeenCalledOnce();
   expect(request.mock.calls[0][0]).toBe("/api/v1/attachments/a-4");
+});
+
+it("offers image retry if the first image request failed but the second HTTP request succeeds", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("ok")));
+  render(<AttachmentList files={[file(2, "image.png", "image/png")]} />);
+  fireEvent.error(screen.getByRole("button", { name: "Open image image.png" }).querySelector("img")!);
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  fireEvent.click(retry);
+  expect(screen.getByText("Loading image…")).toBeTruthy();
+});
+
+it("shows only one unavailable message below the actions and allows retry after a transient failure", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(refused(410)).mockResolvedValueOnce(refused(503)));
+  render(<AttachmentList files={[file(2, "image.png", "image/png")]} />);
+  fireEvent.error(screen.getByRole("button", { name: "Open image image.png" }).querySelector("img")!);
+  await screen.findByText("Attachment unavailable.");
+  fireEvent.click(screen.getByRole("button", { name: "Download image.png" }));
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  const notice = retry.closest(".task-attachment-issue")!;
+  expect(notice.closest(".task-attachment-actions")).toBeNull();
+  expect(screen.getAllByText("Attachment unavailable.")).toHaveLength(1);
+});
+
+it("revokes the successful save URL after starting the download", async () => {
+  const url = "blob:http://localhost/fixture";
+  const create = vi.spyOn(URL, "createObjectURL").mockReturnValue(url);
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    expect(this.href).toBe(url);
+    expect(this.download).toBe("notes.txt");
+    expect(revoke).not.toHaveBeenCalled();
+  });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("0123456789abcdef", {
+    headers: { "Content-Type": "application/octet-stream", "Content-Length": "16" },
+  })));
+  render(<AttachmentList files={[file(4, "notes.txt", "text/plain")]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Download notes.txt" }));
+  await waitFor(() => expect(revoke).toHaveBeenCalledExactlyOnceWith(url));
+  expect(create).toHaveBeenCalledOnce();
+  expect(save).toHaveBeenCalledOnce();
+});
+
+it.each([404, 410, 503])("never allocates or saves a Blob URL for a %i download response", async (status) => {
+  const create = vi.spyOn(URL, "createObjectURL");
+  const save = vi.spyOn(HTMLAnchorElement.prototype, "click");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refused(status)));
+  render(<AttachmentList files={[file(4, "notes.txt", "text/plain")]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Download notes.txt" }));
+  await screen.findByText("Attachment unavailable.");
+  expect(create).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+});
+
+it.each(["preview", "download"])("uses the shared sign-out action after a 401 on %s", async (action) => {
+  const onUnauthorized = vi.fn();
+  const save = vi.spyOn(HTMLAnchorElement.prototype, "click");
+  const create = vi.spyOn(URL, "createObjectURL");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    error: { code: "unauthorized", message: "Sign in to the board." },
+  }, { status: 401 })));
+  render(
+    <DataProvider onUnauthorized={onUnauthorized}>
+      <AttachmentList files={[file(4, "notes.md", "text/markdown")]} />
+    </DataProvider>,
+  );
+  const control = action === "preview" ? "Open preview notes.md" : "Download notes.md";
+  fireEvent.click(screen.getByRole("button", { name: control }));
+  await waitFor(() => expect(onUnauthorized).toHaveBeenCalledOnce());
+  expect(create).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
 });

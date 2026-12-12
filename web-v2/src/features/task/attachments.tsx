@@ -2,7 +2,7 @@ import { useState, type ReactElement } from "react";
 import { Icon } from "../../components/icon";
 import { attachmentUrl } from "../../data/adapters";
 import type { EventAttachment } from "../../data/types";
-import { AttachmentDownload, AttachmentImage, AttachmentViewer } from "./attachment-viewer";
+import { AttachmentDownload, AttachmentImage, AttachmentNotice, AttachmentViewer, type AttachmentIssue } from "./attachment-viewer";
 
 const THUMBNAIL_BYTES = 512 * 1024;
 const MARKDOWN_BYTES = 128 * 1024;
@@ -18,12 +18,15 @@ const IMAGES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 function fileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Number((bytes / 1024).toFixed(1))} KiB`;
-  return `${Number((bytes / (1024 * 1024)).toFixed(1))} MiB`;
+  if (bytes < 1024 * 1024) return `${Math.ceil(bytes * 10 / 1024) / 10} KiB`;
+  return `${Math.ceil(bytes * 10 / (1024 * 1024)) / 10} MiB`;
 }
 
 function AttachmentRow({ file }: { file: EventAttachment }): ReactElement {
   const [trigger, setTrigger] = useState<HTMLElement>();
+  const [imageIssue, setImageIssue] = useState<AttachmentIssue>();
+  const [downloadIssue, setDownloadIssue] = useState<AttachmentIssue>();
+  const issue = downloadIssue ?? imageIssue;
   const download = attachmentUrl(file.id);
   const image = IMAGES.has(file.media_type);
   const markdown = file.media_type === "text/markdown";
@@ -40,7 +43,7 @@ function AttachmentRow({ file }: { file: EventAttachment }): ReactElement {
     : !image && !markdown ? "Preview unavailable" : null;
 
   return (
-    <li className="task-attachment" data-kind={image ? "image" : undefined} data-pruned={pruned}>
+    <li className="task-attachment" data-kind={image ? "image" : undefined} data-pruned={pruned} data-error={issue !== undefined}>
       <div className="task-attachment-main">
         <Icon name={image ? "grid" : "book"} className="task-attachment-icon" />
         <div className="task-attachment-id">
@@ -54,18 +57,18 @@ function AttachmentRow({ file }: { file: EventAttachment }): ReactElement {
           <div className="task-attachment-actions">
             {image && !inlineImage && (
               <button className="task-attachment-action" type="button" aria-label={`Open image ${file.filename}`}
-                onClick={(event) => setTrigger(event.currentTarget)}>Open image</button>
+                onClick={(event) => setTrigger(event.currentTarget)}>Open</button>
             )}
             {markdown && markdownSizeOk && (
               <button className="task-attachment-action" type="button" aria-label={`Open preview ${file.filename}`}
-                onClick={(event) => setTrigger(event.currentTarget)}>Open preview</button>
+                onClick={(event) => setTrigger(event.currentTarget)}>Open</button>
             )}
-            <AttachmentDownload file={file} />
+            <AttachmentDownload file={file} onIssue={setDownloadIssue} />
           </div>
         )}
       </div>
-      {!pruned && inlineImage && download !== null && <AttachmentImage file={file} onOpen={setTrigger} />}
-      {note !== null && <p className="task-attachment-note">{note}</p>}
+      {!pruned && inlineImage && download !== null && <AttachmentImage file={file} onIssue={setImageIssue} onOpen={setTrigger} />}
+      {issue !== undefined ? <AttachmentNotice issue={issue} /> : note !== null && <p className="task-attachment-note">{note}</p>}
       {trigger !== undefined && (
         <AttachmentViewer file={file} type={image ? "image" : "text"} trigger={trigger} onDismiss={() => setTrigger(undefined)} />
       )}
