@@ -634,3 +634,34 @@ def test_reserve_does_not_commit(board, tmp_path):
     connection.rollback()
     connection.close()
     assert _states(store) == []
+
+
+def test_claude_terminal_binding_reuses_approval_handshake_and_one_reminder(board):
+    from agent_board.store_wake_delivery import begin_handshake, begin_reminder
+
+    store, rex, ada, gus, *_ = board
+    db = store._db
+    with store._write():
+        with pytest.raises(NotAllowed):
+            enable(db, rex.name, rex.handle, _UUID, _NOW, method="claude_channel")
+        assert enable(db, gus.name, gus.handle, _UUID, _NOW, method="claude_channel") == "pending"
+        assert prepare_handshake(db, gus.name, _NOW) is None
+        approve(db, ada.name, gus.name, _NOW)
+        handshake = prepare_handshake(db, gus.name, _NOW)
+        assert handshake is not None
+        assert begin_handshake(db, handshake, _NOW) == _UUID
+        assert begin_handshake(db, handshake, _NOW) is None
+        assert confirm(db, gus.name, gus.handle, handshake.nonce, _NOW) == "verified"
+        with pytest.raises(NotAllowed):
+            confirm(db, gus.name, gus.handle, handshake.nonce, _NOW)
+    task = store.create_task(ada.name, "board", "Check handoff", builder=gus.name, team="claude")
+    with store._write():
+        pickup = db.execute("SELECT id FROM pickups WHERE request_id=?", (int(task.id[2:]),)).fetchone()[0]
+        now = _NOW + 4000
+        reminder = reserve(db, pickup, "W", gus.name, now)
+        assert reminder is not None
+        assert reserve(db, pickup, "W", gus.name, now) is None
+        delivery = begin_reminder(db, reminder, now)
+        assert delivery is not None
+        assert (delivery.method, delivery.session_handle, delivery.thread_id) == ("claude_channel", gus.handle, _UUID)
+        assert begin_reminder(db, reminder, now) is None

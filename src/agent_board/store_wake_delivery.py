@@ -20,6 +20,8 @@ class ReminderDelivery:
 
     event_number: int
     thread_id: str = field(repr=False)
+    method: str = "codex_queue"
+    session_handle: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +56,7 @@ def begin_reminder(
         return None
     row = db.execute(
         """
-        SELECT p.request_id, w.thread_uuid
+        SELECT p.request_id, w.thread_uuid, w.method, w.session_handle
         FROM wake_attempts a JOIN pickups p ON p.id=a.pickup_id
         JOIN wake_targets w ON w.agent=a.agent
         WHERE a.id=? AND a.agent=? AND p.id=?
@@ -64,7 +66,7 @@ def begin_reminder(
     if row is None or row["thread_uuid"] is None:
         finish_delivery(db, reservation.attempt_id, "dispatching", "cancelled")
         return None
-    return ReminderDelivery(row["request_id"], row["thread_uuid"])
+    return ReminderDelivery(row["request_id"], row["thread_uuid"], row["method"], row["session_handle"])
 
 
 def prepare_handshake(db: sqlite3.Connection, agent: str, now: float) -> HandshakeReservation | None:
@@ -73,7 +75,7 @@ def prepare_handshake(db: sqlite3.Connection, agent: str, now: float) -> Handsha
         """
         SELECT 1 FROM wake_targets w JOIN sessions s
           ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
-        WHERE w.agent=? AND w.state='approved' AND w.method='codex_queue' AND w.approved_by IS NOT NULL
+        WHERE w.agent=? AND w.state='approved' AND w.method IN ('codex_queue','claude_channel') AND w.approved_by IS NOT NULL
         """,
         (agent,),
     ).fetchone()
@@ -110,7 +112,7 @@ def _handshake_thread(db: sqlite3.Connection, reservation: HandshakeReservation,
         FROM wake_attempts a JOIN wake_targets w ON w.agent=a.agent
         JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
         WHERE a.id=? AND a.agent=? AND a.stage='H' AND a.state='reserved'
-          AND w.method='codex_queue' AND w.state='approved' AND w.approved_by IS NOT NULL
+          AND w.method IN ('codex_queue','claude_channel') AND w.state='approved' AND w.approved_by IS NOT NULL
           AND w.nonce_hash=? AND w.nonce_until>?
           AND EXISTS (SELECT 1 FROM team_members WHERE agent=a.agent)
         """,
