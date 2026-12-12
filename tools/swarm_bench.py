@@ -112,6 +112,7 @@ def _worker() -> None:
             for event in entries:
                 rec["recv"].append([event["id"], event["type"], now])
                 if event["type"] == "question.ask" and event.get("data", {}).get("target") == agent["name"]:
+                    rec["answer_attempts"] += 1
                     try:
                         answer = client.request("POST", f"/questions/{event['data']['question_id']}/answer", text="ok")
                         rec["answers"].append([event["id"], answer.get("id"), event["author"], time.time()])
@@ -128,6 +129,7 @@ def _worker() -> None:
             at = cfg["t_start"] + cfg["warm"] + round_no * cfg["gap"] + cfg["spread"] * agent["idx"] / cfg["n"]
             time.sleep(max(0.0, at - time.time()))
             started = time.time()
+            rec["ask_attempts"] += 1
             try:
                 reply = client.request("POST", f"/tasks/{agent['target_task']}/ask",
                                        target=agent["target_name"], text=f"ping {round_no}")
@@ -141,7 +143,7 @@ def _worker() -> None:
     clients: dict[int, Counting] = {}
     for agent in agents:
         session = paths.read_session(agent["selector"])
-        rec = state[agent["idx"]] = {"name": agent["name"], "recv": [], "asks": [], "answers": [], "errors": []}
+        rec = state[agent["idx"]] = {"name": agent["name"], "recv": [], "asks": [], "answers": [], "errors": [], "ask_attempts": 0, "answer_attempts": 0}
         clients[agent["idx"]] = client = Counting(paths.socket, session)
         threads.append(threading.Thread(target=listen, args=(agent, client, rec), daemon=True))
         threads.append(threading.Thread(target=send, args=(agent, client, rec), daemon=True))
@@ -242,6 +244,10 @@ def _cli(env: dict[str, str], cwd: Path, *args: str, selector: str | None = None
     return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
 
 
+def _worker_argv() -> list[str]:
+    return [sys.executable, str(Path(__file__).resolve()), "--worker"]
+
+
 def _focus(i: int) -> str:
     return chr(97 + i // 26 % 26) + chr(97 + i % 26) + "x"
 
@@ -332,7 +338,7 @@ def run_level(agents: int, *, rounds: int = 3, gap: float = 8.0, drain: float = 
             cfg = {"agents": part, "rounds": rounds, "warm": warm, "gap": gap, "spread": spread, "n": agents, "t_start": t_start, "t_end": t_end}
             cfg_file = scratch / f"worker{w}.json"
             cfg_file.write_text(json.dumps(cfg))
-            proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--worker"], env=env, text=True,
+            proc = subprocess.Popen(_worker_argv(), env=env, text=True,
                                     stdin=cfg_file.open(), stdout=subprocess.PIPE, stderr=(scratch / f"worker{w}.err").open("w"))
             procs.append(proc)
 
@@ -362,17 +368,27 @@ def run_level(agents: int, *, rounds: int = 3, gap: float = 8.0, drain: float = 
                 time.sleep(max(0.0, load_start + round_no * gap + spread * i / agents - time.time()))
                 post(i, round_no)
 
-        outputs = []
+        outputs: list[dict] = []
+        exit_codes: list[int] = []
         for proc in procs:
             out, _ = proc.communicate(timeout=max(60, t_end - time.time() + 60))
-            outputs.append(json.loads(out) if out else {})
+            exit_codes.append(proc.returncode)
+            try:
+                outputs.append(json.loads(out) if out else {})
+            except ValueError:
+                outputs.append({})
         stop_probe.set()
         result["worker_stderr"] = "".join((scratch / f"worker{w}.err").read_text()[-300:] for w in range(n_workers)).strip()[-600:]
         probe_thread.join(5)
         sampler.halt.set()
         sampler.join(5)
         merged: dict[int, dict] = {int(k): v for out in outputs for k, v in out.items()}
-        result.update(_analyse(agents, rounds, merged, posts, tasks, t_start + warm))
+        invalid = _invalid_reason(agents, exit_codes, merged)
+        if invalid is None:
+            result.update(_analyse(agents, rounds, merged, posts, tasks, t_start + warm))
+            invalid = _short_attempts(result["operations"])
+        if invalid is not None:
+            result["invalid_run"] = invalid
         under = [s[3] for s in probe.samples]
         result["owner_page_ms"] = {"idle": _stats(idle), "under_load": _stats(under),
                                    "errors": sum(1 for s in probe.samples if s[2] != 200)}
@@ -399,6 +415,25 @@ def run_level(agents: int, *, rounds: int = 3, gap: float = 8.0, drain: float = 
             server.kill()
         log.close()
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _invalid_reason(agents: int, exit_codes: list[int], merged: dict[int, dict]) -> str | None:
+    """Return why the run cannot be analysed (a worker died or the roster is wrong), else None."""
+    bad = [i for i, code in enumerate(exit_codes) if code != 0]
+    if bad:
+        return f"worker_failed: {len(bad)} of {len(exit_codes)} workers exited non-zero"
+    if set(merged) != set(range(agents)):
+        missing = sorted(set(range(agents)) - set(merged))
+        return f"roster_mismatch: {len(missing)} of {agents} agents missing from worker results"
+    return None
+
+
+def _short_attempts(operations: dict[str, dict[str, int]]) -> str | None:
+    """Flag a run where agents attempted fewer sends than planned (a sender thread died)."""
+    for name in ("ask", "post"):
+        if operations[name]["attempted"] != operations[name]["planned"]:
+            return f"attempts_short: {name} attempted {operations[name]['attempted']} of {operations[name]['planned']}"
+    return None
 
 
 def _db_bytes(db: Path) -> int:
@@ -437,6 +472,7 @@ def _analyse(agents: int, rounds: int, merged: dict[int, dict], posts: list, tas
             expected[i][event_id] = ("post", started)
             post_start[event_id] = started
     lost = dup = 0
+    received_by_kind = {"ask": 0, "answer": 0, "post": 0}
     dups: list[str] = []
     post_lat, ask_lat, rtt = [], [], []
     for i in range(agents):
@@ -448,6 +484,7 @@ def _analyse(agents: int, rounds: int, merged: dict[int, dict], posts: list, tas
             if len(seen) > 1:
                 dups.append(f"{kind}:{event_id}x{len(seen)} gap={seen[-1] - seen[0]:.1f}s")
             dup += len(seen) - 1
+            received_by_kind[kind] += 1
             latency = (seen[0] - started) * 1000
             {"post": post_lat, "ask": ask_lat, "answer": rtt}[kind].append(latency)
     sent = sum(len(e) for e in expected.values())
@@ -455,11 +492,28 @@ def _analyse(agents: int, rounds: int, merged: dict[int, dict], posts: list, tas
     for rec in merged.values():
         for code in rec["errors"]:
             errors[code] = errors.get(code, 0) + 1
+    for _, event_id, _, _ in posts:
+        if not event_id.startswith("e-"):
+            errors["post:" + event_id[4:]] = errors.get("post:" + event_id[4:], 0) + 1
+    accepted_posts = sum(1 for p in posts if p[1].startswith("e-"))
+    asks_accepted = sum(len(r["asks"]) for r in merged.values())
+    answers_accepted = sum(1 for r in merged.values() for a in r["answers"] if a[1])
+    operations = {
+        "ask": {"planned": agents * rounds, "attempted": sum(r["ask_attempts"] for r in merged.values()),
+                "accepted": asks_accepted, "received": received_by_kind["ask"]},
+        "answer": {"planned": received_by_kind["ask"], "attempted": sum(r["answer_attempts"] for r in merged.values()),
+                   "accepted": answers_accepted, "received": received_by_kind["answer"]},
+        "post": {"planned": agents * rounds, "attempted": len(posts), "accepted": accepted_posts,
+                 "received": received_by_kind["post"]},
+    }
+    for op in operations.values():
+        op["failed"] = op["attempted"] - op["accepted"]
     refused = sum(1 for rec in merged.values() if rec["first_refusal"] is not None)
     refused_in_warmup = sum(1 for rec in merged.values() if rec["first_refusal"] is not None and rec["first_refusal"] < load_start)
     return {
         "listeners": {"agents": agents, "refused_during_warmup": refused_in_warmup, "refused_any": refused,
-                      "held_a_wait_slot_at_load_start": agents - refused_in_warmup},
+                      "no_refusal_seen_before_load": agents - refused_in_warmup},
+        "operations": operations,
         "messages": {"expected_deliveries": sent, "lost": lost, "duplicates": dup, "duplicate_sample": dups[:5]},
         "latency_ms": {"post_delivery": _stats(post_lat), "ask_delivery": _stats(ask_lat), "ask_answer_roundtrip": _stats(rtt)},
         "worker_errors": errors,
@@ -498,9 +552,11 @@ def main() -> int:
                             spread=args.spread, backlog=args.backlog)
         results.append(outcome)
         print(json.dumps(outcome), flush=True)
+        if "invalid_run" in outcome:
+            break
     if args.out:
         Path(args.out).write_text(json.dumps(results, indent=2))
-    return 0
+    return 1 if any("invalid_run" in r for r in results) else 0
 
 
 if __name__ == "__main__":
