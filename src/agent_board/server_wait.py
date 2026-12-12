@@ -16,9 +16,10 @@ from typing import TYPE_CHECKING, cast
 from .errors import InvalidInput, NotAllowed, NotFound, TooManyWaiters
 from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
 from .store import Store
-from . import api_pickup, lease_presence, server_presence, store_actions, store_directed, store_roster, store_threads
+from . import api_pickup, api_wake, lease_presence, server_presence, store_actions, store_directed, store_roster, store_threads
 from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
+from .store_wake_delivery import DeliveryOutcome
 from .store_records import _PUBLIC_TYPES
 
 if TYPE_CHECKING:
@@ -490,3 +491,35 @@ def wait_stream(
     if query.keys() - {"timeout"}:
         raise InvalidInput()
     return board.wait(session, wait_timeout(query), stream=stream, observe=observe, disconnected=peer_disconnected(connection))
+
+
+def channel_poll(
+    board: "BoardService", session: Session, values: dict[str, object], write: Callable[[dict[str, object]], bool],
+) -> None:
+    """Hold an authenticated terminal poll within the same budget as ordinary listeners."""
+    channels = board.pickup_runtime.channels
+    with board._changed, board.store.authenticated(session) as agent:
+        if board._closing or len(board._waits) + board._channel_waits >= board._max_waiters:
+            raise TooManyWaiters()
+        lease = api_wake.register_channel(board.store, channels, agent.name, session.handle, values, capacity=board._max_waiters)
+        board._channel_waits += 1
+    try:
+        offer = channels.receive(lease)
+        if offer is None:
+            write({"notification": None})
+            return
+        outcome: DeliveryOutcome = "cancelled"
+        try:
+            with board.store.authenticated(session):
+                allowed = api_wake.current_notice(board.store, lease, offer.notice)
+            if not allowed:
+                write({"notification": None})
+                return
+            outcome = "ambiguous"
+            if write({"notification": offer.notice.payload()}):
+                outcome = "sent"
+        finally:
+            channels.complete(offer, outcome)
+    finally:
+        with board._changed:
+            board._channel_waits -= 1
