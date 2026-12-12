@@ -64,7 +64,7 @@ def test_png_is_discovered_and_downloaded_by_another_agent(http_board):
         })
         response = connection.getresponse()
         assert response.status == 200
-        assert response.getheader("Content-Type") == "image/png"
+        assert response.getheader("Content-Type") == "application/octet-stream"
         assert response.getheader("Content-Length") == str(len(png))
         disposition = response.getheader("Content-Disposition")
         assert disposition is not None and disposition.startswith("attachment;")
