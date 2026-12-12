@@ -3,7 +3,7 @@
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from http import HTTPStatus
 import re
 from threading import Lock
@@ -18,10 +18,21 @@ from .store_identity import Session
 from .store_threads import route_holder
 
 if TYPE_CHECKING:
-    from .server import _Handler
+    from .server import BoardService, _Handler
+    from .server_capacity import ConnectionSlot
     from .store import Store
 
 _TRANSFER_SECONDS = 30.0
+
+
+@dataclass(slots=True)
+class _TransferPermit:
+    slots: "TransferSlots"
+    principal: str
+    released: bool = False
+
+    def release(self) -> None:
+        self.slots._release(self)
 
 
 class TransferSlots:
@@ -33,20 +44,35 @@ class TransferSlots:
         self._total = total
         self._per_principal = per_principal
 
+    def _release(self, permit: _TransferPermit) -> None:
+        with self._lock:
+            if permit.released:
+                raise ValueError("Transfer permit already released")
+            permit.released = True
+            self._counts[permit.principal] -= 1
+            if not self._counts[permit.principal]:
+                del self._counts[permit.principal]
+
     @contextmanager
-    def reserve(self, principal: str) -> Iterator[None]:
-        """Release the transfer slot on every exit, including invalid bodies and disconnects."""
+    def reserve(self, board: "BoardService", principal: str) -> Iterator[None]:
+        """Move a socket worker to a transfer permit until it finishes its response."""
         with self._lock:
             if self._counts.total() >= self._total or self._counts[principal] >= self._per_principal:
                 raise Busy("Attachment transfer limit reached")
             self._counts[principal] += 1
+        permit = _TransferPermit(self, principal)
+        handed_off = False
         try:
+            with board._changed:
+                slot: ConnectionSlot | None = getattr(board._worker_slot, "current", None)
+                if slot is not None:
+                    slot.pool.release()
+                    slot.pool = permit
+                    handed_off = True
             yield
         finally:
-            with self._lock:
-                self._counts[principal] -= 1
-                if not self._counts[principal]:
-                    del self._counts[principal]
+            if not handed_off:
+                permit.release()
 
 
 def _preflight(store: "Store", actor: str, path: str) -> None:
@@ -79,7 +105,7 @@ def upload(handler: "_Handler", path: str, size: int) -> dict[str, object]:
     deadline = monotonic() + _TRANSFER_SECONDS
     with store.authenticated(proof) as agent:
         _preflight(store, agent.name, path)
-    with handler.board.upload_slots.reserve(proof.handle):
+    with handler.board.upload_slots.reserve(handler.board, proof.handle):
         handler._reader.body_deadline(deadline)
         stream = cast(BinaryIO, handler.rfile)
         try:
@@ -88,9 +114,9 @@ def upload(handler: "_Handler", path: str, size: int) -> dict[str, object]:
         except TimeoutError:
             raise InvalidInput("Attachment body deadline exceeded") from None
         with store.stage_attachments(files) as prepared:
-            if monotonic() >= deadline:
-                raise InvalidInput("Attachment body deadline exceeded")
             with store.authenticated(proof) as agent:
+                if monotonic() >= deadline:
+                    raise InvalidInput("Attachment body deadline exceeded")
                 handler._seen = handler.board.capture_seen(agent.name, proof.handle)
                 row = api.dispatch(store, agent, "POST", path, fields, attachments=prepared)
                 decorate(store, agent.name, [row])
@@ -131,7 +157,8 @@ def download(handler: "_Handler", proof: Session, attachment_id: str) -> None:
     store = handler.board.store
     with store.authenticated(proof) as agent:
         actor = agent.name
-    with handler.board.download_slots.reserve(actor):
+    with handler.board.download_slots.reserve(handler.board, actor):
+        deadline = monotonic() + _TRANSFER_SECONDS
         meta, stream = store.open_attachment(actor, attachment_id)
         with stream:
             with store.authenticated(proof):
@@ -139,8 +166,12 @@ def download(handler: "_Handler", proof: Session, attachment_id: str) -> None:
                 store._authorize_event(actor, row["event_id"])
                 if row["pruned_at"] is not None:
                     raise AttachmentUnavailable()
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise Busy("Attachment verification deadline exceeded")
+                handler._seen = handler.board.capture_seen(actor, proof.handle)
             fallback = re.sub(r"[^A-Za-z0-9._ -]", "_", meta.filename)
-            handler.connection.settimeout(5)
+            handler.connection.settimeout(min(5.0, remaining))
             handler.send_response(HTTPStatus.OK)
             handler.send_header("Content-Type", "application/octet-stream")
             handler.send_header("Content-Length", str(meta.byte_size))
@@ -150,7 +181,6 @@ def download(handler: "_Handler", proof: Session, attachment_id: str) -> None:
             handler.send_header("Referrer-Policy", "no-referrer")
             handler.send_header(BUILD_HEADER, handler.board.build_id)
             handler.end_headers()
-            deadline = monotonic() + _TRANSFER_SECONDS
             while chunk := stream.read(64 * 1024):
                 remaining = deadline - monotonic()
                 if remaining <= 0:

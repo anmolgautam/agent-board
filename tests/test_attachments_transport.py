@@ -118,3 +118,56 @@ def test_invalid_attachment_declarations_do_not_write_events_or_files(http_board
     assert refused.data["error"] == error
     assert http_board.ok("GET", thread, as_agent=REVIEWER) == original
     assert _stored_attachments(http_board) == (0, [])
+
+
+@pytest.mark.parametrize("transfer", ["upload", "download"])
+def test_transfer_leaves_the_only_short_slot_free(transfer, request, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    from threading import Event
+
+    from agent_board.attachment_files import BlobFiles
+
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "1")
+    board = request.getfixturevalue("http_board")
+    task = board.create()["task_id"]
+    png = _png()
+    entered, release = Event(), Event()
+    if transfer == "upload":
+        original_stage = Store.stage_attachments
+
+        @contextmanager
+        def slow_stage(store, files):
+            entered.set()
+            assert release.wait(4)
+            with original_stage(store, files) as result:
+                yield result
+
+        monkeypatch.setattr(Store, "stage_attachments", slow_stage)
+        def perform():
+            return _post_with_attachment(board, task, BUILDER, png).status
+    else:
+        attachment = _post_with_attachment(board, task, BUILDER, png).data["attachments"][0]["id"]
+        original_verify = BlobFiles.verify
+        def slow_verify(blobs, stream, digest):
+            entered.set()
+            assert release.wait(4)
+            return original_verify(blobs, stream, digest)
+
+        monkeypatch.setattr(BlobFiles, "verify", slow_verify)
+        def perform():
+            with closing(UnixConnection(Paths().socket, timeout=5)) as connection:
+                connection.request("GET", f"/attachments/{attachment}", headers={"Authorization": "Bearer " + board.tokens[REVIEWER]})
+                response = connection.getresponse()
+                assert response.read() == png
+                return response.status
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        transfer_result = executor.submit(perform)
+        try:
+            assert entered.wait(3)
+            short = board.call("GET", "/whoami", as_agent=COORDINATOR)
+        finally:
+            release.set()
+        assert transfer_result.result(timeout=4) == 200
+        assert short.status == 200

@@ -297,6 +297,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if query:
                     raise InvalidInput()
                 server_attachments.download(self, self._request_proof(), path.removeprefix("/attachments/"))
+                sent = True
                 return
             if write and path == "/attachments/prune":
                 result = server_attachments.prune(self, values)
