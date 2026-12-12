@@ -30,19 +30,26 @@ def test_file_custody_publishes_immutable_bytes_and_reuses_digest(tmp_path):
     assert disk.root != attachment_files.BlobFiles(tmp_path / "other.db").root
 
 
-def test_read_and_reuse_of_changed_content_fail_closed(tmp_path):
+def test_read_of_changed_content_fails_closed_then_valid_upload_repairs_it(tmp_path):
     disk = attachment_files.BlobFiles(tmp_path / "board.db")
-    with disk.stage(b"original") as staged:
+    original = b"original"
+    corrupt = b"modified"
+    with disk.stage(original) as staged:
         disk.publish(staged)
-        digest = staged.digest.hex()
-        target = disk.root / "sha256" / digest[:2] / digest
-        target.unlink()
-        target.write_bytes(b"modified")
-        target.chmod(0o400)
-        with pytest.raises(BoardError, match="unavailable"):
-            disk.open(staged.digest, 8)
-        with pytest.raises(BoardError, match="unavailable"):
-            disk.publish(staged)
+    digest = staged.digest
+    target = disk.root / "sha256" / digest.hex()[:2] / digest.hex()
+    target.chmod(0o600)
+    target.write_bytes(corrupt)
+    target.chmod(0o400)
+    with pytest.raises(BoardError, match="unavailable"):
+        disk.open(digest, len(original))
+
+    with disk.open_descriptor(digest, len(original)) as old:
+        with disk.stage(original) as replacement:
+            disk.publish(replacement)
+        assert old.read() == corrupt
+    with disk.open(digest, len(original)) as stream:
+        assert stream.read() == original
 
 
 def test_absent_blob_read_does_not_initialize_a_directory(tmp_path):
