@@ -15,9 +15,8 @@ from pathlib import Path
 import re
 import signal
 import socket
-from socketserver import TCPServer, ThreadingMixIn, UnixStreamServer
+from socketserver import TCPServer, UnixStreamServer
 import sqlite3
-import sys
 from threading import BoundedSemaphore, Condition, Event, Lock, Thread, current_thread, local, main_thread
 from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
@@ -34,6 +33,7 @@ from .errors import (
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
 from .presence import SeenObservation, WaitEpisode, WaitTicket
+from .server_capacity import BoundedThreads as _BoundedThreads, ConnectionSlot
 from .store import Claim, Store
 from .store_identity import Session
 from .web_workers import LegacyWorkers
@@ -52,20 +52,10 @@ _MAX_BODY_BYTES = 64 * 1024
 _MAX_DOC_REQUEST_BYTES = 6 * 262144 + _MAX_BODY_BYTES
 _MAX_TASK_BODY_BYTES = 160 * 1024
 _REQUEST_READ_SECONDS = 5.0
-_REQUEST_ADMISSION_SECONDS = 0.5
 _RESPONSE_WRITE_SECONDS = 5.0
 _WAIT_RECHECK_SECONDS = 1.0
 _SEEN_FLUSH_SECONDS = 30.0
 _WAIT_EVENT_TYPES = api.INBOX_EVENT_TYPES
-_OVERLOAD_BODY = b'{"error":"too_many_connections"}'
-_OVERLOAD_RESPONSE = (
-    b"HTTP/1.0 503 Service Unavailable\r\n"
-    b"Content-Type: application/json\r\n"
-    b"Cache-Control: no-store\r\n"
-    b"Connection: close\r\n"
-    + f"Content-Length: {len(_OVERLOAD_BODY)}\r\n\r\n".encode("ascii")
-    + _OVERLOAD_BODY
-)
 
 
 def _query(raw: str) -> dict[str, str]:
@@ -409,67 +399,6 @@ class _Handler(BaseHTTPRequestHandler):
                     self.board.flush_seen(self._seen)
 
 
-@dataclass(slots=True)
-class _ConnectionSlot:
-    pool: BoundedSemaphore
-
-
-class _BoundedThreads(ThreadingMixIn):
-    daemon_threads = True
-    board: "BoardService"
-    _slots: BoundedSemaphore
-
-    def process_request(self, request: socket.socket | tuple[bytes, socket.socket],
-                        client_address: tuple[str, int]) -> None:
-        # Hold at most one accepted connection per listener while the bounded
-        # kernel backlog absorbs the burst. No worker starts without a permit.
-        if self.board._stopping() or not self._slots.acquire(timeout=_REQUEST_ADMISSION_SECONDS):
-            connection = cast(socket.socket, request)
-            try:
-                connection.setblocking(False)
-                connection.sendall(_OVERLOAD_RESPONSE)
-            except OSError:
-                # Best-effort overload reply; the client may already be gone. No log: it would flood under overload.
-                pass
-            finally:
-                connection.close()
-            return
-        with self.board._requests:
-            self.board._active += 1
-        try:
-            super().process_request(request, client_address)
-        except RuntimeError:
-            self._release_request()
-            raise
-
-    def process_request_thread(self, request: socket.socket | tuple[bytes, socket.socket],
-                               client_address: tuple[str, int]) -> None:
-        self.board._worker_slot.current = _ConnectionSlot(self._slots)
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._release_request()
-
-    def _release_request(self) -> None:
-        # Admission failures are released by the listener before a worker exists.
-        with self.board._changed:
-            slot: _ConnectionSlot | None = getattr(self.board._worker_slot, "current", None)
-            if slot is None:
-                self._slots.release()
-            else:
-                slot.pool.release()
-                del self.board._worker_slot.current
-        with self.board._requests:
-            self.board._active -= 1
-            if self.board._active == 0:
-                self.board._requests.notify_all()
-
-    def handle_error(self, request: socket.socket | tuple[bytes, socket.socket],
-                     client_address: tuple[str, int]) -> None:
-        if not isinstance(sys.exception(), (ConnectionError, TimeoutError)):
-            _LOG.error("request_failed")
-
-
 class _UnixServer(_BoundedThreads, UnixStreamServer):
     request_queue_size = 128
     allowed_hosts = frozenset({"localhost"})
@@ -521,7 +450,7 @@ class BoardService:
         self._short_pool = BoundedSemaphore(self._max_requests)
         self._wait_pool = BoundedSemaphore(self._max_waiters)
         self._worker_slot = local()
-        self._parked_connections: dict[WaitTicket, _ConnectionSlot] = {}
+        self._parked_connections: dict[WaitTicket, ConnectionSlot] = {}
         self._waits: dict[str, WaitTicket] = {}
         self._wait_windows: dict[str, server_wait.WaitWindow] = {}
         self._last_wait: dict[str, WaitEpisode] = {}
@@ -566,7 +495,7 @@ class BoardService:
 
     def _park_connection(self, ticket: WaitTicket | None = None, previous: WaitTicket | None = None) -> None:
         # Called under _changed after authentication. A direct, in-process wait has no socket.
-        current: _ConnectionSlot | None = getattr(self._worker_slot, "current", None)
+        current: ConnectionSlot | None = getattr(self._worker_slot, "current", None)
         if current is None:
             return
         prior = self._parked_connections.get(previous) if previous is not None else None
@@ -583,7 +512,7 @@ class BoardService:
 
     def _finish_wait(self) -> None:
         # Return the wait permit before writing the reply if a short permit is free.
-        slot: _ConnectionSlot | None = getattr(self._worker_slot, "current", None)
+        slot: ConnectionSlot | None = getattr(self._worker_slot, "current", None)
         if slot is not None and slot.pool is self._wait_pool and self._short_pool.acquire(blocking=False):
             slot.pool = self._short_pool
             self._wait_pool.release()

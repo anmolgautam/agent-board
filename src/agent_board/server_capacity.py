@@ -1,10 +1,32 @@
-"""Validate listener capacity against the process's open-file limits."""
+"""Bound listener admission and validate capacity against process open-file limits."""
 
+from dataclasses import dataclass
 from errno import EBADF
+import logging
 import os
 import resource
+import socket
+from socketserver import ThreadingMixIn
+import sys
+from threading import BoundedSemaphore
+from typing import TYPE_CHECKING, cast
 
 from .errors import InvalidInput
+
+if TYPE_CHECKING:
+    from .server import BoardService
+
+_LOG = logging.getLogger("agent_board.server")
+_REQUEST_ADMISSION_SECONDS = 0.5
+_OVERLOAD_BODY = b'{"error":"too_many_connections"}'
+_OVERLOAD_RESPONSE = (
+    b"HTTP/1.0 503 Service Unavailable\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Cache-Control: no-store\r\n"
+    b"Connection: close\r\n"
+    + f"Content-Length: {len(_OVERLOAD_BODY)}\r\n\r\n".encode("ascii")
+    + _OVERLOAD_BODY
+)
 
 _FD_HEADROOM = 64
 _FD_DIRECTORIES = ("/proc/self/fd", "/dev/fd")
@@ -66,3 +88,68 @@ def connection_limits() -> tuple[int, int]:
             # advertised hard limit (including an unlimited hard limit).
             raise _fd_limit_error(required, soft, hard) from None
     return waiters, requests
+
+
+@dataclass(slots=True)
+class ConnectionSlot:
+    """Track the permit held by a connection as its request enters or leaves a wait."""
+
+    pool: BoundedSemaphore
+
+
+class BoundedThreads(ThreadingMixIn):
+    """Admit a bounded number of request workers across the board listeners."""
+
+    daemon_threads = True
+    board: "BoardService"
+    _slots: BoundedSemaphore
+
+    def process_request(self, request: socket.socket | tuple[bytes, socket.socket],
+                        client_address: tuple[str, int]) -> None:
+        # Hold at most one accepted connection per listener while the bounded
+        # kernel backlog absorbs the burst. No worker starts without a permit.
+        if self.board._stopping() or not self._slots.acquire(timeout=_REQUEST_ADMISSION_SECONDS):
+            connection = cast(socket.socket, request)
+            try:
+                connection.setblocking(False)
+                connection.sendall(_OVERLOAD_RESPONSE)
+            except OSError:
+                # Best-effort overload reply; the client may already be gone. No log: it would flood under overload.
+                pass
+            finally:
+                connection.close()
+            return
+        with self.board._requests:
+            self.board._active += 1
+        try:
+            super().process_request(request, client_address)
+        except RuntimeError:
+            self._release_request()
+            raise
+
+    def process_request_thread(self, request: socket.socket | tuple[bytes, socket.socket],
+                               client_address: tuple[str, int]) -> None:
+        self.board._worker_slot.current = ConnectionSlot(self._slots)
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._release_request()
+
+    def _release_request(self) -> None:
+        # Admission failures are released by the listener before a worker exists.
+        with self.board._changed:
+            slot: ConnectionSlot | None = getattr(self.board._worker_slot, "current", None)
+            if slot is None:
+                self._slots.release()
+            else:
+                slot.pool.release()
+                del self.board._worker_slot.current
+        with self.board._requests:
+            self.board._active -= 1
+            if self.board._active == 0:
+                self.board._requests.notify_all()
+
+    def handle_error(self, request: socket.socket | tuple[bytes, socket.socket],
+                     client_address: tuple[str, int]) -> None:
+        if not isinstance(sys.exception(), (ConnectionError, TimeoutError)):
+            _LOG.error("request_failed")
