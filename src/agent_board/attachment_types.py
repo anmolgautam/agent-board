@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 import json
 import re
 import struct
+from typing import NamedTuple
 from unicodedata import category, normalize
 import zlib
 
@@ -11,6 +12,7 @@ from .errors import AttachmentTooLarge, AttachmentTypeRefused
 
 MAX_ATTACHMENT_BYTES = 10_000_000
 _MAX_FILENAME_BYTES = 120
+_MAX_RAW_FILENAME_CHARS = 480
 _MAX_IMAGE_PIXELS = 16_000_000
 _MAX_ANIMATION_FRAMES = 60
 _MAX_ANIMATION_PIXELS = 64_000_000
@@ -22,10 +24,11 @@ _TEXT_TYPES = {
     "md": "text/markdown", "txt": "text/plain", "log": "text/plain",
     "json": "application/json", "csv": "text/csv", "patch": "text/x-diff", "diff": "text/x-diff",
 }
-_TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f\x7f-\x9f]")
 _SPACE = re.compile(r"\s*")
+_DOCTYPE = re.compile(r"<!doctype\s+([^/\s>]+)", re.ASCII | re.IGNORECASE)
 _MARKUP = re.compile(
-    r"<(?:!doctype\s+(?:html|svg)|html|head|body|title|meta|link|base|script|iframe|style|(?:[\w.-]+:)?svg)(?=[\s/>])",
+    r"<(?:html|head|body|title|meta|link|base|script|iframe|style|(?:[\w.-]+:)?svg)(?=[\s/>])",
     re.ASCII | re.IGNORECASE,
 )
 _JSON_SPACE = re.compile(r"[ \t\r\n]*")
@@ -35,6 +38,7 @@ _PNG_CHUNK_NAME = re.compile(rb"[A-Za-z]{2}[A-Z][A-Za-z]")
 _PNG_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
 _GIF_MAGICS = (b"GIF87a", b"GIF89a")
 _WEBP_PICTURE = (b"VP8 ", b"VP8L")
+_PDF_HEADER_SEARCH_BYTES = 1024
 _PDF_WHITESPACE = b"\0\t\n\f\r "
 _PDF_HEADER = re.compile(rb"%PDF-(?:1\.[0-7]|2\.0)(?:\r|\n)")
 _PDF_FOOTER = re.compile(rb"startxref[ \t]*(?:\r\n?|\n)[ \t]*([0-9]{1,10})[ \t]*(?:\r\n?|\n)%%EOF")
@@ -45,8 +49,17 @@ _PDF_STREAM = re.compile(rb">>[\0\t\n\f\r ]*stream(?:\r\n|\n)")
 _PDF_STREAM_END = re.compile(rb"(?:\r|\n)endstream[\0\t\n\f\r ]+endobj(?=[\0\t\n\f\r ])")
 
 
+class AttachmentType(NamedTuple):
+    """The normalized display name and canonical media type of admitted bytes."""
+
+    filename: str
+    media_type: str
+
+
 def normalize_filename(filename: str) -> str:
     """Normalize an attachment basename and enforce the preflight naming rules."""
+    if len(filename) > _MAX_RAW_FILENAME_CHARS:
+        raise AttachmentTypeRefused("Invalid attachment basename length")
     name = normalize("NFC", filename)
     folded = name.casefold()
     stem, separator, suffix = folded.rpartition(".")
@@ -66,22 +79,38 @@ def _after_space(pattern: re.Pattern[str], text: str, offset: int) -> int:
 
 
 def _markup(text: str, offset: int) -> bool:
-    while text.startswith(("<!--", "<?xml"), offset):
-        closing = "-->" if text.startswith("<!--", offset) else "?>"
-        end = text.find(closing, offset + 4)
-        if end == -1:
-            return False
-        offset = _after_space(_SPACE, text, end + len(closing))
-    return _MARKUP.match(text, offset) is not None
+    # This is a best-effort document hint. Preview still serves inert text/plain with nosniff.
+    while True:
+        if text.startswith("<!-->", offset):
+            end = offset + len("<!-->")
+        elif text.startswith("<!--->", offset):
+            end = offset + len("<!--->")
+        elif text.startswith(("<!--", "<?xml"), offset):
+            closing = "-->" if text.startswith("<!--", offset) else "?>"
+            close_at = text.find(closing, offset + 4)
+            if close_at == -1:
+                return False
+            end = close_at + len(closing)
+        elif doctype := _DOCTYPE.match(text, offset):
+            if doctype[1].lower() in {"html", "svg"}:
+                return True
+            close_at = text.find(">", doctype.end())
+            if close_at == -1:
+                return False
+            end = close_at + 1
+        else:
+            return _MARKUP.match(text, offset) is not None
+        offset = _after_space(_SPACE, text, end)
 
 
-def _text(data: bytes) -> str:
+def _text(data: bytes, suffix: str) -> str:
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise AttachmentTypeRefused() from None
     offset = _after_space(_SPACE, text, 0)
-    if (_TEXT_CONTROL.search(text) or _markup(text, offset) or text.startswith(("%PDF-", "GIF87a", "GIF89a"), offset)
+    if (not text or _TEXT_CONTROL.search(text) or (suffix != "log" and "\x1b" in text)
+            or _markup(text, offset) or text.startswith(("%PDF-", "GIF87a", "GIF89a"), offset)
             or (data.startswith(b"RIFF") and data[8:12] == b"WEBP")):
         raise AttachmentTypeRefused()
     return text
@@ -269,7 +298,7 @@ def _jpeg(data: bytes) -> None:
     scanned = False
     while offset < len(data):
         marker, start = _jpeg_marker(data, offset)
-        if marker == 0xd9 and scanned and start == len(data):
+        if marker == 0xd9 and scanned:
             return
         if marker < 0xc0 or 0xd0 <= marker <= 0xd9 or marker in {0xdc, 0xde, 0xdf} or start + 2 > len(data):
             raise AttachmentTypeRefused()
@@ -399,9 +428,23 @@ def _webp(data: bytes) -> None:
         _webp_picture(data, chunks, (width, height))
 
 
+def _pdf_xref(data: bytes, offset: int, footer: int) -> bool:
+    if data.startswith(b"xref", offset) and data[offset + 4] in _PDF_WHITESPACE:
+        return _PDF_TRAILER.search(data, offset + 4, footer) is not None
+    cross_reference = _PDF_OBJECT.match(data, offset, footer)
+    if cross_reference is None:
+        return False
+    stream = _PDF_STREAM.search(data, cross_reference.end(), footer)
+    return bool(
+        stream and _PDF_XREF_TYPE.search(data, cross_reference.end(), stream.start())
+        and _PDF_STREAM_END.search(data, stream.end(), footer)
+    )
+
+
 def _pdf(data: bytes) -> None:
-    header = _PDF_HEADER.match(data)
-    if header is None:
+    # Include enough bytes to complete a header that starts on the last allowed byte.
+    header = _PDF_HEADER.search(data, 0, _PDF_HEADER_SEARCH_BYTES + 8)
+    if header is None or header.start() >= _PDF_HEADER_SEARCH_BYTES:
         raise AttachmentTypeRefused()
     end = len(data.rstrip(_PDF_WHITESPACE))
     footer = data.rfind(b"startxref", header.end(), end)
@@ -411,16 +454,10 @@ def _pdf(data: bytes) -> None:
     if match is None:
         raise AttachmentTypeRefused()
     offset = int(match[1])
-    if not header.end() <= offset < footer:
-        raise AttachmentTypeRefused()
-    if data.startswith(b"xref", offset) and data[offset + 4] in _PDF_WHITESPACE:
-        if _PDF_TRAILER.search(data, offset + 4, footer):
-            return
-    elif cross_reference := _PDF_OBJECT.match(data, offset, footer):
-        stream = _PDF_STREAM.search(data, cross_reference.end(), footer)
-        if (stream and _PDF_XREF_TYPE.search(data, cross_reference.end(), stream.start())
-                and _PDF_STREAM_END.search(data, stream.end(), footer)):
-            return
+    # Leading bytes can have been prepended after the cross-reference offsets were written.
+    offsets = (offset, offset + header.start()) if header.start() else (offset,)
+    if any(header.end() <= position < footer and _pdf_xref(data, position, footer) for position in offsets):
+        return
     raise AttachmentTypeRefused()
 
 
@@ -431,7 +468,7 @@ _FORMATS: dict[str, tuple[str, Callable[[bytes], None]]] = {
 }
 
 
-def classify(filename: str, content: bytes) -> tuple[str, str]:
+def classify(filename: str, content: bytes) -> AttachmentType:
     """Return the normalized basename and canonical MIME for an accepted attachment."""
     name = normalize_filename(filename)
     if len(content) > MAX_ATTACHMENT_BYTES:
@@ -444,10 +481,10 @@ def classify(filename: str, content: bytes) -> tuple[str, str]:
     if file_format := _FORMATS.get(suffix):
         mime, verify = file_format
         verify(content)
-        return name, mime
+        return AttachmentType(name, mime)
     if text_mime := _TEXT_TYPES.get(suffix):
-        text = _text(content)
+        text = _text(content, suffix)
         if suffix == "json":
             _json(text)
-        return name, text_mime
+        return AttachmentType(name, text_mime)
     raise AttachmentTypeRefused("Unsupported attachment suffix")
