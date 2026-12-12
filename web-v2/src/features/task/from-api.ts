@@ -30,7 +30,10 @@ export function eventsFromApi(items: PublicEvent[]): BoardEvent[] {
   const askByQuestion = new Map<string, string>();
   const out: BoardEvent[] = [];
   for (const item of items) {
-    const base = { id: item.id, at: item.created_at, author: item.author ?? "board", cause: item.cause_id ?? undefined };
+    const base = {
+      id: item.id, at: item.created_at, author: item.author ?? "board", cause: item.cause_id ?? undefined,
+      ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+    };
     switch (item.type) {
       case "task.create":
         out.push({ ...base, type: "created", text: item.payload.text });

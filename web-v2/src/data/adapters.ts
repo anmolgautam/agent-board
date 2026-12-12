@@ -108,3 +108,39 @@ export function createFetchAdapter(request: typeof fetch = (...args) => fetch(..
     bootstrap: (signal) => get("/overview", { live_bootstrap: true }, signal),
   };
 }
+
+/** Construct a same-origin attachment URL without interpreting a filename or arbitrary input as a path. */
+export function attachmentUrl(id: string, preview = false): string | null {
+  if (!/^a-[1-9][0-9]{0,18}$/.test(id)) return null;
+  return `/api/v1/attachments/${id}${preview ? "?view=preview" : ""}`;
+}
+
+async function readAttachment(id: string, signal: AbortSignal, preview: boolean): Promise<Response> {
+  const url = attachmentUrl(id, preview);
+  if (url === null) throw new ApiError(404, "not_found", "Resource not found.");
+  const response = await fetch(url, { signal, credentials: "same-origin", cache: "no-store", redirect: "error" });
+  if (!response.ok) throw await readError(response);
+  return response;
+}
+
+
+/** Request a board attachment preview while preserving the HTTP error for its card. */
+export function readAttachmentPreview(id: string, signal: AbortSignal): Promise<Response> {
+  return readAttachment(id, signal, true);
+}
+
+/** Verify the relative download response before a browser can save an error body as a file. */
+export async function readAttachmentDownload(id: string, size: number, signal: AbortSignal): Promise<Blob> {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > 10_000_000) {
+    throw new ApiError(410, "attachment_unavailable", "Attachment unavailable.");
+  }
+  const response = await readAttachment(id, signal, false);
+  if (response.status !== 200 || response.headers.get("Content-Type") !== "application/octet-stream"
+      || response.headers.get("Content-Length") !== String(size)) {
+    await response.body?.cancel();
+    throw new ApiError(410, "attachment_unavailable", "Attachment unavailable.");
+  }
+  const blob = await response.blob();
+  if (blob.size !== size) throw new ApiError(410, "attachment_unavailable", "Attachment unavailable.");
+  return blob;
+}

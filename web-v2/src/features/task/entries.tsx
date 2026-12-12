@@ -1,6 +1,7 @@
 import { BoardText } from "../../components/ui/board-text";
 import { AgentName } from "../../components/ui/agent-name";
 import { createContext, useContext, type ReactElement } from "react";
+import { AttachmentList } from "./attachments";
 import { formatClock } from "./format";
 import { Chevron, Tick } from "./icons";
 import { Message, Person, RichText } from "./message";
@@ -78,6 +79,7 @@ function Verdict({ entry, ctx }: { entry: Extract<Entry, { type: "finding" | "ve
         <RichText text={event.text} />
         {event.location !== undefined && <span className="task-loc">{event.location}</span>}
       </p>
+      <AttachmentList files={event.attachments} />
       {links !== undefined && (links.fix !== undefined || links.verdict !== undefined) && (
         <p className="task-links">
           {links.fix !== undefined && (

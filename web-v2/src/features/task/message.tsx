@@ -3,6 +3,7 @@ import { AgentName } from "../../components/ui/agent-name";
 import type { ReactElement, ReactNode } from "react";
 import { WordReveal } from "../../components/word-reveal";
 import { Avatar } from "../../components/ui/avatar";
+import { AttachmentList } from "./attachments";
 import { formatClock } from "./format";
 import { ReplyIcon } from "./icons";
 import type { BoardEvent } from "./types";
@@ -61,6 +62,7 @@ export function Message({ event, verb, live = false, timeZone, children, reply =
           <time dateTime={event.at}>{formatClock(event.at, timeZone)}</time>
         </p>
         <div className="task-body">{live ? <WordReveal text={event.text} names={event.namedAgents} live /> : <p><BoardText text={event.text} names={event.namedAgents} /></p>}</div>
+        <AttachmentList files={event.attachments} />
         <TestLine event={event} />
         {children}
       </div>

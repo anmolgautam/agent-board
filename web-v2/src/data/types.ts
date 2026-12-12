@@ -3,6 +3,8 @@
 
 import type { components } from "../api/schema";
 
+export type EventAttachment = components["schemas"]["EventAttachment"];
+
 export interface AssignmentPayload {
   builder: string | null;
   reviewer: string | null;
@@ -162,6 +164,7 @@ export interface PresenceReview {
 export type PublicPayload = Record<string, never>;
 
 export interface QuestionAnswerEvent {
+  attachments?: EventAttachment[];
   author: string | null;
   board: string;
   cause_id: string | null;
@@ -178,6 +181,7 @@ export interface QuestionAnswerPayload {
 }
 
 export interface QuestionAskEvent {
+  attachments?: EventAttachment[];
   author: string | null;
   board: string;
   cause_id: string | null;
@@ -292,6 +296,7 @@ export interface TaskSummary {
 }
 
 export interface TextEvent {
+  attachments?: EventAttachment[];
   author: string | null;
   board: string;
   cause_id: string | null;
@@ -307,6 +312,7 @@ export interface TextPayload {
 }
 
 export interface VerdictEvent {
+  attachments?: EventAttachment[];
   author: string | null;
   board: string;
   cause_id: string | null;
