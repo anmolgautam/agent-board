@@ -304,8 +304,8 @@ def test_terminal_registration_needs_matching_live_actor_and_reuses_handshake(st
     registered = Event()
     real = ChannelRegistry.register
 
-    def observe(self, *args):
-        lease = real(self, *args)
+    def observe(self, *args, **kwargs):
+        lease = real(self, *args, **kwargs)
         registered.set()
         return lease
 

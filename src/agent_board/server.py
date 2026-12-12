@@ -273,7 +273,7 @@ class _Handler(BaseHTTPRequestHandler):
         with board._changed, board.store.authenticated(session) as agent:
             if board._closing or len(board._waits) + board._channel_waits >= board._max_waiters:
                 raise TooManyWaiters()
-            lease = api_wake.register_channel(board.store, channels, agent.name, session.handle, values)
+            lease = api_wake.register_channel(board.store, channels, agent.name, session.handle, values, capacity=board._max_waiters)
             board._channel_waits += 1
         try:
             offer = channels.receive(lease)

@@ -119,7 +119,7 @@ def complete(store: Store, reply: Reply, enqueue: Callable[[HandshakeReservation
     return result
 
 def register_channel(
-    store: Store, channels: ChannelRegistry, actor: str, handle: str, values: dict[str, object],
+    store: Store, channels: ChannelRegistry, actor: str, handle: str, values: dict[str, object], *, capacity: int,
 ) -> Connector:
     """Check membership and persisted ownership before admitting a live poll."""
     fields = _Fields(values, required=("binding", "instance"))
@@ -130,7 +130,7 @@ def register_channel(
         holder = db.execute("SELECT agent,session_handle,method FROM wake_targets WHERE thread_uuid=?", (binding,)).fetchone()
         if holder is not None and (holder["agent"], holder["session_handle"], holder["method"]) != (actor, handle, "claude_channel"):
             raise NotAllowed()
-        return channels.register(actor, handle, binding, fields.text("instance"))
+        return channels.register(actor, handle, binding, fields.text("instance"), capacity=capacity)
 
 
 def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> bool:

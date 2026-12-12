@@ -11,7 +11,6 @@ from .store_wake_delivery import DeliveryOutcome
 
 POLL_SECONDS = 25.0
 LEASE_SECONDS = 2 * POLL_SECONDS
-_MAX_CHANNELS = 8
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -69,7 +68,7 @@ class ChannelRegistry:
         self._leases: dict[str, Connector] = {}
         self._closed = False
 
-    def register(self, actor: str, handle: str, binding: str, instance: str) -> Connector:
+    def register(self, actor: str, handle: str, binding: str, instance: str, *, capacity: int) -> Connector:
         """Admit one poll from a specific process and refuse competing registrations."""
         if not _UUID.fullmatch(binding) or not _UUID.fullmatch(instance):
             raise InvalidInput()
@@ -82,7 +81,7 @@ class ChannelRegistry:
             if self._closed:
                 raise InvalidTransition()
             if lease is None:
-                if len(self._leases) >= _MAX_CHANNELS:
+                if len(self._leases) >= capacity:
                     raise TooManyWaiters()
                 if any(item.actor == actor and item.handle == handle for item in self._leases.values()):
                     raise InvalidTransition()
@@ -113,7 +112,7 @@ class ChannelRegistry:
             try:
                 self._changed.wait_for(lambda: lease.offer is not None or self._closed, timeout)
                 offer = lease.offer
-                if self._closed or self._leases.get(lease.binding) is not lease or offer is None:
+                if self._closed or self._leases.get(lease.binding) is not lease or lease.expires <= self._clock() or offer is None:
                     return None
                 lease.offer = None
                 offer.taken = True

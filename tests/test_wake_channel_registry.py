@@ -15,25 +15,25 @@ OTHER = "cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa"
 def test_connector_is_owned_by_one_actor_handle_and_instance_until_lease_expires():
     clock = [100.0]
     channels = ChannelRegistry(clock=lambda: clock[0])
-    poll = channels.register("first", "handle", BINDING, INSTANCE)
+    poll = channels.register("first", "handle", BINDING, INSTANCE, capacity=3)
     assert channels.connected("first", "handle", BINDING)
     for actor, handle in (("second", "other"), ("first", "other")):
         with pytest.raises(NotAllowed):
-            channels.register(actor, handle, BINDING, OTHER)
+            channels.register(actor, handle, BINDING, OTHER, capacity=3)
     with pytest.raises(InvalidTransition):
-        channels.register("first", "handle", BINDING, OTHER)
+        channels.register("first", "handle", BINDING, OTHER, capacity=3)
     assert channels.receive(poll, timeout=0) is None
     clock[0] = 149.9
     with pytest.raises(InvalidTransition):
-        channels.register("first", "handle", BINDING, OTHER)
+        channels.register("first", "handle", BINDING, OTHER, capacity=3)
     clock[0] = 150.0
     assert not channels.connected("first", "handle", BINDING)
-    assert channels.register("first", "handle", BINDING, OTHER)
+    assert channels.register("first", "handle", BINDING, OTHER, capacity=3)
 
 
 def test_waiting_connector_takes_only_one_typed_notification():
     channels = ChannelRegistry()
-    poll = channels.register("first", "handle", BINDING, INSTANCE)
+    poll = channels.register("first", "handle", BINDING, INSTANCE, capacity=3)
     seen = []
     entered = Event()
 
@@ -51,11 +51,11 @@ def test_waiting_connector_takes_only_one_typed_notification():
     assert channels.send("first", "handle", BINDING, notice, timeout=2) == "sent"
     reader.join(2)
     assert seen == [{"event_id": "e-123"}]
-    again = channels.register("first", "handle", BINDING, INSTANCE)
+    again = channels.register("first", "handle", BINDING, INSTANCE, capacity=3)
     assert channels.receive(again, timeout=0) is None
     channels.close()
     fresh = ChannelRegistry()
-    restored = fresh.register("first", "handle", BINDING, INSTANCE)
+    restored = fresh.register("first", "handle", BINDING, INSTANCE, capacity=3)
     assert fresh.receive(restored, timeout=0) is None
 
 
@@ -64,7 +64,7 @@ def test_unclaimed_or_expired_offer_cannot_be_replayed():
     notice = ChannelNotice(attempt_id=1, nonce="w-0123456789abcdef")
     assert notice.payload() == {"confirm": "w-0123456789abcdef"}
     assert channels.send("first", "handle", BINDING, notice, timeout=0) == "unavailable"
-    poll = channels.register("first", "handle", BINDING, INSTANCE)
+    poll = channels.register("first", "handle", BINDING, INSTANCE, capacity=3)
     assert channels.send("other", "handle", BINDING, notice, timeout=0) == "unavailable"
     assert channels.send("first", "handle", BINDING, notice, timeout=0) == "timeout"
     assert channels.receive(poll, timeout=0) is None
@@ -75,3 +75,17 @@ def test_unclaimed_or_expired_offer_cannot_be_replayed():
 def test_notice_accepts_only_one_constrained_value(fields):
     with pytest.raises(InvalidInput):
         ChannelNotice(attempt_id=1, **fields)
+
+
+def test_lease_capacity_refuses_then_prunes_an_expired_lease():
+    from agent_board.errors import TooManyWaiters
+
+    clock = [0.0]
+    registry = ChannelRegistry(clock=lambda: clock[0])
+    lease = registry.register("first", "handle", BINDING, INSTANCE, capacity=1)
+    registry.receive(lease, timeout=0)
+    with pytest.raises(TooManyWaiters):
+        registry.register("second", "other", OTHER, INSTANCE, capacity=1)
+    clock[0] = 50.0
+    assert registry.register("second", "other", OTHER, INSTANCE, capacity=1)
+    assert not registry.connected("first", "handle", BINDING)
