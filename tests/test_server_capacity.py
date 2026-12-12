@@ -1,13 +1,14 @@
 """Bounded Unix connection admission and transient connect retries."""
 
 from argparse import Namespace
-from errno import ECONNREFUSED, ENOENT
+from errno import EAGAIN, ECONNREFUSED, EINPROGRESS, ENOENT
 from pathlib import Path
 
 import pytest
 
 from agent_board import client, server
 from agent_board.cli_errors import fix_line
+from agent_board.errors import Busy
 from helpers_server import http_board  # noqa: F401
 
 
@@ -15,7 +16,8 @@ def test_listener_backlog_absorbs_a_hundred_normal_joins():
     assert server._UnixServer.request_queue_size == 128
 
 
-def test_connect_retries_only_before_a_request_has_been_sent(monkeypatch):
+@pytest.mark.parametrize("error_number", [ECONNREFUSED, EAGAIN], ids=["refused", "eagain"])
+def test_connect_retries_only_before_a_request_has_been_sent(monkeypatch, error_number):
     attempts = []
     delays = []
     clock = [0.0]
@@ -25,7 +27,7 @@ def test_connect_retries_only_before_a_request_has_been_sent(monkeypatch):
         def connect(self, address):
             attempts.append(self)
             if len(attempts) < 4:
-                raise ConnectionRefusedError(ECONNREFUSED, "refused")
+                raise OSError(error_number, "connect unavailable")
 
     def advance(seconds):
         delays.append(seconds)
@@ -47,22 +49,71 @@ def test_connect_retries_only_before_a_request_has_been_sent(monkeypatch):
 
 
 @pytest.mark.parametrize("timeout", [0.35, 12.0])
-def test_refused_connect_respects_caller_and_two_second_budget(monkeypatch, timeout):
+@pytest.mark.parametrize("error_number", [ECONNREFUSED, EAGAIN], ids=["refused", "eagain"])
+def test_connect_retry_respects_caller_and_two_second_budget(monkeypatch, timeout, error_number):
     clock = [0.0]
     attempts = []
 
     def refuse(sock, address):
         attempts.append(sock)
-        raise ConnectionRefusedError(ECONNREFUSED, "refused")
+        raise OSError(error_number, "connect unavailable")
 
     monkeypatch.setattr(client.socket.socket, "connect", refuse)
     monkeypatch.setattr(client, "monotonic", lambda: clock[0])
     monkeypatch.setattr(client, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
-    with pytest.raises(ConnectionRefusedError):
+    with pytest.raises(OSError) as failure:
         client.UnixConnection(Path("test.sock"), timeout=timeout).connect()
+    assert failure.value.errno == error_number
     assert 1 < len(attempts) <= 24
     assert all(sock.fileno() == -1 for sock in attempts)
     assert clock[0] == pytest.approx(min(timeout, 2.0))
+
+
+def test_connect_does_not_retry_other_blocking_errors(monkeypatch):
+    attempts = []
+
+    def cannot_connect(sock, address):
+        attempts.append(sock)
+        raise BlockingIOError(EINPROGRESS, "connect in progress")
+
+    monkeypatch.setattr(client.socket.socket, "connect", cannot_connect)
+    with pytest.raises(BlockingIOError) as failure:
+        client.UnixConnection(Path("test.sock"), timeout=1).connect()
+    assert failure.value.errno == EINPROGRESS
+    attempt, = attempts
+    assert attempt.fileno() == -1
+
+
+def test_eagain_before_unkeyed_post_does_not_allow_a_replay_after_send(monkeypatch):
+    attempts = []
+    sent = []
+    original = client.socket.socket
+
+    class Socket(original):
+        def connect(self, address):
+            attempts.append(self)
+            if len(attempts) == 1:
+                raise BlockingIOError(EAGAIN, "connect unavailable")
+
+        def sendall(self, data):
+            sent.append((self, bytes(data)))
+
+        def makefile(self, *args, **kwargs):
+            raise ConnectionResetError()
+
+    monkeypatch.setattr(client.socket, "socket", Socket)
+    monkeypatch.setattr(client, "monotonic", lambda: 0.0)
+    monkeypatch.setattr(client, "sleep", lambda seconds: None)
+    with pytest.raises(Busy) as failure:
+        client.Client(Path("test.sock")).request("POST", "/tasks/T1/post", text="progress")
+
+    assert failure.value.details == {"ambiguous_write": True}
+    refused, connected = attempts
+    assert refused.fileno() == connected.fileno() == -1
+    assert {peer for peer, _ in sent} == {connected}
+    request = b"".join(data for _, data in sent)
+    assert request.count(b"POST /tasks/T1/post HTTP/1.1") == 1
+    assert request.endswith(b'{"text": "progress"}')
 
 
 def test_missing_socket_and_refused_connect_have_different_messages():

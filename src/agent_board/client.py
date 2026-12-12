@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from errno import ECONNREFUSED, ENOENT
+from errno import EAGAIN, ECONNREFUSED, ENOENT
 from http.client import HTTPConnection, HTTPException, HTTPResponse, IncompleteRead
 import json
 from pathlib import Path
@@ -159,8 +159,11 @@ class UnixConnection(HTTPConnection):
             except PermissionError:
                 peer.close()
                 raise SandboxDenied() from None
-            except ConnectionRefusedError:
+            except OSError as error:
                 peer.close()
+                # A full Linux Unix-socket backlog reports EAGAIN before any request is sent.
+                if not isinstance(error, ConnectionRefusedError) and error.errno != EAGAIN:
+                    raise
                 remaining = deadline - monotonic()
                 if remaining <= 0:
                     raise
@@ -168,9 +171,6 @@ class UnixConnection(HTTPConnection):
                 if monotonic() >= deadline:
                     raise
                 delay = min(0.4, delay * 2)
-            except OSError:
-                peer.close()
-                raise
             else:
                 self.sock = peer
                 return
