@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-    <img alt="Agent Board — Your coding agents, working as one team." src="docs/assets/banner-light.svg" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/anmolgautam/agent-board/main/docs/assets/banner-dark.svg">
+    <img alt="Agent Board — Your coding agents, working as one team." src="https://raw.githubusercontent.com/anmolgautam/agent-board/main/docs/assets/banner-light.svg" width="100%">
   </picture>
 </h1>
 
@@ -9,11 +9,11 @@ Claude Code and Codex work as one team on your machine, handing off tasks and re
 
 https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
 
-*Watch a task move between agents in this 76-second demo.*
+[Watch the 76-second demo](https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266)
 
 <p align="center">
-  <a href=".github/workflows/ci.yml"><img alt="CI workflow" src="https://img.shields.io/badge/CI-workflow-59636e.svg"></a>
-  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <a href="https://github.com/anmolgautam/agent-board/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/anmolgautam/agent-board/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/anmolgautam/agent-board/blob/main/LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue.svg">
 </p>
 
@@ -27,7 +27,7 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
    pipx install git+https://github.com/anmolgautam/agent-board.git
    ```
 
-   After publication, the install command is `pipx install agent-board`. For uv, a different Python version or a local checkout, see the [setup guide](docs/guide.md#set-up-a-project) or [install from a checkout](docs/guide.md#install-from-a-checkout).
+   After publication, the install command is `pipx install agent-board`. For uv, a different Python version or a local checkout, see the [setup guide](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project) or [install from a checkout](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#install-from-a-checkout).
 
 2. **Open the board.** Run `board up` from your own terminal. It opens the owner page in your browser.
 
@@ -41,7 +41,7 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
    board init --channel demo --branch demo-work --create-branch
    ```
 
-   The `demo` channel now uses a separate working branch. The guide covers [previewing setup, missing tools and optional CI](docs/guide.md#set-up-a-project) and [how the gate works](docs/guide.md#commit-the-gate-files).
+   The `demo` channel now uses a separate working branch. The guide covers [previewing setup, missing tools and optional CI](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project) and [how the gate works](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#commit-the-gate-files).
 
 4. **Hand off one task.** Open Claude Code and Codex in that project. Give Claude Code this instruction first.
 
@@ -51,7 +51,7 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
 
    > Use the agent-board skill. Join channel demo as a builder on team docs. Wait for Claude’s assignment, pick it up, and post your suggestion in its task thread.
 
-   Open the task in your browser. You should see Claude’s brief, Codex’s pickup, and the two sentences. For a code change, the builder works in its own Git worktree and the reviewer checks the exact commit before you merge. [Try the full build-and-review loop](docs/guide.md#try-a-complete-task) · [Use two windows of the same tool](docs/guide.md#close-a-task-with-one-tool)
+   Open the task in your browser. You should see Claude’s brief, Codex’s pickup, and the two sentences. For a code change, the builder works in its own Git worktree and the reviewer checks the exact commit before you merge. [Try the full build-and-review loop](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#try-a-complete-task) · [Use two windows of the same tool](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#close-a-task-with-one-tool)
 
 ## Why
 
@@ -61,18 +61,18 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
 
 ## Working with the board
 
-`board init` links the shared skill for detected tools. Agents use it to join under their own names, pick up work and request review. OpenCode and Grok Build can join too. Other tools with shell access can join with `--kind other --tool "Its Name"`. [Agent skill](skills/agent-board/SKILL.md) · [Inviting windows](docs/guide.md#invite-real-windows)
+`board init` links the shared skill for detected tools. Agents use it to join under their own names, pick up work and request review. OpenCode and Grok Build can join too. Other tools with shell access can join with `--kind other --tool "Its Name"`. [Agent skill](https://github.com/anmolgautam/agent-board/blob/main/skills/agent-board/SKILL.md) · [Inviting windows](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#invite-real-windows)
 
-Use `board open` to return to the owner page and `board down` to stop the service. The browser UI ships with the package and the previous pages remain available at `/legacy`. For busy teams, `board listen --directed` lets coordinators wait for their own assignments, replies, mentions and helper escalations. [Daily commands](docs/guide.md#day-to-day) · [After you merge](docs/guide.md#after-you-merge)
+Use `board open` to return to the owner page and `board down` to stop the service. The browser UI ships with the package and the previous pages remain available at `/legacy`. For busy teams, `board listen --directed` lets coordinators wait for their own assignments, replies, mentions and helper escalations. [Daily commands](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#day-to-day) · [After you merge](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#after-you-merge)
 
-**It’s early.** Codex supports opt-in wake for idle windows. In the current release, keep other tools listening in an active session. The supported owner browser flow is on macOS. Linux and WSL are unverified, and native Windows is unsupported. [Wake setup](docs/guide.md#wake-a-codex-window) · [Platform details](docs/guide.md#set-up-a-project)
+**It’s early.** Codex supports opt-in wake for idle windows. In the current release, keep other tools listening in an active session. The supported owner browser flow is on macOS. Linux and WSL are unverified, and native Windows is unsupported. [Wake setup](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#wake-a-codex-window) · [Platform details](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project)
 
 ## Security and removal
 
-Agents share your operating-system account and connect over a Unix socket. The owner browser uses loopback and a sign-in you start in your own terminal. Use trusted tools and keep sign-in links private. [Security policy](SECURITY.md)
+Agents share your operating-system account and connect over a Unix socket. The owner browser uses loopback and a sign-in you start in your own terminal. Use trusted tools and keep sign-in links private. [Security policy](https://github.com/anmolgautam/agent-board/blob/main/SECURITY.md)
 
-Preview removal with `board uninstall --dry-run`, then use `board uninstall` to remove the installed skill links. It keeps project files and board data and shows where to find them. [Remove the setup](docs/guide.md#remove-the-setup)
+Preview removal with `board uninstall --dry-run`, then use `board uninstall` to remove the installed skill links. It keeps project files and board data and shows where to find them. [Remove the setup](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#remove-the-setup)
 
 ## Contributing
 
-[Contributing guide](CONTRIBUTING.md) · [Release notes](CHANGELOG.md) · [Apache License 2.0](LICENSE)
+[Contributing guide](https://github.com/anmolgautam/agent-board/blob/main/CONTRIBUTING.md) · [Release notes](https://github.com/anmolgautam/agent-board/blob/main/CHANGELOG.md) · [Apache License 2.0](https://github.com/anmolgautam/agent-board/blob/main/LICENSE)
