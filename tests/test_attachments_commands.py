@@ -100,6 +100,7 @@ def test_prune_runs_through_owner_operation(monkeypatch, capsys):
     client.request.assert_called_once_with("POST", "/attachments/prune", task="T1", cursor=None, confirm=None)
     result = capsys.readouterr().out
     assert "a-1" in result and "42" in result and "b" * 64 in result
+    assert result.splitlines()[-1] == "board attachments prune T1 --confirm " + "b" * 64
     assert "--cursor" not in result
 
 
@@ -135,11 +136,14 @@ def test_prune_prints_a_cursor_that_can_be_reused_for_preview_and_confirm(monkey
     continuation = first.splitlines()[-1]
     assert continuation == "board attachments prune T1 --cursor 31:0"
     next_page = shlex.split(continuation)[1:]
-    assert prune(*next_page).splitlines()[-1] == "board attachments prune T1 --cursor 40:5"
-    confirmed = prune(*next_page, "--confirm", token)
+    later_preview = prune(*next_page).splitlines()
+    assert later_preview[-1] == "board attachments prune T1 --cursor 40:5"
+    confirmation = later_preview[-2]
+    assert confirmation == f"board attachments prune T1 --cursor 31:0 --confirm {token}"
+    confirmed = prune(*shlex.split(confirmation)[1:])
     assert confirmed.startswith("Pruned: 1 attachment,")
     assert confirmed.splitlines()[-1] == "board attachments prune T1 --cursor 40:5"
-    assert "Confirm with" not in confirmed
+    assert "--confirm" not in confirmed
     assert client.request.call_args_list == [
         call("POST", "/attachments/prune", task="T1", cursor=None, confirm=None),
         call("POST", "/attachments/prune", task="T1", cursor=[31, 0], confirm=None),
@@ -166,4 +170,6 @@ def test_prune_command_quotes_task_as_one_shell_argument():
     task = "task draft"
     result = {"references": [], "logical_bytes": 0, "token": "d" * 64, "next_cursor": [48, 3]}
     text = cli_show.prune_plan(result, task=task, confirmed=False)
-    assert shlex.split(text.splitlines()[-1]) == ["board", "attachments", "prune", task, "--cursor", "48:3"]
+    confirmation, continuation = text.splitlines()[-2:]
+    assert shlex.split(confirmation) == ["board", "attachments", "prune", task, "--confirm", "d" * 64]
+    assert shlex.split(continuation) == ["board", "attachments", "prune", task, "--cursor", "48:3"]

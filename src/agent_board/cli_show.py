@@ -90,7 +90,9 @@ def fetch(client: Client, event_id: str) -> tuple[dict[str, object], str]:
     return event, render(event)
 
 
-def prune_plan(result: dict[str, object], *, task: str, confirmed: bool) -> str:
+def prune_plan(
+    result: dict[str, object], *, task: str, confirmed: bool, cursor: list[int] | None = None,
+) -> str:
     """Format a preview token, eligible references, and the next owner prune window."""
     refs, size, token = (result.get(key) for key in ("references", "logical_bytes", "token"))
     if (
@@ -104,12 +106,14 @@ def prune_plan(result: dict[str, object], *, task: str, confirmed: bool) -> str:
     noun = "attachment" if len(refs) == 1 else "attachments"
     status = f"{verb}: {len(refs)} {noun}, {size} bytes"
     lines = [status, *refs]
+    command = ["board", "attachments", "prune", task]
     if not confirmed:
-        lines.append(f"Confirm with --confirm {token}")
-    cursor = result.get("next_cursor")
-    if cursor is not None:
-        if (not isinstance(cursor, list) or len(cursor) != 2 or any(type(value) is not int for value in cursor)
-                or not 0 <= cursor[0] < 2**63 or not 0 <= cursor[1] <= MAX_FILES):
+        page = ["--cursor", f"{cursor[0]}:{cursor[1]}"] if cursor is not None else []
+        lines.append(shlex.join([*command, *page, "--confirm", token]))
+    next_cursor = result.get("next_cursor")
+    if next_cursor is not None:
+        if (not isinstance(next_cursor, list) or len(next_cursor) != 2 or any(type(value) is not int for value in next_cursor)
+                or not 0 <= next_cursor[0] < 2**63 or not 0 <= next_cursor[1] <= MAX_FILES):
             raise InvalidResponse()
-        lines.append(shlex.join(["board", "attachments", "prune", task, "--cursor", f"{cursor[0]}:{cursor[1]}"]))
+        lines.append(shlex.join([*command, "--cursor", f"{next_cursor[0]}:{next_cursor[1]}"]))
     return "\n".join(lines)
