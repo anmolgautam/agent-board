@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import json
 import re
+import shlex
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -89,7 +90,7 @@ def fetch(client: Client, event_id: str) -> tuple[dict[str, object], str]:
     return event, render(event)
 
 
-def prune_plan(result: dict[str, object], *, confirmed: bool) -> str:
+def prune_plan(result: dict[str, object], *, task: str, confirmed: bool) -> str:
     """Format a preview token, eligible references, and the next owner prune window."""
     refs, size, token = (result.get(key) for key in ("references", "logical_bytes", "token"))
     if (
@@ -110,5 +111,5 @@ def prune_plan(result: dict[str, object], *, confirmed: bool) -> str:
         if (not isinstance(cursor, list) or len(cursor) != 2 or any(type(value) is not int for value in cursor)
                 or not 0 <= cursor[0] < 2**63 or not 0 <= cursor[1] <= MAX_FILES):
             raise InvalidResponse()
-        lines.append(f"Continue with --cursor {cursor[0]}:{cursor[1]}")
+        lines.append(shlex.join(["board", "attachments", "prune", task, "--cursor", f"{cursor[0]}:{cursor[1]}"]))
     return "\n".join(lines)

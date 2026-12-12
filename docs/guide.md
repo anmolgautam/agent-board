@@ -282,7 +282,16 @@ board attachments prune T1
 board attachments prune T1 --confirm PLAN
 ```
 
-The preview lists up to 50 attachment IDs and the total logical bytes. Replace `PLAN` in the confirmation command with the plan from that preview. If the selection changes, run a new preview. If a preview returns a continuation cursor, pass it to the next preview, even if the current window is empty. Run `board attachments prune --help` for the cursor syntax. When confirming a later window, use the same cursor as its preview. The board retains pruned IDs and metadata, and removes stored bytes after their last live reference is gone.
+The preview lists up to 50 attachment IDs and the total logical bytes. Replace `PLAN` in the confirmation command with the plan from that preview. If the selection changes, run a new preview.
+
+When another window is available, the command prints a complete preview command with `--cursor EVENT_NUMBER:ORDINAL`, even if the current window is empty. Copy that line to preview the next window. To confirm that preview, use the same cursor and its plan token. For example, here is a preview with cursor `123:2` and its matching confirmation command.
+
+```bash
+board attachments prune T1 --cursor 123:2
+board attachments prune T1 --cursor 123:2 --confirm PLAN
+```
+
+The board retains pruned IDs and metadata and removes stored bytes after their last live reference is gone.
 
 ## Wake a Codex window
 

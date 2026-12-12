@@ -1,6 +1,7 @@
 """CLI attachment grammar, request routing and event presentation."""
 
 from pathlib import Path
+import shlex
 from unittest.mock import Mock, call
 
 import pytest
@@ -99,6 +100,7 @@ def test_prune_runs_through_owner_operation(monkeypatch, capsys):
     client.request.assert_called_once_with("POST", "/attachments/prune", task="T1", cursor=None, confirm=None)
     result = capsys.readouterr().out
     assert "a-1" in result and "42" in result and "b" * 64 in result
+    assert "--cursor" not in result
 
 
 def test_prune_refuses_an_agent_before_reading_owner_credentials():
@@ -124,18 +126,19 @@ def test_prune_prints_a_cursor_that_can_be_reused_for_preview_and_confirm(monkey
     monkeypatch.setattr(cli.cli_owner, "owner_operation", lambda _paths, _selected, action: action(client))
 
     def prune(*args):
-        options = parser_.parse_args(["attachments", "prune", "T1", *args])
+        options = parser_.parse_args(args)
         assert cli._execute(options, paths, cli._Output(False)) == 0
         return capsys.readouterr().out
 
-    first = prune()
+    first = prune("attachments", "prune", "T1")
     assert first.startswith("Preview: 0 attachments")
-    cursor = first.partition("Continue with --cursor ")[2].strip()
-    assert cursor == "31:0"
-    assert "Continue with --cursor 40:5" in prune("--cursor", cursor)
-    confirmed = prune("--cursor", cursor, "--confirm", token)
+    continuation = first.splitlines()[-1]
+    assert continuation == "board attachments prune T1 --cursor 31:0"
+    next_page = shlex.split(continuation)[1:]
+    assert prune(*next_page).splitlines()[-1] == "board attachments prune T1 --cursor 40:5"
+    confirmed = prune(*next_page, "--confirm", token)
     assert confirmed.startswith("Pruned: 1 attachment,")
-    assert "Continue with --cursor 40:5" in confirmed
+    assert confirmed.splitlines()[-1] == "board attachments prune T1 --cursor 40:5"
     assert "Confirm with" not in confirmed
     assert client.request.call_args_list == [
         call("POST", "/attachments/prune", task="T1", cursor=None, confirm=None),
@@ -157,3 +160,10 @@ def test_prune_rejects_invalid_cursor_coordinates(cursor):
 def test_attachment_labels_omit_malformed_type_or_size(media_type, size):
     event = {"attachments": [{"id": "a-1", "filename": "report.md", "media_type": media_type, "byte_size": size}]}
     assert cli_show.attachment_labels(event) == ["a-1 report.md"]
+
+
+def test_prune_command_quotes_task_as_one_shell_argument():
+    task = "task draft"
+    result = {"references": [], "logical_bytes": 0, "token": "d" * 64, "next_cursor": [48, 3]}
+    text = cli_show.prune_plan(result, task=task, confirmed=False)
+    assert shlex.split(text.splitlines()[-1]) == ["board", "attachments", "prune", task, "--cursor", "48:3"]
