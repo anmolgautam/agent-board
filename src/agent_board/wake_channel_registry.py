@@ -106,11 +106,25 @@ class ChannelRegistry:
             lease = self._leases.get(binding)
             return bool(lease and (lease.actor, lease.handle) == (actor, handle) and lease.expires > self._clock())
 
-    def receive(self, lease: Connector, *, timeout: float = POLL_SECONDS) -> Offer | None:
+    def receive(
+        self, lease: Connector, *, timeout: float = POLL_SECONDS, disconnected: Callable[[], bool] | None = None,
+    ) -> Offer | None:
         """Hold a single poll without a database lock, then take an offer at most once."""
         with self._changed:
             try:
-                self._changed.wait_for(lambda: lease.offer is not None or self._closed, timeout)
+                deadline = monotonic() + timeout
+                while not self._closed and self._leases.get(lease.binding) is lease:
+                    if disconnected is not None and disconnected():
+                        del self._leases[lease.binding]
+                        if lease.offer is not None:
+                            lease.offer.outcome = "unavailable"
+                            lease.offer = None
+                        self._changed.notify_all()
+                        return None
+                    remaining = deadline - monotonic()
+                    if lease.offer is not None or remaining <= 0:
+                        break
+                    self._changed.wait(min(1.0, remaining) if disconnected is not None else remaining)
                 offer = lease.offer
                 if self._closed or self._leases.get(lease.binding) is not lease or lease.expires <= self._clock() or offer is None:
                     return None

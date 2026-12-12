@@ -89,3 +89,26 @@ def test_lease_capacity_refuses_then_prunes_an_expired_lease():
     clock[0] = 50.0
     assert registry.register("second", "other", OTHER, INSTANCE, capacity=1)
     assert not registry.connected("first", "handle", BINDING)
+
+
+def test_closed_poll_releases_the_exact_lease_and_cancels_an_undelivered_offer():
+    registry = ChannelRegistry()
+    old = registry.register("first", "handle", BINDING, INSTANCE, capacity=1)
+    assert registry.receive(old, disconnected=lambda: True) is None
+    assert not registry.connected("first", "handle", BINDING)
+    assert registry.send("first", "handle", BINDING, ChannelNotice(1, event_number=1), timeout=0) == "unavailable"
+    assert registry.register("first", "handle", BINDING, OTHER, capacity=1)
+
+
+def test_closed_unix_socket_allows_new_instance_without_waiting_for_ttl():
+    import socket
+    from agent_board.server_wait import peer_disconnected
+
+    registry = ChannelRegistry()
+    closing_poll = registry.register("first", "handle", BINDING, INSTANCE, capacity=1)
+    peer, remote = socket.socketpair()
+    with peer, remote:
+        remote.close()
+        assert registry.receive(closing_poll, timeout=2, disconnected=peer_disconnected(peer)) is None
+    assert not registry.connected("first", "handle", BINDING)
+    assert registry.register("first", "handle", BINDING, OTHER, capacity=1)

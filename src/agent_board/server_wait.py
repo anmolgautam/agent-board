@@ -495,6 +495,7 @@ def wait_stream(
 
 def channel_poll(
     board: "BoardService", session: Session, values: dict[str, object], write: Callable[[dict[str, object]], bool],
+    *, disconnected: Callable[[], bool],
 ) -> None:
     """Hold an authenticated terminal poll within the same budget as ordinary listeners."""
     channels = board.pickup_runtime.channels
@@ -504,9 +505,10 @@ def channel_poll(
         lease = api_wake.register_channel(board.store, channels, agent.name, session.handle, values, capacity=board._max_waiters)
         board._channel_waits += 1
     try:
-        offer = channels.receive(lease)
+        offer = channels.receive(lease, disconnected=disconnected)
         if offer is None:
-            write({"notification": None})
+            if not disconnected():
+                write({"notification": None})
             return
         outcome: DeliveryOutcome = "cancelled"
         try:

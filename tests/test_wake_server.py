@@ -381,11 +381,11 @@ def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypat
     finish = Event()
     receive = ChannelRegistry.receive
 
-    def paused(self, connector):
+    def paused(self, connector, **kwargs):
         if not finish.is_set():
             ready.wait(3)
             finish.wait(4)
-        return receive(self, connector, timeout=0)
+        return receive(self, connector, timeout=0, **kwargs)
 
     monkeypatch.setattr(ChannelRegistry, "receive", paused)
     fields = {"binding": str(uuid4()), "instance": str(uuid4())}
@@ -410,3 +410,77 @@ def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypat
             finish.set()
         assert all(poll.result(3) == {"notification": None} for poll in polls)
     assert board.call("GET", "/wait?timeout=0", as_agent=BUILDER).status == 200
+
+
+def test_persisted_claude_holder_refused_after_volatile_registry_is_empty(http_board, monkeypatch):
+    from agent_board.store import Store
+    from agent_board.wake_channel_registry import ChannelRegistry
+
+    with closing(Store(http_board.database)) as store, store._write():
+        store._db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,approved_by,set_at)
+               SELECT ?, 'claude_channel', ?, 'verified', handle, ?, 100
+               FROM sessions WHERE name=? AND ended_at IS NULL""", (REVIEWER, _THREAD, COORDINATOR, REVIEWER),
+        )
+    # If the persistent owner check is removed, a different Claude identity would get a successful empty poll.
+    monkeypatch.setattr(ChannelRegistry, "receive", lambda *args, **kwargs: None)
+    result = http_board.call("POST", "/wake/channel/next", as_agent=COORDINATOR,
+                             body={"binding": _THREAD, "instance": "bbbbbbbb-cccc-4ddd-8eee-eeeeeeeeeeee"})
+    assert (result.status, result.data) == (403, {"error": "not_allowed"})
+
+
+@pytest.mark.parametrize("scenario", ["settled", "validation_error", "failed_write", "broken_pipe"])
+def test_last_connector_check_and_slot_release_on_response_paths(tmp_path, monkeypatch, scenario):
+    from hashlib import sha256
+    from threading import Condition
+    from types import SimpleNamespace
+    from agent_board import api_wake, server_wait
+    from agent_board.clock import FakeClock
+    from agent_board.store import Store
+    from agent_board.wake_channel_registry import ChannelNotice, ChannelRegistry, Offer
+
+    registry = ChannelRegistry()
+    fields = {"binding": _THREAD, "instance": "bbbbbbbb-cccc-4ddd-8eee-eeeeeeeeeeee"}
+    nonce = "w-0123456789abcdef"
+    with closing(Store(tmp_path / "checks.sqlite", clock=FakeClock(100))) as store:
+        lead = store.join("lead-worker", "claude", channels=["board"])
+        worker = store.join("worker", "claude", channels=["board"])
+        with store._write():
+            store._db.execute(
+                """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,approved_by,nonce_hash,nonce_until,set_at)
+                   VALUES (?,'claude_channel',?,'approved',?,?,?,200,100)""",
+                (worker.name, _THREAD, worker.handle, lead.name, sha256(nonce.encode()).hexdigest()),
+            )
+            attempt = store._db.execute(
+                "INSERT INTO wake_attempts(stage,agent,at,state) VALUES ('H',?,100,?)",
+                (worker.name, "cancelled" if scenario == "settled" else "dispatching"),
+            ).lastrowid
+        service = SimpleNamespace(store=store, pickup_runtime=SimpleNamespace(channels=registry),
+                                  _changed=Condition(), _channel_waits=0, _waits={}, _max_waiters=1, _closing=False)
+        offer = Offer(ChannelNotice(attempt, nonce=nonce), taken=True)
+        monkeypatch.setattr(registry, "receive", lambda *args, **kwargs: offer)
+        replies = []
+
+        def write(payload):
+            assert service._channel_waits == 1
+            replies.append(payload)
+            if scenario == "broken_pipe":
+                raise BrokenPipeError
+            return scenario != "failed_write"
+
+        def fail_check(*args):
+            raise sqlite3.OperationalError("injected read failure")
+
+        if scenario == "validation_error":
+            monkeypatch.setattr(api_wake, "current_notice", fail_check)
+        if scenario in ("validation_error", "broken_pipe"):
+            with pytest.raises(sqlite3.OperationalError if scenario == "validation_error" else BrokenPipeError):
+                server_wait.channel_poll(service, worker, fields, write, disconnected=lambda: False)
+        else:
+            server_wait.channel_poll(service, worker, fields, write, disconnected=lambda: False)
+        assert service._channel_waits == 0
+        if scenario == "settled":
+            assert replies == [{"notification": None}]
+        if scenario == "validation_error":
+            assert not replies
+        assert offer.outcome == ("ambiguous" if scenario in ("failed_write", "broken_pipe") else "cancelled")

@@ -665,3 +665,30 @@ def test_claude_terminal_binding_reuses_approval_handshake_and_one_reminder(boar
         assert delivery is not None
         assert (delivery.method, delivery.session_handle, delivery.thread_id) == ("claude_channel", gus.handle, _UUID)
         assert begin_reminder(db, reminder, now) is None
+
+
+def test_disconnected_terminal_preserves_last_board_budget_slot_for_codex(board):
+    from agent_board.paths import Paths
+    from agent_board.pickup_runtime import PickupRuntime
+
+    store, rex, _lead, terminal, *_ = board
+    _verify(store, rex)
+    with store._write():
+        store._db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,approved_by,set_at)
+               VALUES (?,'claude_channel',?,'verified',?,'ada',?)""",
+            (terminal.name, _OTHER_UUID, terminal.handle, _NOW),
+        )
+    for index in range(19):
+        _, prior = _pickup(store)
+        _attempt(store, prior, "W", "ada", _NOW - 10 - index)
+    _, away = _pickup(store, target=terminal.name)
+    _, available = _pickup(store, target=rex.name)
+    runtime = PickupRuntime(store, Paths(), lambda: None)
+    runtime._wake_available = True
+    reserver = runtime._enabled_reserver()
+    with store._write():
+        for stage in ("W", "1"):
+            assert reserver(store._db, away, stage, terminal.name, _NOW) is None
+        assert reserver(store._db, available, "W", rex.name, _NOW) is not None
+        assert not store._db.execute("SELECT 1 FROM wake_attempts WHERE pickup_id=?", (away,)).fetchone()

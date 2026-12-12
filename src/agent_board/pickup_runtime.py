@@ -67,18 +67,20 @@ class PickupRuntime:
         )
 
     def _enabled_reserver(self) -> Reserve | None:
-        if self._wake_available:
-            return self._reserve
-        if not self.channels.active():
-            return None
+        return self._reserve_connected if self._wake_available or self.channels.active() else None
 
-        def terminal_only(db: sqlite3.Connection, pickup_id: int, stage: WakeStage, agent: str, now: float) -> object | None:
-            target = db.execute("SELECT method FROM wake_targets WHERE agent=?", (agent,)).fetchone()
-            if target is None or target["method"] != "claude_channel":
+    def _reserve_connected(
+        self, db: sqlite3.Connection, pickup_id: int, stage: WakeStage, agent: str, now: float,
+    ) -> object | None:
+        target = db.execute(
+            "SELECT method,session_handle,thread_uuid FROM wake_targets WHERE agent=?", (agent,),
+        ).fetchone()
+        if target is not None and target["method"] == "claude_channel":
+            if not self.channel_connected(agent, target["session_handle"], target["thread_uuid"]):
                 return None
-            return self._reserve(db, pickup_id, stage, agent, now)
-
-        return terminal_only
+        elif not self._wake_available:
+            return None
+        return self._reserve(db, pickup_id, stage, agent, now)
 
     def channel_connected(self, actor: str, handle: str, binding: str) -> bool:
         """Test whether this exact terminal binding has a live connector."""

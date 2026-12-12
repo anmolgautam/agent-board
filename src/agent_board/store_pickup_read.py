@@ -93,7 +93,8 @@ def copy_to_parent(
         LEFT JOIN wake_targets preference ON preference.agent=child.name
         WHERE e.id=:event AND t.channel=:channel AND e.author IS NOT parent_member.agent AND (
             preference.method='parent' OR
-            (:enabled AND child.kind='claude' AND coalesce(preference.method,'') NOT IN ('none','claude_channel'))
+            (:enabled AND child.kind='claude' AND coalesce(preference.method,'')!='none'
+             AND NOT (coalesce(preference.method,'')='claude_channel' AND preference.state IN ('pending','approved','verified')))
         )
         """,
         {"event": event_id, "channel": channel, "helper": helper, "enabled": policy.parent_copy_default},

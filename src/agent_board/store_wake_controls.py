@@ -68,7 +68,7 @@ def show(db: sqlite3.Connection, actor: str, agent: str) -> dict[str, str | None
         "wake": str(row["state"]),
         "thread": thread,
         "handshake": None if attempt is None else str(attempt["state"]),
-        "parent_route": _effective_route(db, agent, str(row["method"]), parent),
+        "parent_route": _effective_route(db, agent, str(row["method"]), parent, state=str(row["state"])),
     }
 
 
@@ -93,12 +93,16 @@ def parent_route(
     if not _may_route(db, actor, agent, parent, route):
         raise NotAllowed()
     row = db.execute("SELECT method, state FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+    direct = row is not None and (
+        (row["method"] == "codex_queue" and row["state"] != "off")
+        or (row["method"] == "claude_channel" and row["state"] in ("pending", "approved", "verified"))
+    )
     if route == "on":
-        if row is not None and row["method"] in ("codex_queue", "claude_channel") and row["state"] != "off":
+        if direct:
             raise InvalidTransition()
         _set_parent(db, agent, now, row is None)
         return {"agent": agent, "parent_route": "on", "parent": parent}
-    if row is None or row["method"] not in ("codex_queue", "claude_channel"):
+    if not direct and (row is None or row["method"] != "codex_queue"):
         _persist_off(db, agent, now, row is None)
     return {"agent": agent, "parent_route": "off"}
 
@@ -158,12 +162,12 @@ def _may_route(db: sqlite3.Connection, actor: str, agent: str, parent: str, rout
 
 
 def _effective_route(
-    db: sqlite3.Connection, agent: str, method: str | None, parent: str | None,
+    db: sqlite3.Connection, agent: str, method: str | None, parent: str | None, *, state: str | None = None,
 ) -> str | None:
     """Resolve parent routing from an explicit row, otherwise the Claude helper default."""
     if parent is None or not _shares(db, agent, parent):
         return None
-    if method in ("none", "claude_channel"):
+    if method == "none" or (method == "claude_channel" and state in ("pending", "approved", "verified")):
         return "off"
     if method == "parent":
         return "on"

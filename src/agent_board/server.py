@@ -334,6 +334,7 @@ class _Handler(BaseHTTPRequestHandler):
                 elif write and path == "/wake/channel/next":
                     server_wait.channel_poll(
                         self.board, session, values, lambda payload: self._send(HTTPStatus.OK, payload),
+                        disconnected=server_wait.peer_disconnected(self.connection),
                     )
                     return
                 elif path == "/wake" or path.startswith("/wake/"):

@@ -371,3 +371,17 @@ def test_assignment_parent_copy_matches_route_with_a_terminal_binding(board):
         parent_route(store._db, child.name, child.name, "on", _NOW)
     assert show(store._db, child.name, child.name)["parent_route"] == "on"
     assert receives_copy()
+
+
+@pytest.mark.parametrize("state", ["stale", "failed", "off"])
+def test_inactive_terminal_allows_parent_routing_again(board, state):
+    store, _, lead, parent, *_ = board
+    child = store.join("terminal", "claude", channels=["board"], parent=parent)
+    _binding(store, child.name, method="claude_channel", state=state, session=child.handle)
+    assert show(store._db, child.name, child.name)["parent_route"] == "on"
+    task = store.create_task(lead.name, "board", "Deliver by parent", builder=child.name, team="claude")
+    assert store._db.execute("SELECT parent FROM parent_copies WHERE event_id=?", (int(task.id[2:]),)).fetchone()[0] == parent.name
+    with store._write():
+        assert parent_route(store._db, child.name, child.name, "off", _NOW)["parent_route"] == "off"
+        assert show(store._db, child.name, child.name)["parent_route"] == "off"
+        assert parent_route(store._db, child.name, child.name, "on", _NOW)["parent_route"] == "on"
