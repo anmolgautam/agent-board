@@ -60,8 +60,16 @@ def owner_operation(
         raise OwnerRefused() from None
 
 
-def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> None:
-    """Request one local browser sign-in and pass it directly to the system opener."""
+def format_attachment_quota(quota: int) -> str:
+    """Format the server's byte quota with decimal units."""
+    for scale, unit in ((10**9, "GB"), (10**6, "MB"), (10**3, "KB")):
+        if quota >= scale:
+            return f"Attachment quota: {quota / scale:.1f} {unit}"
+    return f"Attachment quota: {quota} B"
+
+
+def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> int | None:
+    """Open one local sign-in and return the effective attachment quota when available."""
     try:
         result = owner_operation(
             paths, selected, lambda client: client.request("POST", "/owner/open", rotate=True if rotate else None),
@@ -87,3 +95,6 @@ def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> N
         )
     except (OSError, subprocess.SubprocessError):
         raise BrowserOpenFailed() from None
+
+    quota = result.get("attachment_quota_bytes")
+    return quota if type(quota) is int and 0 < quota < 2**63 else None

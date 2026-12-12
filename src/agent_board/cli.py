@@ -716,8 +716,13 @@ def _startup_command(args: argparse.Namespace, paths: Paths, selected: str | Non
         else:
             cli_owner.require_terminal(selected)
             cli_lifecycle.start(paths)
-            cli_owner.open_board(paths, selected)
-            output.show({"opened": True}, "Opened the board.")
+            quota = cli_owner.open_board(paths, selected)
+            opened: dict[str, object] = {"opened": True}
+            text = "Opened the board."
+            if quota is not None:
+                opened["attachment_quota_bytes"] = quota
+                text += "\n" + cli_owner.format_attachment_quota(quota)
+            output.show(opened, text)
         return 0
     if command == "down":
         if selected is None:

@@ -27,6 +27,8 @@ from test_join_cli import invoke
 
 MARKERS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT")
 HINT = "Owner: run board open in your own terminal."
+_OPENED = "Opened the board.\n"
+_DEFAULT_QUOTA = 1_000_000_000
 _EPHEMERAL_SERVER = """
 import sys
 from agent_board import cli_lifecycle
@@ -152,6 +154,7 @@ def get(origin: str, target: str, headers: dict | None = None):
 
 
 def test_owner_up_starts_then_confirms_the_service_from_a_non_repo_directory(tmp_path, monkeypatch, browser):
+    monkeypatch.delenv("BOARD_ATTACHMENT_QUOTA_BYTES", raising=False)
     elsewhere = tmp_path / "not-a-repo"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
@@ -171,7 +174,7 @@ def test_owner_up_starts_then_confirms_the_service_from_a_non_repo_directory(tmp
         first = run_cli(monkeypatch, "up", tty=True)
         again = run_cli(monkeypatch, "up", tty=True)
 
-        assert first == again == (0, "Opened the board.\n", "")
+        assert first == again == (0, _OPENED + "Attachment quota: 1.0 GB\n", "")
         assert len(children) == 1 and children[0].poll() is None
         assert len(browser) == 2
         first_url, next_url = map(urlsplit, browser)
@@ -284,6 +287,7 @@ def test_owner_terminal_opens_the_browser_with_one_fresh_key_it_never_prints(
     tmp_path, monkeypatch, caplog, minted, browser, as_json,
 ):
     caplog.set_level(logging.DEBUG)
+    monkeypatch.delenv("BOARD_ATTACHMENT_QUOTA_BYTES", raising=False)
     monkeypatch.chdir(tmp_path)
     with running_server() as origin:
         status, out, err = run_cli(monkeypatch, *(["--json"] if as_json else []), "up", tty=True)
@@ -299,11 +303,35 @@ def test_owner_terminal_opens_the_browser_with_one_fresh_key_it_never_prints(
         assert reused.headers["Set-Cookie"] is None
 
     if as_json:
-        assert json.loads(out) == {"opened": True}
+        assert json.loads(out) == {"opened": True, "attachment_quota_bytes": _DEFAULT_QUOTA}
     else:
-        assert out == "Opened the board.\n"
+        assert out == _OPENED + "Attachment quota: 1.0 GB\n"
     for text in (out, err, caplog.text):
         assert minted[0] not in text and "code=" not in text
+
+
+def test_owner_up_shows_the_running_servers_quota_and_open_keeps_its_output(monkeypatch, browser):
+    monkeypatch.setenv("BOARD_ATTACHMENT_QUOTA_BYTES", "750000000")
+    with running_server():
+        # The service keeps its startup quota when the parent's environment changes.
+        monkeypatch.setenv("BOARD_ATTACHMENT_QUOTA_BYTES", "2000000000")
+        assert run_cli(monkeypatch, "up", tty=True) == (0, _OPENED + "Attachment quota: 750.0 MB\n", "")
+        status, out, err = run_cli(monkeypatch, "--json", "up", tty=True)
+        assert (status, json.loads(out), err) == (0, {"opened": True, "attachment_quota_bytes": 750_000_000}, "")
+        assert run_cli(monkeypatch, "open", tty=True) == (0, _OPENED, "")
+        status, out, err = run_cli(monkeypatch, "--json", "open", tty=True)
+        assert (status, json.loads(out), err) == (0, {"opened": True}, "")
+    assert len(browser) == 4
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_owner_up_still_works_with_an_older_server_without_a_quota(monkeypatch, browser, json_output):
+    monkeypatch.setattr(cli_lifecycle, "start", lambda _paths: None)
+    monkeypatch.setattr(cli_owner, "owner_operation", lambda *_: {"origin": "http://127.0.0.1:9100", "code": "a" * 43})
+    status, out, err = run_cli(monkeypatch, *(["--json"] if json_output else []), "up", tty=True)
+    assert status == 0 and err == ""
+    assert out == (json.dumps({"opened": True}) + "\n" if json_output else _OPENED)
+    assert len(browser) == 1
 
 
 def test_print_link_option_is_removed(monkeypatch):
