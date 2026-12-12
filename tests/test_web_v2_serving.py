@@ -142,6 +142,18 @@ def test_saved_room_link_preserves_the_legacy_response(http_board):
     assert get(http_board, headers["location"], auth)[0] == 409  # D-89
 
 
+def test_http_board_reports_supervisor_startup_error(request, monkeypatch):
+    from agent_board.server import _AsgiServer
+    from agent_board.web_runtime import WebRuntimeStartFailed
+
+    def fail_start(_service):
+        raise WebRuntimeStartFailed()
+
+    monkeypatch.setattr(_AsgiServer, "_start_tcp", fail_start)
+    with pytest.raises(WebRuntimeStartFailed, match="web_runtime_start_failed"):
+        request.getfixturevalue("http_board")
+
+
 @pytest.mark.parametrize("case", ["header-only", "empty", "expired"])
 def test_current_browser_login_is_required_for_each_packaged_route(http_board, case):
     if case == "expired":
