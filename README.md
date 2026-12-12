@@ -23,6 +23,8 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
 
 1. **Install Agent Board from PyPI.**
 
+   If pipx is missing, run `brew install pipx && pipx ensurepath` on macOS with Homebrew, then open a new terminal. For other setups, see the [pipx installation guide](https://pipx.pypa.io/stable/how-to/install-pipx.html).
+
    ```sh
    pipx install agent-board-cli
    ```
