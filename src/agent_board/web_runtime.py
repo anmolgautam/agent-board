@@ -141,6 +141,10 @@ def create_health_app(*, lifespan: Lifespan[FastAPI] | None = None) -> FastAPI:
     return app
 
 
+class AttachmentSendDeadline(ConnectionAbortedError):
+    """An attachment response exceeded its write deadline after starting."""
+
+
 class _RuntimeLogs(logging.Filter):
     def __init__(self) -> None:
         super().__init__()
@@ -160,6 +164,8 @@ class _RuntimeLogs(logging.Filter):
                 # Uvicorn already warned about the unsupported upgrade.
                 return False
             code = _UVICORN_CODES.get(message, "web_server_failed")
+            if code == "web_app_failed" and record.exc_info and type(record.exc_info[1]) is AttachmentSendDeadline:
+                return False
         now = monotonic()
         deadline, pending = self._buckets.get(code, (now, 0))
         pending += 1
@@ -313,7 +319,9 @@ class WebRuntime:
             return
         try:
             await self._app(scope, receive, send)
-        except Exception:
+        except Exception as error:
+            if type(error) is AttachmentSendDeadline:
+                raise
             # Let uvicorn finish or abort the response without logging app exception text.
             raise _WebAppFailed() from None
 

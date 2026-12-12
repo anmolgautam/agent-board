@@ -14,6 +14,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ..doc_reads import InconsistentDocument, InvalidCursor
 from ..errors import AttachmentUnavailable, Busy, InvalidInput, NotFound
+from ..web_runtime import AttachmentSendDeadline
 
 from .context import ApiState, OwnerContext, owner_context, reject_query
 from .errors import ApiError, ErrorCode, ErrorResponse
@@ -69,7 +70,7 @@ async def _error(request: Request, error: Exception) -> JSONResponse:
         public = ApiError(_STATUS_CODES.get(error.status_code, fallback))
     else:
         public = ApiError("internal_error")
-    if public.code == "internal_error":
+    if public.code == "internal_error" and type(error) is not AttachmentSendDeadline:
         logging.getLogger(__name__).error("internal_error")
     headers = {"Cache-Control": "no-store"}
     if public.status == 503:

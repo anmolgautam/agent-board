@@ -1,9 +1,10 @@
 """Read a file from an authorized task event using a separate bounded lane."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import ExitStack, closing
 import hashlib
+import logging
 import re
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -18,10 +19,12 @@ from ..errors import AttachmentUnavailable, InvalidInput, NotFound
 from ..store import open_read_connection
 from ..store_attachments import Attachment, open_scoped_attachment_descriptor, scoped_attachment_row
 from ..store_common import _translate_busy
+from ..web_runtime import AttachmentSendDeadline
 from .context import ApiContext, AttachmentReads, OwnerContext
 from .errors import ApiError, ErrorResponse
 
 router = APIRouter()
+_LOG = logging.getLogger(__name__)
 _TRANSFER_SECONDS = 30.0
 _CHUNK_SIZE = 64 * 1024
 _MAX_MARKDOWN_PREVIEW_BYTES = 128 * 1024
@@ -43,7 +46,9 @@ class _Query(BaseModel):
     view: Literal["preview"] | None = None
 
 
-def _read_file(context: ApiContext, reader: AttachmentReads, attachment_id: str) -> tuple[Attachment, bytes]:
+def _read_file(
+    context: ApiContext, reader: AttachmentReads, attachment_id: str, preview: bool,
+) -> tuple[dict[str, str], bytes]:
     with _translate_busy(), ExitStack() as resources:
         try:
             with closing(open_read_connection(reader.database, busy_timeout=0.2)) as db:
@@ -55,6 +60,7 @@ def _read_file(context: ApiContext, reader: AttachmentReads, attachment_id: str)
 
         if not 0 < meta.byte_size <= MAX_FILE_BYTES:
             raise AttachmentUnavailable()
+        headers = _headers(meta, preview)
         try:
             body = stream.read(meta.byte_size + 1)
         except OSError:
@@ -67,7 +73,7 @@ def _read_file(context: ApiContext, reader: AttachmentReads, attachment_id: str)
             row = scoped_attachment_row(db, context.current_scope(), attachment_id)
             if row["pruned_at"] is not None:
                 raise AttachmentUnavailable()
-        return meta, body
+        return headers, body
 
 
 def _headers(meta: Attachment, preview: bool) -> dict[str, str]:
@@ -90,9 +96,34 @@ def _headers(meta: Attachment, preview: bool) -> dict[str, str]:
     }
 
 
-async def _chunks(body: bytes) -> AsyncIterator[bytes]:
+async def _chunks(body: bytes) -> AsyncGenerator[bytes, None]:
     for start in range(0, len(body), _CHUNK_SIZE):
         yield body[start:start + _CHUNK_SIZE]
+
+
+async def _deliver(
+    future: asyncio.Future[tuple[dict[str, str], bytes]], started: float,
+    scope: Scope, receive: Receive, send: Send,
+) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = started + _TRANSFER_SECONDS
+    try:
+        async with asyncio.timeout_at(deadline):
+            headers, body = await asyncio.shield(future)
+    except TimeoutError:
+        raise ApiError("busy") from None
+    chunks = _chunks(body)
+    del body
+    try:
+        async with asyncio.timeout_at(deadline):
+            await StreamingResponse(chunks, headers=headers)(scope, receive, send)
+    except (TimeoutError, ExceptionGroup) as error:
+        if isinstance(error, ExceptionGroup) and error.split(TimeoutError)[1] is not None:
+            raise
+        _LOG.warning("attachment_send_deadline duration_ms=%.2f", (loop.time() - started) * 1000)
+        raise AttachmentSendDeadline() from None
+    finally:
+        await chunks.aclose()
 
 
 class _AttachmentResponse(Response):
@@ -109,33 +140,25 @@ class _AttachmentResponse(Response):
         if reader.slots.locked():
             raise ApiError("busy")
         await reader.slots.acquire()
-        future: asyncio.Future[tuple[Attachment, bytes]] | None = None
+        future: asyncio.Future[tuple[dict[str, str], bytes]] | None = None
         try:
-            deadline = asyncio.get_running_loop().time() + _TRANSFER_SECONDS
             loop = asyncio.get_running_loop()
-            future = loop.run_in_executor(None, _read_file, self._context, reader, self._attachment_id)
-            try:
-                async with asyncio.timeout_at(deadline):
-                    meta, body = await asyncio.shield(future)
-            except TimeoutError:
-                raise ApiError("busy") from None
-            response = StreamingResponse(_chunks(body), headers=_headers(meta, self._preview))
-            try:
-                async with asyncio.timeout_at(deadline):
-                    await response(scope, receive, send)
-            except TimeoutError:
-                raise ConnectionAbortedError("attachment_send_deadline") from None
+            started = loop.time()
+            future = loop.run_in_executor(None, _read_file, self._context, reader, self._attachment_id, self._preview)
+            await _deliver(future, started, scope, receive, send)
         finally:
             if future is not None and not future.done():
                 # A timed-out caller cannot stop a filesystem syscall. Keep its slot
                 # until the worker releases the descriptor and finishes.
-                def release(done: asyncio.Future[tuple[Attachment, bytes]]) -> None:
-                    reader.slots.release()
+                def release(done: asyncio.Future[tuple[dict[str, str], bytes]]) -> None:
                     if not done.cancelled():
                         done.exception()
+                    reader.slots.release()
 
                 future.add_done_callback(release)
             else:
+                # Drop the completed future's reference to its buffer before admitting another request.
+                del future
                 reader.slots.release()
 
 

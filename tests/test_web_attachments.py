@@ -86,12 +86,36 @@ def test_previews_use_only_the_approved_media(http_board, filename, content, med
     ("report.txt", b"Plain text"),
     ("report.md", b"x" * (128 * 1024 + 1)),
 ])
-def test_files_without_a_preview_still_download(http_board, filename, content):
+def test_files_without_a_preview_still_download(http_board, filename, content, monkeypatch):
     task = http_board.create()["task_id"]
     _, attachment = _post(http_board, task, filename, content)
     path = f"/api/v1/attachments/{attachment}"
     owner = http_board.owner_headers()
+    original = attachments.open_scoped_attachment_descriptor
+    file_reads = []
+
+    class ObservedStream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            self.stream.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self.stream.__exit__(*exc)
+
+        def read(self, limit):
+            file_reads.append(limit)
+            return self.stream.read(limit)
+
+    def observe(*args):
+        meta, stream, digest = original(*args)
+        return meta, ObservedStream(stream), digest
+
+    monkeypatch.setattr(attachments, "open_scoped_attachment_descriptor", observe)
     status, _, body = _request(http_board, path + "?view=preview", owner)
+    assert file_reads == []
     assert status == 406 and json.loads(body)["error"]["code"] == "not_acceptable"
     assert _request(http_board, path, owner)[2] == content
 
@@ -127,13 +151,14 @@ def test_unavailable_bytes_have_the_same_410_without_reflecting_content(http_boa
             else:
                 blob.chmod(0o600)
                 blob.write_bytes(b"z" * len(_MARKDOWN))
-    response = http_board.call("GET", f"/api/v1/attachments/{attachment}", headers=http_board.owner_headers())
-    assert response.status == 410
-    assert response.data["error"]["code"] == "attachment_unavailable"
-    assert "Content-Disposition" not in response.headers
+                blob.chmod(0o400)
+    status, headers, body = _request(http_board, f"/api/v1/attachments/{attachment}", http_board.owner_headers())
+    assert status == 410
+    assert json.loads(body)["error"]["code"] == "attachment_unavailable"
+    assert "Content-Disposition" not in headers
     for sentinel in ("Résumé", "Attachment fixture"):
         assert sentinel not in caplog.text
-        assert sentinel not in json.dumps(response.data, ensure_ascii=False)
+        assert sentinel not in body.decode()
 
 
 def test_authority_is_rechecked_before_sending_file_bytes(http_board, attached, monkeypatch):
@@ -309,7 +334,7 @@ def test_response_releases_capacity_on_last_chunk_or_aborted_send(monkeypatch, f
     async def run():
         reader = SimpleNamespace(slots=asyncio.BoundedSemaphore(1))
         context = SimpleNamespace(attachments=reader)
-        monkeypatch.setattr(attachments, "_read_file", lambda *_: (meta, body))
+        monkeypatch.setattr(attachments, "_read_file", lambda *_: (attachments._headers(meta, False), body))
         monkeypatch.setattr(attachments, "_TRANSFER_SECONDS", 0.1 if finish == "timeout" else 5)
         response = attachments._AttachmentResponse(context, "a-1", False)
         chunks = []
@@ -343,3 +368,65 @@ def test_response_releases_capacity_on_last_chunk_or_aborted_send(monkeypatch, f
         assert not reader.slots.locked()
 
     asyncio.run(run())
+
+
+def test_incomplete_http_download_logs_only_attachment_timeout(http_board, monkeypatch, caplog):
+    import asyncio
+    from http.client import IncompleteRead
+    import logging
+
+    original = attachments._chunks
+
+    async def delayed(body):
+        async for chunk in original(body):
+            yield chunk
+            await asyncio.sleep(1)
+
+    monkeypatch.setattr(attachments, "_chunks", delayed)
+    monkeypatch.setattr(attachments, "_TRANSFER_SECONDS", 0.2)
+    caplog.set_level(logging.WARNING)
+    task = http_board.create()["task_id"]
+    content = b"a" * (128 * 1024)
+    _, attachment = _post(http_board, task, "safe-notes.txt", content)
+    origin = urlsplit(http_board.origin)
+    with closing(HTTPConnection(origin.hostname, origin.port, timeout=5)) as conn:
+        conn.request("GET", f"/api/v1/attachments/{attachment}", headers=http_board.owner_headers())
+        response = conn.getresponse()
+        assert response.status == 200
+        with pytest.raises(IncompleteRead) as failure:
+            response.read()
+        assert failure.value.partial == content[:64 * 1024]
+    assert "attachment_send_deadline duration_ms=" in caplog.text
+    assert "internal_error" not in caplog.text and "web_app_failed" not in caplog.text
+    assert "safe-notes.txt" not in caplog.text
+
+
+def test_http_disconnect_cancels_the_file_response_without_a_deadline_warning(http_board, monkeypatch, caplog):
+    import asyncio
+    from threading import Event
+
+    finished = Event()
+    original = attachments._chunks
+
+    async def delayed(body):
+        try:
+            async for chunk in original(body):
+                yield chunk
+                await asyncio.sleep(4)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(attachments, "_chunks", delayed)
+    task = http_board.create()["task_id"]
+    content = b"x" * (128 * 1024)
+    _, attachment = _post(http_board, task, "disconnect.txt", content)
+    origin = urlsplit(http_board.origin)
+    with closing(HTTPConnection(origin.hostname, origin.port, timeout=5)) as conn:
+        conn.request("GET", f"/api/v1/attachments/{attachment}", headers=http_board.owner_headers())
+        with closing(conn.getresponse()) as response:
+            assert response.status == 200
+            assert response.read(64 * 1024) == content[:64 * 1024]
+
+    assert finished.wait(3)
+    assert "attachment_send_deadline" not in caplog.text
+    assert "web_app_failed" not in caplog.text
