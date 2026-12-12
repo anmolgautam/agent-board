@@ -15,6 +15,7 @@ from .errors import InvalidInput
 
 if TYPE_CHECKING:
     from .server import BoardService
+    from .server_wait import WaitAdmission
 
 _LOG = logging.getLogger("agent_board.server")
 _REQUEST_ADMISSION_SECONDS = 0.5
@@ -96,7 +97,7 @@ def connection_limits() -> tuple[int, int]:
 class ConnectionSlot:
     """Track the permit held by a connection as its request enters or leaves a wait."""
 
-    pool: BoundedSemaphore
+    pool: "BoundedSemaphore | WaitAdmission"
 
 
 class BoundedThreads(ThreadingMixIn):

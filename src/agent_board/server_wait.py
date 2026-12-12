@@ -477,6 +477,7 @@ class WaitAdmission:
 
     def __init__(self, limit: int) -> None:
         self.limit = limit
+        self._free_permits = limit
         self._expires: dict[str, float] = {}
 
     def admit(self, actor: str, *, available: int, now: float) -> None:
@@ -485,12 +486,25 @@ class WaitAdmission:
             if self._expires[name] <= now:
                 del self._expires[name]
         position = next((index for index, name in enumerate(self._expires) if name == actor), len(self._expires))
-        if position < available:
+        # A finished wait can still hold its socket permit while replying.
+        if position < min(available, self._free_permits):
             self._expires.pop(actor, None)
             return
         if actor in self._expires or len(self._expires) < self.limit:
             self._expires[actor] = now + 8.0
         raise TooManyWaiters()
+
+    def take(self) -> None:
+        """Claim a physical waiter permit under the board's wait condition."""
+        if self._free_permits == 0:
+            raise TooManyWaiters()
+        self._free_permits -= 1
+
+    def release(self) -> None:
+        """Return the socket's permit under the same condition as admission."""
+        if self._free_permits == self.limit:
+            raise ValueError("Waiter permit released too many times")
+        self._free_permits += 1
 
 
 def peer_disconnected(connection: socket.socket) -> Callable[[], bool]:

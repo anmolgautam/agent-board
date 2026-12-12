@@ -28,7 +28,7 @@ from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
 from .errors import (
     BoardError, Busy, ClaimLost, InvalidInput, InvalidTransition, NotAllowed, NotFound, PickupRuntimeStartFailed,
-    TooLarge, TooManyWaiters,
+    TooLarge,
 )
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
@@ -448,7 +448,6 @@ class BoardService:
         self._max_waiters, self._max_requests = server_capacity.connection_limits()
         self._wait_admission = server_wait.WaitAdmission(self._max_waiters)
         self._short_pool = BoundedSemaphore(self._max_requests)
-        self._wait_pool = BoundedSemaphore(self._max_waiters)
         self._worker_slot = local()
         self._parked_connections: dict[WaitTicket, ConnectionSlot] = {}
         self._waits: dict[str, WaitTicket] = {}
@@ -503,19 +502,18 @@ class BoardService:
             # The replaced worker finishes on the newcomer's short-request permit.
             prior.pool, current.pool = current.pool, prior.pool
         else:
-            if not self._wait_pool.acquire(blocking=False):
-                raise TooManyWaiters()
+            self._wait_admission.take()
             current.pool.release()
-            current.pool = self._wait_pool
+            current.pool = self._wait_admission
         if ticket is not None:
             self._parked_connections[ticket] = current
 
     def _finish_wait(self) -> None:
         # Return the wait permit before writing the reply if a short permit is free.
         slot: ConnectionSlot | None = getattr(self._worker_slot, "current", None)
-        if slot is not None and slot.pool is self._wait_pool and self._short_pool.acquire(blocking=False):
+        if slot is not None and slot.pool is self._wait_admission and self._short_pool.acquire(blocking=False):
             slot.pool = self._short_pool
-            self._wait_pool.release()
+            self._wait_admission.release()
 
     def _unix_slots(self) -> BoundedSemaphore:
         return self._short_pool
