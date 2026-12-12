@@ -77,8 +77,8 @@ def test_owner_headers_recovers_from_busy_after_code_exchange(http_board, monkey
     statuses = []
     delays = []
 
-    async def lose_first_result(self, render):
-        result = await run(self, render)
+    async def lose_first_result(self, render, **options):
+        result = await run(self, render, **options)
         if not statuses:
             # This is the outcome of a late result: the one-time code was consumed.
             raise Busy()
@@ -95,3 +95,51 @@ def test_owner_headers_recovers_from_busy_after_code_exchange(http_board, monkey
     headers = http_board.owner_headers()
     assert statuses == [503, 303] and delays == [2]
     assert headers["Origin"] == http_board.origin
+
+
+def test_admitted_login_delivers_cookie_after_render_deadline(http_board, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from agent_board.auth import RequestAuth
+
+    exchanged = Event()
+    release = Event()
+    exchange = RequestAuth.exchange
+
+    def slow_exchange(self, code, *, port):
+        cookie = exchange(self, code, port=port)
+        exchanged.set()
+        assert release.wait(4)
+        return cookie
+
+    path = http_board.owner_login_path()
+    monkeypatch.setattr(RequestAuth, "exchange", slow_exchange)
+    monkeypatch.setattr("agent_board.web_workers._RESULT_SECONDS", 0)
+    with ThreadPoolExecutor(max_workers=1) as client:
+        pending = client.submit(http_board.call, "GET", path)
+        try:
+            assert exchanged.wait(3)
+        finally:
+            release.set()
+        reply = pending.result(timeout=4)
+
+    assert reply.status == 303
+    assert reply.headers["Location"] == "/" and "Set-Cookie" in reply.headers
+    cookie = reply.headers["Set-Cookie"].split(";", 1)[0]
+    headers = {"Cookie": cookie, "Origin": http_board.origin}
+    assert http_board.call("GET", "/api/v1/session", headers=headers).status == 200
+    replay = http_board.call("GET", path)
+    assert replay.status == 303 and replay.headers["Location"] == "/login-required"
+    assert "Set-Cookie" not in replay.headers
+
+
+def test_login_busy_before_admission_preserves_code(http_board, monkeypatch):
+    path = http_board.owner_login_path()
+    with monkeypatch.context() as patch:
+        patch.setattr("agent_board.web_workers._WAITING", 0)
+        busy = http_board.call("GET", path)
+    assert busy.status == 503 and busy.headers["Retry-After"] == "2"
+    assert "Set-Cookie" not in busy.headers
+    reply = http_board.call("GET", path)
+    assert reply.status == 303 and reply.headers["Location"] == "/"
+    assert "Set-Cookie" in reply.headers

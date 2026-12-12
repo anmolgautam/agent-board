@@ -528,6 +528,10 @@ class BoardService:
         """Render one legacy page off the event loop with bounded admission."""
         return await self._pages.run(render)
 
+    async def run_login(self, exchange: Callable[[], _Page]) -> _Page:
+        """Deliver the completed login once the page lane admits the exchange."""
+        return await self._pages.run(exchange, login_exchange=True)
+
     def _unix_slots(self) -> BoundedSemaphore:
         return BoundedSemaphore(_MAX_CONNECTIONS)
 

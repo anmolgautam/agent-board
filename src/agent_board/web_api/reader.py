@@ -17,7 +17,7 @@ from .errors import ApiError
 _WORKERS = 4
 _WAITERS = 8
 _ADMIT_SECONDS = 0.25
-_READ_SECONDS = 0.5
+_READ_SECONDS = 1.0
 _Job = Callable[[sqlite3.Connection], None]
 
 

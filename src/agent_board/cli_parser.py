@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from importlib.metadata import version
 from collections.abc import Iterable
 import math
 import re
@@ -68,6 +69,7 @@ Documents (not in the agent skill):
   doc create | update | read | diff | versions | restore | list |
       comment | comments | resolve | review request | review verdict
 
+Run board --version for the installed package version.
 Run board COMMAND --help for flags.
 """
 
@@ -118,6 +120,11 @@ class _Parser(argparse.ArgumentParser):
 
 
 class _RootParser(_Parser):
+    @property
+    def version(self) -> str:
+        """Read installed distribution metadata only for the version action."""
+        return version("agent-board")
+
     def format_help(self) -> str:
         return _grouped_help()
 
@@ -293,6 +300,7 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
 def parser() -> argparse.ArgumentParser:
     """Construct the board command parser."""
     parser = _RootParser(prog="board", description="Work with the local Agent Board.")
+    parser.add_argument("--version", action="version", help="print the installed package version")
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     parser.add_argument("--as", dest="selector", metavar="NAME@HANDLE")
     commands = parser.add_subparsers(required=True, dest="command", metavar="COMMAND", parser_class=_Parser)

@@ -1,11 +1,12 @@
 from collections.abc import Iterator
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass, field
 from contextlib import closing
 from http.client import HTTPConnection, HTTPMessage
 import json
 from pathlib import Path
 import queue
-from threading import Event, Thread
+from threading import Thread
 from time import sleep
 from urllib.parse import urlencode, urlsplit
 
@@ -193,12 +194,30 @@ def http_board(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Board
         store.close()
 
     with create_server(db, port=0, clock=clock, owner_token=tokens[OWNER]) as server:
-        ready = Event()
-        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01, "on_ready": ready.set})
+        startup: Future[None] = Future()
+
+        def serve() -> None:
+            try:
+                server.serve_forever(poll_interval=0.01, on_ready=lambda: startup.set_result(None))
+            except BaseException as error:
+                if startup.done():
+                    raise
+                startup.set_exception(error)
+            else:
+                if not startup.done():
+                    startup.set_exception(RuntimeError("test board stopped before signaling readiness"))
+
+        worker = Thread(target=serve)
         worker.start()
-        assert ready.wait(timeout=5), "test board failed to start"
         try:
+            try:
+                startup.result(timeout=5)
+            except TimeoutError:
+                if startup.done():
+                    raise
+                pytest.fail("test board did not report readiness or a startup error within 5 seconds")
             yield BoardHTTP(server.origin, tokens, clock, replacement, db, repo)
         finally:
-            server.shutdown()
+            server.request_stop()
             worker.join(timeout=5)
+            assert not worker.is_alive(), "test board did not stop within 5 seconds"

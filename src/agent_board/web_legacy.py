@@ -157,7 +157,8 @@ def create_legacy_app(
         if path is None:
             return _error(InvalidInput.code, HTTPStatus.BAD_REQUEST)
         try:
-            return await run_legacy(lambda: render(request, path))
+            run = service.run_login if path == "/login" and request.method == "GET" else run_legacy
+            return await run(lambda: render(request, path))
         except Busy:
             response = busy_response(path)
             response.headers.update(_HEADERS)
