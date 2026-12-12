@@ -28,6 +28,8 @@ _OVERLOAD_RESPONSE = (
     + _OVERLOAD_BODY
 )
 
+# Each waiter needs a socket and may hold a short-lived SQLite WAL reader.
+_FDS_PER_WAITER = 3
 _FD_HEADROOM = 64
 _FD_DIRECTORIES = ("/proc/self/fd", "/dev/fd")
 
@@ -76,7 +78,7 @@ def connection_limits() -> tuple[int, int]:
     """Return the waiter and request caps after reserving descriptor headroom."""
     waiters = _capacity("BOARD_MAX_WAITERS", 128, 1024)
     requests = _capacity("BOARD_MAX_REQUESTS", 32, 256)
-    required = _open_fd_count() + waiters + requests + _FD_HEADROOM
+    required = _open_fd_count() + waiters * _FDS_PER_WAITER + requests + _FD_HEADROOM
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     if hard != resource.RLIM_INFINITY and hard < required:
         raise _fd_limit_error(required, soft, hard)

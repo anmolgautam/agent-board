@@ -26,8 +26,9 @@ def limits(monkeypatch):
     return get_limit, set_limit, open_count
 
 
-def test_default_fits_under_256_when_headroom_is_available(limits):
+def test_default_fits_when_soft_limit_matches_budget(limits):
     get_limit, set_limit, _ = limits
+    get_limit.return_value = (512, 1024)
     assert server_capacity.connection_limits() == (128, 32)
     get_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE)
     set_limit.assert_not_called()
@@ -37,13 +38,13 @@ def test_default_raises_soft_limit_only_as_much_as_needed(limits):
     _, set_limit, open_count = limits
     open_count.return_value = 72
     assert server_capacity.connection_limits() == (128, 32)
-    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (296, 1024))
+    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (552, 1024))
 
 
 @pytest.mark.parametrize(("waiters", "requests"), [(1, 1), (1024, 256)])
 def test_accepts_capacity_boundaries(monkeypatch, limits, waiters, requests):
     get_limit, set_limit, _ = limits
-    required = 32 + waiters + requests + 64
+    required = 32 + 3 * waiters + requests + 64
     get_limit.return_value = (65, required)
     monkeypatch.setenv("BOARD_MAX_WAITERS", str(waiters))
     monkeypatch.setenv("BOARD_MAX_REQUESTS", str(requests))
@@ -74,15 +75,17 @@ def test_rejects_invalid_env_before_inspecting_resources(monkeypatch, limits, se
     open_count.assert_not_called()
 
 
-def test_low_hard_limit_refuses_without_clamping(limits):
-    get_limit, set_limit, open_count = limits
-    get_limit.return_value = (128, 295)
-    open_count.return_value = 72
+@pytest.mark.parametrize(("waiters", "requests", "required"), [(128, 32, 512), (1024, 256, 3424)])
+def test_low_hard_limit_refuses_without_clamping(monkeypatch, limits, waiters, requests, required):
+    get_limit, set_limit, _ = limits
+    get_limit.return_value = (128, required - 1)
+    monkeypatch.setenv("BOARD_MAX_WAITERS", str(waiters))
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", str(requests))
     with pytest.raises(InvalidInput) as caught:
         server_capacity.connection_limits()
     assert caught.value.code == "invalid_input"
     assert caught.value.details == {
-        "why": "fd_limit_too_low", "required": 296, "soft": 128, "hard": 295,
+        "why": "fd_limit_too_low", "required": required, "soft": 128, "hard": required - 1,
     }
     set_limit.assert_not_called()
 
@@ -94,7 +97,7 @@ def test_unlimited_hard_limit_allows_raise_and_unlimited_soft_needs_none(monkeyp
     open_count.return_value = 72
     get_limit.return_value = (256, infinity)
     assert server_capacity.connection_limits() == (128, 32)
-    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (296, infinity))
+    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (552, infinity))
 
     set_limit.reset_mock()
     get_limit.return_value = (infinity, infinity)
@@ -111,7 +114,7 @@ def test_kernel_refusal_reports_only_safe_limits(limits, failure):
     with pytest.raises(InvalidInput) as caught:
         server_capacity.connection_limits()
     assert caught.value.details == {
-        "why": "fd_limit_too_low", "required": 296, "soft": 256, "hard": None,
+        "why": "fd_limit_too_low", "required": 552, "soft": 256, "hard": None,
     }
     assert "private detail" not in str(caught.value)
     assert caught.value.__suppress_context__
