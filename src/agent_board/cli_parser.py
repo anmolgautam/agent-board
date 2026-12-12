@@ -6,6 +6,7 @@ import argparse
 from importlib.metadata import PackageNotFoundError, version
 from collections.abc import Iterable
 import math
+from pathlib import Path
 import re
 import sys
 from typing import Any, NoReturn, cast
@@ -67,6 +68,10 @@ Claude Code terminal (owner opt-in):
 
 Owner only (agents never run these):
   init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
+  attachments prune
+
+Files:
+  attachment get
 
 Documents (not in the agent skill):
   doc create | update | read | diff | versions | restore | list |
@@ -285,6 +290,22 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     answer.add_argument("text")
     answer.add_argument("--cause")
 
+    for discussion in (post, question, answer, verdict):
+        discussion.add_argument("--attach", action="append", type=Path, metavar="PATH",
+                                help="attach a local file (repeatable)")
+
+
+def _attachment_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
+    attachment = _group(commands, "attachment", "retrieve a private copy of a file")
+    get = _command(attachment, "get", "save a private copy of an attachment")
+    get.add_argument("id", metavar="ATTACHMENT")
+    get.add_argument("--out", type=Path, metavar="DIR", help="save to this existing directory")
+
+    attachments = _group(commands, "attachments", "manage stored files from the owner terminal")
+    prune = _command(attachments, "prune", "preview or confirm removal of aged attachments from a completed task")
+    prune.add_argument("task")
+    prune.add_argument("--confirm", metavar="PLAN", help="confirm a previously previewed plan")
+
 
 def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     pickup = _command(commands, "pickup", _HIDDEN)
@@ -404,6 +425,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
 
     _discussion_commands(commands)
+    _attachment_commands(commands)
     _pickup_commands(commands)
 
     wait = _command(commands, "wait", "wait for actions and acknowledge returned informational entries")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from dataclasses import asdict
 from contextlib import suppress
 from errno import EADDRINUSE
@@ -28,7 +29,7 @@ from .store import MAX_BRIEF_BYTES, MAX_PAGE_SIZE
 from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
-    cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
+    cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
     cli_wait, cli_worktrees,
 )
 from .store_identity import Session, canonical_name, window
@@ -306,7 +307,9 @@ def _event(event: dict[str, object], *, short: bool = False, helpers: str = "") 
             prefix += " " + _line(_text(data, "channel"))
         text = f"replaced {_text(data, 'previous')}"
     route = f" for {helpers}:" if helpers else ""
-    return f"{prefix}{route} {_line(author)} {kind} {text}".rstrip()
+    line = f"{prefix}{route} {_line(author)} {kind} {text}".rstrip()
+    attachments = cli_show.attachment_labels(event)
+    return f"{line} | attachments: {', '.join(attachments)}" if attachments else line
 
 
 def _question_preview(value: str) -> str:
@@ -450,12 +453,19 @@ class _Session:
             raise WorktreeMismatch()
         return live
 
+    def attachment_request(self, path: str, paths: Sequence[Path], /, **fields: object) -> dict[str, object]:
+        with cli_attachments.snapshot_files(paths) as files:
+            return self.client.request_with_attachments(path, {key: value for key, value in fields.items() if value is not None}, files)
+
     def task_request(
         self, method: str, task: str, action: str, /, *, deadline: float | None = None,
+        attach: Sequence[Path] | None = None,
         **fields: object,
     ) -> dict[str, object]:
-        return self.client.request(method, f"/tasks/{quote(task, safe='')}/{action}",
-                                   deadline=deadline, **fields)
+        path = f"/tasks/{quote(task, safe='')}/{action}"
+        if attach:
+            return self.attachment_request(path, attach, **fields)
+        return self.client.request(method, path, deadline=deadline, **fields)
 
     def with_saved_claims(self) -> dict[str, object]:
         with check_server_build(check_skills=True):
@@ -751,6 +761,12 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         result = cli_owner.owner_operation(paths, selected, lambda client: client.request("POST", "/slots/force-release", name=args.name))
         output.show(result, f"Released {args.name}.")
         return 0
+    if command == "attachments":
+        result = cli_owner.owner_operation(paths, selected, lambda client: client.request(
+            "POST", "/attachments/prune", task=args.task, confirm=args.confirm,
+        ))
+        output.show(result, cli_show.prune_plan(result, confirmed=args.confirm is not None))
+        return 0
     if command in {"up", "down", "serve", "join"}:
         return _startup_command(args, paths, selected, output)
     if command == "task" and args.action == "reclaim" and selected is None:
@@ -820,6 +836,10 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             output.show(thread, "\n".join(lines))
         case "show":
             output.show(*cli_show.fetch(client, args.event))
+        case "attachment":
+            filename, content = client.get_attachment(args.id)
+            path = str(cli_attachments.extract_file(args.out, filename, content))
+            output.show({"path": path}, path)
         case "tasks":
             result = client.request("GET", "/tasks", channel=args.channel, all="1" if args.all else None,
                                     unrouted="1" if args.unrouted else None, before=args.before)
@@ -861,12 +881,15 @@ def _undelivered(reply: dict[str, object]) -> str:
 def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
     if args.command == "post":
         return session.task_request("POST", args.task, "post", text=args.text, cause=args.cause,
-                                    claim_id=session.claim_id(args.task))
+                                    claim_id=session.claim_id(args.task), attach=args.attach)
     if args.command == "ask":
-        return session.task_request("POST", args.task, "ask", target=args.target, text=args.text, cause=args.cause)
+        return session.task_request("POST", args.task, "ask", target=args.target, text=args.text, cause=args.cause,
+                                    attach=args.attach)
     if args.command == "answer":
-        return session.client.request("POST", f"/questions/{quote(args.id, safe='')}/answer",
-                                      text=args.text, cause=args.cause)
+        path = f"/questions/{quote(args.id, safe='')}/answer"
+        if args.attach:
+            return session.attachment_request(path, args.attach, text=args.text, cause=args.cause)
+        return session.client.request("POST", path, text=args.text, cause=args.cause)
     if args.command == "decision":
         if args.action == "answer":
             return session.client.request("POST", f"/decisions/{quote(args.id, safe='')}/answer",
