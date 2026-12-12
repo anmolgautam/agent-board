@@ -159,8 +159,9 @@ def test_collection_read_deadline(api, monkeypatch, phase, over_budget):
         make(api.db)
     target, name = (ApiState, "_context") if phase == "authorization" else (doc_reads, "read_docs")
     original = getattr(target, name)
-    # Give the runner enough room to schedule the assertion on either side of the deadline.
-    delay = reader._READ_SECONDS * (1.2 if over_budget else 0.8)
+    # Keep this delay above the old 0.5 s deadline even if the product constant reverts.
+    expected_read_budget = 1.0
+    delay = reader._READ_SECONDS * 1.2 if over_budget else expected_read_budget * 0.6
 
     def delayed(*args, **kwargs):
         sleep(delay)
