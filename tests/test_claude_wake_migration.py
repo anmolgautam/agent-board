@@ -50,7 +50,7 @@ def test_upgrade_keeps_wake_history_and_matches_fresh_schema(tmp_path, monkeypat
         assert all(before)
         store_migrate.initialize(db, path, 200)
         store_migrate.initialize(fresh, fresh_path, 200)
-        assert db.execute("PRAGMA user_version").fetchone() == (12,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert history(db) == before
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         schema = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
@@ -108,5 +108,5 @@ def test_failed_table_replacement_keeps_v11_retriable(tmp_path, monkeypatch):
         assert db.execute("PRAGMA user_version").fetchone() == (11,)
         assert history(db) == before
         store_migrate.initialize(db, path, 201)
-        assert db.execute("PRAGMA user_version").fetchone() == (12,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert history(db) == before

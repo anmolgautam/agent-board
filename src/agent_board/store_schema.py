@@ -3,7 +3,7 @@
 from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -406,4 +406,30 @@ V10_SLOTS = (
 )
 SCHEMA_V10 = (*SCHEMA_V9, *V10_SLOTS)
 SCHEMA_V11 = (*SCHEMA_V10, *store_directed_index.DDL)
-SCHEMA = tuple(WAKE_TARGET_V12 if ddl == WAKE_TARGET_V5 else ddl for ddl in SCHEMA_V11)
+SCHEMA_V12 = tuple(WAKE_TARGET_V12 if ddl == WAKE_TARGET_V5 else ddl for ddl in SCHEMA_V11)
+
+ATTACHMENT_TABLES = (
+    """CREATE TABLE attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
+    ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal BETWEEN 1 AND 5),
+    filename TEXT NOT NULL CHECK (typeof(filename) = 'text' AND length(CAST(filename AS BLOB)) BETWEEN 1 AND 120),
+    media_type TEXT NOT NULL CHECK (media_type IN (
+        'image/png', 'image/jpeg', 'image/webp', 'image/gif',
+        'application/pdf', 'text/markdown', 'text/plain',
+        'application/json', 'text/csv', 'text/x-diff'
+    )),
+    byte_size INTEGER NOT NULL CHECK (typeof(byte_size) = 'integer' AND byte_size BETWEEN 1 AND 10000000),
+    sha256 BLOB NOT NULL CHECK (typeof(sha256) = 'blob' AND length(sha256) = 32),
+    pruned_at REAL,
+    UNIQUE (event_id, ordinal)
+)""",
+    """CREATE INDEX attachments_live_digest
+    ON attachments(sha256) WHERE pruned_at IS NULL""",
+    """CREATE TABLE attachment_board_usage (
+    channel TEXT PRIMARY KEY NOT NULL REFERENCES channels(channel) ON DELETE RESTRICT,
+    live_bytes INTEGER NOT NULL CHECK (typeof(live_bytes) = 'integer' AND live_bytes >= 0),
+    live_count INTEGER NOT NULL CHECK (typeof(live_count) = 'integer' AND live_count >= 0)
+)""",
+)
+SCHEMA = (*SCHEMA_V12, *ATTACHMENT_TABLES)
