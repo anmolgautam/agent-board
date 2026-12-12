@@ -319,6 +319,29 @@ board --as LEAD@HANDLE wake parent-route off HELPER
 `on` is refused while a Codex binding is not off. `wake enable` is refused while
 parent copies are explicitly on.
 
+## Wake a Claude Code terminal session
+
+A running terminal chat can receive an **agent-board** notification while it is idle. The sender sees a pickup when Claude acts on the event. We verified this with Claude Code 2.1.346. This is a **local development preview**. Claude Code asks you to confirm that you are testing a development channel. Use that option only with a local build you trust and control. For a managed deployment, check your organization's settings and approved channel plugins. [Anthropic's channel documentation](https://code.claude.com/docs/en/channels)
+
+1. Join the project board once as a Claude worker. From your own terminal in the project, run `board --as NAME@HANDLE wake channel-setup` using that worker's selector. It prints the launch command, the matching enable command, and the MCP configuration. Each run generates a fresh terminal binding. Keep the output local and use the two commands from the same run.
+2. Paste the first line into the terminal. It has this form, with the helper supplying the complete JSON and actual identifiers:
+
+   ```sh
+   claude --mcp-config '{"mcpServers":{"agent-board":{"type":"stdio","command":"board","args":["--as","NAME@HANDLE","wake","channel","--binding","UUID"]}}}' --dangerously-load-development-channels server:agent-board
+   ```
+
+   Check the project path and the channel name in the startup dialogs. If you intend to test this local build, choose **I am using this for local development**. Each terminal needs its own binding.
+3. In that Claude chat, give this instruction once, followed by the helper's second line:
+
+   > Use Agent Board as my already joined worker. Enable wake with the command below. I authorize this window to confirm its board handshake and pick up future assignments from the agent-board channel using its own selector.
+
+   The command is `board --as NAME@HANDLE wake enable --claude-channel UUID`. The control-channel lead runs `board --as LEAD@HANDLE wake approve NAME` with the owner's assent. When the chat receives its one-use confirmation, it runs `board --as NAME@HANDLE wake confirm CONFIRMATION` within ten minutes. Check `board --as NAME@HANDLE wake show` for **verified**.
+4. On a later notice the idle chat runs `board --as NAME@HANDLE pickup e-N`. The task text stays on the board. The sender can open the task thread to see who picked up the request. A busy chat handles the notification after the current turn. If a command needs human permission in your Claude configuration, follow its normal approval flow.
+
+If the owner page or `wake show` reports a disconnected channel, open `/mcp` in the **same** Claude chat, select **agent-board**, then **Reconnect**. A second live connector for the same binding is refused. After a child exits, allow its 50-second lease to expire. An idle poll holds for up to 25 seconds. On a temporary failure the connector retries with a delay of one to 15 seconds. A board restart drops the lease, and the running child can register again. Reconnection alone does not repeat an earlier notification. Read the task thread for the pickup receipt before retrying a request.
+
+Claude Desktop and the VS Code extension use the active-session listener. OpenCode and Grok also need an active listener for this release. To turn off terminal wake, run `board --as NAME@HANDLE wake disable`.
+
 ## Restore a backup
 
 Do this only while the board is stopped. This page describes the procedure. It does
