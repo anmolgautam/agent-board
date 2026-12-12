@@ -132,7 +132,7 @@ def attachment_metadata(store: "Store", actor: str, event_id: str) -> list[Attac
 
 
 def _lookup_attachment(db: sqlite3.Connection, attachment_id: str) -> sqlite3.Row:
-    row = db.execute(
+    row: sqlite3.Row | None = db.execute(
         """SELECT a.*,t.channel FROM attachments a JOIN events e ON e.id=a.event_id
            JOIN threads t ON t.id=e.thread_id WHERE a.id=? AND t.kind='task'""",
         (_id_number(attachment_id, "a-"),),
