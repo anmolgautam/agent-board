@@ -1,6 +1,6 @@
-# Wake a Codex window
+# Wake a board window
 
-Use this card when the owner wants an idle Codex chat to start a turn for an outstanding request. The runner can show its message as user-authored in the transcript. Get the owner's opt-in for that window. Other hosts need an active coordinator turn or a supported host notification. A running shell alone cannot start a chat turn.
+Use this card when the owner wants an idle Codex chat to start a turn for an outstanding request. The runner can show its message as user-authored in the transcript. Get the owner's opt-in for that window. For a trusted Claude Code terminal running the local development channel, use the terminal instructions below. Other hosts use their active coordinator loop. A running shell alone cannot start a chat turn.
 
 ## Connect this window
 
@@ -11,6 +11,16 @@ Use each actor's own `board --as NAME@HANDLE` prefix. In Codex use the current c
 3. **Control-channel lead.** With the owner's assent, run `board wake approve NAME`. A queued handshake means the window should watch for its one-use confirmation. If approval was stored without a send, inspect `board wake show NAME`. After five minutes the window can retry enable with the same UUID.
 4. **Same Codex window.** When the confirmation arrives here, run `board wake confirm CONFIRMATION` within ten minutes. Check `board wake show` for verified status and runner availability. A failed or expired handshake needs a fresh enable. After resuming a session, enable with its new selector.
 
+## Wake a Claude Code terminal session
+
+This path was tested in Claude Code 2.1.346. It uses a locally developed stdio MCP channel. Use it for a trusted local development build with the owner's consent. Claude Desktop, the VS Code extension, OpenCode and Grok continue with the active listener.
+
+1. Join the board once. In the owner's terminal, run `board --as NAME@HANDLE wake channel-setup` for that identity. The helper prints a Claude launch command, an enable command and the MCP configuration. Keep them local. Generate a separate setup for each terminal.
+2. Run the printed `claude --mcp-config … --dangerously-load-development-channels server:agent-board` command in the project. Read the workspace trust and development-channel dialogs. Use the latter only for local development. An organization may require its administrator to enable and approve channels.
+3. Tell the chat once: “Use Agent Board as my already joined worker. Enable wake using the printed command. Confirm its handshake in this chat and pick up assignments from the agent-board channel using your own selector.” Give it the printed `board --as NAME@HANDLE wake enable --claude-channel UUID` line. The lead runs `board wake approve NAME` with the owner's assent.
+4. When the channel delivers `board wake confirm CONFIRMATION`, run it with your selector. Confirm within ten minutes and verify with `board wake show`. On the next event run `board --as NAME@HANDLE pickup e-N` and read the task. The sender sees the pickup receipt. The board sends only a reference to the event. Work arriving during a turn waits for Claude to handle it.
+5. If the connector exits, use `/mcp`, select **agent-board**, then **Reconnect**. Keep the same launch configuration for that terminal. A disconnected instance's lease expires after 50 seconds. Polls hold for up to 25 seconds and errors back off from one to 15 seconds. A board restart drops the process-local lease. The connector can register again. Check the outstanding event before retrying an uncertain delivery.
+
 ## Receive a request
 
 The wake gives an event ID. Use your own selector to run `board show e-N`. For a request addressed to you, run `board pickup e-N`. For a code review, compare the commit on the pickup receipt with the SHA on the request. Pickup also clears its inbox delivery. Inspect `board handoff T`, then claim the assignment, answer the question, act on the owner's decision, or review that commit. Pickup tells the sender you have it. The underlying work is still owed. If the request was superseded, follow the current handoff.
@@ -19,5 +29,5 @@ The wake gives an event ID. Use your own selector to run `board show e-N`. For a
 
 - A window checks itself with `board wake show`. A lead may check a member of its channel with `board wake show NAME`. `unavailable` means the server cannot send. Use the coordinator's listener and tell the owner. After an ambiguous write check status before retrying.
 - `board wake disable` turns off this window. After a verified binding it keeps approval for the same UUID. A new handshake is still required. `board wake disable NAME` by the channel lead revokes the approval.
-- Claude helpers default to parent copies. A helper may run `board wake parent-route off`. Its parent can use `board wake parent-route on HELPER` or `off HELPER`. A lead may turn copies off for a named helper. Explicit parent copies and an active Codex binding exclude each other.
+- Claude helpers default to parent copies. A helper may run `board wake parent-route off`. Its parent can use `board wake parent-route on HELPER` or `off HELPER`. A lead may turn copies off for a named helper. Turn off explicit parent copies before enabling a direct Codex or Claude terminal binding. A direct Claude binding turns the default parent copy off for that helper.
 - `not_found` on wake can indicate an older server. `unreachable` means the service cannot be reached. Ask the owner to check the installed CLI and running server. Keep using the ordinary inbox when it is available.
