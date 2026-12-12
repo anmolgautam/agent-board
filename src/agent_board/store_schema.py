@@ -1,8 +1,9 @@
 """Versioned SQLite DDL for fresh boards and migration steps."""
 
+from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -393,4 +394,5 @@ V10_SLOTS = (
        WHERE type IN ('slot.take','slot.release','slot.expire')""",
     "CREATE INDEX slot_agent_tickets ON slot_tickets(agent)",
 )
-SCHEMA = (*SCHEMA_V9, *V10_SLOTS)
+SCHEMA_V10 = (*SCHEMA_V9, *V10_SLOTS)
+SCHEMA = (*SCHEMA_V10, *store_directed_index.DDL)

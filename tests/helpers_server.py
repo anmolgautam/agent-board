@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import queue
 from threading import Event, Thread
+from time import sleep
 from urllib.parse import urlencode, urlsplit
 
 import pytest
@@ -90,6 +91,12 @@ class BoardHTTP:
 
     def owner_headers(self):
         login = self.login()
+        error = login.data.get("error")
+        if (login.status == 503 and isinstance(error, dict) and error.get("code") == "busy"
+                and login.headers.get("Retry-After") == "2"):
+            # Login can finish after the worker deadline and consume the old code.
+            sleep(2)
+            login = self.login()
         assert login.status == 303, login.data
         return {"Cookie": login.headers["Set-Cookie"].split(";", 1)[0], "Origin": self.origin}
 

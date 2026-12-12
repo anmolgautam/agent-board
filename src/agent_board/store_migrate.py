@@ -9,6 +9,7 @@ import secrets
 import sqlite3
 import tempfile
 
+from . import store_directed_index
 from .errors import InvalidInput, MigrationFailed, SchemaNew, SchemaOld
 from .states import closed_states_json
 from .store_identity import ensure_channel
@@ -411,7 +412,14 @@ def _v9_to_v10(db: sqlite3.Connection, now: float) -> None:
     _verify_slot_schema(db)
 
 
-_STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10}
+def _v10_to_v11(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, store_directed_index.DDL)
+    store_directed_index.verify(db)
+    db.execute("""INSERT INTO directed_backfill(singleton,last_rowid,upper_rowid)
+                  SELECT 1,0,max(rowid) FROM inbox HAVING max(rowid) IS NOT NULL""")
+
+
+_STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11}
 
 
 def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
@@ -507,14 +515,18 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                 _statements(db, SCHEMA)
                 _verify_v8_indexes(db)
                 _verify_slot_schema(db)
+                if SCHEMA_VERSION >= 11:
+                    store_directed_index.verify(db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 version = SCHEMA_VERSION
     if version > SCHEMA_VERSION:
         raise SchemaNew()
-    if version in _STEPS:
+    if version < SCHEMA_VERSION and version in _STEPS:
         _upgrade(db, path.absolute(), now)
     elif version != SCHEMA_VERSION:
         raise SchemaOld()
     if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
         raise InvalidInput("Store requires a SQLite file with WAL support")
     db.execute("PRAGMA foreign_keys=ON")
+    if SCHEMA_VERSION >= 11:
+        store_directed_index.finish(db)

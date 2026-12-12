@@ -177,10 +177,10 @@ _LOST_CLAIM = """
 
 _NOTICES = """
 notices AS (
-    SELECT i.event_id AS id FROM inbox i INDEXED BY inbox_unacked
+    SELECT i.event_id AS id FROM inbox i INDEXED BY {notice_index}
     CROSS JOIN events e ON e.id=i.event_id
     CROSS JOIN threads th ON th.id=e.thread_id
-    WHERE i.agent=:actor AND i.acked_at IS NULL {notice_filter}
+    WHERE i.agent=:actor AND i.acked_at IS NULL {candidate} {notice_filter}
       AND th.channel IN (SELECT channel FROM visible)
       AND ({match})
     ORDER BY i.event_id LIMIT :size
@@ -235,6 +235,8 @@ def _pending_query(predicate: str = "", *, directed: bool = False) -> str:
         event_filter=restrict("e.id"), question_filter=restrict("q.ask_event_id"),
         verdict_filter=restrict("v.event_id"), stale_filter=restrict("id"),
         pickup_filter=restrict("p.request_id"), notice_filter=restrict("i.event_id"),
+        notice_index="inbox_directed_unacked" if directed else "inbox_unacked",
+        candidate="AND i.directed_candidate=1" if directed else "",
         match=_DIRECTED_NOTICES if directed else _LEGACY_NOTICES,
     )
 

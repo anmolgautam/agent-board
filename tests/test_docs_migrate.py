@@ -86,6 +86,8 @@ def _assert_history(source, dest):
         # Compare every original row, including IDs, references, event payloads and sequences.
         order = "name" if table == "sqlite_sequence" else "rowid"
         columns = "*"
+        if table == "inbox" and _version(source) < 11 <= _version(dest):
+            columns = "agent,event_id,acked_at,handover"
         if table == "agents" and _version(source) < 9 <= _version(dest):
             columns = "name,kind,channels,joined_by,owner_hash"
             assert dest.execute("SELECT 1 FROM agents WHERE tool_name IS NOT NULL").fetchone() is None
@@ -175,6 +177,8 @@ def test_v7_fresh_and_upgrade_have_equal_structure_and_preserve_existing_objects
         for key, info in old_metadata.items():
             if key == ("agents", "table_info"):
                 info = [*info, (5, "tool_name", "TEXT", 0, None, 0)]
+            if key == ("inbox", "table_info"):
+                info = [*info, (4, "directed_candidate", "INTEGER", 1, "0", 0)]
             assert metadata[key] == info
 
 

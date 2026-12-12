@@ -30,7 +30,7 @@ def test_populated_v9_upgrade_and_backup_match_fresh_schema(tmp_path: Path, monk
         with closing(sqlite3.connect(":memory:")) as before:
             db.backup(before)
             store_migrate.initialize(db, path, 100)
-            assert db.execute("PRAGMA user_version").fetchone() == (10,)
+            assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
             assert db.execute("SELECT count(*) FROM slot_tickets").fetchone() == (0,)
             store_migrate.initialize(fresh, tmp_path / "fresh.sqlite", 100)
             assert layout(db) == layout(fresh)
@@ -52,7 +52,7 @@ def test_v9_opener_refuses_new_store_without_writing(tmp_path: Path, monkeypatch
         monkeypatch.setattr(store_migrate, "SCHEMA_VERSION", 9)
         with pytest.raises(SchemaNew):
             store_migrate.initialize(db, path, 101)
-        assert db.execute("PRAGMA user_version").fetchone() == (10,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert not list(tmp_path.glob("*-backup-*"))
 
 
@@ -75,7 +75,7 @@ def test_interrupted_holder_index_creation_leaves_v9_retriable(tmp_path: Path, a
         assert db.execute("PRAGMA user_version").fetchone() == (9,)
         assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='slot_tickets'").fetchone() is None
         store_migrate.initialize(db, path, 101)
-        assert db.execute("PRAGMA user_version").fetchone() == (10,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert db.execute("SELECT channel FROM channels").fetchall() == [("builder-room",)]
 
 
