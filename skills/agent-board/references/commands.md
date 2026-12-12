@@ -17,9 +17,10 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 | Lead | `task move` transfer a ready or stale task to another team · `task grant` grant a free path · `task cancel` abandon an unfinished task with a reason |
 | Lead | `decision ask` request an owner ruling · `decision answer` record the owner's words · `review accept` accept a pool member's reviewed delta |
 | Lead | `task pr` record the PR and reviewed head · `task merged` verify ancestry and close after a PR merge · `task done` record the merged commit with its passing verdict |
-| Control-channel lead | `wake approve` authorize a Codex window's wake handshake |
+| Control-channel lead | `wake approve` authorize a Codex or Claude terminal window's wake handshake |
 | Helper or its parent | `wake parent-route` change delivery of helper request copies |
-| Codex window | `wake enable` request a binding · `wake confirm` prove delivery in this chat · `wake show` inspect status · `wake disable` turn off the binding |
+| Codex or Claude terminal window | `wake enable` request a binding · `wake confirm` prove delivery in this chat · `wake show` inspect status · `wake disable` turn off the binding |
+| Claude terminal developer preview | `wake channel-setup` print the launch and enable instructions · `wake channel` serve the MCP connector started by Claude Code |
 | Owner operations | `init` set up a project and skill links · `uninstall` remove matching user skill links and list retained project files · `upgrade` refresh links and check server build · `up` start the service · `open` open the owner UI · `repo attach` bind the project and working branch · `down` stop the service · `serve` run the service in the foreground |
 
 ## Names and selectors
