@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Self, TypeVar, cast
 from urllib.parse import parse_qs
 
 from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
+from . import attachment_envelope, server_attachments
 from .api import dispatch, join
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
@@ -76,6 +77,9 @@ class _DeadlineReader(RawIOBase):
         self._connection = connection
         self._deadline = deadline
 
+    def body_deadline(self, deadline: float) -> None:
+        self._deadline = deadline
+
     def readable(self) -> bool:
         return True
 
@@ -84,7 +88,7 @@ class _DeadlineReader(RawIOBase):
         remaining = self._deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError()
-        self._connection.settimeout(remaining)
+        self._connection.settimeout(min(remaining, _REQUEST_READ_SECONDS))
         return self._connection.recv_into(buffer)
 
 
@@ -97,7 +101,8 @@ class _Handler(BaseHTTPRequestHandler):
         deadline = monotonic() + _REQUEST_READ_SECONDS
         super().setup()
         self.rfile.close()
-        self.rfile = BufferedReader(_DeadlineReader(self.connection, deadline))
+        self._reader = _DeadlineReader(self.connection, deadline)
+        self.rfile = BufferedReader(self._reader)
 
     def parse_request(self) -> bool:
         if not super().parse_request():
@@ -265,6 +270,16 @@ class _Handler(BaseHTTPRequestHandler):
             limit = _MAX_TASK_BODY_BYTES if write and path == "/tasks" else _MAX_BODY_BYTES
             if write and isinstance(self.server, _UnixServer) and path in {"/docs/create", "/docs/update", "/docs/restore"}:
                 limit = _MAX_DOC_REQUEST_BYTES
+            types = self.headers.get_all("Content-Type", [])
+            envelope = write and attachment_envelope.MEDIA_TYPE in types
+            if envelope:
+                if (not isinstance(self.server, _UnixServer) or raw_query or len(types) != 1
+                        or self.headers.get_all("Content-Encoding")):
+                    raise InvalidInput()
+                result = server_attachments.upload(self, path, self._body_size(attachment_envelope.MAX_BODY))
+                self.board.notify_waiters()
+                sent = self._send(HTTPStatus.OK, result)
+                return
             size = self._body_size(limit)
             if not write and size:
                 raise InvalidInput()
@@ -278,7 +293,14 @@ class _Handler(BaseHTTPRequestHandler):
             if write and query:
                 raise InvalidInput()
             values: dict[str, object] = self._body(size) if write else dict(query)
-            if write and path == "/join":
+            if not write and path.startswith("/attachments/"):
+                if query:
+                    raise InvalidInput()
+                server_attachments.download(self, self._request_proof(), path.removeprefix("/attachments/"))
+                return
+            if write and path == "/attachments/prune":
+                result = server_attachments.prune(self, values)
+            elif write and path == "/join":
                 proof = session_proof(self.headers) if "Authorization" in self.headers else None
                 result = self.board.join(values, proof)
                 if proof is not None and "resume" in values:
@@ -345,7 +367,7 @@ class _Handler(BaseHTTPRequestHandler):
 
                     def write_page(payload: dict[str, object]) -> bool:
                         nonlocal sent
-                        complete = self._send(HTTPStatus.OK, payload)
+                        complete = self._send(HTTPStatus.OK, server_attachments.decorate_page(self.board.store, session.name, payload))
                         sent = True
                         return complete
 
@@ -376,6 +398,8 @@ class _Handler(BaseHTTPRequestHandler):
             if (write and path != "/wait") or path.startswith("/tasks/"):
                 self.board.notify_waiters()
             if not sent:
+                if path in {"/wait", "/wait/stream", "/pending"}:
+                    server_attachments.decorate_page(self.board.store, session.name, result)
                 self._send(HTTPStatus.OK, result)
                 sent = True
         except BoardError as error:
@@ -446,6 +470,8 @@ class BoardService:
         self.build_id = build_id()
         self._channel_waits = 0
         self._max_waiters, self._max_requests = server_capacity.connection_limits()
+        self.upload_slots = server_attachments.TransferSlots(4, 1)
+        self.download_slots = server_attachments.TransferSlots(8, 2)
         self._wait_admission = server_wait.WaitAdmission(self._max_waiters)
         self._short_pool = BoundedSemaphore(self._max_requests)
         self._worker_slot = local()
@@ -894,6 +920,7 @@ def create_server(
         resources.enter_context(paths.server_lock(Path(db_path)))
         store = Store(db_path, clock=clock, on_claim_end=forget_claim)
         resources.callback(store.close)
+        store.attachment_startup_maintenance()
         server = _make_tcp(host, port, store, RequestAuth(store, owner_token, paths=paths), clock=clock)
         try:
             server._database_path = Path(db_path).resolve()

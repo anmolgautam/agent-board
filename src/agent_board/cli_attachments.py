@@ -95,7 +95,8 @@ def extract_file(out_dir: Path | None, filename: str, content: bytes) -> Path:
     if not content or len(content) > MAX_ATTACHMENT_BYTES:
         raise InvalidInput("Invalid attachment download length")
     try:
-        directory = Path(tempfile.mkdtemp(prefix="board-attachment-")) if out_dir is None else out_dir.absolute()
+        directory = (Path(tempfile.mkdtemp(prefix="board-attachment-", dir=Path(tempfile.gettempdir()).resolve(strict=True)))
+                     if out_dir is None else out_dir.absolute())
     except OSError:
         raise LocalFiles() from None
     try:

@@ -1,6 +1,6 @@
 """JSON route adapters for the Store's public pilot operations."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from time import monotonic
 from typing import cast
@@ -11,6 +11,7 @@ from .store_repo import Repository
 from .store import Agent, Store
 from .store_presence import PresenceActivity
 from .store_records import MoveSnapshot
+from .store_attachments import Prepared
 from .store_common import MAX_PAGE_SIZE, _check_sequence
 from .store_identity import Session, canonical_name
 from .agent_kinds import JoinName, canonical_kind
@@ -168,7 +169,7 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
 
 def dispatch(
     store: Store, agent: Agent, method: str, path: str, values: dict[str, object], *, proof: Session | None = None,
-    presence: Callable[[], PresenceActivity] | None = None,
+    presence: Callable[[], PresenceActivity] | None = None, attachments: Sequence[Prepared] = (),
 ) -> dict[str, object]:
     """Validate and run an authenticated API request, then return its JSON fields."""
     actor = agent.name
@@ -183,7 +184,11 @@ def dispatch(
             return api_pickup.pickup(store, actor, request, values)
         case ("GET", "events", event_id):
             _Fields(values)
-            return asdict(store.show_event(actor, event_id))
+            from . import server_attachments
+
+            row = asdict(store.show_event(actor, event_id))
+            server_attachments.decorate(store, actor, [row])
+            return row
         case ("GET", "pending"):
             from .api_pickup import wait_payload
 
@@ -215,9 +220,13 @@ def dispatch(
                 limit = int(fields.text("limit")) if "limit" in values else 20
             except ValueError as error:
                 raise InvalidInput() from error
-            return {"events": [asdict(event) for event in store.read_thread(
+            from . import server_attachments
+
+            rows = [asdict(event) for event in store.read_thread(
                 actor, task, limit=limit, before=fields.optional("before"), claim_id=fields.optional("claim_id"),
-            )]}
+            )]
+            server_attachments.decorate(store, actor, rows)
+            return {"events": rows}
         case ("POST", "team", "create"):
             fields = _Fields(values, required=("channel", "team"))
             store.team_create(actor, fields.text("channel"), fields.text("team"))
@@ -266,7 +275,7 @@ def dispatch(
                                              restart=restart, expected_state=fields.optional("expected_state"),
                                              expected_claim=fields.optional("expected_claim")))
         case _:
-            return _workflow(store, actor, method, path, values, proof=proof, presence=presence)
+            return _workflow(store, actor, method, path, values, proof=proof, presence=presence, attachments=attachments)
 
 
 def _flag(values: dict[str, object], name: str) -> tuple[bool, dict[str, object]]:
@@ -277,7 +286,8 @@ def _flag(values: dict[str, object], name: str) -> tuple[bool, dict[str, object]
 
 
 def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str, object], *,
-              proof: Session | None = None, presence: Callable[[], PresenceActivity] | None = None) -> dict[str, object]:
+              proof: Session | None = None, presence: Callable[[], PresenceActivity] | None = None,
+              attachments: Sequence[Prepared] = ()) -> dict[str, object]:
     match (method, *path.split("/")[1:]):
         case ("POST", "claim"):
             generated, values = _flag(values, "generated")
@@ -296,7 +306,7 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "post"):
             fields = _Fields(values, required=("text",), optional=("cause", "claim_id"))
             event = store.post(actor, task, fields.text("text"), cause=fields.optional("cause"),
-                               claim_id=fields.optional("claim_id"))
+                               claim_id=fields.optional("claim_id"), attachments=attachments)
             result = asdict(event)
             if unmatched := event.data.get("unmatched_mentions"):
                 result["unmatched_mentions"] = unmatched
@@ -314,7 +324,7 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "review", "verdict"):
             fields = _Fields(values, required=("commit", "result", "text"), optional=("cause",))
             return asdict(store.verdict(actor, task, fields.text("commit"), fields.text("result"),
-                                        fields.text("text"), cause=fields.optional("cause")))
+                                        fields.text("text"), cause=fields.optional("cause"), attachments=attachments))
         case ("POST", "tasks", task, "decision", "ask"):
             fields = _Fields(values, required=("question", "recommendation", "options", "cause"),
                              optional=("claim_id",), arrays=("options",))
@@ -328,10 +338,10 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "ask"):
             fields = _Fields(values, required=("target", "text"), optional=("cause",))
             return asdict(store.ask(actor, task, fields.text("target"), fields.text("text"),
-                                    cause=fields.optional("cause")))
+                                    cause=fields.optional("cause"), attachments=attachments))
         case ("POST", "questions", question, "answer"):
             fields = _Fields(values, required=("text",), optional=("cause",))
-            return asdict(store.answer(actor, question, fields.text("text"), cause=fields.optional("cause")))
+            return asdict(store.answer(actor, question, fields.text("text"), cause=fields.optional("cause"), attachments=attachments))
         case ("POST", "tasks", task, "reclaim"):
             fields = _Fields(values, required=("worktree", "from_claim"), optional=("cause",))
             if proof is None:
