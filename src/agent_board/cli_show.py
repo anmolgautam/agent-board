@@ -7,6 +7,7 @@ import re
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+from .attachment_types import MAX_ATTACHMENT_BYTES
 from .client import InvalidResponse
 from .store_attachments import MAX_FILES
 from .store_common import MAX_PAGE_SIZE
@@ -15,6 +16,10 @@ if TYPE_CHECKING:
     from .client import Client
 
 _ATTACHMENT_ID = re.compile(r"a-[1-9][0-9]{0,18}")
+_ATTACHMENT_MEDIA_TYPES = frozenset({
+    "application/json", "application/pdf", "image/gif", "image/jpeg", "image/png", "image/webp",
+    "text/csv", "text/markdown", "text/plain", "text/x-diff",
+})
 _BODY_KEYS = ("text", "question", "answer")
 
 
@@ -39,8 +44,13 @@ def attachment_labels(event: dict[str, object]) -> list[str]:
         identifier, filename = item.get("id"), item.get("filename")
         if isinstance(identifier, str) and _ATTACHMENT_ID.fullmatch(identifier) and isinstance(filename, str):
             name = "".join(char if char.isprintable() else " " for char in filename[:120])
+            media_type, size = item.get("media_type"), item.get("byte_size")
+            details = ""
+            if (isinstance(media_type, str) and media_type in _ATTACHMENT_MEDIA_TYPES
+                    and type(size) is int and 0 < size <= MAX_ATTACHMENT_BYTES):
+                details = f" ({media_type}, {size} bytes)"
             state = " (pruned)" if item.get("availability") == "pruned" else ""
-            labels.append(f"{identifier} {name}{state}")
+            labels.append(f"{identifier} {name}{details}{state}")
     return labels
 
 
@@ -90,8 +100,15 @@ def prune_plan(result: dict[str, object], *, confirmed: bool) -> str:
     ):
         raise InvalidResponse()
     verb = "Pruned" if confirmed else "Preview"
-    status = f"{verb}: {len(refs)} attachments, {size} bytes"
+    noun = "attachment" if len(refs) == 1 else "attachments"
+    status = f"{verb}: {len(refs)} {noun}, {size} bytes"
     lines = [status, *refs]
     if not confirmed:
         lines.append(f"Confirm with --confirm {token}")
+    cursor = result.get("next_cursor")
+    if cursor is not None:
+        if (not isinstance(cursor, list) or len(cursor) != 2 or any(type(value) is not int for value in cursor)
+                or not 0 <= cursor[0] < 2**63 or not 0 <= cursor[1] <= MAX_FILES):
+            raise InvalidResponse()
+        lines.append(f"Continue with --cursor {cursor[0]}:{cursor[1]}")
     return "\n".join(lines)

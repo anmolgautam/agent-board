@@ -295,6 +295,15 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
                                 help="attach a local file (repeatable)")
 
 
+def _prune_cursor(text: str) -> list[int]:
+    from .store_attachments import MAX_FILES
+
+    match = re.fullmatch(r"([0-9]{1,19}):([0-9])", text)
+    if match is None or int(match[1]) >= 2**63 or int(match[2]) > MAX_FILES:
+        raise argparse.ArgumentTypeError("expected an event number and ordinal")
+    return [int(match[1]), int(match[2])]
+
+
 def _attachment_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     attachment = _group(commands, "attachment", "retrieve a private copy of a file")
     get = _command(attachment, "get", "save a private copy of an attachment")
@@ -304,6 +313,7 @@ def _attachment_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     attachments = _group(commands, "attachments", "manage stored files from the owner terminal")
     prune = _command(attachments, "prune", "preview or confirm removal of aged attachments from a completed task")
     prune.add_argument("task")
+    prune.add_argument("--cursor", type=_prune_cursor, metavar="EVENT_NUMBER:ORDINAL", help="continue from the previous prune window")
     prune.add_argument("--confirm", metavar="PLAN", help="confirm a previously previewed plan")
 
 

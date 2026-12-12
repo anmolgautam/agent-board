@@ -768,7 +768,7 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         return 0
     if command == "attachments":
         result = cli_owner.owner_operation(paths, selected, lambda client: client.request(
-            "POST", "/attachments/prune", task=args.task, confirm=args.confirm,
+            "POST", "/attachments/prune", task=args.task, cursor=args.cursor, confirm=args.confirm,
         ))
         output.show(result, cli_show.prune_plan(result, confirmed=args.confirm is not None))
         return 0
