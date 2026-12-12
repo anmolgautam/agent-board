@@ -271,9 +271,9 @@ class _Handler(BaseHTTPRequestHandler):
             if write and isinstance(self.server, _UnixServer) and path in {"/docs/create", "/docs/update", "/docs/restore"}:
                 limit = _MAX_DOC_REQUEST_BYTES
             types = self.headers.get_all("Content-Type", [])
-            envelope = write and attachment_envelope.MEDIA_TYPE in types
+            envelope = write and any(value.lower().startswith("application/vnd.agent-board.attachments") for value in types)
             if envelope:
-                if (not isinstance(self.server, _UnixServer) or raw_query or len(types) != 1
+                if (not isinstance(self.server, _UnixServer) or raw_query or types != [attachment_envelope.MEDIA_TYPE]
                         or self.headers.get_all("Content-Encoding")):
                     raise InvalidInput()
                 result = server_attachments.upload(self, path, self._body_size(attachment_envelope.MAX_BODY))
@@ -471,8 +471,8 @@ class BoardService:
         self.build_id = build_id()
         self._channel_waits = 0
         self._max_waiters, self._max_requests = server_capacity.connection_limits()
-        self.upload_slots = server_attachments.TransferSlots(4, 1)
-        self.download_slots = server_attachments.TransferSlots(8, 2)
+        self.upload_slots = server_attachments.TransferSlots(server_capacity.MAX_ATTACHMENT_UPLOADS, 1)
+        self.download_slots = server_attachments.TransferSlots(server_capacity.MAX_ATTACHMENT_DOWNLOADS, 2)
         self._wait_admission = server_wait.WaitAdmission(self._max_waiters)
         self._short_pool = BoundedSemaphore(self._max_requests)
         self._worker_slot = local()

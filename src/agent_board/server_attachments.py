@@ -113,14 +113,13 @@ def upload(handler: "_Handler", path: str, size: int) -> dict[str, object]:
             files = attachment_envelope.read_files(stream, entries)
         except TimeoutError:
             raise InvalidInput("Attachment body deadline exceeded") from None
-        with store.stage_attachments(files) as prepared:
-            with store.authenticated(proof) as agent:
-                if monotonic() >= deadline:
-                    raise InvalidInput("Attachment body deadline exceeded")
-                handler._seen = handler.board.capture_seen(agent.name, proof.handle)
-                row = api.dispatch(store, agent, "POST", path, fields, attachments=prepared)
-                decorate(store, agent.name, [row])
-                return row
+        with store.stage_attachments(files) as prepared, store.authenticated(proof) as agent:
+            if monotonic() >= deadline:
+                raise InvalidInput("Attachment body deadline exceeded")
+            handler._seen = handler.board.capture_seen(agent.name, proof.handle)
+            row = api.dispatch(store, agent, "POST", path, fields, attachments=prepared)
+            decorate(store, agent.name, [row])
+            return row
 
 
 def decorate(store: "Store", actor: str, rows: list[dict[str, object]]) -> None:

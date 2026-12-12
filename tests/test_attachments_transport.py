@@ -171,3 +171,174 @@ def test_transfer_leaves_the_only_short_slot_free(transfer, request, monkeypatch
             release.set()
         assert transfer_result.result(timeout=4) == 200
         assert short.status == 200
+
+
+def test_unknown_attachment_version_is_refused_without_posting(http_board):
+    task = http_board.create()["task_id"]
+    path = f"/tasks/{task}/thread"
+    before = http_board.ok("GET", path, as_agent=BUILDER)
+    reply = http_board.call("POST", f"/tasks/{task}/post", as_agent=BUILDER,
+                            headers={"Content-Type": "application/vnd.agent-board.attachments.v2"},
+                            body=b'{"text":"future client"}')
+    assert (reply.status, reply.data.get("error")) == (400, "invalid_input")
+    assert http_board.ok("GET", path, as_agent=BUILDER) == before
+
+
+def test_permit_limits_and_duplicate_release():
+    from threading import Condition, BoundedSemaphore, local
+    from types import SimpleNamespace
+
+    from agent_board.errors import Busy
+    from agent_board.server_attachments import TransferSlots
+    from agent_board.server_capacity import ConnectionSlot
+
+    board = SimpleNamespace(_changed=Condition(), _worker_slot=local())
+    short = BoundedSemaphore(1)
+    slots = TransferSlots(2, 1)
+    assert short.acquire(blocking=False)
+    board._worker_slot.current = ConnectionSlot(short)
+    with slots.reserve(board, "first"):
+        assert short.acquire(blocking=False)
+        held = board._worker_slot.current.pool
+        del board._worker_slot.current
+        with pytest.raises(Busy):
+            with slots.reserve(board, "first"):
+                pytest.fail("same principal admitted twice")
+        with slots.reserve(board, "second"):
+            with pytest.raises(Busy):
+                with slots.reserve(board, "third"):
+                    pytest.fail("total cap exceeded")
+    held.release()
+    with pytest.raises(ValueError, match="already released"):
+        held.release()
+    with slots.reserve(board, "first"):
+        pass
+
+
+@pytest.mark.parametrize("transfer", ["upload", "download"])
+def test_cancelled_transfer_releases_permit(http_board, monkeypatch, transfer):
+    from threading import Event
+
+    from agent_board import attachment_envelope, server_attachments
+
+    task = http_board.create()["task_id"]
+    png = _png()
+    attachment = _post_with_attachment(http_board, task, BUILDER, png).data["attachments"][0]["id"]
+    entered, finish, released = Event(), Event(), Event()
+    original_release = server_attachments._TransferPermit.release
+
+    def observe_release(permit):
+        original_release(permit)
+        released.set()
+
+    monkeypatch.setattr(server_attachments._TransferPermit, "release", observe_release)
+    if transfer == "upload":
+        original_read = attachment_envelope.read_files
+
+        def read_files(stream, entries):
+            entered.set()
+            assert finish.wait(3)
+            return original_read(stream, entries)
+
+        monkeypatch.setattr(attachment_envelope, "read_files", read_files)
+    else:
+        original_verify = BlobFiles.verify
+
+        def verify(blobs, stream, digest):
+            entered.set()
+            assert finish.wait(3)
+            return original_verify(blobs, stream, digest)
+
+        monkeypatch.setattr(BlobFiles, "verify", verify)
+
+    try:
+        with closing(UnixConnection(Paths().socket, timeout=4)) as conn:
+            headers = {"Authorization": "Bearer " + http_board.tokens[BUILDER]}
+            if transfer == "upload":
+                bundle = _envelope({"text": "cancelled upload"}, [{"filename": _FILENAME, "byte_size": len(png)}], png)
+                headers.update({"Content-Type": _MEDIA_TYPE, "Content-Length": str(len(bundle))})
+                conn.request("POST", f"/tasks/{task}/post", body=bundle[:-len(png)], headers=headers)
+            else:
+                conn.request("GET", f"/attachments/{attachment}", headers=headers)
+            assert entered.wait(3)
+    finally:
+        finish.set()
+
+    assert released.wait(3)
+    assert _stored_attachments(http_board)[0] == 1
+    if transfer == "upload":
+        assert _post_with_attachment(http_board, task, BUILDER, png).status == 200
+    else:
+        with closing(UnixConnection(Paths().socket, timeout=4)) as conn:
+            conn.request("GET", f"/attachments/{attachment}", headers={"Authorization": "Bearer " + http_board.tokens[BUILDER]})
+            assert conn.getresponse().read() == png
+
+
+@pytest.mark.parametrize("transfer", ["upload", "download"])
+def test_expired_attachment_work_is_refused_before_commit_or_headers(http_board, monkeypatch, transfer):
+    from contextlib import contextmanager
+    from time import monotonic
+
+    from agent_board import server_attachments
+
+    task = http_board.create()["task_id"]
+    png = _png()
+    attachment = _post_with_attachment(http_board, task, BUILDER, png).data["attachments"][0]["id"]
+    instant = [monotonic()]
+    monkeypatch.setattr(server_attachments, "monotonic", lambda: instant[0])
+    if transfer == "upload":
+        original_stage, original_auth = Store.stage_attachments, Store.authenticated
+        staged = False
+
+        @contextmanager
+        def mark_staged(store, files):
+            nonlocal staged
+            with original_stage(store, files) as prepared:
+                staged = True
+                yield prepared
+
+        @contextmanager
+        def lock_after_deadline(store, proof):
+            with original_auth(store, proof) as agent:
+                if staged:
+                    instant[0] += 31
+                yield agent
+
+        monkeypatch.setattr(Store, "stage_attachments", mark_staged)
+        monkeypatch.setattr(Store, "authenticated", lock_after_deadline)
+        reply = _post_with_attachment(http_board, task, BUILDER, png)
+        assert reply.status == 400 and reply.data["error"] == "invalid_input"
+        assert _stored_attachments(http_board)[0] == 1
+    else:
+        original = BlobFiles.verify
+
+        def verify_after_deadline(blobs, stream, digest):
+            instant[0] += 31
+            return original(blobs, stream, digest)
+
+        monkeypatch.setattr(BlobFiles, "verify", verify_after_deadline)
+        reply = http_board.call("GET", f"/attachments/{attachment}", as_agent=REVIEWER)
+        assert reply.data["error"] == "busy"
+
+
+def test_completed_download_updates_presence(http_board, monkeypatch):
+    from threading import Event
+
+    from agent_board.server import BoardService
+
+    task = http_board.create()["task_id"]
+    png = _png()
+    attachment = _post_with_attachment(http_board, task, BUILDER, png).data["attachments"][0]["id"]
+    flushed = Event()
+    original = BoardService.flush_seen
+
+    def flush_seen(board, observation):
+        original(board, observation)
+        if observation.name == REVIEWER:
+            flushed.set()
+
+    monkeypatch.setattr(BoardService, "flush_seen", flush_seen)
+    with closing(UnixConnection(Paths().socket, timeout=4)) as conn:
+        conn.request("GET", f"/attachments/{attachment}", headers={"Authorization": "Bearer " + http_board.tokens[REVIEWER]})
+        assert conn.getresponse().read() == png
+    assert flushed.wait(3)
