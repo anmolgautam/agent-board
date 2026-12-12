@@ -2,17 +2,18 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
+import re
 from time import monotonic
 from typing import cast
 
 from .errors import InvalidInput, NotFound, WrongRepo
-from . import store_grants, store_repo, store_review
+from . import store_attachments, store_grants, store_repo, store_review
 from .store_repo import Repository
 from .store import Agent, Store
 from .store_presence import PresenceActivity
 from .store_records import MoveSnapshot
 from .store_attachments import Prepared
-from .store_common import MAX_PAGE_SIZE, _check_sequence
+from .store_common import MAX_PAGE_SIZE, _check_sequence, _id_number
 from .store_identity import Session, canonical_name
 from .agent_kinds import JoinName, canonical_kind
 
@@ -37,6 +38,21 @@ def inbox_types(raw: str | None) -> list[str] | None:
     if any(event_type not in INBOX_EVENT_TYPES for event_type in event_types):
         raise InvalidInput()
     return event_types
+
+
+def attach_event_metadata(store: Store, actor: str, rows: list[dict[str, object]]) -> None:
+    """Add metadata only to returned events whose parents the agent can still read."""
+    numbered = {_id_number(event_id, "e-"): row for row in rows if isinstance(event_id := row.get("id"), str)
+                and re.fullmatch(r"e-[1-9][0-9]{0,18}", event_id)}
+    if not numbered:
+        return
+    with store._read():
+        for number, files in store_attachments.metadata(store._db, list(numbered)).items():
+            try:
+                store._authorize_event(actor, number)
+            except NotFound:
+                continue
+            numbered[number]["attachments"] = [asdict(item) for item in files]
 
 
 class _Fields:
@@ -184,10 +200,8 @@ def dispatch(
             return api_pickup.pickup(store, actor, request, values)
         case ("GET", "events", event_id):
             _Fields(values)
-            from . import server_attachments
-
             row = asdict(store.show_event(actor, event_id))
-            server_attachments.decorate(store, actor, [row])
+            attach_event_metadata(store, actor, [row])
             return row
         case ("GET", "pending"):
             from .api_pickup import wait_payload
@@ -220,12 +234,10 @@ def dispatch(
                 limit = int(fields.text("limit")) if "limit" in values else 20
             except ValueError as error:
                 raise InvalidInput() from error
-            from . import server_attachments
-
             rows = [asdict(event) for event in store.read_thread(
                 actor, task, limit=limit, before=fields.optional("before"), claim_id=fields.optional("claim_id"),
             )]
-            server_attachments.decorate(store, actor, rows)
+            attach_event_metadata(store, actor, rows)
             return {"events": rows}
         case ("POST", "team", "create"):
             fields = _Fields(values, required=("channel", "team"))

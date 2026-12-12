@@ -342,3 +342,47 @@ def test_completed_download_updates_presence(http_board, monkeypatch):
         conn.request("GET", f"/attachments/{attachment}", headers={"Authorization": "Bearer " + http_board.tokens[REVIEWER]})
         assert conn.getresponse().read() == png
     assert flushed.wait(3)
+
+
+def test_revoked_attachment_access_returns_the_usual_missing_file_reply(http_board, monkeypatch):
+    from agent_board.errors import NotFound
+
+    task = http_board.create()["task_id"]
+    attachment = _post_with_attachment(http_board, task, BUILDER, _png()).data["attachments"][0]["id"]
+    original = Store._authorize_event
+    checks = 0
+
+    def authorize_event(store, actor, event_id):
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            raise NotFound("Unknown event", why="unknown_event")
+        return original(store, actor, event_id)
+
+    monkeypatch.setattr(Store, "_authorize_event", authorize_event)
+    reply = http_board.call("GET", f"/attachments/{attachment}", as_agent=REVIEWER)
+    assert checks == 2
+    assert (reply.status, reply.data) == (404, {"error": "not_found"})
+
+
+def test_resuming_uploading_window_before_commit_leaves_task_unchanged(http_board, monkeypatch):
+    from contextlib import contextmanager
+
+    task = http_board.create()["task_id"]
+    path = f"/tasks/{task}/thread"
+    before = http_board.ok("GET", path, as_agent=REVIEWER)
+    selector = http_board.tokens[BUILDER].split(".", 1)[0]
+    session = Paths().read_session(selector)
+    original = Store.stage_attachments
+
+    @contextmanager
+    def resume_during_staging(store, files):
+        with original(store, files) as prepared:
+            store.resume(session, "codex")
+            yield prepared
+
+    monkeypatch.setattr(Store, "stage_attachments", resume_during_staging)
+    reply = _post_with_attachment(http_board, task, BUILDER, _png())
+    assert (reply.status, reply.data["error"]) == (409, "session_replaced")
+    assert _stored_attachments(http_board) == (0, [])
+    assert http_board.ok("GET", path, as_agent=REVIEWER) == before

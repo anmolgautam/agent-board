@@ -13,7 +13,6 @@ from urllib.parse import quote
 
 from . import BUILD_HEADER, api, attachment_envelope, store_attachments, store_discussion, store_eligibility
 from .errors import AttachmentsScopeUnsupported, AttachmentUnavailable, Busy, InvalidInput, NotFound
-from .store_common import _id_number
 from .store_identity import Session
 from .store_threads import route_holder
 
@@ -118,23 +117,8 @@ def upload(handler: "_Handler", path: str, size: int) -> dict[str, object]:
                 raise InvalidInput("Attachment body deadline exceeded")
             handler._seen = handler.board.capture_seen(agent.name, proof.handle)
             row = api.dispatch(store, agent, "POST", path, fields, attachments=prepared)
-            decorate(store, agent.name, [row])
+            api.attach_event_metadata(store, agent.name, [row])
             return row
-
-
-def decorate(store: "Store", actor: str, rows: list[dict[str, object]]) -> None:
-    """Add metadata only to returned events whose parents the agent can still read."""
-    numbered = {_id_number(event_id, "e-"): row for row in rows if isinstance(event_id := row.get("id"), str)
-                and re.fullmatch(r"e-[1-9][0-9]{0,18}", event_id)}
-    if not numbered:
-        return
-    with store._read():
-        for number, files in store_attachments.metadata(store._db, list(numbered)).items():
-            try:
-                store._authorize_event(actor, number)
-            except NotFound:
-                continue
-            numbered[number]["attachments"] = [asdict(item) for item in files]
 
 
 def decorate_page(store: "Store", actor: str, page: dict[str, object]) -> dict[str, object]:
@@ -147,7 +131,7 @@ def decorate_page(store: "Store", actor: str, page: dict[str, object]) -> dict[s
                 event = entry.get("event", entry)
                 if isinstance(event, dict):
                     rows.append(event)
-        decorate(store, actor, rows)
+        api.attach_event_metadata(store, actor, rows)
     return page
 
 
@@ -162,7 +146,10 @@ def download(handler: "_Handler", proof: Session, attachment_id: str) -> None:
         with stream:
             with store.authenticated(proof):
                 row = store_attachments._lookup_attachment(store._db, attachment_id)
-                store._authorize_event(actor, row["event_id"])
+                try:
+                    store._authorize_event(actor, row["event_id"])
+                except NotFound as error:
+                    raise NotFound("Unknown attachment") from error
                 if row["pruned_at"] is not None:
                     raise AttachmentUnavailable()
                 remaining = deadline - monotonic()
