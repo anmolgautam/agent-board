@@ -3,6 +3,7 @@
 from contextlib import closing
 from http.client import HTTPConnection
 import json
+from time import sleep
 from urllib.parse import urlencode, urlsplit
 
 import pytest
@@ -146,6 +147,30 @@ def test_collection_bounds_and_query_validation(api):
     api.error("not_found", "/DOC-9223372036854775807")
     for length in (512, 513):
         api.error("invalid_cursor", before="x" * length)
+
+
+@pytest.mark.parametrize("phase", ["authorization", "projection"])
+@pytest.mark.parametrize("over_budget", [False, True], ids=["within_budget", "over_budget"])
+def test_collection_read_deadline(api, monkeypatch, phase, over_budget):
+    from agent_board import doc_reads
+    from agent_board.web_api import reader
+
+    for _ in range(51):
+        make(api.db)
+    target, name = (ApiState, "_context") if phase == "authorization" else (doc_reads, "read_docs")
+    original = getattr(target, name)
+    # Give the runner enough room to schedule the assertion on either side of the deadline.
+    delay = reader._READ_SECONDS * (1.2 if over_budget else 0.8)
+
+    def delayed(*args, **kwargs):
+        sleep(delay)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, delayed)
+    if over_budget:
+        api.error("busy", limit=50)
+    else:
+        assert len(api.get(limit=50)["items"]) == 50
 
 
 def test_docs_cursor_bound_to_scope_filters_and_endpoint(api, monkeypatch):
