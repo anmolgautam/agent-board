@@ -1,5 +1,7 @@
 import type { ReadAdapter } from "./types";
 
+const maxBusyRetryMs = 5000;
+
 /** A read failure with a status, server error code and optional retry delay. */
 export class ApiError extends Error {
   constructor(
@@ -35,6 +37,21 @@ async function readError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, "The read request failed.", delay);
 }
 
+function waitForRetry(delay: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
 /** Read from T81's fixed, credentialed same-origin JSON routes. */
 export function createFetchAdapter(request: typeof fetch = (...args) => fetch(...args)): ReadAdapter {
   async function get<T>(path: string, query: object = {}, signal?: AbortSignal): Promise<T> {
@@ -43,15 +60,25 @@ export function createFetchAdapter(request: typeof fetch = (...args) => fetch(..
       if (value !== undefined) params.set(key, String(value));
     }
     const url = "/api/v1" + path + (params.size ? "?" + params.toString() : "");
+    const read = () => request(url, {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      headers: { Accept: "application/json" },
+      signal,
+    });
     try {
-      const response = await request(url, {
-        method: "GET",
-        credentials: "same-origin",
-        cache: "no-store",
-        redirect: "error",
-        headers: { Accept: "application/json" },
-        signal,
-      });
+      let response = await read();
+      if (!response.ok) {
+        const error = await readError(response);
+        const delay = error.retryAfterMs;
+        if (error.code !== "busy" || delay === undefined || delay > maxBusyRetryMs
+          || !response.headers.has("Retry-After")) throw error;
+        await waitForRetry(delay, signal);
+        signal?.throwIfAborted();
+        response = await read();
+      }
       if (!response.ok) throw await readError(response);
       return await response.json() as T;
     } catch (error) {

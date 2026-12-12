@@ -4,6 +4,12 @@ import { createFixtureAdapter } from "./fixtures";
 
 afterEach(() => vi.useRealTimers());
 
+function busy(retryAfter = "1") {
+  return Response.json({ error: { code: "busy", message: "Try again." } }, {
+    status: 503, headers: { "Retry-After": retryAfter },
+  });
+}
+
 describe("read adapters", () => {
   it("uses same-origin uncached credentialed GETs and escapes path keys", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ items: [], next_cursor: null }));
@@ -14,15 +20,45 @@ describe("read adapters", () => {
     });
   });
 
-  it("reports the server's retry delay with the nested error", async () => {
-    const request = vi.fn<typeof fetch>().mockResolvedValue(
-      Response.json({ error: { code: "busy", message: "Try again." } }, {
-        status: 503, headers: { "Retry-After": "3" },
-      }),
-    );
-    await expect(createFetchAdapter(request).overview()).rejects.toMatchObject({
+  it("retries after the indicated wait and resolves a transient busy reply", async () => {
+    vi.useFakeTimers();
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(busy()).mockResolvedValueOnce(Response.json({ board: null }));
+    const result = expect(createFetchAdapter(request).overview()).resolves.toEqual({ board: null });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports the second busy reply without retrying again", async () => {
+    vi.useFakeTimers();
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(busy()).mockResolvedValueOnce(busy("3"));
+    const result = expect(createFetchAdapter(request).overview()).rejects.toMatchObject({
       status: 503, code: "busy", message: "Try again.", retryAfterMs: 3000,
     });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await result;
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels the pending retry when the read is aborted", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(busy());
+    const result = expect(createFetchAdapter(request).overview(undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(1000);
+    await result;
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves longer Retry-After delays to the caller", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(busy("6"));
+    await expect(createFetchAdapter(request).overview()).rejects.toMatchObject({ code: "busy", retryAfterMs: 6000 });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("loads scoped fixtures and advances an opaque thread page", async () => {
