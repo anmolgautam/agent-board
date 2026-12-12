@@ -456,6 +456,7 @@ class _BoundedThreads(ThreadingMixIn):
 
 
 class _UnixServer(_BoundedThreads, UnixStreamServer):
+    request_queue_size = 128
     allowed_hosts = frozenset({"localhost"})
 
     def __init__(self, path: Path, board: "BoardService") -> None:

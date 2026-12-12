@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from agent_board import cli, cli_run
+from agent_board import cli, cli_run, client
 from agent_board.client import Client
 from agent_board.errors import BoardError
 from agent_board.paths import Paths
@@ -33,11 +33,14 @@ def _run_cli(monkeypatch, capsys, args, expected):
     (errno.EPERM, _SANDBOX),
     (errno.EACCES, _SANDBOX),
     (errno.ENOENT, _UNREACHABLE),
-    (errno.ECONNREFUSED, _UNREACHABLE),
+    (errno.ECONNREFUSED, "unreachable: The board socket refused the connection. Check that the board is running and try again.\n"),
 ], ids=["eperm", "eacces", "missing", "refused"])
 def test_join_socket_errors(monkeypatch, capsys, number, expected, git_root):
     monkeypatch.chdir(git_root)
     calls = []
+    clock = [0.0]
+    monkeypatch.setattr(client, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(client, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
 
     def fail_connect(sock, path):
         assert sock.family == socket.AF_UNIX
@@ -46,7 +49,8 @@ def test_join_socket_errors(monkeypatch, capsys, number, expected, git_root):
 
     monkeypatch.setattr(socket.socket, "connect", fail_connect)
     _run_cli(monkeypatch, capsys, ["join", "builder", "--kind", "codex"], expected)
-    assert calls == [str(Paths().socket)]
+    assert set(calls) == {str(Paths().socket)}
+    assert len(calls) > 1 if number == errno.ECONNREFUSED else len(calls) == 1
 
 
 @pytest.mark.parametrize("number", [errno.EPERM, errno.EACCES, errno.EROFS],

@@ -79,7 +79,9 @@ class Unreachable(BoardError):
 
 
 def _unreachable(error: object) -> Unreachable:
-    if isinstance(error, OSError) and error.errno in {ENOENT, ECONNREFUSED}:
+    if isinstance(error, OSError) and error.errno == ECONNREFUSED:
+        return Unreachable(socket_refused=True)
+    if isinstance(error, OSError) and error.errno == ENOENT:
         return Unreachable(socket_absent=True)
     return Unreachable()
 
@@ -146,12 +148,32 @@ class UnixConnection(HTTPConnection):
         self.path = path
 
     def connect(self) -> None:
-        try:
-            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self.sock.settimeout(self.timeout)
-            self.sock.connect(str(self.path))
-        except PermissionError:
-            raise SandboxDenied() from None
+        deadline = monotonic() + (2.0 if self.timeout is None else min(2.0, self.timeout))
+        delay = 0.025
+        while True:
+            peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                peer.settimeout(max(0.0, deadline - monotonic()))
+                peer.connect(str(self.path))
+                peer.settimeout(self.timeout)
+            except PermissionError:
+                peer.close()
+                raise SandboxDenied() from None
+            except ConnectionRefusedError:
+                peer.close()
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise
+                sleep(min(remaining, random.uniform(delay / 2, delay)))  # noqa: S311 -- retry jitter
+                if monotonic() >= deadline:
+                    raise
+                delay = min(0.4, delay * 2)
+            except OSError:
+                peer.close()
+                raise
+            else:
+                self.sock = peer
+                return
 
 
 class _UnixHandler(HTTPHandler):

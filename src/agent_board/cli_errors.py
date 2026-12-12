@@ -79,6 +79,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         return (f"{error.code}: Recovery may have succeeded. Fix: Stop editing. Run board join NAME --resume, "
                 "then board task claim T from the worktree.")
     if error.code != "not_allowed":
+        if error.code == "unreachable" and error.details.get("socket_refused") is True:
+            return "unreachable: The board socket refused the connection. Check that the board is running and try again."
         if error.code == "unreachable" and error.details.get("socket_absent") is not True:
             return None
         line = _FIX_LINES.get(error.code)

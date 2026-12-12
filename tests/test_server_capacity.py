@@ -1,0 +1,70 @@
+"""Bounded Unix connection admission and transient connect retries."""
+
+from argparse import Namespace
+from errno import ECONNREFUSED, ENOENT
+from pathlib import Path
+
+import pytest
+
+from agent_board import client, server
+from agent_board.cli_errors import fix_line
+
+
+def test_listener_backlog_absorbs_a_hundred_normal_joins():
+    assert server._UnixServer.request_queue_size == 128
+
+
+def test_connect_retries_only_before_a_request_has_been_sent(monkeypatch):
+    attempts = []
+    delays = []
+    clock = [0.0]
+    original = client.socket.socket
+
+    class Socket(original):
+        def connect(self, address):
+            attempts.append(self)
+            if len(attempts) < 4:
+                raise ConnectionRefusedError(ECONNREFUSED, "refused")
+
+    def advance(seconds):
+        delays.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(client.socket, "socket", Socket)
+    monkeypatch.setattr(client, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(client, "sleep", advance)
+    connection = client.UnixConnection(Path("test.sock"), timeout=8)
+    try:
+        connection.connect()
+        assert len(attempts) == 4
+        assert all(sock.fileno() == -1 for sock in attempts[:-1])
+        assert len(delays) == 3
+        assert 0 < sum(delays) < 2
+        assert connection.sock.gettimeout() == 8
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("timeout", [0.35, 12.0])
+def test_refused_connect_respects_caller_and_two_second_budget(monkeypatch, timeout):
+    clock = [0.0]
+    attempts = []
+
+    def refuse(sock, address):
+        attempts.append(sock)
+        raise ConnectionRefusedError(ECONNREFUSED, "refused")
+
+    monkeypatch.setattr(client.socket.socket, "connect", refuse)
+    monkeypatch.setattr(client, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(client, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    with pytest.raises(ConnectionRefusedError):
+        client.UnixConnection(Path("test.sock"), timeout=timeout).connect()
+    assert 1 < len(attempts) <= 24
+    assert all(sock.fileno() == -1 for sock in attempts)
+    assert clock[0] == pytest.approx(min(timeout, 2.0))
+
+
+def test_missing_socket_and_refused_connect_have_different_messages():
+    absent = client._unreachable(FileNotFoundError(ENOENT, "missing"))
+    refused = client._unreachable(ConnectionRefusedError(ECONNREFUSED, "refused"))
+    assert fix_line(absent, Namespace(command="wait")) != fix_line(refused, Namespace(command="wait"))
