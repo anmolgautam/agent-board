@@ -7,7 +7,7 @@ from urllib.parse import unquote
 import pytest
 
 from agent_board.attachment_files import BlobFiles, MAX_FILE_BYTES
-from agent_board.client import UnixConnection
+from agent_board.client import UnixConnection, _AttachmentConnection
 from agent_board.paths import Paths
 from agent_board.store import Store, open_read_connection
 from conftest import BUILDER, COORDINATOR, REVIEWER
@@ -173,14 +173,28 @@ def test_transfer_leaves_the_only_short_slot_free(transfer, request, monkeypatch
         assert short.status == 200
 
 
-def test_unknown_attachment_version_is_refused_without_posting(http_board):
+def test_unknown_attachment_version_is_refused_without_posting(http_board, monkeypatch):
     task = http_board.create()["task_id"]
     path = f"/tasks/{task}/thread"
     before = http_board.ok("GET", path, as_agent=BUILDER)
-    reply = http_board.call("POST", f"/tasks/{task}/post", as_agent=BUILDER,
-                            headers={"Content-Type": "application/vnd.agent-board.attachments.v2"},
-                            body=b'{"text":"future client"}')
-    assert (reply.status, reply.data.get("error")) == (400, "invalid_input")
+    body = b'{"text":"future client"}'
+    headers = {
+        "Authorization": "Bearer " + http_board.tokens[BUILDER],
+        "Content-Type": "application/vnd.agent-board.attachments.v2",
+    }
+    with closing(_AttachmentConnection(Paths().socket, timeout=2)) as connection:
+        send = connection.send
+
+        def refuse_body(data):
+            if data == body:
+                # Headers are already sent. Simulate the refusal racing the body write.
+                raise BrokenPipeError()
+            send(data)
+
+        monkeypatch.setattr(connection, "send", refuse_body)
+        connection.request("POST", f"/tasks/{task}/post", body=body, headers=headers)
+        with connection.getresponse() as reply:
+            assert (reply.status, json.load(reply).get("error")) == (400, "invalid_input")
     assert http_board.ok("GET", path, as_agent=BUILDER) == before
 
 
