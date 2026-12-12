@@ -132,13 +132,18 @@ def test_bad_cap_refused_before_opening_a_listener(tmp_path, monkeypatch, settin
         pass
 
 
-@pytest.fixture
-def forty_slots(monkeypatch):
-    monkeypatch.setenv("BOARD_MAX_WAITERS", "40")
-    monkeypatch.setenv("BOARD_MAX_REQUESTS", "2")
+@pytest.fixture(params=[40, 100], ids=["two-request-slots", "hundred-defaults"])
+def parked_agents(request, monkeypatch):
+    if request.param == 40:
+        monkeypatch.setenv("BOARD_MAX_WAITERS", "40")
+        monkeypatch.setenv("BOARD_MAX_REQUESTS", "2")
+    else:
+        monkeypatch.delenv("BOARD_MAX_WAITERS", raising=False)
+        monkeypatch.delenv("BOARD_MAX_REQUESTS", raising=False)
+    return request.param
 
 
-def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slots, http_board, monkeypatch):
+def test_parked_agents_receive_one_post_without_blocking_writer(parked_agents, http_board, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
 
@@ -146,13 +151,23 @@ def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slot
     from helpers_server import CHANNEL
 
     task = http_board.create()["task_id"]
-    names = [f"watcher-{i}" for i in range(40)]
+    names = [f"watcher-{i}" for i in range(parked_agents)]
     with closing(Store(http_board.database)) as store:
         for name in names:
             proof = store.join(name, "claude", channels=[CHANNEL], team="claude")
             http_board.tokens[name] = f"{name}@{proof.handle}.{proof.secret}"
 
     checked = Queue()
+    peak = 0
+    admit = server.BoardService._admit_wait
+
+    def count_admissions(service, actor):
+        nonlocal peak
+        admit(service, actor)
+        # Under _changed, immediately before the new ticket is installed.
+        peak = max(peak, len(service._waits) + 1)
+
+    monkeypatch.setattr(server.BoardService, "_admit_wait", count_admissions)
     read = StreamPage.read
 
     def observe(self, store, session):
@@ -166,11 +181,14 @@ def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slot
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         futures = []
         for name in names:
-            futures.append(pool.submit(http_board.ok, "GET", "/wait/stream?timeout=4&after=0", as_agent=name))
+            futures.append(pool.submit(http_board.ok, "GET", "/wait/stream?timeout=20&after=0", as_agent=name))
             assert checked.get(timeout=2) == name
-        refused = http_board.call("GET", "/wait?timeout=1", as_agent=REVIEWER)
+        assert peak == parked_agents
+        assert all(not future.done() for future in futures)
+        if parked_agents == 40:
+            refused = http_board.call("GET", "/wait?timeout=1", as_agent=REVIEWER)
+            assert refused.data == {"error": "too_many_waiters"}
         post = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": " ".join("@"+name for name in names)})
-        assert refused.data == {"error": "too_many_waiters"}
         for future in futures:
             assert [entry["id"] for entry in future.result(timeout=2)["entries"]] == [post["id"]]
 
