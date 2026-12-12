@@ -12,8 +12,8 @@ from .errors import BoardError, Busy, NoSession
 from .paths import Paths
 from .server import serve
 from .store_identity import Session
+from .web_startup import OWNER_READY_SECONDS, WebRuntimeStartFailed, WebStartupReason
 
-_START_SECONDS = 5.0
 _STOP_SECONDS = 5.0
 _CHECK_SECONDS = 0.05
 # Environment variables that agent harnesses (or an inherited board window) set in the shells they run.
@@ -48,7 +48,7 @@ def _spawn(paths: Paths) -> subprocess.Popen[bytes]:
 
 
 def _ensure_listener(paths: Paths) -> None:
-    deadline = monotonic() + _START_SECONDS
+    deadline = monotonic() + OWNER_READY_SECONDS
     probe = Client(paths.socket)
     if _reachable(probe, deadline):
         return
@@ -57,7 +57,14 @@ def _ensure_listener(paths: Paths) -> None:
         if _reachable(probe, deadline):
             return
         # A concurrent starter may have won the locks but not yet opened its socket.
-        child.poll()
+        status = child.poll()
+        if status is not None:
+            try:
+                reason = WebStartupReason(status)
+            except ValueError:
+                pass
+            else:
+                raise WebRuntimeStartFailed(reason)
         sleep(_CHECK_SECONDS)
     raise Unreachable()
 
@@ -191,6 +198,9 @@ def _detached() -> int:
     try:
         paths.prepare_home()
         serve(paths.db, detached=True)
+    except WebRuntimeStartFailed as error:
+        print(f"{error.code}: {error.reason.code}", file=sys.stderr)
+        return error.reason.value
     except BoardError as error:
         print(error.code, file=sys.stderr)
         return 3

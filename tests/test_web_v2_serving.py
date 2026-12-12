@@ -1,9 +1,12 @@
 """Exercise the packaged React shell over the real owner listener."""
 
+import asyncio
 from contextlib import closing
 from http.client import HTTPConnection
 from importlib.resources import files
 import re
+from threading import Event, current_thread
+from time import sleep
 from urllib.parse import urlsplit
 
 import pytest
@@ -76,8 +79,104 @@ def test_reserved_paths_and_api(http_board):
         status, _, payload = get(http_board, path, auth)
         assert status in (403, 404) and b'id="root"' not in payload
     assert get(http_board, "/api/v1/overview")[0] == 401
-    status, headers, _ = get(http_board, "/api/v1/overview", auth)
-    assert status == 200 and headers["content-type"].startswith("application/json")
+    status, headers, payload = get(http_board, "/api/v1/overview", auth)
+    assert status == 200, payload[:160]
+    assert headers["content-type"].startswith("application/json")
+
+
+def test_cold_overview_tolerates_delayed_projection(http_board, monkeypatch):
+    from agent_board.web_api import boards
+
+    approved_read_seconds = 2.0
+    original = boards._overview
+
+    def delayed(*args, **kwargs):
+        sleep(approved_read_seconds * 0.6)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(boards, "_overview", delayed)
+    status, _, payload = get(http_board, "/api/v1/overview", http_board.owner_headers())
+    assert status == 200, payload[:160]
+
+
+def test_startup_tolerates_delayed_reader_connection(request, monkeypatch):
+    from agent_board.web_api import reader
+
+    approved_web_start_seconds = 6.0
+    original = reader.open_read_connection
+
+    def delayed(*args, **kwargs):
+        if current_thread().name == "board-read-3":
+            sleep(approved_web_start_seconds * 0.55)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "open_read_connection", delayed)
+    board = request.getfixturevalue("http_board")
+    assert get(board, "/api/v1/overview", board.owner_headers())[0] == 200
+
+
+@pytest.fixture
+def delay_live_feed_close(monkeypatch):
+    from agent_board.web_api.reader import ReadPool
+
+    original = asyncio.to_thread
+    closing_pools = []
+
+    async def delayed(func, /, *args, **kwargs):
+        pool = getattr(func, "__self__", None)
+        if isinstance(pool, ReadPool) and pool._workers == 1 and func.__name__ == "close":
+            closing_pools.append(pool)
+            await asyncio.sleep(0.12)
+        return await original(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", delayed)
+    yield
+    closed_before_exit = [pool._closed for pool in closing_pools]
+    for pool in closing_pools:
+        pool.close()
+        pool.wait_closed()
+    assert closed_before_exit == [True]
+
+
+def test_overview_closes_live_feed_before_shutdown(delay_live_feed_close, http_board):
+    assert get(http_board, "/api/v1/overview", http_board.owner_headers())[0] == 200
+
+
+def test_live_feed_close_has_a_bound(tmp_path, monkeypatch, caplog):
+    from agent_board.store import Store
+    from agent_board.web_api import live_feed, reader
+    from agent_board.web_api.errors import ApiError
+
+    database = tmp_path / "live-feed.sqlite"
+    with closing(Store(database)):
+        pass
+    feed = live_feed.LiveFeed(database)
+    entered = Event()
+    release = Event()
+
+    def stall(*_args):
+        entered.set()
+        release.wait()
+        return []
+
+    monkeypatch.setattr(live_feed, "read_keys", stall)
+    monkeypatch.setattr(reader, "_READ_SECONDS", 0.05)
+    monkeypatch.setattr(live_feed, "_LIVE_READER_CLOSE_SECONDS", 0.08, raising=False)
+
+    async def exercise():
+        async def run_feed():
+            async with feed.running(asyncio.Event()):
+                assert await asyncio.to_thread(entered.wait, 1)
+
+        try:
+            with pytest.raises(ApiError, match="unavailable"):
+                await asyncio.wait_for(run_feed(), timeout=1)
+        finally:
+            release.set()
+
+    asyncio.run(exercise())
+    assert any(record.getMessage() == "web_event_reader_close_timeout" for record in caplog.records)
+    feed._reader.wait_closed()
 
 
 def test_legacy_navigation_and_saved_links(http_board):

@@ -860,17 +860,17 @@ class _AsgiServer(BoardService):
         self.server_name, self.server_port = self.server_address[:2]
 
     def _start_tcp(self) -> None:
-        from .web_api.errors import ApiError
-        from .web_runtime import WebRuntimeStartFailed
+        from .web_api.reader import ReadPoolStartFailed
+        from .web_startup import WEB_START_SECONDS, WebRuntimeStartFailed
 
-        deadline = monotonic() + 3
+        deadline = monotonic() + WEB_START_SECONDS
         self._web = _make_web(self)
         self._web.hold_admission()
         if self.read_api is not None:
             try:
                 self.read_api.readers.start(timeout=max(0, deadline - monotonic()))
-            except ApiError:
-                raise WebRuntimeStartFailed() from None
+            except ReadPoolStartFailed as error:
+                raise WebRuntimeStartFailed(error.reason) from None
         self._web.start(timeout=max(0, deadline - monotonic()))
 
     def _poll_tcp(self, interval: float) -> None:

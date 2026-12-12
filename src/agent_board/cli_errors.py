@@ -4,6 +4,7 @@ from argparse import Namespace
 import re
 
 from .errors import BoardError, error_reason, why_line
+from .web_startup import WebRuntimeStartFailed
 
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
 _CLAIM = re.compile(r"c-[1-9][0-9]{0,18}")
@@ -41,6 +42,8 @@ def _validated_id(value: object, pattern: re.Pattern[str], placeholder: str) -> 
 
 def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     """Format a supported code and reason using only fixed text and validated IDs."""
+    if isinstance(error, WebRuntimeStartFailed):
+        return f"{error.code}: {error.reason.code}"
     if error.code == "invalid_input" and error.details.get("reason") == "vague_name":
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):
