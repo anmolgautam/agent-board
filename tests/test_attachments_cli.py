@@ -3,11 +3,15 @@
 import os
 from pathlib import Path
 import stat
+import tempfile
 
 import pytest
 
 from agent_board.errors import AttachmentTypeRefused, BoardError
+from conftest import BUILDER, REVIEWER
+from helpers_server import http_board  # noqa: F401
 from test_attachment_types import _png
+from test_cli import cli  # noqa: F401
 
 
 def test_snapshot_accepts_explicit_paths_outside_cwd_in_flag_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,3 +92,46 @@ def test_extract_preserves_an_existing_destination(tmp_path: Path) -> None:
 
     assert destination.read_bytes() == original
     assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_extract_default_directory_supports_a_system_temp_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_board.cli_attachments import extract_file
+
+    real_root = tmp_path / "temp"
+    real_root.mkdir()
+    temp_alias = tmp_path / "system-temp"
+    temp_alias.symlink_to(real_root, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_alias))
+
+    content = b"# Extracted note\n"
+    output = extract_file(None, "note.md", content)
+
+    assert output.resolve().parent.parent == real_root
+    assert output.read_bytes() == content
+    assert stat.S_IMODE(output.parent.stat().st_mode) & 0o077 == 0
+
+
+@pytest.mark.parametrize("action", ["post", "ask"])
+def test_attachment_round_trips_between_windows_through_normal_cli(cli, http_board, tmp_path: Path, action: str) -> None:
+    task = http_board.create()["task_id"]
+    source = tmp_path / "preview.png"
+    content = _png()
+    source.write_bytes(content)
+    output_dir = tmp_path / "download"
+    output_dir.mkdir()
+
+    target = (f"@{REVIEWER}",) if action == "ask" else ()
+    sent = cli.data(BUILDER, action, task, *target, "Please inspect the preview", "--attach", str(source))
+    source.unlink()
+
+    shown = cli.data(REVIEWER, "show", sent["id"])
+    attachment, = shown["attachments"]
+    attachment_id = attachment["id"]
+    assert attachment_id.startswith("a-")
+    for display in (cli.ok(REVIEWER, "show", sent["id"]), cli.ok(REVIEWER, "read", task)):
+        assert attachment_id in display
+        assert source.name in display
+
+    output = Path(cli.ok(REVIEWER, "attachment", "get", attachment_id, "--out", str(output_dir)))
+    assert output == output_dir / source.name
+    assert output.read_bytes() == content
