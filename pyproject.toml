@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-board"
-version = "0.1.1"
+version = "0.1.2"
 description = "Claude Code and Codex hand off tasks and review each other's code on your machine."
 readme = "README.md"
 authors = [{name = "Anmol Gautam", email = "anmolgautam2428@gmail.com"}]
