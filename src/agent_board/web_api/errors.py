@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 ErrorCode = Literal[
     "invalid_input", "invalid_cursor", "invalid_host", "unauthorized", "not_allowed",
-    "not_found", "method_not_allowed", "not_acceptable", "response_too_large", "busy",
+    "not_found", "attachment_unavailable", "method_not_allowed", "not_acceptable", "response_too_large", "busy",
     "unavailable", "internal_error",
 ]
 
@@ -33,6 +33,7 @@ _ERRORS: dict[ErrorCode, tuple[int, str]] = {
     "unauthorized": (401, "Sign in to the board."),
     "not_allowed": (403, "Request not allowed."),
     "not_found": (404, "Resource not found."),
+    "attachment_unavailable": (410, "Attachment unavailable."),
     "method_not_allowed": (405, "Method not allowed."),
     "not_acceptable": (406, "Unsupported response format."),
     "response_too_large": (413, "Response too large."),

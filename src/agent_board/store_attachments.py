@@ -153,17 +153,33 @@ def _open_record(blobs: BlobFiles, row: sqlite3.Row) -> tuple[Attachment, Binary
     return meta, blobs.open_descriptor(row["sha256"], row["byte_size"])
 
 
-def open_scoped_attachment(
-    db: sqlite3.Connection, blobs: BlobFiles, scope: "BoardScope", attachment_id: str,
-) -> tuple[Attachment, BinaryIO]:
-    """Open bytes within an authenticated owner's task-event read snapshot."""
+def scoped_attachment_row(
+    db: sqlite3.Connection, scope: "BoardScope", attachment_id: str,
+) -> sqlite3.Row:
+    """Authorize a scoped attachment reference with the parent task's visibility."""
     from .store_threads import Boards
 
     row = _lookup_attachment(db, attachment_id)
     if isinstance(scope, Boards) and row["channel"] not in scope.channels:
         raise NotFound("Unknown attachment")
+    return row
+
+
+def open_scoped_attachment_descriptor(
+    db: sqlite3.Connection, blobs: BlobFiles, scope: "BoardScope", attachment_id: str,
+) -> tuple[Attachment, BinaryIO, bytes]:
+    """Open the authorized descriptor and return its expected digest for verification."""
+    row = scoped_attachment_row(db, scope, attachment_id)
     meta, stream = _open_record(blobs, row)
-    return meta, blobs.verify(stream, row["sha256"])
+    return meta, stream, row["sha256"]
+
+
+def open_scoped_attachment(
+    db: sqlite3.Connection, blobs: BlobFiles, scope: "BoardScope", attachment_id: str,
+) -> tuple[Attachment, BinaryIO]:
+    """Open and verify bytes within an authenticated owner's task-event snapshot."""
+    meta, stream, digest = open_scoped_attachment_descriptor(db, blobs, scope, attachment_id)
+    return meta, blobs.verify(stream, digest)
 
 
 def open_attachment_record(store: "Store", actor: str, attachment_id: str) -> tuple[Attachment, BinaryIO]:

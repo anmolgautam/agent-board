@@ -41,3 +41,23 @@ def test_docs_schema_exposes_raw_media_json_errors_and_typed_fields():
     assert models["DocVersion"]["properties"]["cause"]["anyOf"] == [{"$ref": "#/components/schemas/Run"}, {"type": "null"}]
     assert set(models["DocDiff"]["properties"]) == {"from", "to", "status", "from_raw", "to_raw", "hunks"}
     assert set(models["DocBody"]["properties"]) == {"version", "status", "blocks", "raw"}
+
+
+def test_attachment_schema_describes_optional_metadata_and_byte_responses():
+    import json
+
+    schema = json.loads(openapi_bytes())
+    operation = schema["paths"]["/api/v1/attachments/{attachment_id}"]["get"]
+    assert operation["operationId"] == "getAttachment"
+    responses = operation["responses"]
+    assert set(responses["200"]["content"]) == {
+        "application/octet-stream", "application/pdf", "text/plain",
+        "image/png", "image/jpeg", "image/webp", "image/gif",
+    }
+    assert responses["410"]["content"]["application/json"]["schema"]["$ref"].endswith("/ErrorResponse")
+    models = schema["components"]["schemas"]
+    assert set(models["EventAttachment"]["properties"]) == {"id", "filename", "media_type", "byte_size", "availability"}
+    for name in ("VerdictEvent", "TextEvent", "QuestionAskEvent", "QuestionAnswerEvent"):
+        model = models[name]
+        assert "attachments" not in model["required"]
+        assert model["properties"]["attachments"]["maxItems"] == 5

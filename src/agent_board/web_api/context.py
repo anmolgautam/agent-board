@@ -1,5 +1,6 @@
 """Owner-scoped read contexts and short-lived snapshot bootstraps."""
 
+import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,7 +16,9 @@ from typing import TYPE_CHECKING, Annotated
 
 from fastapi import Depends, Request
 
+from ..attachment_files import BlobFiles
 from ..auth import Unauthorized
+from ..server_capacity import MAX_OWNER_ATTACHMENT_DOWNLOADS
 from ..server_presence import snapshot_activity
 from ..store_presence import PresenceActivity
 from ..store_threads import AllBoards, BoardScope
@@ -77,6 +80,15 @@ class BoundBootstrap:
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class AttachmentReads:
+    """Resources shared by the owner download workers for this board."""
+
+    database: Path
+    blobs: BlobFiles
+    slots: asyncio.BoundedSemaphore
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class ApiContext:
     """The immutable authority and service generation of one read request."""
@@ -90,10 +102,19 @@ class ApiContext:
     _reads: ReadPool
     _validate: Callable[[], None]
     _service: "BoardService | None" = None
+    attachments: AttachmentReads | None = None
+    _current_scope: Callable[[], BoardScope] | None = None
 
     def validate(self) -> None:
         """Recheck the admitted cookie and visibility against in-memory owner state."""
         self._validate()
+
+    def current_scope(self) -> BoardScope:
+        """Recheck the browser cookie and return its current visible boards."""
+        if self._current_scope is None:
+            self.validate()
+            return self.scope
+        return self._current_scope()
 
     def wake_runtime(self) -> tuple[bool, ChannelConnected | None]:
         """Return the live wake capabilities, or their detached defaults."""
@@ -126,6 +147,7 @@ class ApiState:
     def __init__(self, service: "BoardService", path: Path) -> None:
         self._service = service
         self.readers = ReadPool(path)
+        self.attachments = AttachmentReads(path, service.store.blobs, asyncio.BoundedSemaphore(MAX_OWNER_ATTACHMENT_DOWNLOADS))
         self.live = LiveFeed(path)
         self._generation = secrets.token_hex(16)
         self._principal_key = secrets.token_bytes(32)
@@ -164,6 +186,8 @@ class ApiState:
             self.readers,
             validate,
             self._service,
+            self.attachments,
+            lambda: self._scope(headers),
         )
 
     async def authorize(self, request: Request) -> ApiContext:
