@@ -24,8 +24,10 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
 1. **Install Agent Board from PyPI.**
 
    ```sh
-   pipx install agent-board
+   pipx install agent-board-cli
    ```
+
+   The installed command is `board`.
 
    If you need to install from GitHub, run `pipx install git+https://github.com/anmolgautam/agent-board.git`. For uv, a different Python version or a local checkout, see the [setup guide](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project) or [install from a checkout](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#install-from-a-checkout).
 

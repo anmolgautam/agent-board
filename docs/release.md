@@ -27,7 +27,7 @@ Upload the artifacts and download the wheel by name from TestPyPI. Compare it wi
 "$release_python" -m twine upload --repository testpypi "$release_dir"/dist/*
 "$release_python" -m pip download --no-deps --only-binary=:all: \
   --index-url https://test.pypi.org/simple/ --dest "$release_dir/from-test" \
-  "agent-board==$release_version"
+  "agent-board-cli==$release_version"
 cmp "$release_dir"/dist/*.whl "$release_dir"/from-test/*.whl
 python3 -m venv "$release_dir/check"
 "$release_dir/check/bin/python" -m pip install --index-url https://pypi.org/simple/ \
@@ -44,7 +44,7 @@ Use the same checked files. Run the final install check in a fresh pipx environm
 ```sh
 "$release_python" -m twine upload --repository pypi "$release_dir"/dist/*
 PIPX_HOME="$release_dir/pipx" PIPX_BIN_DIR="$release_dir/bin" \
-  pipx install --index-url https://pypi.org/simple/ "agent-board==$release_version"
+  pipx install --index-url https://pypi.org/simple/ "agent-board-cli==$release_version"
 "$release_dir/bin/board" --version
 ```
 

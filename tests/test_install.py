@@ -232,7 +232,7 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
         [sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(wheels), str(build)],
         cwd=tmp_path, env=env, check=True, capture_output=True, text=True, timeout=75,
     )
-    wheel, = wheels.glob("agent_board-*.whl")
+    wheel, = wheels.glob("agent_board_cli-*.whl")
     expected = [
         path.relative_to(build / "skills/agent-board")
         for path in (build / "skills/agent-board").rglob("*") if path.is_file()

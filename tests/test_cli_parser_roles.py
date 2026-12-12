@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+from importlib.metadata import PackageNotFoundError
 import re
 
 import pytest
 
+from agent_board import cli_parser
 from agent_board.cli_parser import parser, validate
 
 SECTIONS = [
@@ -64,6 +66,27 @@ def test_help_has_one_section_per_role_in_order():
     assert text.startswith("usage: board [--json] [--as NAME@HANDLE] COMMAND ...")
     assert "Work with the local Agent Board." in text
     assert text.rstrip().endswith("Run board COMMAND --help for flags.")
+
+
+@pytest.mark.parametrize(("installed_name", "expected_lookups"), [
+    ("agent-board-cli", ["agent-board-cli"]),
+    ("agent-board", ["agent-board-cli", "agent-board"]),
+])
+def test_version_reads_current_distribution_then_legacy(installed_name, expected_lookups, monkeypatch, capsys):
+    lookups = []
+
+    def installed_version(name):
+        lookups.append(name)
+        if name != installed_name:
+            raise PackageNotFoundError(name)
+        return "8.9.10"
+
+    monkeypatch.setattr(cli_parser, "version", installed_version)
+    with pytest.raises(SystemExit) as exit_info:
+        parser().parse_args(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out == "8.9.10\n"
+    assert lookups == expected_lookups
 
 
 @pytest.mark.parametrize("title, commands", [
