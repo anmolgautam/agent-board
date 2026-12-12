@@ -36,8 +36,9 @@ MAX_OWNER_ATTACHMENT_DOWNLOADS = 4
 _FDS_PER_WAITER = 3
 # Each transfer may hold a socket and two file descriptors.
 _FDS_PER_TRANSFER = 3
-# Owner file reads also admit an independent SQLite WAL reader.
-_FDS_PER_OWNER_TRANSFER = 5
+# Each owner transfer may hold its socket, three SQLite descriptors, four
+# directory descriptors during blob lookup, and the blob descriptor.
+_FDS_PER_OWNER_TRANSFER = 9
 _FD_HEADROOM = 64
 _FD_DIRECTORIES = ("/proc/self/fd", "/dev/fd")
 
