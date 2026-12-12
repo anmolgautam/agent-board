@@ -8,6 +8,7 @@ import tempfile
 import pytest
 
 from agent_board.errors import AttachmentTypeRefused, BoardError
+from agent_board.store_attachments import MAX_FILES
 from conftest import BUILDER, REVIEWER
 from helpers_server import http_board  # noqa: F401
 from test_attachment_types import _png
@@ -123,15 +124,85 @@ def test_attachment_round_trips_between_windows_through_normal_cli(cli, http_boa
     target = (f"@{REVIEWER}",) if action == "ask" else ()
     sent = cli.data(BUILDER, action, task, *target, "Please inspect the preview", "--attach", str(source))
     source.unlink()
+    _check_received_attachment(cli, REVIEWER, task, sent["id"], source.name, content, output_dir)
 
-    shown = cli.data(REVIEWER, "show", sent["id"])
+
+def _check_received_attachment(cli, actor, task, event_id, filename, content, output_dir):
+    shown = cli.data(actor, "show", event_id)
     attachment, = shown["attachments"]
     attachment_id = attachment["id"]
     assert attachment_id.startswith("a-")
-    for display in (cli.ok(REVIEWER, "show", sent["id"]), cli.ok(REVIEWER, "read", task)):
+    for display in (cli.ok(actor, "show", event_id), cli.ok(actor, "read", task)):
         assert attachment_id in display
-        assert source.name in display
+        assert filename in display
 
-    output = Path(cli.ok(REVIEWER, "attachment", "get", attachment_id, "--out", str(output_dir)))
-    assert output == output_dir / source.name
+    output = Path(cli.ok(actor, "attachment", "get", attachment_id, "--out", str(output_dir)))
+    assert output == output_dir / filename
     assert output.read_bytes() == content
+
+
+def test_answer_with_attachment_round_trips_to_the_asker(cli, http_board, tmp_path: Path) -> None:
+    task = http_board.create()["task_id"]
+    question = cli.data(BUILDER, "ask", task, f"@{REVIEWER}", "What did you find?")
+    question_id = question["data"]["question_id"]
+    source = tmp_path / "answer.md"
+    content = b"# Answer details\n"
+    source.write_bytes(content)
+    output_dir = tmp_path / "download"
+    output_dir.mkdir()
+
+    answer = cli.data(REVIEWER, "answer", question_id, "See my notes", "--attach", str(source))
+
+    assert answer["data"]["question_id"] == question_id
+    _check_received_attachment(cli, BUILDER, task, answer["id"], source.name, content, output_dir)
+
+
+def test_review_verdict_with_attachment_round_trips_to_the_builder(cli, http_board, tmp_path: Path) -> None:
+    task, claim = http_board.start()
+    commit = "a1b2c30"
+    review = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER, body={"claim_id": claim, "commit": commit})
+    source = tmp_path / "findings.md"
+    content = b"# Review findings\n"
+    source.write_bytes(content)
+    output_dir = tmp_path / "download"
+    output_dir.mkdir()
+
+    verdict = cli.data(REVIEWER, "review", "verdict", task, "--commit", commit, "--cause", review["id"],
+                       "findings", "See the review notes", "--attach", str(source))
+
+    assert verdict["cause"] == review["id"]
+    assert verdict["data"]["commit"] == commit
+    _check_received_attachment(cli, BUILDER, task, verdict["id"], source.name, content, output_dir)
+
+
+def test_actionable_wait_exposes_attachment_metadata_without_file_contents(cli, http_board, tmp_path: Path) -> None:
+    task = http_board.create()["task_id"]
+    http_board.drain(REVIEWER)
+    sources = []
+    flags = []
+    content = b"# Contents reserved for attachment get\n"
+    for number in range(MAX_FILES):
+        source = tmp_path / f"note-{number}.md"
+        source.write_bytes(content)
+        sources.append(source)
+        flags.extend(("--attach", str(source)))
+    question = cli.data(BUILDER, "ask", task, f"@{REVIEWER}", "Can you check these notes?", *flags)
+
+    page = http_board.ok("POST", "/wait", as_agent=REVIEWER, body={"mode": "needs_me", "timeout": 0})
+    pending, = page["entries"]
+    assert (pending["id"], pending["delivery"]) == (question["id"], "action")
+    attachments = pending["attachments"]
+    assert len(attachments) == MAX_FILES
+    assert len({item["id"] for item in attachments}) == MAX_FILES
+    for attachment, source in zip(attachments, sources, strict=True):
+        assert attachment["id"].startswith("a-")
+        assert attachment == {
+            "id": attachment["id"], "filename": source.name, "media_type": "text/markdown",
+            "byte_size": len(content), "availability": "available",
+        }
+
+    text = cli.ok(REVIEWER, "wait", "--needs-me", "--timeout", "0s")
+    line = next(line for line in text.splitlines() if line.startswith(f"{question['id']} action "))
+    for attachment in attachments:
+        assert f"{attachment['id']} {attachment['filename']}" in line
+    assert content.decode().strip() not in text
