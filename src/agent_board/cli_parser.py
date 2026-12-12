@@ -52,7 +52,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("review accept", "accept a delta a pool member reviewed"),
         ("task pr", "record the pull request for the passing review"),
         ("task close", "close after a verified merge, or with --no-merge"),
-        ("wake approve", "approve a Codex window's wake request"),
+        ("wake approve", "approve a window's wake request"),
     )),
     ("Helper:", (
         ("wake parent-route", "copies of a helper's requests to its parent"),
@@ -61,6 +61,9 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
 
 _HELP_TRAILER = """Codex window (owner opt-in):
   wake enable | confirm | show | disable
+
+Claude Code terminal (owner opt-in):
+  wake channel-setup | enable | confirm | show | disable
 
 Owner only (agents never run these):
   init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
@@ -289,9 +292,13 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     pickup.add_argument("--commit")
 
     wake = _group(commands, "wake", "manage wake and parent routing")
-    enable = _command(wake, "enable", "request approval for this Codex window")
-    enable.add_argument("--codex-thread", required=True, metavar="UUID")
-    _command(wake, "approve", "approve a Codex wake binding").add_argument("name")
+    enable = _command(wake, "enable", "request approval for this window")
+    method = enable.add_mutually_exclusive_group(required=True)
+    method.add_argument("--codex-thread", metavar="UUID")
+    method.add_argument("--claude-channel", metavar="UUID")
+    _command(wake, "channel-setup", "print the Claude terminal launch and MCP config")
+    _command(wake, "channel", "serve the Claude terminal channel over stdio").add_argument("--binding", required=True, metavar="UUID")
+    _command(wake, "approve", "approve a wake binding").add_argument("name")
     _command(wake, "confirm", "confirm this window's wake handshake").add_argument("nonce")
     _command(wake, "disable", "turn off wake").add_argument("name", nargs="?")
     _command(wake, "show", "show wake state").add_argument("name", nargs="?")

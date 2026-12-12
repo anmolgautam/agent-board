@@ -7,6 +7,13 @@ import re
 from .client import Client, InvalidResponse
 from .errors import BoardError
 
+_UNAVAILABLE_WAKE = {
+    "terminal_channel_required": "Start this agent in Claude Code in a terminal with the board channel to wake it.",
+    "channel_disconnected": "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
+    "unsupported_tool": "This tool cannot be woken while idle yet.",
+    "codex_unavailable": "Codex wake is off on this machine. See board wake show.",
+}
+
 
 def _line(text: object) -> str:
     return "".join(char if char.isprintable() else " " for char in str(text)).strip()
@@ -41,13 +48,21 @@ def _wake_value(reply: dict[str, object], key: str) -> str:
     return _line(value)
 
 
+def _wake_binding(result: dict[str, object]) -> str:
+    thread = _wake_value(result, "thread")
+    if result.get("method") == "claude_channel":
+        if thread != "-":
+            raise InvalidResponse()
+        return " (Claude terminal channel)"
+    return f" (codex thread {thread})" if thread != "-" else ""
+
+
 def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
     agent = _line(_text(result, "agent"))
     match action:
         case "enable":
             state = _text(result, "state")
-            thread = _wake_value(result, "thread")
-            binding = f" (codex thread {thread})" if thread != "-" else ""
+            binding = _wake_binding(result)
             if state == "pending":
                 return f"wake pending approval for {agent}{binding}", 0
             if state != "approved":
@@ -77,10 +92,12 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
                 return f"wake off for {agent} (approval revoked; the next enable needs approval)", 0
             raise InvalidResponse()
         case "show":
-            thread = _wake_value(result, "thread")
-            binding = f" (codex thread {thread})" if thread != "-" else ""
+            binding = _wake_binding(result)
+            reason = result.get("unavailable_reason")
+            explanation = _UNAVAILABLE_WAKE.get(reason) if isinstance(reason, str) else None
+            suffix = f" | {explanation}" if explanation else ""
             return (f"{agent} wake {_wake_value(result, 'wake')}{binding} | "
-                    f"handshake {_wake_value(result, 'handshake')} | parent route {_wake_value(result, 'parent_route')}"), 0
+                    f"handshake {_wake_value(result, 'handshake')} | parent route {_wake_value(result, 'parent_route')}{suffix}"), 0
         case "parent-route":
             route = _text(result, "parent_route")
             if route == "on":
@@ -96,8 +113,9 @@ def wake(
     """Execute a wake action and format its committed outcome."""
     match args.action:
         case "enable":
-            hide(args.codex_thread)
-            result = client.request("POST", "/wake/enable", codex_thread=args.codex_thread)
+            field, binding = ("codex_thread", args.codex_thread) if args.claude_channel is None else ("claude_channel", args.claude_channel)
+            hide(binding)
+            result = client.request("POST", "/wake/enable", **{field: binding})
         case "confirm":
             hide(args.nonce)
             result = client.request("POST", "/wake/confirm", nonce=args.nonce)

@@ -732,6 +732,15 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     if len(set(selectors)) > 1:
         raise IdentityConflict()
     selected = selectors[0] if selectors else None
+    if command == "wake" and args.action in {"channel", "channel-setup"}:
+        if flag is None or selected is None:
+            raise cli_identity.ExplicitIdentity()
+        if args.action == "channel-setup":
+            from . import wake_claude
+
+            result, text = wake_claude.setup(selected)
+            output.show(result, text)
+            return 0
     if command == "slot" and args.action == "who" and selected is None and cli_lifecycle.owner_terminal():
         from . import cli_slots
 
@@ -760,6 +769,12 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     output.actor = proof.name
     output.hide(proof.secret)
     client = Client(paths.socket, proof)
+    if command == "wake" and args.action == "channel":
+        from . import wake_claude
+
+        output.hide(args.binding)
+        wake_claude.serve(client, selected, args.binding)
+        return 0
     session = _Session(client, paths)
     if command in cli_wait.COMMANDS and not getattr(args, "for_me", False):
         return cli_wait.dispatch(args, session, output)

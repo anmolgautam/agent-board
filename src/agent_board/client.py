@@ -251,7 +251,7 @@ class Client:
                 or (not reclaim and not path.startswith("/docs/") and isinstance(cause, str) and bool(cause))
             )
         )
-        timeout = 40.0 if path in {"/wait", "/wait/stream"} else 10.0
+        timeout = 40.0 if path in {"/wait", "/wait/stream", "/wake/channel/next"} else 10.0
         for delay in (*_RETRY_DELAYS, None):
             remaining = timeout if deadline is None else deadline - monotonic()
             if remaining <= 0:
