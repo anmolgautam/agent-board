@@ -52,6 +52,7 @@ _MAX_BODY_BYTES = 64 * 1024
 _MAX_DOC_REQUEST_BYTES = 6 * 262144 + _MAX_BODY_BYTES
 _MAX_TASK_BODY_BYTES = 160 * 1024
 _REQUEST_READ_SECONDS = 5.0
+_REQUEST_ADMISSION_SECONDS = 0.5
 _RESPONSE_WRITE_SECONDS = 5.0
 _WAIT_RECHECK_SECONDS = 1.0
 _SEEN_FLUSH_SECONDS = 30.0
@@ -420,7 +421,9 @@ class _BoundedThreads(ThreadingMixIn):
 
     def process_request(self, request: socket.socket | tuple[bytes, socket.socket],
                         client_address: tuple[str, int]) -> None:
-        if self.board._stopping() or not self._slots.acquire(blocking=False):
+        # Hold at most one accepted connection per listener while the bounded
+        # kernel backlog absorbs the burst. No worker starts without a permit.
+        if self.board._stopping() or not self._slots.acquire(timeout=_REQUEST_ADMISSION_SECONDS):
             connection = cast(socket.socket, request)
             try:
                 connection.setblocking(False)

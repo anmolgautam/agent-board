@@ -8,6 +8,7 @@ import pytest
 
 from agent_board import client, server
 from agent_board.cli_errors import fix_line
+from helpers_server import http_board  # noqa: F401
 
 
 def test_listener_backlog_absorbs_a_hundred_normal_joins():
@@ -96,3 +97,39 @@ def test_abandoned_wait_reservation_expires_after_eight_seconds():
     with pytest.raises(TooManyWaiters):
         queue.admit("active", available=1, now=7.9)
     queue.admit("active", available=1, now=8.0)
+
+
+def test_short_burst_waits_for_next_released_request_slot(request, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from conftest import BUILDER
+
+    pools = []
+    unix_slots = server.BoardService._unix_slots
+
+    def capture_pool(board):
+        pool = unix_slots(board)
+        pools.append(pool)
+        return pool
+
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "1")
+    monkeypatch.setattr(server.BoardService, "_unix_slots", capture_pool)
+    board = request.getfixturevalue("http_board")
+    pool, = pools
+    acquire = pool.acquire
+    at_capacity = Event()
+
+    def observe_acquire(blocking=True, timeout=None):
+        if acquire(blocking=False):
+            return True
+        at_capacity.set()
+        return blocking and acquire(timeout=timeout)
+
+    monkeypatch.setattr(pool, "acquire", observe_acquire)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with pool:
+            response = executor.submit(board.call, "GET", "/whoami", as_agent=BUILDER)
+            assert at_capacity.wait(2)
+        reply = response.result(timeout=3)
+    assert reply.status == 200
