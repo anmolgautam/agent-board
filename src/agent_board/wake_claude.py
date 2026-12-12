@@ -4,6 +4,7 @@ from collections.abc import Callable
 from contextlib import suppress
 import json
 import os
+from pathlib import Path
 import re
 from shlex import join
 import sys
@@ -12,7 +13,8 @@ from time import monotonic
 from uuid import uuid4
 
 from .client import Client, InvalidResponse
-from .errors import BoardError, InvalidInput
+from .errors import BoardError, IdentityConflict, InvalidInput, NotAllowed
+from .store_identity import Session, window
 
 _SERVER_NAME = "agent-board"
 _PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -27,7 +29,7 @@ _MAX_RETRY = 15.0
 def setup(selector: str) -> tuple[dict[str, object], str]:
     """Build a fresh print-only terminal launch and enable command."""
     binding = str(uuid4())
-    board = ["board", "--as", selector, "wake"]
+    board = ["board", "--as", "@".join(window(selector)), "wake"]
     config = {"mcpServers": {_SERVER_NAME: {
         "type": "stdio", "command": board[0], "args": [*board[1:], "channel", "--binding", binding],
     }}}
@@ -38,7 +40,7 @@ def setup(selector: str) -> tuple[dict[str, object], str]:
     return result, "\n".join((launch, enable, json.dumps(config, indent=2)))
 
 
-def _doorbell(reply: dict[str, object]) -> str | None:
+def _doorbell(reply: dict[str, object], selector: str) -> str | None:
     notification = reply.get("notification")
     if notification is None and "notification" in reply:
         return None
@@ -46,14 +48,14 @@ def _doorbell(reply: dict[str, object]) -> str | None:
         raise InvalidResponse()
     if "confirm" not in notification and isinstance(event := notification.get("event_id"), str):
         if _EVENT_ID.fullmatch(event) and int(event[2:]) < 2**63:
-            return f"board pickup {event}"
+            return f"board --as {selector} pickup {event}"
     if "event_id" not in notification and isinstance(nonce := notification.get("confirm"), str) and _CONFIRM.fullmatch(nonce):
-        return f"board wake confirm {nonce}"
+        return f"board --as {selector} wake confirm {nonce}"
     raise InvalidResponse()
 
 
 def _poll(
-    client: Client, binding: str, instance: str, send: Callable[[str], None],
+    client: Client, selector: str, binding: str, instance: str, send: Callable[[str], None],
     stop: Event, report: Callable[[str], None],
 ) -> None:
     delay = _MIN_RETRY
@@ -61,7 +63,13 @@ def _poll(
     while not stop.is_set():
         started = monotonic()
         try:
-            command = _doorbell(client.request("POST", "/wake/channel/next", binding=binding, instance=instance))
+            reply = client.request("POST", "/wake/channel/next", binding=binding, instance=instance)
+            command = _doorbell(reply, selector)
+        except NotAllowed as error:
+            if not stop.is_set():
+                report(error.code)
+            stop.set()
+            return
         except BoardError as error:
             if not stop.is_set() and error.code != last_error:
                 report(error.code)
@@ -84,21 +92,26 @@ def _error(code: int, message: str, request_id: object = None) -> dict[str, obje
     return {"id": request_id, "error": {"code": code, "message": message}}
 
 
-def _initialize(params: object, selector: str) -> dict[str, object] | None:
+def _initialize(params: object) -> dict[str, object] | None:
     if not isinstance(params, dict) or not isinstance(requested := params.get("protocolVersion"), str):
         return None
     return {
         "protocolVersion": requested if requested in _PROTOCOLS else _PROTOCOLS[0],
         "serverInfo": {"name": _SERVER_NAME, "version": "1.0"},
         "capabilities": {"experimental": {"claude/channel": {}}},
-        "instructions": f"Agent Board sends pickup and wake confirmation commands. Run them with board --as {selector}.",
+        "instructions": "Agent Board sends fixed pickup and wake confirmation commands for this window.",
     }
 
 
-def serve(client: Client, selector: str, binding: str) -> None:
-    """Serve the MCP session and poll only after the host has initialized it."""
+def serve(path: Path, session: Session, selector: str, binding: str) -> None:
+    """Serve MCP for the selected session and poll only after initialization."""
+    identity = window(selector)
+    if identity != (session.name, session.handle):
+        raise IdentityConflict()
     if not _BINDING.fullmatch(binding):
         raise InvalidInput()
+    selector = "@".join(identity)
+    client = Client(path, session)
     stop = Event()
     output_lock = Lock()
     # Unbuffered writes avoid holding a Python stdout buffer lock when stdin closes
@@ -148,7 +161,7 @@ def serve(client: Client, selector: str, binding: str) -> None:
                 if method == "notifications/initialized" and initialized and not worker_started:
                     worker_started = True
                     Thread(
-                        target=_poll, args=(client, binding, str(uuid4()), send, stop, report), daemon=True,
+                        target=_poll, args=(client, selector, binding, str(uuid4()), send, stop, report), daemon=True,
                         name="board-claude-poll",
                     ).start()
                 continue
@@ -158,7 +171,7 @@ def serve(client: Client, selector: str, binding: str) -> None:
             elif method == "ping":
                 write({"id": request_id, "result": {}})
             elif method == "initialize" and not initialized:
-                result = _initialize(message.get("params"), selector)
+                result = _initialize(message.get("params"))
                 if result is None:
                     write(_error(-32602, "Invalid params", request_id))
                 else:

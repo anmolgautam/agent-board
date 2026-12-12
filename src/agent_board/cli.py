@@ -768,13 +768,13 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     proof = paths.read_session(selected)
     output.actor = proof.name
     output.hide(proof.secret)
-    client = Client(paths.socket, proof)
     if command == "wake" and args.action == "channel":
         from . import wake_claude
 
         output.hide(args.binding)
-        wake_claude.serve(client, selected, args.binding)
+        wake_claude.serve(paths.socket, proof, selected, args.binding)
         return 0
+    client = Client(paths.socket, proof)
     session = _Session(client, paths)
     if command in cli_wait.COMMANDS and not getattr(args, "for_me", False):
         return cli_wait.dispatch(args, session, output)

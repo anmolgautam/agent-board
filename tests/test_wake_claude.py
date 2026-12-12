@@ -11,7 +11,7 @@ import shlex
 from socketserver import UnixStreamServer
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 from urllib.request import OpenerDirector
 from uuid import UUID
 
@@ -19,7 +19,7 @@ import pytest
 
 from agent_board import cli
 from agent_board.client import Client
-from agent_board.errors import Busy
+from agent_board.errors import BoardError, Busy, InvalidTransition, NotAllowed
 from agent_board.paths import Paths
 from agent_board.store_identity import Session
 
@@ -77,6 +77,30 @@ def test_channel_commands_require_the_explicit_selector(monkeypatch, capsys, arg
     assert _run_cli(monkeypatch, args) == 3
     output = capsys.readouterr()
     assert not output.out and "--as NAME@HANDLE" in output.err
+
+
+@pytest.mark.parametrize("proof", [
+    Session("other-reviewer", FAKE_SESSION.handle, FAKE_SESSION.secret),
+    Session(FAKE_SESSION.name, "other123", FAKE_SESSION.secret),
+])
+def test_channel_refuses_mismatched_local_credentials_before_mcp(monkeypatch, capsys, proof):
+    monkeypatch.setattr(Paths, "read_session", lambda *_: proof)
+    assert _run_cli(monkeypatch, ["--as", SELECTOR, "wake", "channel", "--binding", BINDING]) == 2
+    output = capsys.readouterr()
+    assert output.out == "" and output.err.startswith("identity_conflict")
+    assert proof.name + "@" + proof.handle not in output.err and proof.secret not in output.err
+
+
+@pytest.mark.parametrize("selector", [SELECTOR + " --other", "other; echo hi@123abc", SELECTOR + "\n"])
+def test_channel_refuses_invalid_launch_selectors_before_mcp(monkeypatch, capsys, selector):
+    def refuse(*args):
+        pytest.fail("an invalid selector must be refused before reading credentials")
+
+    monkeypatch.setattr(Paths, "read_session", refuse)
+    assert _run_cli(monkeypatch, ["--as", selector, "wake", "channel", "--binding", BINDING]) == 3
+    output = capsys.readouterr()
+    assert output.out == "" and output.err.startswith("invalid_input")
+    assert selector not in output.err
 
 
 def test_channel_option_is_exclusive_and_legacy_enable_stays_separate(monkeypatch, capsys):
@@ -195,7 +219,7 @@ def _start_connector(process, received):
     assert init["jsonrpc"] == "2.0" and init["id"] == "setup"
     assert init["result"]["protocolVersion"] == "2025-03-26"
     assert init["result"]["capabilities"] == {"experimental": {"claude/channel": {}}}
-    assert SELECTOR in init["result"]["instructions"]
+    assert "fixed pickup" in init["result"]["instructions"]
     assert received.empty()
     _send(process.stdin, method="notifications/initialized")
 
@@ -225,14 +249,18 @@ def test_stdio_keeps_one_poll_in_flight_and_reconnects_with_a_new_instance(unix_
                 assert _receive(process.stdout) == {"jsonrpc": "2.0", "id": 42, "result": {}}
                 assert received.empty()  # The in-flight poll cannot block MCP input or cause another poll.
                 if not reuse:
-                    for fields, command in (
-                        ({"event_id": "e-107", "brief": "never send me"}, "board pickup e-107"),
-                        ({"confirm": "w-0011223344556677", "actor": "never send me"}, "board wake confirm w-0011223344556677"),
+                    for fields, argv in (
+                        ({"event_id": "e-107", "brief": "never send me"}, ["pickup", "e-107"]),
+                        ({"confirm": "w-0011223344556677", "actor": "never send me"}, ["wake", "confirm", "w-0011223344556677"]),
                     ):
-                        answers.put({"notification": fields, "text": "never send me"})
-                        assert _receive(process.stdout) == {
+                        fields["selector"] = "other@different"
+                        answers.put({"notification": fields, "text": "never send me", "selector": "outside@response"})
+                        reply = _receive(process.stdout)
+                        command = " ".join(["board", "--as", SELECTOR, *argv])
+                        assert reply == {
                             "jsonrpc": "2.0", "method": "notifications/claude/channel", "params": {"content": command},
                         }
+                        assert shlex.split(reply["params"]["content"]) == ["board", "--as", SELECTOR, *argv]
                         _, _, next_body = received.get(timeout=3)
                         assert next_body == body
                 process.stdin.close()
@@ -275,23 +303,52 @@ def test_poll_backs_off_on_errors_and_resets_after_success(monkeypatch):
         def request(self, method, path, **fields):
             assert (method, path, fields) == ("POST", "/wake/channel/next", {"binding": BINDING, "instance": BINDING})
             reply = next(replies)
-            if isinstance(reply, Busy):
+            if isinstance(reply, BoardError):
                 raise reply
             return reply
 
     stop = Stop()
-    replies = iter([Busy()] * 6 + [{"notification": {"event_id": "e-14"}}, {"notification": None}, Busy()])
+    replies = iter([
+        InvalidTransition(), Busy(), Busy(), Busy(), Busy(), Busy(),
+        {"notification": {"event_id": "e-14"}}, {"notification": None}, Busy(),
+    ])
     errors = []
     content = []
     monkeypatch.setattr(wake_claude, "monotonic", lambda: 0)
-    wake_claude._poll(Board(), BINDING, BINDING, content.append, stop, errors.append)
+    wake_claude._poll(Board(), SELECTOR, BINDING, BINDING, content.append, stop, errors.append)
     assert stop.delays == [1, 2, 4, 8, 15, 15, 1, 1]
-    assert content == ["board pickup e-14"]
-    assert errors == ["busy", "busy"]
+    assert content == [f"board --as {SELECTOR} pickup e-14"]
+    assert errors == ["invalid_transition", "busy", "busy"]
     for reply in (
         {}, {"notification": "never send me"}, {"notification": {"event_id": "e-1; arbitrary"}},
+        {"notification": {"event_id": "e-1 --commit attacker"}},
         {"notification": {"confirm": "w-0011223344556677\n"}}, {"notification": {"event_id": "e-9223372036854775808"}},
         {"notification": {"event_id": "e-1", "confirm": "w-0011223344556677"}},
     ):
         with pytest.raises(InvalidResponse):
-            wake_claude._doorbell(reply)
+            wake_claude._doorbell(reply, SELECTOR)
+
+
+def test_poll_stops_on_binding_identity_refusal_without_retrying(monkeypatch):
+    from agent_board import wake_claude
+
+    class WrongBinding:
+        def request(self, *_args, **_fields):
+            calls.append("poll")
+            raise NotAllowed("board response text that must stay local")
+
+    def unexpected_retry(delay):
+        delays.append(delay)
+        stop.set()
+        return True
+
+    calls = []
+    delays = []
+    errors = []
+    content = []
+    stop = Event()
+    monkeypatch.setattr(stop, "wait", unexpected_retry)
+    wake_claude._poll(WrongBinding(), SELECTOR, BINDING, BINDING, content.append, stop, errors.append)
+    assert calls == ["poll"] and delays == []
+    assert content == [] and errors == ["not_allowed"]
+    assert stop.is_set()
