@@ -1,0 +1,147 @@
+"""Exercise startup capacity without modifying the test process's FD limits."""
+
+from errno import EBADF, EPERM
+from unittest.mock import Mock
+
+import pytest
+
+from agent_board import server_capacity
+from agent_board.errors import InvalidInput
+
+
+@pytest.fixture(autouse=True)
+def clean_settings(monkeypatch):
+    for key in ("BOARD_MAX_WAITERS", "BOARD_MAX_REQUESTS"):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture
+def limits(monkeypatch):
+    get_limit = Mock(return_value=(256, 1024))
+    set_limit = Mock()
+    open_count = Mock(return_value=32)
+    monkeypatch.setattr(server_capacity.resource, "getrlimit", get_limit)
+    monkeypatch.setattr(server_capacity.resource, "setrlimit", set_limit)
+    monkeypatch.setattr(server_capacity, "_open_fd_count", open_count)
+    return get_limit, set_limit, open_count
+
+
+def test_default_fits_under_256_when_headroom_is_available(limits):
+    get_limit, set_limit, _ = limits
+    assert server_capacity.connection_limits() == (128, 32)
+    get_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE)
+    set_limit.assert_not_called()
+
+
+def test_default_raises_soft_limit_only_as_much_as_needed(limits):
+    _, set_limit, open_count = limits
+    open_count.return_value = 72
+    assert server_capacity.connection_limits() == (128, 32)
+    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (296, 1024))
+
+
+@pytest.mark.parametrize(("waiters", "requests"), [(1, 1), (1024, 256)])
+def test_accepts_capacity_boundaries(monkeypatch, limits, waiters, requests):
+    get_limit, set_limit, _ = limits
+    required = 32 + waiters + requests + 64
+    get_limit.return_value = (65, required)
+    monkeypatch.setenv("BOARD_MAX_WAITERS", str(waiters))
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", str(requests))
+    assert server_capacity.connection_limits() == (waiters, requests)
+    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (required, required))
+
+
+@pytest.mark.parametrize(("setting", "raw", "maximum"), [
+    ("BOARD_MAX_WAITERS", "0", 1024),
+    ("BOARD_MAX_WAITERS", "1025", 1024),
+    ("BOARD_MAX_WAITERS", "9" * 100, 1024),
+    ("BOARD_MAX_WAITERS", "１２８", 1024),
+    ("BOARD_MAX_WAITERS", " 128", 1024),
+    ("BOARD_MAX_REQUESTS", "-1", 256),
+    ("BOARD_MAX_REQUESTS", "257", 256),
+    ("BOARD_MAX_REQUESTS", "", 256),
+])
+def test_rejects_invalid_env_before_inspecting_resources(monkeypatch, limits, setting, raw, maximum):
+    get_limit, set_limit, open_count = limits
+    monkeypatch.setenv(setting, raw)
+    with pytest.raises(InvalidInput) as caught:
+        server_capacity.connection_limits()
+    assert caught.value.details == {
+        "why": "invalid_connection_limit", "setting": setting, "minimum": 1, "maximum": maximum,
+    }
+    get_limit.assert_not_called()
+    set_limit.assert_not_called()
+    open_count.assert_not_called()
+
+
+def test_low_hard_limit_refuses_without_clamping(limits):
+    get_limit, set_limit, open_count = limits
+    get_limit.return_value = (128, 295)
+    open_count.return_value = 72
+    with pytest.raises(InvalidInput) as caught:
+        server_capacity.connection_limits()
+    assert caught.value.code == "invalid_input"
+    assert caught.value.details == {
+        "why": "fd_limit_too_low", "required": 296, "soft": 128, "hard": 295,
+    }
+    set_limit.assert_not_called()
+
+
+@pytest.mark.parametrize("infinity", [-1, 2**63 - 1], ids=["linux", "macos"])
+def test_unlimited_hard_limit_allows_raise_and_unlimited_soft_needs_none(monkeypatch, limits, infinity):
+    get_limit, set_limit, open_count = limits
+    monkeypatch.setattr(server_capacity.resource, "RLIM_INFINITY", infinity)
+    open_count.return_value = 72
+    get_limit.return_value = (256, infinity)
+    assert server_capacity.connection_limits() == (128, 32)
+    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (296, infinity))
+
+    set_limit.reset_mock()
+    get_limit.return_value = (infinity, infinity)
+    assert server_capacity.connection_limits() == (128, 32)
+    set_limit.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [OSError(EPERM, "private detail"), ValueError("private detail")])
+def test_kernel_refusal_reports_only_safe_limits(limits, failure):
+    get_limit, set_limit, open_count = limits
+    get_limit.return_value = (256, server_capacity.resource.RLIM_INFINITY)
+    open_count.return_value = 72
+    set_limit.side_effect = failure
+    with pytest.raises(InvalidInput) as caught:
+        server_capacity.connection_limits()
+    assert caught.value.details == {
+        "why": "fd_limit_too_low", "required": 296, "soft": 256, "hard": None,
+    }
+    assert "private detail" not in str(caught.value)
+    assert caught.value.__suppress_context__
+
+
+@pytest.mark.parametrize("has_proc", [True, False], ids=["proc", "dev"])
+def test_counts_live_descriptors_without_counting_the_directory_itself(monkeypatch, has_proc):
+    def listdir(path):
+        if path == "/proc/self/fd" and not has_proc:
+            raise FileNotFoundError(path)
+        return ["0", "9", "10", "sentinel"]
+
+    def fstat(fd):
+        if fd == 10:
+            raise OSError(EBADF, "gone after listing")
+
+    listing = Mock(side_effect=listdir)
+    with monkeypatch.context() as patch:
+        patch.setattr(server_capacity.os, "listdir", listing)
+        patch.setattr(server_capacity.os, "fstat", fstat)
+        assert server_capacity._open_fd_count() == 2
+    assert [call.args[0] for call in listing.call_args_list] == (
+        ["/proc/self/fd"] if has_proc else ["/proc/self/fd", "/dev/fd"]
+    )
+
+
+def test_fails_closed_when_fd_usage_cannot_be_measured(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(server_capacity.os, "listdir", Mock(side_effect=OSError(EPERM, "private detail")))
+        with pytest.raises(InvalidInput) as caught:
+            server_capacity._open_fd_count()
+    assert caught.value.details == {"why": "fd_limit_unavailable"}
+    assert "private detail" not in str(caught.value)
