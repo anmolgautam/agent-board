@@ -254,7 +254,7 @@ class _Handler(BaseHTTPRequestHandler):
         if values.keys() - {"rotate"} or not isinstance(rotate, bool):
             raise InvalidInput()
         code = self.board.auth.open(token, rotate=rotate)
-        return {"origin": self.board.origin, "code": code}
+        return {"origin": self.board.origin, "code": code, "attachment_quota_bytes": self.board.store.attachment_quota_bytes}
 
     def _wait_seen(self, seen: SeenObservation) -> None:
         self._seen = seen
