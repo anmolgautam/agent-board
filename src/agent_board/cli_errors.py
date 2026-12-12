@@ -27,6 +27,8 @@ _NOT_ALLOWED_LINES = {
 }
 
 _OWNER_COMMANDS = {"repo": "board --as LEAD@HANDLE repo attach (add --branch BRANCH the first time)", "down": "board down"}
+_CONNECTION_LIMITS = {"BOARD_MAX_WAITERS": 1024, "BOARD_MAX_REQUESTS": 256}
+_MAX_FD_EVIDENCE = 2**64 - 1
 
 _RECOVERY_REASONS = {
     "active_elsewhere": "This identity is active elsewhere.",
@@ -40,10 +42,54 @@ def _validated_id(value: object, pattern: re.Pattern[str], placeholder: str) -> 
     return value if isinstance(value, str) and pattern.fullmatch(value) else placeholder
 
 
+def _fd_evidence(value: object, *, minimum: int = 0) -> bool:
+    return type(value) is int and minimum <= value <= _MAX_FD_EVIDENCE
+
+
+def capacity_details(details: dict[str, object]) -> dict[str, object] | None:
+    """Keep only the fixed reason and bounded fields of a startup capacity error."""
+    reason = details.get("why")
+    if reason == "fd_limit_too_low":
+        required = details.get("required")
+        if not _fd_evidence(required, minimum=1) or not {"soft", "hard"}.issubset(details):
+            return None
+        soft, hard = details["soft"], details["hard"]
+        if any(limit is not None and not _fd_evidence(limit) for limit in (soft, hard)):
+            return None
+        return {"why": reason, "required": required, "soft": soft, "hard": hard}
+    if reason == "invalid_connection_limit":
+        setting = details.get("setting")
+        if not isinstance(setting, str) or (maximum := _CONNECTION_LIMITS.get(setting)) is None:
+            return None
+        if not _fd_evidence(details.get("minimum")) or details["minimum"] != 1:
+            return None
+        if not _fd_evidence(details.get("maximum")) or details["maximum"] != maximum:
+            return None
+        return {"why": reason, "setting": setting, "minimum": 1, "maximum": maximum}
+    if reason == "fd_limit_unavailable":
+        return {"why": reason}
+    return None
+
+
+def _capacity_line(details: dict[str, object]) -> str:
+    reason = details["why"]
+    if reason == "fd_limit_too_low":
+        soft, hard = ("unlimited" if details[key] is None else str(details[key]) for key in ("soft", "hard"))
+        return (
+            f"invalid_input: fd_limit_too_low. Need {details['required']} open file descriptors"
+            f" (soft limit {soft}, hard limit {hard}). Lower BOARD_MAX_WAITERS or BOARD_MAX_REQUESTS."
+        )
+    if reason == "invalid_connection_limit":
+        return f"invalid_input: invalid_connection_limit. Set {details['setting']} to an integer from 1 to {details['maximum']}."
+    return "invalid_input: fd_limit_unavailable. Could not measure open file descriptors."
+
+
 def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     """Format a supported code and reason using only fixed text and validated IDs."""
     if isinstance(error, WebRuntimeStartFailed):
         return f"{error.code}: {error.reason.code}"
+    if error.code == "invalid_input" and (startup := capacity_details(error.details)) is not None:
+        return _capacity_line(startup)
     if error.code == "invalid_input" and error.details.get("reason") == "vague_name":
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):

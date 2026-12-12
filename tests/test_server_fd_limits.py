@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent_board import server_capacity
+from agent_board import cli_errors, server_capacity
 from agent_board.errors import InvalidInput
 
 
@@ -145,3 +145,21 @@ def test_fails_closed_when_fd_usage_cannot_be_measured(monkeypatch):
             server_capacity._open_fd_count()
     assert caught.value.details == {"why": "fd_limit_unavailable"}
     assert "private detail" not in str(caught.value)
+
+
+def test_capacity_hint_renders_only_validated_reason_fields():
+    unknown_limit = InvalidInput("PRIVATE", why="fd_limit_too_low", required=296, soft=128, hard=None)
+    assert cli_errors.fix_line(unknown_limit, None) == (
+        "invalid_input: fd_limit_too_low. Need 296 open file descriptors"
+        " (soft limit 128, hard limit unlimited). Lower BOARD_MAX_WAITERS or BOARD_MAX_REQUESTS."
+    )
+    invalid_setting = InvalidInput("PRIVATE", why="invalid_connection_limit", setting="BOARD_MAX_REQUESTS", minimum=1, maximum=256)
+    assert cli_errors.fix_line(invalid_setting, None) == "invalid_input: invalid_connection_limit. Set BOARD_MAX_REQUESTS to an integer from 1 to 256."
+    for details in (
+        {"why": "fd_limit_too_low", "required": True, "soft": 128, "hard": None},
+        {"why": "fd_limit_too_low", "required": 2**64, "soft": 128, "hard": None},
+        {"why": "fd_limit_too_low", "required": 296, "soft": "PRIVATE", "hard": None},
+        {"why": "invalid_connection_limit", "setting": "PRIVATE", "minimum": 1, "maximum": 256},
+        {"why": "invalid_connection_limit", "setting": "BOARD_MAX_REQUESTS", "minimum": True, "maximum": 256},
+    ):
+        assert cli_errors.fix_line(InvalidInput("PRIVATE", **details), None) is None

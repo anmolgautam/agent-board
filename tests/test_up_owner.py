@@ -2,9 +2,11 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from errno import EBADF
 import io
 import json
 import logging
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +18,7 @@ import pytest
 
 from agent_board import auth, cli, cli_lifecycle, cli_owner
 from agent_board.client import UnixConnection
+from agent_board.errors import InvalidInput
 from agent_board.paths import Paths
 from agent_board.server import create_server
 from helpers_server import CHANNEL, http_board
@@ -32,6 +35,23 @@ serve = cli_lifecycle.serve
 cli_lifecycle.serve = lambda db, **fields: serve(db, port=0, **fields)
 sys.exit(cli_lifecycle._detached())
 """
+_CAPACITY_FAILURE = """
+import sys
+from agent_board import cli_lifecycle, server_capacity
+
+def fail_capacity(*args, **kwargs):
+    server_capacity._open_fd_count = lambda: 72
+    server_capacity.resource.getrlimit = lambda _: (128, 295)
+    print("PRIVATE-STARTUP-LOG", file=sys.stderr)
+    server_capacity.connection_limits()
+
+cli_lifecycle.serve = fail_capacity
+sys.exit(cli_lifecycle._detached())
+"""
+_FD_LIMIT_ERROR = (
+    "invalid_input: fd_limit_too_low. Need 296 open file descriptors"
+    " (soft limit 128, hard limit 295). Lower BOARD_MAX_WAITERS or BOARD_MAX_REQUESTS.\n"
+)
 
 
 class _Stream(io.StringIO):
@@ -166,6 +186,79 @@ def test_owner_up_starts_then_confirms_the_service_from_a_non_repo_directory(tmp
         for child in children:
             child.terminate()
             child.wait(timeout=5)
+
+
+@pytest.mark.parametrize("invalid_setting", [False, True], ids=["fd_limit", "env_limit"])
+def test_owner_up_reports_detached_capacity_failure_without_relaying_logs(monkeypatch, browser, invalid_setting):
+    monkeypatch.delenv("BOARD_MAX_WAITERS", raising=False)
+    monkeypatch.delenv("BOARD_MAX_REQUESTS", raising=False)
+    expected = _FD_LIMIT_ERROR
+    if invalid_setting:
+        monkeypatch.setenv("BOARD_MAX_REQUESTS", "PRIVATE-ENV-INPUT")
+        expected = "invalid_input: invalid_connection_limit. Set BOARD_MAX_REQUESTS to an integer from 1 to 256.\n"
+    original_popen = subprocess.Popen
+    children = []
+
+    def failing_popen(args, *positional, **kwargs):
+        assert args[-2:] == ["-m", "agent_board.cli_lifecycle"]
+        process = original_popen([*args[:-2], "-c", _CAPACITY_FAILURE], *positional, **kwargs)
+        children.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", failing_popen)
+    assert run_cli(monkeypatch, "up", tty=True) == (3, "", expected)
+    assert browser == []
+    assert len(children) == 1 and children[0].poll() is not None
+
+
+def test_foreground_serve_reports_capacity_failure_using_the_same_hint(monkeypatch, browser):
+    def fail(*args, **kwargs):
+        raise InvalidInput("PRIVATE-ERROR-TEXT", why="fd_limit_too_low", required=296, soft=128, hard=295)
+
+    monkeypatch.setattr(cli, "serve", fail)
+    assert run_cli(monkeypatch, "serve", tty=False) == (3, "", _FD_LIMIT_ERROR)
+    assert browser == []
+
+
+def test_startup_pipe_descriptors_are_closed_if_spawn_fails(monkeypatch):
+    original_pipe = os.pipe
+    descriptors = []
+
+    def track_pipe():
+        descriptors.extend(original_pipe())
+        return tuple(descriptors)
+
+    def fail_spawn(*args):
+        raise OSError("simulated spawn failure")
+
+    monkeypatch.setattr(cli_lifecycle, "_reachable", lambda *_: False)
+    with monkeypatch.context() as patch:
+        patch.setattr(cli_lifecycle.os, "pipe", track_pipe)
+        patch.setattr(cli_lifecycle, "_spawn", fail_spawn)
+        with pytest.raises(OSError, match="simulated spawn failure"):
+            cli_lifecycle.start(Paths())
+    assert len(descriptors) == 2
+    for fd in descriptors:
+        with pytest.raises(OSError) as caught:
+            os.fstat(fd)
+        assert caught.value.errno == EBADF
+
+
+@pytest.mark.parametrize("payload", [
+    b'{"why":"fd_limit_too_low","required":true,"soft":128,"hard":295}',
+    b'{"why":"invalid_connection_limit","setting":"PRIVATE","minimum":1,"maximum":256}',
+    b"x" * 513,
+])
+def test_startup_pipe_rejects_malformed_details_and_ignores_open_writer(payload):
+    read_fd, write_fd = os.pipe()
+    try:
+        os.set_blocking(read_fd, False)
+        assert cli_lifecycle._capacity_startup_error(read_fd) is None
+        os.write(write_fd, payload)
+        assert cli_lifecycle._capacity_startup_error(read_fd) is None
+    finally:
+        os.close(write_fd)
+        os.close(read_fd)
 
 
 @pytest.mark.parametrize("marker", [None, *MARKERS])

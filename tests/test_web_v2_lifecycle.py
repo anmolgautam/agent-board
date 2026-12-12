@@ -148,7 +148,7 @@ def test_slow_migration_outlives_cli_probe_and_unix_waits_for_web_and_worker(asg
             def poll(self):
                 return None if not serving.done() else 1
 
-        monkeypatch.setattr(cli_lifecycle, "_spawn", lambda _: Child())
+        monkeypatch.setattr(cli_lifecycle, "_spawn", lambda *_: Child())
         try:
             assert migrating.wait(5)
             assert not paths.socket.exists()
@@ -186,7 +186,7 @@ def test_slow_migration_outlives_cli_probe_and_unix_waits_for_web_and_worker(asg
                 assert _http(connections, servers[0].port, "/health").read() == b'{"status":"ok"}'
 
             # The retry observes the same service via the established Unix probe.
-            monkeypatch.setattr(cli_lifecycle, "_spawn", lambda _: pytest.fail("unexpected second spawn"))
+            monkeypatch.setattr(cli_lifecycle, "_spawn", lambda *_: pytest.fail("unexpected second spawn"))
             cli_lifecycle.start(paths)
             with pytest.raises(Unauthorized):
                 Client(paths.socket).request("GET", "/whoami")

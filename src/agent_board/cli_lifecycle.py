@@ -1,14 +1,18 @@
 """Start and stop the board from the local CLI."""
 
+from contextlib import ExitStack, suppress
+import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 from time import monotonic, sleep
 
+from . import cli_errors
 from .auth import Unauthorized
 from .client import Client, InvalidResponse, Unreachable
-from .errors import BoardError, Busy, NoSession
+from .errors import BoardError, Busy, InvalidInput, NoSession
 from .paths import Paths
 from .server import serve
 from .store_identity import Session
@@ -16,6 +20,9 @@ from .web_startup import OWNER_READY_SECONDS, WebRuntimeStartFailed, WebStartupR
 
 _STOP_SECONDS = 5.0
 _CHECK_SECONDS = 0.05
+_STARTUP_FD_ENV = "_AGENT_BOARD_STARTUP_STATUS_FD"
+_STARTUP_REPORT_BYTES = 512
+_CAPACITY_STARTUP_EXIT = 25
 # Environment variables that agent harnesses (or an inherited board window) set in the shells they run.
 AGENT_MARKERS = (
     "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "BOARD_AS",
@@ -32,10 +39,11 @@ def _reachable(client: Client, deadline: float) -> bool:
     return True
 
 
-def _spawn(paths: Paths) -> subprocess.Popen[bytes]:
+def _spawn(paths: Paths, startup_fd: int) -> subprocess.Popen[bytes]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
     env.update(PYTHONPATH=str(Path(__file__).resolve().parents[1]),
                BOARD_HOME=str(paths.home.absolute()), BOARD_STATE=str(paths.state.absolute()))
+    env[_STARTUP_FD_ENV] = str(startup_fd)
     with paths.detached_log() as log:
         return subprocess.Popen(
             [sys.executable, "-P", "-s", "-m", "agent_board.cli_lifecycle"],
@@ -43,8 +51,22 @@ def _spawn(paths: Paths) -> subprocess.Popen[bytes]:
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
+            pass_fds=(startup_fd,),
             start_new_session=True,
         )
+
+
+def _capacity_startup_error(fd: int) -> InvalidInput | None:
+    try:
+        data = os.read(fd, _STARTUP_REPORT_BYTES + 1)
+        if len(data) > _STARTUP_REPORT_BYTES:
+            return None
+        report = json.loads(data)
+    except (OSError, ValueError):
+        return None
+    if isinstance(report, dict) and (details := cli_errors.capacity_details(report)) is not None:
+        return InvalidInput("Invalid startup capacity", **details)
+    return None
 
 
 def _ensure_listener(paths: Paths) -> None:
@@ -52,20 +74,29 @@ def _ensure_listener(paths: Paths) -> None:
     probe = Client(paths.socket)
     if _reachable(probe, deadline):
         return
-    child = _spawn(paths)
-    while monotonic() < deadline:
-        if _reachable(probe, deadline):
-            return
-        # A concurrent starter may have won the locks but not yet opened its socket.
-        status = child.poll()
-        if status is not None:
-            try:
-                reason = WebStartupReason(status)
-            except ValueError:
-                pass
-            else:
-                raise WebRuntimeStartFailed(reason)
-        sleep(_CHECK_SECONDS)
+    read_fd, write_fd = os.pipe()
+    with ExitStack() as cleanup:
+        cleanup.callback(os.close, read_fd)
+        try:
+            os.set_blocking(read_fd, False)
+            child = _spawn(paths, write_fd)
+        finally:
+            os.close(write_fd)
+        while monotonic() < deadline:
+            if _reachable(probe, deadline):
+                return
+            # A concurrent starter may have won the locks but not yet opened its socket.
+            status = child.poll()
+            if status == _CAPACITY_STARTUP_EXIT and (error := _capacity_startup_error(read_fd)) is not None:
+                raise error
+            if status is not None:
+                try:
+                    reason = WebStartupReason(status)
+                except ValueError:
+                    pass
+                else:
+                    raise WebRuntimeStartFailed(reason)
+            sleep(_CHECK_SECONDS)
     raise Unreachable()
 
 
@@ -193,20 +224,66 @@ def down(paths: Paths, selected: str | None, *, owner: Client | None = None) -> 
     raise Busy()
 
 
+def _startup_report_fd() -> int | None:
+    raw = os.environ.pop(_STARTUP_FD_ENV, "")
+    if not 0 < len(raw) <= 10 or not raw.isascii() or not raw.isdecimal():
+        return None
+    fd = int(raw)
+    if not 3 <= fd <= 2**31 - 1:
+        return None
+    try:
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            return None
+    except OSError:
+        return None
+    try:
+        os.set_inheritable(fd, False)
+        os.set_blocking(fd, False)
+    except OSError:
+        with suppress(OSError):
+            os.close(fd)
+        return None
+    return fd
+
+
 def _detached() -> int:
     paths = Paths()
+    fd = _startup_report_fd()
+
+    def close_report() -> None:
+        nonlocal fd
+        if fd is not None:
+            original, fd = fd, None
+            with suppress(OSError):
+                os.close(original)
+
     try:
         paths.prepare_home()
-        serve(paths.db, detached=True)
+        if fd is None:
+            serve(paths.db, detached=True)
+        else:
+            serve(paths.db, detached=True, on_ready=close_report)
     except WebRuntimeStartFailed as error:
         print(f"{error.code}: {error.reason.code}", file=sys.stderr)
         return error.reason.value
     except BoardError as error:
+        if isinstance(error, InvalidInput) and (details := cli_errors.capacity_details(error.details)) is not None:
+            print(cli_errors.fix_line(error, None), file=sys.stderr)
+            if fd is not None:
+                # One record small enough for an atomic write to this private pipe.
+                data = json.dumps(details, separators=(",", ":")).encode("ascii")
+                if len(data) <= _STARTUP_REPORT_BYTES:
+                    with suppress(OSError):
+                        os.write(fd, data)
+                        return _CAPACITY_STARTUP_EXIT
+            return 3
         print(error.code, file=sys.stderr)
         return 3
     except OSError:
         print("local_files", file=sys.stderr)
         return 3
+    finally:
+        close_report()
     return 0
 
 
