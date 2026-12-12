@@ -1,14 +1,17 @@
 """Wake controls on the authenticated local listener."""
 
 from collections.abc import Callable
+from hashlib import sha256
 import logging
 import sqlite3
 
 from . import store_wake, store_wake_controls as controls
 from .api import _Fields
-from .errors import BoardError, InvalidInput, NotFound
+from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store import Store
 from .store_identity import canonical_name
+from .store_pickup_read import target_for
+from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
 from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
 
 _LOG = logging.getLogger(__name__)
@@ -24,7 +27,7 @@ def _target(values: dict[str, object], actor: str) -> str:
 
 def dispatch(
     store: Store, actor: str, handle: str, method: str, path: str, values: dict[str, object],
-    *, wake_available: bool,
+    *, wake_available: bool, channels: ChannelRegistry | None = None,
 ) -> Reply:
     """Validate a wake action under the caller's authenticated scope.
 
@@ -35,17 +38,38 @@ def dispatch(
     if (method, path) == ("GET", "/wake"):
         _Fields(values, optional=("agent",))
         with store._read():
-            view = controls.show(db, actor, _target(values, actor))
-        if not wake_available and view["wake"] in ("approved", "verified"):
-            view["wake"] = "unavailable"
+            target = _target(values, actor)
+            view = controls.show(db, actor, target)
+            binding = db.execute(
+                """SELECT a.kind, w.method, w.session_handle, w.thread_uuid FROM agents a
+                   LEFT JOIN wake_targets w ON w.agent=a.name WHERE a.name=?""", (target,),
+            ).fetchone()
+            if binding["method"] == "claude_channel":
+                if view["wake"] in ("pending", "approved", "verified") and (
+                    channels is None or not channels.connected(target, binding["session_handle"], binding["thread_uuid"])
+                ):
+                    view.update(wake="unavailable", unavailable_reason="channel_disconnected")
+            elif binding["kind"] == "claude" and binding["method"] is None and view["parent_route"] != "on":
+                view.update(wake="unavailable", unavailable_reason="terminal_channel_required")
+            elif binding["kind"] not in ("claude", "codex") and binding["method"] is None:
+                view.update(wake="unavailable", unavailable_reason="unsupported_tool")
+            elif not wake_available and view["wake"] in ("approved", "verified"):
+                view["wake"] = "unavailable"
         return dict(view), None
     if method != "POST":
         raise NotFound()
     if path == "/wake/enable":
-        thread = _Fields(values, required=("codex_thread",)).text("codex_thread")
+        terminal = "claude_channel" in values
+        key = "claude_channel" if terminal else "codex_thread"
+        thread = _Fields(values, required=(key,)).text(key)
         with store._write() as now:
-            state = store_wake.enable(db, actor, handle, thread, now)
+            method_name = "claude_channel" if terminal else "codex_queue"
+            state = store_wake.enable(db, actor, handle, thread, now, method=method_name)
+            if terminal and (channels is None or not channels.connected(actor, handle, thread)):
+                raise InvalidTransition()
             job = prepare_handshake(db, actor, now) if state == "approved" else None
+        if terminal:
+            return {"agent": actor, "state": state, "method": method_name, "thread": None, "handshake": None}, job
         return {"agent": actor, "state": state, "thread": "…" + thread[-4:], "handshake": None}, job
     if path == "/wake/approve":
         agent = canonical_name(_Fields(values, required=("agent",)).text("agent"))
@@ -93,3 +117,39 @@ def complete(store: Store, reply: Reply, enqueue: Callable[[HandshakeReservation
             # Startup recovery settles outstanding reservations if the store is unavailable.
             _LOG.error("wake_enqueue_settle_failed")
     return result
+
+def register_channel(
+    store: Store, channels: ChannelRegistry, actor: str, handle: str, values: dict[str, object],
+) -> Connector:
+    """Check membership and persisted ownership before admitting a live poll."""
+    fields = _Fields(values, required=("binding", "instance"))
+    binding = fields.text("binding")
+    with store._read():
+        db = store._db
+        store_wake._require_live_kind(db, actor, handle, "claude")
+        holder = db.execute("SELECT agent,session_handle,method FROM wake_targets WHERE thread_uuid=?", (binding,)).fetchone()
+        if holder is not None and (holder["agent"], holder["session_handle"], holder["method"]) != (actor, handle, "claude_channel"):
+            raise NotAllowed()
+        return channels.register(actor, handle, binding, fields.text("instance"))
+
+
+def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> bool:
+    """Recheck the attempt and target after waiting, just before writing the doorbell."""
+    with store._read() as now:
+        db = store._db
+        row = db.execute(
+            """SELECT a.stage,a.pickup_id,w.state,w.nonce_hash,w.nonce_until FROM wake_attempts a
+               JOIN wake_targets w ON w.agent=a.agent
+               WHERE a.id=? AND a.agent=? AND a.state='dispatching' AND w.method='claude_channel'
+                 AND w.session_handle=? AND w.thread_uuid=? AND w.approved_by IS NOT NULL""",
+            (notice.attempt_id, lease.actor, lease.handle, lease.binding),
+        ).fetchone()
+        if row is None:
+            return False
+        if notice.nonce is not None:
+            return bool(row["stage"] == "H" and row["state"] == "approved" and row["nonce_until"]
+                        and row["nonce_until"] > now and row["nonce_hash"] == sha256(notice.nonce.encode()).hexdigest()
+                        and store_wake._member_somewhere(db, lease.actor))
+        return bool(row["stage"] in ("W", "1") and row["state"] == "verified"
+                    and target_for(db, row["pickup_id"]) == lease.actor
+                    and store_wake._dispatch_current(db, lease.actor, row["pickup_id"]))

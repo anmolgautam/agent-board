@@ -345,7 +345,7 @@ def wait_for_page(
                 reader_path = board._database_path or Path(board.store._db.execute("PRAGMA database_list").fetchone()["file"])
             observation = board.capture_seen(actor, session.handle) if observe is not None else None
         previous = board._waits.get(actor)
-        if previous is None and len(board._waits) >= board._max_waiters:
+        if previous is None and len(board._waits) + board._channel_waits >= board._max_waiters:
             raise TooManyWaiters()
         if previous is not None:
             if previous.handle == ticket.handle and previous.blocked_since is not None:

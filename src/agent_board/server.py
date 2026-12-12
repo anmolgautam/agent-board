@@ -29,7 +29,7 @@ from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
 from .errors import (
     BoardError, Busy, ClaimLost, InvalidInput, InvalidTransition, NotAllowed, NotFound, PickupRuntimeStartFailed,
-    TooLarge,
+    TooLarge, TooManyWaiters,
 )
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
@@ -265,6 +265,38 @@ class _Handler(BaseHTTPRequestHandler):
         self._seen = seen
         self.board.record_seen(seen)
 
+    def _channel_poll(self, session: Session, values: dict[str, object]) -> None:
+        from . import api_wake
+
+        board = self.board
+        channels = board.pickup_runtime.channels
+        with board._changed, board.store.authenticated(session) as agent:
+            if board._closing or len(board._waits) + board._channel_waits >= board._max_waiters:
+                raise TooManyWaiters()
+            lease = api_wake.register_channel(board.store, channels, agent.name, session.handle, values)
+            board._channel_waits += 1
+        try:
+            offer = channels.receive(lease)
+            if offer is None:
+                self._send(HTTPStatus.OK, {"notification": None})
+                return
+            from .store_wake_delivery import DeliveryOutcome
+            outcome: DeliveryOutcome = "cancelled"
+            try:
+                with board.store.authenticated(session):
+                    allowed = api_wake.current_notice(board.store, lease, offer.notice)
+                if not allowed:
+                    self._send(HTTPStatus.OK, {"notification": None})
+                    return
+                outcome = "ambiguous"
+                if self._send(HTTPStatus.OK, {"notification": offer.notice.payload()}):
+                    outcome = "sent"
+            finally:
+                channels.complete(offer, outcome)
+        finally:
+            with board._changed:
+                board._channel_waits -= 1
+
     def _dispatch(self, *, write: bool) -> None:
         self._seen = None
         sent = False
@@ -331,6 +363,9 @@ class _Handler(BaseHTTPRequestHandler):
                 session = session_proof(self.headers) if suite_heartbeat else self._request_proof()
                 if not write and path == "/who":
                     result = server_presence.who(self.board, session, query)
+                elif write and path == "/wake/channel/next":
+                    self._channel_poll(session, values)
+                    return
                 elif path == "/wake" or path.startswith("/wake/"):
                     from . import api_wake
 
@@ -338,7 +373,7 @@ class _Handler(BaseHTTPRequestHandler):
                         self._seen = self.board.capture_seen(agent.name, session.handle)
                         reply = api_wake.dispatch(
                             self.board.store, agent.name, session.handle, self.command, path, values,
-                            wake_available=self.board.pickup_runtime.wake_available,
+                            wake_available=self.board.pickup_runtime.wake_available, channels=self.board.pickup_runtime.channels,
                         )
                     result = api_wake.complete(self.board.store, reply, self.board.pickup_runtime.enqueue_handshake)
                 elif not write and path == "/wait/stream":
@@ -493,6 +528,7 @@ class BoardService:
         self._changed = Condition()
         self._notification_generation = 0
         self.build_id = build_id()
+        self._channel_waits = 0
         self._max_waiters = server_wait.waiter_limit(_MAX_CONNECTIONS)
         self._waits: dict[str, WaitTicket] = {}
         self._wait_windows: dict[str, server_wait.WaitWindow] = {}

@@ -1,7 +1,9 @@
 """Connect committed pickup reservations to the bounded local worker."""
 
 from collections.abc import Callable
+from dataclasses import dataclass, field
 import logging
+import sqlite3
 from pathlib import Path
 from threading import Lock
 from typing import Protocol
@@ -11,13 +13,21 @@ from .paths import Paths
 from .pickup_scheduler import PickupScheduler
 from .pickup_worker import PickupWorker
 from .store import Store
-from .store_pickup_due import Reserve
+from .store_pickup_due import Reserve, WakeStage
+from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
 from .wake_codex import HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
 
 _WAKE_TIMEOUT = 15.0
 _LOG = logging.getLogger(__name__)
 _Reservation = store_wake.Reservation | HandshakeReservation
+
+
+@dataclass(frozen=True, slots=True)
+class _TerminalJob:
+    handle: str = field(repr=False)
+    binding: str = field(repr=False)
+    notice: ChannelNotice = field(repr=False)
 
 
 class ReminderRunner(Protocol):
@@ -48,11 +58,31 @@ class PickupRuntime:
         self._started = False
         self._closing = False
         self._wake_available = False
+        self.channels = ChannelRegistry()
+        self._reserve = reserve
         self._worker: PickupWorker[_Reservation] = PickupWorker(self._dispatch, self._cancel, self._overflow)
         self._scheduler = PickupScheduler(
-            lambda: store.pickup_due(reserve=reserve if self._wake_available else None),
+            lambda: store.pickup_due(reserve=self._enabled_reserver()),
             notify_waiters, self._submit, self._cancel,
         )
+
+    def _enabled_reserver(self) -> Reserve | None:
+        if self._wake_available:
+            return self._reserve
+        if not self.channels.active():
+            return None
+
+        def terminal_only(db: sqlite3.Connection, pickup_id: int, stage: WakeStage, agent: str, now: float) -> object | None:
+            target = db.execute("SELECT method FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+            if target is None or target["method"] != "claude_channel":
+                return None
+            return self._reserve(db, pickup_id, stage, agent, now)
+
+        return terminal_only
+
+    def channel_connected(self, actor: str, handle: str, binding: str) -> bool:
+        """Test whether this exact terminal binding has a live connector."""
+        return self.channels.connected(actor, handle, binding)
 
     @property
     def wake_available(self) -> bool:
@@ -90,6 +120,7 @@ class PickupRuntime:
         """
         with self._lifecycle:
             self._closing = True
+        self.channels.close()
         if not self._shutdown.acquire(blocking=False):
             return False
         try:
@@ -112,11 +143,17 @@ class PickupRuntime:
 
     def enqueue_handshake(self, reservation: HandshakeReservation) -> bool:
         """Offer a committed and still-current handshake to the worker."""
-        if not self._wake_available:
+        with self._store._read() as now:
+            binding = self._store._db.execute(
+                "SELECT method,session_handle,thread_uuid FROM wake_targets WHERE agent=?", (reservation.agent,),
+            ).fetchone()
+            available = self._wake_available
+            if binding is not None and binding["method"] == "claude_channel":
+                available = self.channel_connected(reservation.agent, binding["session_handle"], binding["thread_uuid"])
+            current = store_wake_delivery.handshake_is_current(self._store._db, reservation, now)
+        if not available:
             self._settle(reservation, "reserved", "unavailable")
             return False
-        with self._store._read() as now:
-            current = store_wake_delivery.handshake_is_current(self._store._db, reservation, now)
         if not current:
             self._cancel(reservation)
             return False
@@ -143,16 +180,26 @@ class PickupRuntime:
         with self._store._write() as now:
             return store_wake_delivery.begin_reminder(self._store._db, reservation, now)
 
-    def _job(self, reservation: _Reservation) -> WakeJob | HandshakeJob | None:
+    def _job(self, reservation: _Reservation) -> WakeJob | HandshakeJob | _TerminalJob | None:
         config = self._paths.codex_path_file
         cwd = self._paths.state
         if isinstance(reservation, HandshakeReservation):
             with self._store._write() as now:
-                thread_id = store_wake_delivery.begin_handshake(self._store._db, reservation, now)
-            return None if thread_id is None else HandshakeJob(thread_id, reservation.nonce, config, cwd)
+                db = self._store._db
+                thread_id = store_wake_delivery.begin_handshake(db, reservation, now)
+                if thread_id is None:
+                    return None
+                binding = db.execute("SELECT method,session_handle FROM wake_targets WHERE agent=?", (reservation.agent,)).fetchone()
+                if binding["method"] == "claude_channel":
+                    return _TerminalJob(binding["session_handle"], thread_id,
+                                        ChannelNotice(reservation.attempt_id, nonce=reservation.nonce))
+            return HandshakeJob(thread_id, reservation.nonce, config, cwd)
         delivery = self._begin_reminder(reservation)
         if delivery is None:
             return None
+        if delivery.method == "claude_channel":
+            return _TerminalJob(delivery.session_handle, delivery.thread_id,
+                                ChannelNotice(reservation.attempt_id, event_number=delivery.event_number))
         return WakeJob(delivery.event_number, delivery.thread_id, config, cwd)
 
     def _dispatch(self, reservation: _Reservation) -> None:
@@ -162,11 +209,16 @@ class PickupRuntime:
         outcome: DeliveryOutcome = "ambiguous"
         exit_class = "-"
         try:
-            result = self._runner(job, timeout=_WAKE_TIMEOUT)
-            outcome = result.outcome
-            exit_class = result.exit_class or "-"
+            if isinstance(job, _TerminalJob):
+                outcome = self.channels.send(reservation.agent, job.handle, job.binding, job.notice, timeout=_WAKE_TIMEOUT)
+            else:
+                result = self._runner(job, timeout=_WAKE_TIMEOUT)
+                outcome = result.outcome
+                exit_class = result.exit_class or "-"
         finally:
             request = f"e-{job.event_number}" if isinstance(job, WakeJob) else "-"
+            if isinstance(job, _TerminalJob) and job.notice.event_number is not None:
+                request = f"e-{job.notice.event_number}"
             stage = reservation.stage if isinstance(reservation, store_wake.Reservation) else "H"
             _LOG.info(
                 "wake_attempt agent=%s request=%s stage=%s outcome=%s exit=%s",

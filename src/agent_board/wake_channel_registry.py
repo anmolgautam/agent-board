@@ -1,0 +1,155 @@
+"""Hand off one committed wake attempt to one authenticated terminal connector."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+import re
+from threading import Condition
+from time import monotonic
+
+from .errors import InvalidInput, InvalidTransition, NotAllowed, TooManyWaiters
+from .store_wake_delivery import DeliveryOutcome
+
+POLL_SECONDS = 25.0
+LEASE_SECONDS = 2 * POLL_SECONDS
+_MAX_CHANNELS = 8
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ChannelNotice:
+    """The only two forms of content that can cross the channel."""
+
+    attempt_id: int
+    event_number: int | None = None
+    nonce: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.event_number is None) == (self.nonce is None):
+            raise InvalidInput()
+        if self.event_number is not None and (type(self.event_number) is not int or self.event_number < 1):
+            raise InvalidInput()
+        if self.nonce is not None and not re.fullmatch(r"w-[0-9a-f]{16}", self.nonce):
+            raise InvalidInput()
+
+    def payload(self) -> dict[str, str]:
+        """Return a fixed-shape event reference or one-use handshake."""
+        if self.nonce is not None:
+            return {"confirm": self.nonce}
+        return {"event_id": f"e-{self.event_number}"}
+
+
+@dataclass(slots=True, repr=False)
+class Offer:
+    """An in-flight dispatch, settled on the board's write to the connector."""
+
+    notice: ChannelNotice
+    taken: bool = False
+    outcome: DeliveryOutcome | None = None
+
+
+@dataclass(slots=True, eq=False, repr=False)
+class Connector:
+    """One bounded, process-local lease, tied to an exact authenticated window."""
+
+    actor: str
+    handle: str
+    binding: str
+    instance: str
+    expires: float
+    polling: bool = False
+    offer: Offer | None = None
+
+
+class ChannelRegistry:
+    """A bounded rendezvous. Only the store retains attempts across a restart."""
+
+    def __init__(self, *, clock: Callable[[], float] = monotonic) -> None:
+        self._clock = clock
+        self._changed = Condition()
+        self._leases: dict[str, Connector] = {}
+        self._closed = False
+
+    def register(self, actor: str, handle: str, binding: str, instance: str) -> Connector:
+        """Admit one poll from a specific process and refuse competing registrations."""
+        if not _UUID.fullmatch(binding) or not _UUID.fullmatch(instance):
+            raise InvalidInput()
+        with self._changed:
+            now = self._clock()
+            for key, existing in list(self._leases.items()):
+                if existing.expires <= now:
+                    del self._leases[key]
+            lease = self._leases.get(binding)
+            if self._closed:
+                raise InvalidTransition()
+            if lease is None:
+                if len(self._leases) >= _MAX_CHANNELS:
+                    raise TooManyWaiters()
+                if any(item.actor == actor and item.handle == handle for item in self._leases.values()):
+                    raise InvalidTransition()
+                lease = Connector(actor, handle, binding, instance, now + LEASE_SECONDS)
+                self._leases[binding] = lease
+            if (lease.actor, lease.handle) != (actor, handle):
+                raise NotAllowed()
+            if lease.instance != instance or lease.polling:
+                raise InvalidTransition()
+            lease.expires = now + LEASE_SECONDS
+            lease.polling = True
+            return lease
+
+    def active(self) -> bool:
+        """Return whether any terminal can currently receive a wake."""
+        with self._changed:
+            return any(lease.expires > self._clock() for lease in self._leases.values())
+
+    def connected(self, actor: str, handle: str, binding: str) -> bool:
+        """Report whether this exact window has a current lease."""
+        with self._changed:
+            lease = self._leases.get(binding)
+            return bool(lease and (lease.actor, lease.handle) == (actor, handle) and lease.expires > self._clock())
+
+    def receive(self, lease: Connector, *, timeout: float = POLL_SECONDS) -> Offer | None:
+        """Hold a single poll without a database lock, then take an offer at most once."""
+        with self._changed:
+            try:
+                self._changed.wait_for(lambda: lease.offer is not None or self._closed, timeout)
+                offer = lease.offer
+                if self._closed or self._leases.get(lease.binding) is not lease or offer is None:
+                    return None
+                lease.offer = None
+                offer.taken = True
+                return offer
+            finally:
+                lease.polling = False
+
+    def send(self, actor: str, handle: str, binding: str, notice: ChannelNotice, *, timeout: float) -> DeliveryOutcome:
+        """Offer the worker's current attempt. Never keep it for a replacement connector."""
+        with self._changed:
+            if not self.connected(actor, handle, binding):
+                return "unavailable"
+            lease = self._leases[binding]
+            if lease.offer is not None:
+                return "rate_limited"
+            offer = Offer(notice)
+            lease.offer = offer
+            self._changed.notify_all()
+            try:
+                self._changed.wait_for(lambda: offer.outcome is not None or self._closed, timeout)
+                if offer.outcome is not None:
+                    return offer.outcome
+                return "ambiguous" if offer.taken else "timeout"
+            finally:
+                if lease.offer is offer:
+                    lease.offer = None
+
+    def complete(self, offer: Offer, outcome: DeliveryOutcome) -> None:
+        """Notify the dispatcher when the bounded connector response finishes."""
+        with self._changed:
+            offer.outcome = outcome
+            self._changed.notify_all()
+
+    def close(self) -> None:
+        """Release all pollers and dispatchers when the board stops."""
+        with self._changed:
+            self._closed = True
+            self._leases.clear()
+            self._changed.notify_all()
