@@ -1082,6 +1082,7 @@ export interface components {
             /** Tool Name */
             tool_name?: string | null;
             unread: components["schemas"]["PresenceCount"];
+            wake?: components["schemas"]["PresenceWake"] | null;
         };
         /**
          * PresencePage
@@ -1102,6 +1103,19 @@ export interface components {
             request_event: string;
             /** Task */
             task: string;
+        };
+        /**
+         * PresenceWake
+         * @description An agent's public direct wake state and optional recovery reason.
+         */
+        PresenceWake: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "pending" | "approved" | "verified" | "off" | "stale" | "failed" | "unavailable";
+            /** Unavailable Reason */
+            unavailable_reason?: ("terminal_channel_required" | "channel_disconnected" | "unsupported_tool" | "codex_unavailable") | null;
         };
         /**
          * Prose

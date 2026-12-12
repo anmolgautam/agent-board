@@ -1773,6 +1773,16 @@
           },
           "unread": {
             "$ref": "#/components/schemas/PresenceCount"
+          },
+          "wake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PresenceWake"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1840,6 +1850,47 @@
           "request_event"
         ],
         "title": "PresenceReview",
+        "type": "object"
+      },
+      "PresenceWake": {
+        "additionalProperties": false,
+        "description": "An agent's public direct wake state and optional recovery reason.",
+        "properties": {
+          "state": {
+            "enum": [
+              "pending",
+              "approved",
+              "verified",
+              "off",
+              "stale",
+              "failed",
+              "unavailable"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "terminal_channel_required",
+                  "channel_disconnected",
+                  "unsupported_tool",
+                  "codex_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "PresenceWake",
         "type": "object"
       },
       "Prose": {

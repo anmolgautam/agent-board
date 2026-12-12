@@ -170,6 +170,11 @@ def _assert_public_keys(value):
             "token",
             "cookie_key",
             "login_code",
+            "thread_uuid",
+            "binding",
+            "nonce",
+            "nonce_hash",
+            "session_handle",
             "recipients",
             "window_id",
             "selector",
@@ -207,6 +212,129 @@ def test_public_projections_omit_internal_metadata(http_board):
         assert str(http_board.repo) not in serialized
         _assert_public_keys(reply.data)
         assert reply.headers["Cache-Control"] == "no-store"
+
+
+def test_presence_reports_live_wake_without_binding_details(http_board, monkeypatch):
+    import json
+    import sqlite3
+    from contextlib import closing
+    from uuid import uuid4
+
+    from agent_board.pickup_runtime import PickupRuntime
+    from agent_board.store_threads import Boards
+    from agent_board.web_api.context import ApiState
+    from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER
+
+    claude_binding, codex_binding, other_session_binding = str(uuid4()), str(uuid4()), str(uuid4())
+    nonce_hash = "private-synthetic-nonce-hash"
+    with closing(sqlite3.connect(http_board.database)) as db, db:
+        claude_handle = db.execute("SELECT handle FROM sessions WHERE name=?", (COORDINATOR,)).fetchone()[0]
+        db.execute("UPDATE agents SET kind='cursor' WHERE name=?", (OBSERVER,))
+        db.executemany(
+            """INSERT INTO wake_targets(agent, method, thread_uuid, state, session_handle, nonce_hash, set_at)
+               VALUES (?, ?, ?, ?, (SELECT handle FROM sessions WHERE name=?), ?, ?)""",
+            [
+                (COORDINATOR, "claude_channel", claude_binding, "verified", COORDINATOR, nonce_hash, 100),
+                (BUILDER, "codex_queue", codex_binding, "verified", BUILDER, None, 100),
+                (REPLACEMENT, "none", None, "off", REPLACEMENT, None, 100),
+            ],
+        )
+    connected = True
+    codex_available = False
+    checks = []
+
+    def channel_connected(runtime, agent, handle, binding):
+        checks.append((agent, handle, binding))
+        return connected
+
+    monkeypatch.setattr(PickupRuntime, "channel_connected", channel_connected, raising=False)
+    monkeypatch.setattr(PickupRuntime, "wake_available", property(lambda self: codex_available))
+    headers = http_board.owner_headers()
+
+    def read():
+        response = http_board.call("GET", "/api/v1/presence", headers=headers)
+        assert response.status == 200
+        serialized = json.dumps(response.data)
+        for marker in (claude_binding, codex_binding, other_session_binding, nonce_hash, claude_handle):
+            assert marker not in serialized
+        _assert_public_keys(response.data)
+        return {item["name"]: item["wake"] for item in response.data["items"]}
+
+    rows = read()
+    assert rows[COORDINATOR] == {"state": "verified", "unavailable_reason": None}
+    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required"}
+    assert rows[OBSERVER] == {"state": "unavailable", "unavailable_reason": "unsupported_tool"}
+    assert rows[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable"}
+    assert rows[REPLACEMENT] == {"state": "off", "unavailable_reason": None}
+    assert checks == [(COORDINATOR, claude_handle, claude_binding)]
+
+    connected = False
+    codex_available = True
+    rows = read()
+    assert rows[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected"}
+    assert rows[BUILDER] == {"state": "verified", "unavailable_reason": None}
+
+    with closing(sqlite3.connect(http_board.database)) as db, db:
+        db.execute(
+            """INSERT INTO wake_targets(agent, method, thread_uuid, state, session_handle, set_at)
+               VALUES (?, 'claude_channel', ?, 'pending', ?, 100)""",
+            (REVIEWER, other_session_binding, claude_handle),
+        )
+        db.execute("UPDATE wake_targets SET state='pending' WHERE agent=?", (COORDINATOR,))
+    connected = True
+    checks.clear()
+    rows = read()
+    assert rows[COORDINATOR] == {"state": "pending", "unavailable_reason": None}
+    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required"}
+    assert checks == [(COORDINATOR, claude_handle, claude_binding)]
+
+    monkeypatch.setattr(ApiState, "_visibility", lambda _: Boards(frozenset()))
+    checks.clear()
+    assert read() == {}
+    assert checks == []
+
+
+def test_presence_wake_falls_back_without_live_runtime(board):
+    import asyncio
+    from uuid import uuid4
+
+    from agent_board.store_threads import AllBoards
+    from agent_board.web_api.boards import list_presence
+    from agent_board.web_api.context import ApiContext, BootstrapCache
+    from agent_board.web_api.pagination import BoardPageQuery, CursorCodec
+    from agent_board.web_api.reader import ReadPool
+    from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER
+
+    with board.store._write():
+        db = board.store._db
+        db.executemany(
+            """INSERT INTO wake_targets(agent, method, thread_uuid, state, session_handle, set_at)
+               VALUES (?, ?, ?, ?, (SELECT handle FROM sessions WHERE name=?), ?)""",
+            [
+                (BUILDER, "codex_queue", str(uuid4()), "verified", BUILDER, 100),
+                (COORDINATOR, "claude_channel", str(uuid4()), "approved", COORDINATOR, 100),
+                (REVIEWER, "claude_channel", str(uuid4()), "pending", REVIEWER, 100),
+                (OBSERVER, "claude_channel", str(uuid4()), "stale", OBSERVER, 100),
+                (REPLACEMENT, "parent", None, "off", REPLACEMENT, 100),
+            ],
+        )
+    pool = ReadPool(board.path)
+    context = ApiContext(
+        AllBoards(), "generation", CursorCodec(b"x" * 32, "generation"),
+        board.clock.now(), BootstrapCache().bind(b"principal"), lambda: None, pool, lambda: None,
+    )
+    pool.start()
+    try:
+        page = asyncio.run(list_presence(context, BoardPageQuery()))
+    finally:
+        pool.close()
+        pool.wait_closed()
+    wakes = {item.name: item.wake.model_dump() if item.wake is not None else None for item in page.items}
+    assert wakes[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable"}
+    assert wakes[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected"}
+    assert wakes[REVIEWER] == {"state": "unavailable", "unavailable_reason": "channel_disconnected"}
+    assert wakes[OBSERVER] == {"state": "stale", "unavailable_reason": None}
+    assert wakes[REPLACEMENT] is None
 
 
 def test_hidden_and_missing_resources_indistinguishable(http_board, monkeypatch):

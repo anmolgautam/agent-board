@@ -27,6 +27,8 @@ from .reader import ReadPool
 if TYPE_CHECKING:
     from ..server import BoardService
 
+ChannelConnected = Callable[[str, str, str], bool]
+
 
 class BootstrapCache:
     """Keep private watermarks for one service generation, bounded by age and count."""
@@ -92,6 +94,13 @@ class ApiContext:
     def validate(self) -> None:
         """Recheck the admitted cookie and visibility against in-memory owner state."""
         self._validate()
+
+    def wake_runtime(self) -> tuple[bool, ChannelConnected | None]:
+        """Return the live wake capabilities, or their detached defaults."""
+        if self._service is None:
+            return False, None
+        runtime = self._service.pickup_runtime
+        return runtime.wake_available, getattr(runtime, "channel_connected", None)
 
     async def compute[T](self, work: Callable[[], T]) -> T:
         """Run bounded computation outside the reader snapshot."""

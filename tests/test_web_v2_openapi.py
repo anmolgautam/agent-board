@@ -11,6 +11,23 @@ def test_checked_in_openapi_matches_offline_export():
     assert OPENAPI.read_bytes() == expected
 
 
+def test_presence_schema_exposes_only_public_wake_state_and_reason():
+    import json
+
+    models = json.loads(openapi_bytes())["components"]["schemas"]
+    item = models["PresenceItem"]
+    assert "wake" not in item["required"]
+    assert item["properties"]["wake"]["anyOf"] == [
+        {"$ref": "#/components/schemas/PresenceWake"}, {"type": "null"},
+    ]
+    wake = models["PresenceWake"]["properties"]
+    assert set(wake) == {"state", "unavailable_reason"}
+    assert set(wake["state"]["enum"]) == {"pending", "approved", "verified", "off", "stale", "failed", "unavailable"}
+    assert set(wake["unavailable_reason"]["anyOf"][0]["enum"]) == {
+        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable",
+    }
+
+
 def test_docs_schema_exposes_raw_media_json_errors_and_typed_fields():
     import json
 

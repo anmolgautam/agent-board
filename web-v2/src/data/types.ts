@@ -133,6 +133,8 @@ export interface NotListening {
   reason: "action" | "inbox_backlog";
 }
 
+export type PresenceWake = components["schemas"]["PresenceWake"];
+
 export interface PresenceItem {
   claims: Array<PresenceClaim>;
   claims_more: boolean;
@@ -149,6 +151,7 @@ export interface PresenceItem {
   status_since: string | null;
   team: string | null;
   unread: PresenceCount;
+  wake?: PresenceWake | null;
 }
 
 export interface PresenceReview {
