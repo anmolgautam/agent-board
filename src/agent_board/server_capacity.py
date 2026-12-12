@@ -30,11 +30,14 @@ _OVERLOAD_RESPONSE = (
 
 MAX_ATTACHMENT_UPLOADS = 4
 MAX_ATTACHMENT_DOWNLOADS = 8
+MAX_OWNER_ATTACHMENT_DOWNLOADS = 4
 
 # Each waiter needs a socket and may hold a short-lived SQLite WAL reader.
 _FDS_PER_WAITER = 3
 # Each transfer may hold a socket and two file descriptors.
 _FDS_PER_TRANSFER = 3
+# Owner file reads also admit an independent SQLite WAL reader.
+_FDS_PER_OWNER_TRANSFER = 5
 _FD_HEADROOM = 64
 _FD_DIRECTORIES = ("/proc/self/fd", "/dev/fd")
 
@@ -84,6 +87,7 @@ def connection_limits() -> tuple[int, int]:
     waiters = _capacity("BOARD_MAX_WAITERS", 128, 1024)
     requests = _capacity("BOARD_MAX_REQUESTS", 32, 256)
     transfer_fds = (MAX_ATTACHMENT_UPLOADS + MAX_ATTACHMENT_DOWNLOADS) * _FDS_PER_TRANSFER
+    transfer_fds += MAX_OWNER_ATTACHMENT_DOWNLOADS * _FDS_PER_OWNER_TRANSFER
     required = _open_fd_count() + waiters * _FDS_PER_WAITER + requests + transfer_fds + _FD_HEADROOM
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     if hard != resource.RLIM_INFINITY and hard < required:

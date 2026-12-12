@@ -28,7 +28,7 @@ def limits(monkeypatch):
 
 def test_default_fits_when_soft_limit_matches_budget(limits):
     get_limit, set_limit, _ = limits
-    get_limit.return_value = (548, 1024)
+    get_limit.return_value = (568, 1024)
     assert server_capacity.connection_limits() == (128, 32)
     get_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE)
     set_limit.assert_not_called()
@@ -38,7 +38,7 @@ def test_default_raises_soft_limit_only_as_much_as_needed(limits):
     _, set_limit, open_count = limits
     open_count.return_value = 72
     assert server_capacity.connection_limits() == (128, 32)
-    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (588, 1024))
+    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (608, 1024))
 
 
 @pytest.mark.parametrize(("uploads", "downloads", "additional_fds"), [(0, 0, 0), (4, 0, 12), (0, 8, 24), (4, 8, 36)])
@@ -47,13 +47,21 @@ def test_reserves_three_descriptors_per_transfer(monkeypatch, limits, uploads, d
     monkeypatch.setattr(server_capacity, "MAX_ATTACHMENT_UPLOADS", uploads)
     monkeypatch.setattr(server_capacity, "MAX_ATTACHMENT_DOWNLOADS", downloads)
     assert server_capacity.connection_limits() == (128, 32)
-    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (512 + additional_fds, 1024))
+    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (532 + additional_fds, 1024))
+
+
+@pytest.mark.parametrize(("slots", "extra"), [(0, 0), (1, 5), (4, 20)])
+def test_reserves_five_descriptors_per_owner_file_slot(monkeypatch, limits, slots, extra):
+    _, set_limit, _ = limits
+    monkeypatch.setattr(server_capacity, "MAX_OWNER_ATTACHMENT_DOWNLOADS", slots)
+    assert server_capacity.connection_limits() == (128, 32)
+    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (548 + extra, 1024))
 
 
 @pytest.mark.parametrize(("waiters", "requests"), [(1, 1), (1024, 256)])
 def test_accepts_capacity_boundaries(monkeypatch, limits, waiters, requests):
     get_limit, set_limit, _ = limits
-    required = 32 + 3 * waiters + requests + 36 + 64
+    required = 32 + 3 * waiters + requests + 36 + 20 + 64
     get_limit.return_value = (65, required)
     monkeypatch.setenv("BOARD_MAX_WAITERS", str(waiters))
     monkeypatch.setenv("BOARD_MAX_REQUESTS", str(requests))
@@ -84,7 +92,7 @@ def test_rejects_invalid_env_before_inspecting_resources(monkeypatch, limits, se
     open_count.assert_not_called()
 
 
-@pytest.mark.parametrize(("waiters", "requests", "required"), [(128, 32, 548), (1024, 256, 3460)])
+@pytest.mark.parametrize(("waiters", "requests", "required"), [(128, 32, 568), (1024, 256, 3480)])
 def test_low_hard_limit_refuses_without_clamping(monkeypatch, limits, waiters, requests, required):
     get_limit, set_limit, _ = limits
     get_limit.return_value = (128, required - 1)
@@ -106,7 +114,7 @@ def test_unlimited_hard_limit_allows_raise_and_unlimited_soft_needs_none(monkeyp
     open_count.return_value = 72
     get_limit.return_value = (256, infinity)
     assert server_capacity.connection_limits() == (128, 32)
-    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (588, infinity))
+    set_limit.assert_called_once_with(server_capacity.resource.RLIMIT_NOFILE, (608, infinity))
 
     set_limit.reset_mock()
     get_limit.return_value = (infinity, infinity)
@@ -123,7 +131,7 @@ def test_kernel_refusal_reports_only_safe_limits(limits, failure):
     with pytest.raises(InvalidInput) as caught:
         server_capacity.connection_limits()
     assert caught.value.details == {
-        "why": "fd_limit_too_low", "required": 588, "soft": 256, "hard": None,
+        "why": "fd_limit_too_low", "required": 608, "soft": 256, "hard": None,
     }
     assert "private detail" not in str(caught.value)
     assert caught.value.__suppress_context__

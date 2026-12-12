@@ -51,7 +51,7 @@ cli_lifecycle.serve = fail_capacity
 sys.exit(cli_lifecycle._detached())
 """
 _FD_LIMIT_ERROR = (
-    "invalid_input: fd_limit_too_low. Need 588 open file descriptors"
+    "invalid_input: fd_limit_too_low. Need 608 open file descriptors"
     " (soft limit 128, hard limit 587). Lower BOARD_MAX_WAITERS or BOARD_MAX_REQUESTS.\n"
 )
 
@@ -216,7 +216,7 @@ def test_owner_up_reports_detached_capacity_failure_without_relaying_logs(monkey
 
 def test_foreground_serve_reports_capacity_failure_using_the_same_hint(monkeypatch, browser):
     def fail(*args, **kwargs):
-        raise InvalidInput("PRIVATE-ERROR-TEXT", why="fd_limit_too_low", required=588, soft=128, hard=587)
+        raise InvalidInput("PRIVATE-ERROR-TEXT", why="fd_limit_too_low", required=608, soft=128, hard=587)
 
     monkeypatch.setattr(cli, "serve", fail)
     assert run_cli(monkeypatch, "serve", tty=False) == (3, "", _FD_LIMIT_ERROR)
