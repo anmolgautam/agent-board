@@ -51,7 +51,7 @@ it("tells the story in five beats, filled to the state's beat, each linked to it
   await open();
   const line = screen.getByRole("list", { name: "Story" });
   const beats = within(line).getAllByRole("listitem");
-  expect(beats.map((item) => item.textContent)).toEqual(["Brief23:11", "Claim23:11", "Build2 commits", "ReviewPassed", "Mergeobserver"]);
+  expect(beats.map((item) => item.textContent)).toEqual(["Brief23:11", "Claim23:11", "Build1 fix round", "ReviewPassed", "Mergeobserver"]);
   expect(beats[3].getAttribute("aria-current")).toBe("step");
   expect(within(line).getByRole("link", { name: /^Build/ }).getAttribute("href")).toBe("/tasks/T71#m-qa");
   expect(within(line).queryByRole("link", { name: /^Merge/ })).toBeNull();

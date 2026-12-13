@@ -40,7 +40,7 @@ const BEATS: PageBeats = {
   nodes: [
     { beat: "brief", state: "done", anchor: "m-brief", fact: { text: "09:02", mono: true } },
     { beat: "claim", state: "done", anchor: "m-claim", fact: { text: "09:12", mono: true } },
-    { beat: "build", state: "current", anchor: "m-qa", fact: { text: "3 commits" } },
+    { beat: "build", state: "current", anchor: "m-qa", fact: { text: "2 fix rounds" } },
     { beat: "review", state: "upcoming" },
     { beat: "merge", state: "upcoming" },
   ],
@@ -51,7 +51,7 @@ describe("StoryLine", () => {
     render(<StoryLine beats={BEATS} taskId="T251" />);
     const line = screen.getByRole("list", { name: "Story" });
     const items = within(line).getAllByRole("listitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Brief09:02", "Claim09:12", "Build3 commits", "Review", "Merge"]);
+    expect(items.map((item) => item.textContent)).toEqual(["Brief09:02", "Claim09:12", "Build2 fix rounds", "Review", "Merge"]);
     expect(items[2].getAttribute("aria-current")).toBe("step");
     expect(line.closest("[data-fill]")?.getAttribute("data-fill")).toBe("1");
     expect(line.closest("[data-fill]")?.getAttribute("data-pending")).toBe("2");

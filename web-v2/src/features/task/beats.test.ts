@@ -63,7 +63,7 @@ describe("page beats", () => {
     ]);
     expect(beats.nodes.map((node) => node.anchor)).toEqual(["m-brief", "m-claim", "m-qa", "m-review", "m-pr"]);
     expect(beats.nodes[0].fact).toEqual({ text: "23:11", mono: true });
-    expect(beats.nodes[2].fact).toEqual({ text: "2 commits" });
+    expect(beats.nodes[2].fact).toEqual({ text: "1 fix round" });
     expect(beats.nodes[3].fact).toEqual({ text: "Passed" });
     expect(beats.nodes[4].fact).toEqual({ text: "observer" });
   });
@@ -90,6 +90,34 @@ describe("page beats", () => {
     const beats = pageBeats({ detail: open, story: buildStory(events), events });
     expect(beats.nodes.map((node) => node.state)).toEqual(["done", "done", "done", "current", "upcoming"]);
     expect(beats.nodes[3].fact).toEqual({ text: "Your decision", short: "You", owner: true });
+  });
+
+  it("pauses an owner decision at the latest beat the work reached, from ready or from fixing", () => {
+    const ask = (id: string): BoardEvent => ({ id, type: "ask", at: "2026-12-04T00:30:00Z", author: "observer", ref: "D-12", toOwner: true, text: "Ship it?" });
+    const blocked = (eventId: string) =>
+      detail({ state: "blocked_owner", open_decisions: [{ decision_id: "D-12", event_id: eventId, options: [], question: "Ship it?", recommendation: "" }] });
+    // From ready: nothing claimed yet, so the brief is where it waits.
+    const fresh = [snapshot.events[0], ask("e-2190")];
+    expect(pageBeats({ detail: blocked("e-2190"), story: buildStory(fresh), events: fresh }).nodes.map((node) => node.state)).toEqual([
+      "current", "upcoming", "upcoming", "upcoming", "upcoming",
+    ]);
+    // From fixing: findings sent the work back to Build, past the earlier review.
+    const fixing = [...snapshot.events.filter((event) => event.id <= "e-2122"), ask("e-2190")];
+    expect(pageBeats({ detail: blocked("e-2190"), story: buildStory(fixing), events: fixing }).nodes.map((node) => node.state)).toEqual([
+      "done", "done", "current", "upcoming", "upcoming",
+    ]);
+  });
+
+  it("takes a close without merge from the served close basis before its event arrives", () => {
+    const beats = pageBeats({ detail: detail({ state: "done", next_to_act: null, close_basis: "closed_unmerged" }), story, events: snapshot.events });
+    expect(beats.tone).toBe("closed");
+    expect(pageBeats({ detail: detail({ state: "done", next_to_act: null, close_basis: "merge_verified" }), story, events: snapshot.events }).tone).toBe("complete");
+  });
+
+  it("states Build's fix rounds, never a commit count the board does not serve", () => {
+    const first = snapshot.events.filter((event) => event.id <= "e-2108");
+    const beats = pageBeats({ detail: detail({ state: "in_review", next_to_act: "reviewer-claude-1", current_verdict: null, review_request_id: "e-2108" }), story: buildStory(first), events: first });
+    expect(beats.nodes[2].fact).toBeUndefined();
   });
 
   it("shows a complete line with the merge SHA for a merged task", () => {

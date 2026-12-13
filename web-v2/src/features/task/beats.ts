@@ -103,13 +103,6 @@ export interface PageBeatsInput {
   timeZone?: string;
 }
 
-function commitCount(events: readonly BoardEvent[]): number {
-  const shas = new Set<string>();
-  for (const event of events) {
-    if ((event.type === "review_request" || event.type === "fix_ready") && event.sha !== undefined) shas.add(event.sha);
-  }
-  return shas.size;
-}
 
 /**
  * The server's verdict on the active review request. A verdict that belongs to another request (a
@@ -123,7 +116,7 @@ function activeVerdict(detail: TaskDetail): TaskDetail["current_verdict"] {
 }
 
 /**
- * What history can say about each beat. Only real facts: a time, a commit count, a verdict, a SHA.
+ * What history can say about each beat. Only real facts: a time, the fix rounds, a verdict, a SHA.
  * The current Review beat reads only the server's verdict on the active request; a finished one may
  * fall back to the last verdict in history.
  */
@@ -134,8 +127,9 @@ function historyFact(beat: Beat, input: PageBeatsInput, startAt: string | undefi
     case "claim":
       return startAt === undefined ? undefined : { text: formatClock(startAt, timeZone), mono: true };
     case "build": {
-      const count = commitCount(events);
-      return count === 0 ? undefined : { text: count === 1 ? "1 commit" : `${count} commits` };
+      // The board serves reviewed heads, not commit counts: Build states its fix rounds.
+      const rounds = input.story.groups.filter((group) => group.stage === "fix").length;
+      return rounds === 0 ? undefined : { text: rounds === 1 ? "1 fix round" : `${rounds} fix rounds` };
     }
     case "review": {
       const served = activeVerdict(input.detail);
@@ -162,19 +156,27 @@ function finishFact(beat: Beat, detail: TaskDetail, tone: LineTone): BeatFact | 
 
 function toneOf(detail: TaskDetail, events: readonly BoardEvent[]): LineTone {
   if (detail.state === "cancelled") return "muted";
-  if (detail.state === "done") return events.some(isCloseWithoutMerge) ? "closed" : "complete";
+  if (detail.state === "done") {
+    // The served close basis decides; history decides only for a detail without one.
+    if (detail.close_basis === "closed_unmerged") return "closed";
+    if (detail.close_basis != null) return "complete";
+    return events.some(isCloseWithoutMerge) ? "closed" : "complete";
+  }
   return detail.open_decisions.length > 0 ? "owner" : "normal";
 }
 
 /**
- * The page's current beat. Same as a row's, except that an owner decision pauses the task where it
- * is: blocked on the owner keeps the furthest beat its history reached (the ask itself is a Q&A
- * milestone, so it does not count), and never sits before Build.
+ * The page's current beat. Same as a row's, except that an owner decision pauses the task where its
+ * work last was: the beat of the latest milestone before it (asks are Q&A, so they do not count).
+ * Unclaimed work waits at the brief; once claimed, work is in Build; findings send it back to Build.
+ * With no milestone loaded, the state's own beat.
  */
 function pageCurrent(detail: TaskDetail, story: Story): number | null {
   if (detail.state !== "blocked_owner") return beatOfState(detail.state);
-  const reached = story.groups.filter((group) => group.stage !== "qa").map((group) => BEATS.indexOf(BEAT_OF_STAGE[group.stage]));
-  return Math.max(2, ...reached);
+  const latest = story.groups.filter((group) => group.stage !== "qa").at(-1);
+  if (latest === undefined) return beatOfState(detail.state);
+  if (latest.stage === "claim") return BEATS.indexOf("build");
+  return BEATS.indexOf(BEAT_OF_STAGE[latest.stage]);
 }
 
 /**

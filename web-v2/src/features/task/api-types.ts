@@ -64,6 +64,8 @@ export interface TaskDetail {
   board: string;
   brief: string;
   builder: string | null;
+  /** How a done task closed. Optional here so older fixtures stay valid; `closed_unmerged` is a close without merge. */
+  close_basis?: "merge_verified" | "lead_recorded" | "owner_signoff" | "closed_unmerged" | null;
   coordinator: string | null;
   current_verdict: VerdictEvent | null;
   id: string;
