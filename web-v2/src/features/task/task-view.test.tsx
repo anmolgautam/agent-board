@@ -138,6 +138,25 @@ it("shows a reply whose parent is folded on its own, under the parent's context 
   expect(document.querySelector("[data-event=e-3]")?.textContent).not.toContain("The shared one.");
 });
 
+it("gives consecutive replies to one folded parent a single context line", async () => {
+  const post = (n: number, extra: Partial<BoardEvent> = {}): BoardEvent => ({ id: `e-${n}`, type: "post", at: `2026-12-04T01:${String(n).padStart(2, "0")}:00Z`, author: "codex-a", text: `Post ${n}`, ...extra });
+  const brief: BoardEvent = { id: "e-1", type: "created", at: "2026-12-04T01:00:00Z", author: "observer", text: "Brief." };
+  await open({ events: [brief, ...[2, 3, 4, 5, 6, 7].map((n) => post(n, { cause: "e-1" }))], detail: { ...snapshot.detail, state: "ready" } });
+  const chapter = document.querySelector("section[aria-label='Brief']") as HTMLElement;
+  const inView = () => [...chapter.querySelectorAll(".task-context")].filter((line) => line.closest("details.task-earlier") === null);
+  expect(inView()).toHaveLength(1);
+  expect(chapter.querySelectorAll(".task-lone")).toHaveLength(3);
+  await userEvent.setup().click(within(chapter).getByText("3 earlier events"));
+  expect(chapter.querySelectorAll("details.task-earlier .task-context")).toHaveLength(1);
+  cleanup();
+  // A row between two replies to one parent starts a new context line.
+  const claim: BoardEvent = { id: "e-2", type: "claim", at: "2026-12-04T01:02:00Z", author: "codex-a", text: "Claimed the task." };
+  const split = [brief, claim, post(3), post(4), post(5), post(6), post(7, { cause: "e-3" }), post(8), post(9, { cause: "e-3" })];
+  await open({ events: split, detail: { ...snapshot.detail, state: "building" } });
+  const claimed = document.querySelector("section[aria-label='Claim']") as HTMLElement;
+  expect([...claimed.querySelectorAll(".task-context")].filter((line) => line.closest("details") === null)).toHaveLength(2);
+});
+
 it("links each finding to its fix round and its verdict", async () => {
   const user = userEvent.setup();
   await open();

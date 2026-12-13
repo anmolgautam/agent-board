@@ -187,14 +187,19 @@ function contextOf(text: string): string {
   return line.length > 140 ? `${line.slice(0, 139).trimEnd()}…` : line;
 }
 
-/** A reply or answer whose parent is folded: one context line naming the parent, then the reply. */
-export function LoneReply({ event, parent, answer, ctx }: { event: BoardEvent; parent: BoardEvent; answer: boolean; ctx: EntryContext }): ReactElement {
+/**
+ * A reply or answer whose parent is folded: one context line naming the parent, then the reply.
+ * `continued` replies follow another reply to the same parent and share its context line.
+ */
+export function LoneReply({ event, parent, answer, continued = false, ctx }: { event: BoardEvent; parent: BoardEvent; answer: boolean; continued?: boolean; ctx: EntryContext }): ReactElement {
   return (
-    <div className="task-lone">
-      <p className="task-context">
-        <span>{answer ? "Answer to" : "Reply to"}</span> <AgentName name={parent.author} />
-        <span className="task-context-text">{contextOf(parent.text)}</span>
-      </p>
+    <div className="task-lone" data-continued={continued || undefined}>
+      {!continued && (
+        <p className="task-context">
+          <span>{answer ? "Answer to" : "Reply to"}</span> <AgentName name={parent.author} />
+          <span className="task-context-text">{contextOf(parent.text)}</span>
+        </p>
+      )}
       <Message event={event} body={useEventBody(event, ctx)} verb={answer ? "answered" : "replied"} live={ctx.liveIds.has(event.id)} timeZone={ctx.timeZone} reply />
     </div>
   );

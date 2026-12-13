@@ -15,6 +15,13 @@ function Permalink({ taskId, anchor, label }: { taskId: string; anchor: string; 
   );
 }
 
+/** A reply right after another reply to the same parent shares that reply's context line. */
+function continues(items: Block["items"], index: number): boolean {
+  const item = items[index];
+  const previous = items[index - 1];
+  return item.type === "reply" && previous?.type === "reply" && previous.parent === item.parent;
+}
+
 /**
  * A milestone's slice of a chapter, always one wrapper element, so its rows stay mounted when the
  * slice gains or loses the milestone's anchor. The slice that carries the anchor puts it on a
@@ -38,11 +45,11 @@ function BlockView({ block, ctx }: { block: Block; ctx: EntryContext }): ReactEl
           <Permalink taskId={ctx.taskId} anchor={group.anchor} label={group.title} />
         </h4>
       )}
-      {block.items.map((item) =>
+      {block.items.map((item, index) =>
         item.type === "entry" ? (
           <EntryView key={item.key} entry={item.entry} ctx={ctx} />
         ) : (
-          <LoneReply key={item.key} event={item.event} parent={item.parent} answer={item.answer} ctx={ctx} />
+          <LoneReply key={item.key} event={item.event} parent={item.parent} answer={item.answer} continued={continues(block.items, index)} ctx={ctx} />
         ),
       )}
     </div>

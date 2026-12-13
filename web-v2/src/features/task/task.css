@@ -213,6 +213,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 /* A reply whose parent is folded: the parent's first line, then the reply, on the reply rail. */
 .task-lone { display: grid; gap: 8px; margin-left: 32px; padding-left: 16px; border-left: 1px solid var(--hair-2); }
 .task-lone .task-body { padding-left: 32px; }
+/* A reply that shares the context line above continues the same rail. */
+.task-block > .task-lone[data-continued] { margin-top: 0; padding-top: 16px; }
 .task-context { display: flex; align-items: baseline; gap: 6px; min-width: 0; margin: 0; color: var(--t3); font-size: var(--task-fs-12); }
 .task-context > span:first-child, .task-context .agent-name { flex: none; white-space: nowrap; }
 .task-context .agent-name { color: var(--t2); }
