@@ -313,3 +313,9 @@ it("writes backdrop-filter unprefixed only, since the CSS minifier keeps just a 
   expect(prefixed).toEqual([]);
   expect(readFileSync("src/features/lane/lane.css", "utf8")).toMatch(/\.ab-tabbar\s*\{[^}]*backdrop-filter:\s*blur\(12px\)/);
 });
+
+it("a phone header hides a view's count, as the mock does", () => {
+  const css = readFileSync("src/features/lane/lane.css", "utf8");
+  const phone = css.slice(css.indexOf("@media (max-width: 1023px)"));
+  expect(phone).toMatch(/\.ab-ctx \.ab-detail \.ln-mono\s*\{[^}]*display:\s*none/);
+});

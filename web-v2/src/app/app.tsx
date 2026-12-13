@@ -119,7 +119,8 @@ function header(route: Route, shell: ShellRead, now: Date, actions: ReactNode): 
     return <ContextHeader title="Workspace" detail={now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })} actions={actions} />;
   }
   const count = route.view === "all" && shell.allCount !== null ? <span className="ln-mono">{shell.allCount}</span> : undefined;
-  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} />;
+  const centred = route.view === "activity" || route.view === "all";
+  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} centred={centred} />;
 }
 
 /** Where the shell is, for its frame: the route, the screen and the clock. */

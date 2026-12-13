@@ -695,6 +695,23 @@ it("says what Activity lists beside its title, as the mock's header does", async
   expect(content().querySelector(".ab-ctx .ab-detail")?.textContent).toBe("All tasks, newest first");
 });
 
+it("centres the Activity and All tasks titles on phones, as the mock does; Workspace stays at the left", async () => {
+  start("/activity?board=board");
+  const { unmount } = mount();
+  expect(await activityChapter()).toBeTruthy();
+  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
+  unmount();
+  start("/all?board=web");
+  const all = mount();
+  await within(content()).findByRole("region", { name: "All tasks" });
+  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
+  all.unmount();
+  start("/?board=board");
+  mount();
+  await within(lane()).findByRole("region", { name: "In motion" });
+  expect(document.querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
+});
+
 it("draws the story glyph on Activity rows, a merged task's line complete as in All tasks", async () => {
   const base = createFixtureAdapter();
   const merged: ReadAdapter = {

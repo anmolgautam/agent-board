@@ -171,6 +171,8 @@
   .ab-ctx { padding: 0 8px 0 4px; z-index: 20; background: var(--canvas); backdrop-filter: none; }
   .ab-ctx[data-centred] .ab-where { position: absolute; left: 50%; transform: translateX(-50%); }
   .ab-ctx:not([data-centred]) .ab-where { padding-left: 12px; }
+  /* As in the mock, a phone header drops a view's count. */
+  .ab-ctx .ab-detail .ln-mono { display: none; }
   .ab-back, .ab-phone { display: inline-flex; color: var(--t2); }
   .ab-hint, .ab-desk { display: none; }
   .ab-page { padding: 40px 20px 0; }

@@ -16,13 +16,15 @@ type Props = {
   onNext?: (() => void) | null;
   /** Phone-only controls on the right (search). */
   actions?: ReactNode;
+  /** Centre the title on a phone (Activity, All tasks), as a pushed task screen does. */
+  centred?: boolean;
 };
 
 /** The 52 px edge above the content: one line saying where you are. Shares its height with the lane head. */
-export function ContextHeader({ title, detail, mono = false, back = false, onPrev, onNext, actions }: Props): ReactElement {
+export function ContextHeader({ title, detail, mono = false, back = false, onPrev, onNext, actions, centred = back }: Props): ReactElement {
   const arrows = onPrev !== undefined || onNext !== undefined;
   return (
-    <header className="ab-ctx" data-centred={back ? "" : undefined}>
+    <header className="ab-ctx" data-centred={centred ? "" : undefined}>
       {back ? (
         <Link to={{ view: "workspace" }} className="ab-back ln-iconbtn" aria-label="Back to Workspace">
           <Glyph name="back" />
