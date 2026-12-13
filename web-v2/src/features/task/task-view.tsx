@@ -9,7 +9,9 @@ import { buildChapters } from "./chapters";
 import { DecisionCard } from "./decision-card";
 import { isDiscussion, TaskHeader } from "./header";
 import { deriveNext, historyFacts, ownerNext as isOwnerNext, type Next } from "./next";
+import { reviewTrailFromApi } from "./from-api";
 import { filesOf, Properties, type FileRef } from "./properties";
+import { ReviewTrailBlock } from "./review-trail";
 import type { TaskSource } from "./source";
 import { buildStory, workingNow, type Story } from "./story-model";
 import type { ActivitySignal } from "./types";
@@ -154,6 +156,7 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
   const ownerNext = isOwnerNext(detail);
   const beats = pageBeats({ detail, story, events, timeZone });
   const pr = [...events].reverse().find((event) => event.type === "pr");
+  const trail = reviewTrailFromApi(detail.review_trail);
   return (
     <main className="task-view" aria-labelledby="task-title-heading">
       <div className="task-page">
@@ -161,6 +164,7 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
           <TaskHeader detail={detail} next={nextLine(detail, next, story, ownerNext)} />
           {!isDiscussion(detail) && <StoryLine beats={beats} taskId={taskId} />}
           <Decision detail={detail} events={events} timeZone={timeZone} />
+          <ReviewTrailBlock taskId={taskId} trail={trail} story={story} />
           <AttachmentPreviews key={taskId}>
             <Thread chapters={chapters} ctx={ctx} ownerNext={ownerNext} />
           </AttachmentPreviews>
