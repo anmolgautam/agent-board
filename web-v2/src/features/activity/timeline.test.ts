@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { at, ev, mockStory, NOW } from "./fixtures";
 import {
-  ageLabel, buildTimeline, chapterOf, eventLine, isOpen, mergePages, plainSnippet, toggleGroup,
+  ageLabel, buildTimeline, chapterOf, eventLine, isOpen, keepKeys, mergePages, plainSnippet, toggleGroup,
 } from "./timeline";
 
 const iso = (date: Date) => date.toISOString();
@@ -130,6 +130,44 @@ describe("grouping across a page boundary", () => {
     const after = buildTimeline(mergePages([fresh, page1, page2]), NOW)[0]?.groups[1]?.key;
     expect(before).toBeDefined();
     expect(after).toBe(before);
+  });
+});
+
+describe("keepKeys", () => {
+  const page1 = [ev("post", "T9", at(12, 50), { text: "a" }), ev("post", "T7", at(12, 45), { text: "b" })];
+  const page2 = [ev("post", "T7", at(12, 40), { text: "c" }), ev("post", "T7", at(12, 35), { text: "d" })];
+  const keysOf = (chapters: ReturnType<typeof buildTimeline>) => chapters.flatMap((chapter) => chapter.groups.map((group) => group.key));
+
+  it("keeps the key of a group that grows on top", () => {
+    const first = keepKeys(buildTimeline(page1, NOW), new Map());
+    const fresh = [ev("post", "T9", at(12, 55), { text: "new" })];
+    const next = keepKeys(buildTimeline(mergePages([fresh, page1]), NOW), first.memory);
+    expect(next.chapters[0]?.groups[0]?.events).toHaveLength(2);
+    expect(keysOf(next.chapters)).toEqual(keysOf(first.chapters));
+  });
+
+  it("keeps the key of a group that grows from an older page", () => {
+    const first = keepKeys(buildTimeline(page1, NOW), new Map());
+    const next = keepKeys(buildTimeline(mergePages([page1, page2]), NOW), first.memory);
+    expect(next.chapters[0]?.groups[1]?.events).toHaveLength(3);
+    expect(keysOf(next.chapters)).toEqual(keysOf(first.chapters));
+  });
+
+  it("gives a fresh key to the second half of a run that split", () => {
+    const run = [ev("post", "T7", at(12, 20), { text: "a" }), ev("post", "T7", at(11, 50), { text: "b" })];
+    const first = keepKeys(buildTimeline(run, at(12, 30).getTime()), new Map());
+    expect(keysOf(first.chapters)).toHaveLength(1);
+    const later = keepKeys(buildTimeline(run, NOW), first.memory);
+    const keys = keysOf(later.chapters);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(2);
+    expect(keys).toContain(keysOf(first.chapters)[0]);
+  });
+
+  it("remembers only the events it was given", () => {
+    const first = keepKeys(buildTimeline(mergePages([page1, page2]), NOW), new Map());
+    const next = keepKeys(buildTimeline(page1, NOW), first.memory);
+    expect(next.memory.size).toBe(page1.length);
   });
 });
 

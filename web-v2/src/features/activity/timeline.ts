@@ -233,3 +233,35 @@ export function plainSnippet(text: string): string {
     .filter((line) => line.length > 0)
     .join(" ");
 }
+
+/**
+ * Carry each group's key over from the last render, so a run keeps its identity (and the focus inside it) while it
+ * grows at either end. `memory` maps event id to the key its group had. A group takes the first remembered key among
+ * its events that no earlier group has taken; a run that split keeps the key in one half and the other half gets its
+ * own. The returned memory holds only the events given, so it stays as large as the loaded feed.
+ */
+export function keepKeys(
+  chapters: readonly ActivityChapter[],
+  memory: ReadonlyMap<string, string>,
+): { chapters: ActivityChapter[]; memory: Map<string, string> } {
+  const taken = new Set<string>();
+  const next = new Map<string, string>();
+  const out = chapters.map((chapter) => ({
+    ...chapter,
+    groups: chapter.groups.map((group) => {
+      let key = group.key;
+      for (const event of group.events) {
+        const old = memory.get(event.id);
+        if (old !== undefined && !taken.has(old)) {
+          key = old;
+          break;
+        }
+      }
+      if (taken.has(key)) key = `${group.key}+${taken.size}`;
+      taken.add(key);
+      for (const event of group.events) next.set(event.id, key);
+      return key === group.key ? group : { ...group, key };
+    }),
+  }));
+  return { chapters: out, memory: next };
+}

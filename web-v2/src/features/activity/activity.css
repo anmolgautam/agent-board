@@ -33,7 +33,7 @@
 a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
 .a-id { color: var(--t3); }
 .a-more {
-  justify-self: end; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px;
+  grid-row: 1; grid-column: -2 / -1; justify-self: end; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px;
   border: 0; border-radius: var(--radius-row); background: none; color: var(--t3);
   font: inherit; font-size: var(--a-fs-12); cursor: pointer;
 }
@@ -75,6 +75,7 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 .a-link { border: 0; padding: 0; background: none; font: inherit; color: var(--t2); cursor: pointer; text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
 .a-link:hover { color: var(--t1); }
 .a-sentinel { height: 1px; }
+.a-show { display: block; margin: 10px 0 0 58px; font-size: var(--a-fs-12); }
 .a-empty { margin: 0; padding: 12px 0; color: var(--t3); }
 
 /* Loading: quiet bars, no spinner. */
@@ -88,6 +89,7 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
   .a-head { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .a-head .a-id { display: none; }
   .a-ev { margin-left: 0; }
+  .a-show { margin-left: 32px; }
   .a-skel-title, .a-skel-line { margin-left: 0; }
 }
 

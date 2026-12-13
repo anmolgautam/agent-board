@@ -104,6 +104,58 @@ describe("task groups", () => {
   });
 });
 
+describe("review round 1", () => {
+  it("never marks owner-next from an old ask when the task's facts are missing", () => {
+    const events = [
+      ev("decision.answer", "T9", at(10, 0, 12), { decision_id: "D-1", answer: "Yes" }, "anmol"),
+      ev("decision.ask", "T9", at(10, 0, 11), { decision_id: "D-1", question: "Ship?", options: [], recommendation: "" }, "claude-lead"),
+    ];
+    view({ events, tasks: new Map() });
+    const marks = [...document.querySelectorAll("[data-mark]")].map((node) => node.getAttribute("data-mark"));
+    expect(marks).toEqual(["glyph", "glyph"]);
+    expect(screen.getByText(/asked you/)).toBeTruthy();
+  });
+
+  it("names the task link by its T-number when the title is blank", () => {
+    view({ events: [ev("claim", "T5", at(12, 50))], tasks: new Map([["T5", { id: "T5", title: "  ", state: "building" }]]) });
+    expect(screen.getByRole("link", { name: "T5" })).toBeTruthy();
+  });
+
+  it("keeps the header to icon, title, T-number slot and updates button, for Board and T-number-only groups", () => {
+    view({
+      events: [
+        ev("post", null, at(12, 55), { text: "a" }), ev("post", null, at(12, 54), { text: "b" }),
+        ev("claim", "T77", at(12, 53)), ev("post", "T77", at(12, 52), { text: "c" }),
+      ],
+    });
+    for (const head of document.querySelectorAll(".a-head")) {
+      const kinds = [...head.children].map((child) => ["a-lead", "a-title", "a-id", "a-more"].find((name) => child.classList.contains(name)));
+      expect(kinds).toEqual(["a-lead", "a-title", "a-id", "a-more"]);
+    }
+  });
+
+  it("keeps focus inside a group that grows from an older page", () => {
+    const base = [ev("claim", "T1", at(12, 55)), ev("post", "T7", at(12, 50), { text: "a" }), ev("post", "T7", at(12, 45), { text: "b" })];
+    const { props, rerender } = view({ events: base });
+    const link = screen.getByRole("link", { name: "T7" });
+    link.focus();
+    rerender(<ActivityTimeline {...props} events={[...base, ev("post", "T7", at(12, 40), { text: "c" })]} />);
+    expect(screen.getByRole("button", { name: /3 updates/ })).toBeTruthy();
+    expect(link.isConnected).toBe(true);
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("gives meaningful marks a short label for screen readers, and none for the Board", () => {
+    view();
+    expect(within(group("Retry the wake hook after sleep")).getByText("Stuck").className).toContain("sr-only");
+    expect(within(group("Remember fold state per task")).getByText("Needs you").className).toContain("sr-only");
+    expect(within(group("Webhook relay for remote agents")).getByText("Cancelled")).toBeTruthy();
+    expect(within(group("Product discussion: shared project memory")).getByText("Discussion")).toBeTruthy();
+    const board = screen.getByText("Board", { selector: ".a-title" }).closest("header") as HTMLElement;
+    expect(board.querySelector(".sr-only")).toBeNull();
+  });
+});
+
 describe("room events", () => {
   it("shows events with no task under a Board label, not a task link", () => {
     view();
@@ -177,18 +229,97 @@ describe("older pages", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const intersect = () => act(() => {
+  const intersect = (isIntersecting = true) => act(() => {
     for (const entry of observed) {
       if (entry.target === null) continue;
-      entry.callback([{ isIntersecting: true, target: entry.target } as IntersectionObserverEntry], {} as IntersectionObserver);
+      entry.callback([{ isIntersecting, target: entry.target } as IntersectionObserverEntry], {} as IntersectionObserver);
     }
   });
+  const scroll = () => act(() => { fireEvent.scroll(window); });
 
-  it("loads the next page when the end of the list scrolls into view", () => {
+  it("loads the next page when a scroll brings the end of the list into view", () => {
     const onLoadOlder = vi.fn();
     view({ onLoadOlder });
-    intersect();
+    intersect(false);
+    scroll();
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    intersect(true);
     expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not load on its own when the end is already on screen without a scroll", () => {
+    const onLoadOlder = vi.fn();
+    view({ onLoadOlder });
+    intersect(true);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    scroll();
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("never chains requests: one long collapsed run (2,000 events) asks at most once per scroll", () => {
+    const onLoadOlder = vi.fn();
+    const run = Array.from({ length: 2000 }, (_, i) =>
+      ev("post", "T5", new Date(NOW - 1000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));
+    const pages = (n: number) => run.slice(0, 50 * n);
+    const { props, rerender } = view({ events: pages(1), onLoadOlder });
+    intersect(true);
+    for (let n = 2; n <= 40; n += 1) {
+      rerender(<ActivityTimeline {...props} events={pages(n)} />);
+      intersect(true);
+    }
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    scroll();
+    scroll();
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    rerender(<ActivityTimeline {...props} events={pages(40)} loadingOlder />);
+    rerender(<ActivityTimeline {...props} events={pages(40).concat(ev("post", "T5", new Date(NOW - 3_000_000), { text: "x" }))} />);
+    intersect(true);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    scroll();
+    expect(onLoadOlder).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens a long run 50 rows at a time", async () => {
+    const run = Array.from({ length: 2000 }, (_, i) =>
+      ev("post", "T5", new Date(NOW - 1000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));
+    view({ events: run, hasMore: false });
+    const t5 = screen.getByRole("link", { name: "T5" }).closest("article") as HTMLElement;
+    await userEvent.click(within(t5).getByRole("button", { name: /2000 updates/ }));
+    expect(within(t5).getAllByRole("listitem")).toHaveLength(50);
+    await userEvent.click(within(t5).getByRole("button", { name: "Show 50 more" }));
+    expect(within(t5).getAllByRole("listitem")).toHaveLength(100);
+  });
+
+  it("keeps focus on the button while a page loads, then announces how it went", async () => {
+    const onLoadOlder = vi.fn();
+    const { props, rerender } = view({ onLoadOlder });
+    const button = screen.getByRole("button", { name: "Load older activity" });
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    rerender(<ActivityTimeline {...props} loadingOlder />);
+    expect(screen.getByRole("button", { name: "Loading older activity…" })).toBe(button);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(button);
+    await userEvent.keyboard("{Enter}");
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    const more = [...(props.events ?? []), ev("claim", "T77", at(9, 0, 8))];
+    rerender(<ActivityTimeline {...props} events={more} />);
+    expect(screen.getByRole("status").textContent).toBe("Older activity loaded.");
+    expect(document.activeElement).toBe(button);
+    rerender(<ActivityTimeline {...props} events={more} loadingOlder />);
+    rerender(<ActivityTimeline {...props} events={more} olderFailed />);
+    expect(screen.getByRole("status").textContent).toBe("Could not load older activity.");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry" }));
+  });
+
+  it("moves focus to the end note when the last page removes the button", async () => {
+    const { props, rerender } = view();
+    const button = screen.getByRole("button", { name: "Load older activity" });
+    button.focus();
+    rerender(<ActivityTimeline {...props} loadingOlder />);
+    rerender(<ActivityTimeline {...props} hasMore={false} />);
+    expect(document.activeElement).toBe(screen.getByText("No older activity."));
   });
 
   it("does not ask again while a page is loading or when there is none", () => {
@@ -213,6 +344,7 @@ describe("older pages", () => {
   it("says when an older page failed and retries on request, not on scroll", async () => {
     const onLoadOlder = vi.fn();
     view({ onLoadOlder, olderFailed: true });
+    scroll();
     intersect();
     expect(onLoadOlder).not.toHaveBeenCalled();
     expect(screen.getByText("Older activity did not load.")).toBeTruthy();
@@ -261,7 +393,9 @@ describe("scroll position", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       if (this.dataset.testid === "scroller") return { top: 0, bottom: 600, height: 600 } as DOMRect;
       const rows = [...document.querySelectorAll("[data-anchor]")];
-      const index = rows.indexOf(this);
+      // A group sits where its first visible row sits.
+      const target = this.dataset.anchorGroup === undefined ? this : this.querySelector("[data-anchor]");
+      const index = rows.indexOf(target as Element);
       const y = index * ROW - top;
       return { top: y, bottom: y + ROW, height: ROW } as DOMRect;
     });
@@ -294,6 +428,21 @@ describe("scroll position", () => {
       </div>,
     );
     expect(top).toBe(0);
+  });
+
+  it("falls back to the row's group when a refresh folds the row away", () => {
+    const run = [ev("post", "T1", at(12, 50), { text: "a" }), ev("post", "T1", at(12, 49), { text: "b" })];
+    const rest = tasks(9, 12).map((event, i) => ({ ...event, created_at: at(12, 40 - i).toISOString() }) as PublicEvent);
+    const older = [...run, ...rest];
+    const { props, rerender } = mount(older);
+    top = 20;
+    const fresh = [ev("claim", "T2", at(12, 59)), ev("post", "T1", at(12, 58), { text: "new" })];
+    rerender(
+      <div data-testid="scroller" className="scroll-box">
+        <ActivityTimeline {...props} events={[...fresh, ...older]} />
+      </div>,
+    );
+    expect(top).toBe(20 + ROW);
   });
 
   it("does not move when older pages are added below", () => {

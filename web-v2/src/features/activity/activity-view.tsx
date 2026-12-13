@@ -1,11 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Link } from "../../app/router";
 import { Avatar } from "../../components/ui/avatar";
 import type { PublicEvent } from "../../data";
 import { ActivityIcon, type ActivityIconName } from "./icons";
-import { KeepScroll } from "./keep-scroll";
+import { KeepScroll, scrollerOf } from "./keep-scroll";
 import {
-  ageLabel, buildTimeline, eventLine, isOpen, plainSnippet, toggleGroup,
+  ageLabel, buildTimeline, eventLine, isOpen, keepKeys, plainSnippet, toggleGroup,
   type ActivityChapter, type ActivityGroup, type ActivityTask,
 } from "./timeline";
 import "./activity.css";
@@ -21,7 +21,10 @@ export interface ActivityTimelineProps {
   hasMore: boolean;
   loadingOlder?: boolean;
   olderFailed?: boolean;
-  /** Fetch the next older page. Called once per page as the end scrolls into view, or from the button. */
+  /**
+   * Fetch the next older page. Called at most once per page, and only from the reader: a scroll that brings the end
+   * into view, or the button. A page that arrives with the end still on screen does not chain another request.
+   */
   onLoadOlder: () => void;
   /** The row glyph (the five-dot story line) for an ordinary task. Discussions, Stuck, owner-next and cancelled tasks use their own icon. */
   leading?: (task: ActivityTask) => ReactNode;
@@ -35,9 +38,18 @@ const MARK_ICON: Partial<Record<Mark, ActivityIconName>> = {
   talk: "talk", stuck: "stuck", owner: "owner", cancelled: "cancelled", board: "board",
 };
 
+/** Words for screen readers where the icon carries meaning. The Board group's title already says what it is. */
+const MARK_LABEL: Partial<Record<Mark, string>> = {
+  talk: "Discussion", stuck: "Stuck", owner: "Needs you", cancelled: "Cancelled",
+};
+
+/** Rows an opened run shows at first, and adds per "Show more". */
+const OPEN_STEP = 50;
+
+/** The mark comes from the task's current facts only. Without them it stays neutral: an old ask may be answered. */
 function markOf(group: ActivityGroup, task: ActivityTask | undefined): Mark {
   if (group.taskId === null) return "board";
-  if (task === undefined) return group.events[0]?.type === "decision.ask" ? "owner" : "glyph";
+  if (task === undefined) return "glyph";
   if (task.task_group === "discussion") return "talk";
   if (task.state === "cancelled") return "cancelled";
   if (task.state === "stale") return "stuck";
@@ -87,24 +99,27 @@ interface GroupProps {
 
 function Group({ group, task, open, onToggle, now, leading, snippet }: GroupProps): ReactElement {
   const listId = useId();
+  const [limit, setLimit] = useState(OPEN_STEP);
   const mark = markOf(group, task);
   const icon = MARK_ICON[mark];
-  const shown = open ? group.events : group.events.slice(0, 1);
+  const label = MARK_LABEL[mark];
+  const shown = open ? group.events.slice(0, limit) : group.events.slice(0, 1);
   const count = group.events.length;
-  const title = task?.title ?? group.taskId ?? "Board";
+  const rest = open ? Math.min(OPEN_STEP, count - shown.length) : 0;
+  const title = task !== undefined && task.title.trim() !== "" ? task.title : (group.taskId ?? "Board");
   let lead: ReactNode = <span className="a-blank" />;
   if (icon !== undefined) lead = <ActivityIcon name={icon} />;
   else if (task !== undefined && leading !== undefined) lead = leading(task);
   return (
-    <article className={`a-group a-${mark}`}>
+    <article className={`a-group a-${mark}`} data-anchor-group={group.key}>
       <header className="a-head">
-        <span className="a-lead" data-mark={mark}>{lead}</span>
+        <span className="a-lead" data-mark={mark}>{lead}{label === undefined ? null : <span className="sr-only">{label}</span>}</span>
         {group.taskId === null ? (
           <span className="a-title">Board</span>
         ) : (
           <Link className="a-title" to={{ view: "workspace", taskId: group.taskId }}>{title}</Link>
         )}
-        {group.taskId !== null && title !== group.taskId ? <span className="a-id mono">{group.taskId}</span> : <span />}
+        <span className="a-id mono">{group.taskId !== null && title !== group.taskId ? group.taskId : null}</span>
         {count > 1 ? (
           <button type="button" className="a-more" aria-expanded={open} aria-controls={listId} onClick={() => onToggle(group)}>
             <span>{count} updates</span>
@@ -115,6 +130,11 @@ function Group({ group, task, open, onToggle, now, leading, snippet }: GroupProp
       <ol className="a-evs" id={listId}>
         {shown.map((event) => <EventRow key={event.id} event={event} now={now} discussion={mark === "talk"} snippet={snippet} />)}
       </ol>
+      {rest > 0 ? (
+        <button type="button" className="a-link a-show" onClick={() => setLimit((current) => current + OPEN_STEP)}>
+          Show {rest} more
+        </button>
+      ) : null}
     </article>
   );
 }
@@ -154,40 +174,96 @@ interface EndProps {
   onLoadOlder: () => void;
 }
 
-/** The list's end: loads the next page as it scrolls into view, with a button for keyboards and short lists. */
+/**
+ * The list's end. A page is fetched only when the reader scrolls the end into view (or presses the button), never
+ * because a page arrived with the end still on screen; so one long collapsed run cannot pull the whole history.
+ * The button stays one element through loading and failure, so keyboard focus stays on it; the outcome is announced.
+ */
 function End({ events, hasMore, loadingOlder, olderFailed, onLoadOlder }: EndProps): ReactElement {
   const sentinel = useRef<HTMLDivElement>(null);
+  const note = useRef<HTMLParagraphElement>(null);
+  const visible = useRef(false);
+  const scrolled = useRef(false);
+  const focused = useRef(false);
   const askedFor = useRef<readonly PublicEvent[] | null>(null);
+  const wasLoading = useRef(loadingOlder);
+  const [status, setStatus] = useState("");
   const ready = hasMore && !loadingOlder && !olderFailed;
+  const latest = useRef({ events, ready, onLoadOlder });
 
-  // A fresh observer per page and readiness change: observing reports the current state at once, so a short page
-  // whose end is still on screen loads the next one without waiting for a scroll.
+  useLayoutEffect(() => {
+    latest.current = { events, ready, onLoadOlder };
+  });
+
+  const request = useCallback(() => {
+    const state = latest.current;
+    if (!state.ready || askedFor.current === state.events) return;
+    askedFor.current = state.events;
+    scrolled.current = false;
+    state.onLoadOlder();
+  }, []);
+
   useEffect(() => {
     const target = sentinel.current;
-    if (target === null || !ready || typeof IntersectionObserver === "undefined") return undefined;
+    if (target === null || typeof IntersectionObserver === "undefined") return undefined;
     const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting) || askedFor.current === events) return;
-      askedFor.current = events;
-      onLoadOlder();
+      const now = entries.some((entry) => entry.isIntersecting);
+      const entered = now && !visible.current;
+      visible.current = now;
+      if (entered && scrolled.current) request();
     }, { rootMargin: "0px 0px 600px 0px" });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [events, ready, onLoadOlder]);
+  }, [request]);
 
-  let body: ReactNode;
-  if (loadingOlder) body = <p className="a-end-note">Loading older activity…</p>;
-  else if (olderFailed) {
-    body = (
-      <p className="a-end-note">
-        Older activity did not load. <button type="button" className="a-link" onClick={onLoadOlder}>Retry</button>
-      </p>
-    );
-  } else if (hasMore) body = <button type="button" className="a-link" onClick={onLoadOlder}>Load older activity</button>;
-  else body = <p className="a-end-note">No older activity.</p>;
+  useEffect(() => {
+    const target = sentinel.current;
+    if (target === null) return undefined;
+    const scroller = scrollerOf(target).target;
+    const onScroll = () => {
+      scrolled.current = true;
+      if (visible.current) request();
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [request]);
+
+  useEffect(() => {
+    if (wasLoading.current && !loadingOlder) setStatus(olderFailed ? "Could not load older activity." : "Older activity loaded.");
+    wasLoading.current = loadingOlder;
+  }, [loadingOlder, olderFailed]);
+
+  const showButton = hasMore || loadingOlder || olderFailed;
+  useLayoutEffect(() => {
+    if (showButton || !focused.current) return;
+    focused.current = false;
+    note.current?.focus();
+  }, [showButton]);
+
+  let label = "Load older activity";
+  if (loadingOlder) label = "Loading older activity…";
+  else if (olderFailed) label = "Retry";
 
   return (
     <div className="a-end">
-      {body}
+      {showButton ? (
+        <p className="a-end-note">
+          {olderFailed && !loadingOlder ? "Older activity did not load. " : null}
+          <button
+            type="button"
+            className="a-link"
+            aria-disabled={loadingOlder || undefined}
+            onFocus={() => { focused.current = true; }}
+            onBlur={() => { focused.current = false; }}
+            onClick={() => { if (!loadingOlder) onLoadOlder(); }}
+          >
+            {label}
+          </button>
+        </p>
+      ) : (
+        <p ref={note} tabIndex={-1} className="a-end-note">No older activity.</p>
+      )}
+      <p role="status" className="sr-only">{status}</p>
       <div ref={sentinel} className="a-sentinel" aria-hidden="true" />
     </div>
   );
@@ -202,7 +278,14 @@ export function ActivityTimeline({
   events, tasks, now, hasMore, loadingOlder = false, olderFailed = false, onLoadOlder, leading, snippet = plain,
 }: ActivityTimelineProps): ReactElement {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const chapters = useMemo(() => (events === null ? [] : buildTimeline(events, now)), [events, now]);
+  // Group keys carried across renders, so a run that grows at either end keeps its DOM (and the reader's focus).
+  const keys = useRef<ReadonlyMap<string, string>>(new Map());
+  const chapters = useMemo(() => {
+    if (events === null) return [];
+    const kept = keepKeys(buildTimeline(events, now), keys.current);
+    keys.current = kept.memory;
+    return kept.chapters;
+  }, [events, now]);
   const onToggle = (group: ActivityGroup) => setExpanded((current) => toggleGroup(group, current));
 
   let body: ReactNode;
