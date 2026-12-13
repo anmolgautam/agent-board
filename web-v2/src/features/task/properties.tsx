@@ -1,3 +1,4 @@
+import { SafeLink } from "../../components/markdown";
 import { AgentName } from "../../components/ui/agent-name";
 import type { ReactElement } from "react";
 import type { EventAttachment } from "../../data/types";
@@ -116,7 +117,9 @@ function PullRequest({ pr }: { pr?: BoardEvent }): ReactElement | null {
       <ul>
         <li className="task-prop-row">
           <MergeIcon className="task-icon task-prop-icon" />
-          <span className="task-mono">{number === undefined ? "Opened" : `#${number}`}</span>
+          <span className="task-mono">
+            <SafeLink href={pr.text}>{number === undefined ? "Opened" : `#${number}`}</SafeLink>
+          </span>
           {pr.sha !== undefined && <span className="task-prop-note task-mono">{pr.sha.slice(0, 7)}</span>}
         </li>
       </ul>

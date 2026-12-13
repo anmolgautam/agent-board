@@ -1,3 +1,4 @@
+import { SafeLink } from "../../components/markdown";
 import { AgentName } from "../../components/ui/agent-name";
 import { BoardText } from "../../components/ui/board-text";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
@@ -68,7 +69,7 @@ function LiveBody({ event }: { event: BoardEvent }): ReactNode {
   if (done) {
     return (
       <div ref={ref} tabIndex={-1} className="task-live">
-        {render(event.text, { names: event.namedAgents })}
+        {render(event.text)}
       </div>
     );
   }
@@ -87,7 +88,7 @@ function LiveBody({ event }: { event: BoardEvent }): ReactNode {
 function useEventBody(event: BoardEvent, ctx: EntryContext): ReactNode {
   const render = useBody();
   if (ctx.liveIds.has(event.id)) return <LiveBody key={event.id} event={event} />;
-  return render(event.text, { names: event.namedAgents });
+  return render(event.text);
 }
 
 function CountsLine({ counts }: { counts: Counts }): ReactElement {
@@ -268,7 +269,7 @@ function SystemText({ event }: { event: BoardEvent }): ReactElement {
       const number = PULL.exec(event.text)?.[1];
       return (
         <>
-          opened {number === undefined ? "a pull request" : <span className="task-mono">#{number}</span>} on {sha}
+          opened {number === undefined ? "a pull request" : <span className="task-mono"><SafeLink href={event.text}>#{number}</SafeLink></span>} on {sha}
         </>
       );
     }
@@ -373,7 +374,7 @@ function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   const shown = open || !fold;
   return (
     <div className="task-brief">
-      {!shown && <div className="task-fold-preview">{render(preview, { names: event.namedAgents })}</div>}
+      {!shown && <div className="task-fold-preview">{render(preview)}</div>}
       <div ref={ref} id={id} className="task-fold" data-open={shown} inert={!shown} aria-hidden={shown ? undefined : true}>
         {body}
       </div>

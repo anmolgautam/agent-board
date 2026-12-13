@@ -244,7 +244,7 @@ describe("the brief folds by the lines it renders to", () => {
   });
 
   it("excludes links below the eighth rendered line at a narrow reading width", async () => {
-    const text = `T94 ${"界".repeat(190)} T95`;
+    const text = `https://a.test/94 ${"界".repeat(190)} https://a.test/95`;
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
       return this.classList.contains("task-fold") ? 240 : 0;
@@ -252,56 +252,92 @@ describe("the brief folds by the lines it renders to", () => {
     const styleFor = window.getComputedStyle;
     vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) =>
       element.classList.contains("task-fold") ? { lineHeight: "24px", fontSize: "15px" } as CSSStyleDeclaration : styleFor(element, pseudo));
-    // Lay the CJK text out at 20 glyphs per line, with T94 on the first and T95 on the tenth.
+    // Lay the text out at 20 characters per line: the first link on line 1, the second on line 11.
+    // A link's arrow marker is decoration (aria-hidden) and is not part of the source.
     vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (this: Range) {
       const node = this.endContainer;
-      const start = node.textContent === "T94" ? 0 : node.textContent === "T95" ? text.length - 3 : 3;
+      const start = text.indexOf(node.textContent ?? "");
+      if (start < 0) throw new Error(`unmapped text node ${JSON.stringify(node.textContent)}`);
       const line = Math.ceil((start + this.endOffset) / 20);
       return new DOMRect(0, (line - 1) * 24, 15, 24);
     });
     await open({ events: [{ ...events[0], text }] });
     const preview = document.querySelector(".task-fold-preview") as HTMLElement;
-    expect(within(preview).queryByRole("link", { name: "Open task T95" })).toBeNull();
-    expect(within(preview).getByRole("link", { name: "Open task T94" })).toBeTruthy();
-    expect(preview.textContent?.replace(/[^界]/g, "")).toHaveLength(156);
+    expect(within(preview).queryByRole("link", { name: "https://a.test/95" })).toBeNull();
+    expect(within(preview).getByRole("link", { name: "https://a.test/94" })).toBeTruthy();
+    // Eight lines hold 160 characters; the cut falls between two glyphs and says so with an ellipsis.
+    expect(preview.textContent?.replace(/[^界]/g, "")).toHaveLength(142);
+    expect(preview.textContent?.endsWith("界…")).toBe(true);
     await userEvent.setup().click(screen.getByRole("button", { name: /Show full brief/ }));
-    expect(screen.getByRole("link", { name: "Open task T95" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "https://a.test/95" })).toBeTruthy();
   });
 
-  it("keeps every collapsed task link destination present in the full brief", async () => {
-    const text = [...Array(7).fill("See T95."), `${"x".repeat(76)}(T1234)`, "More."].join("\n");
+  it("cuts the measured preview at a word boundary and ends it with an ellipsis", async () => {
+    const text = Array.from({ length: 60 }, (_, i) => `word${String(i).padStart(2, "0")}`).join(" ");
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("task-fold") ? 240 : 0;
+    });
+    const styleFor = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) =>
+      element.classList.contains("task-fold") ? { lineHeight: "24px", fontSize: "15px" } as CSSStyleDeclaration : styleFor(element, pseudo));
+    // 25 characters per line: line 8 ends in the middle of a word.
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (this: Range) {
+      const line = Math.ceil((text.indexOf(this.endContainer.textContent ?? "") + this.endOffset) / 25);
+      return new DOMRect(0, (line - 1) * 24, 15, 24);
+    });
     await open({ events: [{ ...events[0], text }] });
-    const links = (selector: string) => [...document.querySelectorAll<HTMLAnchorElement>(selector)].map((link) => link.href);
-    const full = new Set(links(".task-fold a"));
-    expect(links(".task-fold-preview a").filter((href) => !full.has(href))).toEqual([]);
+    const shown = (document.querySelector(".task-fold-preview") as HTMLElement).textContent ?? "";
+    expect(shown.endsWith("…")).toBe(true);
+    const kept = shown.slice(0, -1);
+    expect(text.startsWith(kept)).toBe(true);
+    expect(text.charAt(kept.length)).toBe(" ");
+    expect(kept.length).toBeLessThanOrEqual(200);
+    expect(kept.length).toBeGreaterThan(190);
+  });
+
+  it("keeps every collapsed link destination present in the full brief", async () => {
+    const cases = [
+      // The estimate cuts through a link with no space before it.
+      [...Array(7).fill("See https://a.test/95."), `${"x".repeat(60)}(https://a.test/1234)`, "More."].join("\n"),
+      // The estimate cuts right after a link: the ellipsis must not join it.
+      [...Array(7).fill("Line."), `see https://a.test/x ${"y".repeat(80)}`, "More."].join("\n"),
+    ];
+    for (const text of cases) {
+      await open({ events: [{ ...events[0], text }] });
+      const links = (selector: string) => [...document.querySelectorAll<HTMLAnchorElement>(selector)].map((link) => link.href);
+      const full = new Set(links(".task-fold a"));
+      expect(document.querySelector(".task-fold-preview"), text).not.toBeNull();
+      expect(links(".task-fold-preview a").filter((href) => !full.has(href)), text).toEqual([]);
+      cleanup();
+    }
   });
 
   it("keeps a link in the collapsed preview working, and a clipped one out of reach until shown", async () => {
     const user = userEvent.setup();
-    const brief = ["See T95 first.", ...Array.from({ length: 10 }, (_, i) => `Line ${i + 2}`), "Follow-up in T96."].join("\n");
+    const brief = ["See https://a.test/95 first.", ...Array.from({ length: 10 }, (_, i) => `Line ${i + 2}`), "Follow-up in https://a.test/96."].join("\n");
     await open({ events: [{ ...events[0], text: brief }], detail: { ...snapshot.detail, state: "ready" } });
     const preview = document.querySelector(".task-fold-preview") as HTMLElement;
-    const first = within(preview).getByRole("link", { name: "Open task T95" });
+    const first = within(preview).getByRole("link", { name: "https://a.test/95" });
     expect(first.closest("[inert], [hidden], [aria-hidden='true']")).toBeNull();
-    expect(within(preview).queryByRole("link", { name: "Open task T96" })).toBeNull();
-    const clipped = document.querySelector("a[href='/tasks/T96']") as HTMLElement;
+    expect(within(preview).queryByRole("link", { name: "https://a.test/96" })).toBeNull();
+    const clipped = document.querySelector("a[href='https://a.test/96']") as HTMLElement;
     expect(clipped.closest("[inert]")).not.toBeNull();
     await user.click(screen.getByRole("button", { name: /Show full brief/ }));
     expect(document.querySelector(".task-fold-preview")).toBeNull();
-    expect(screen.getByRole("link", { name: "Open task T96" }).closest("[inert]")).toBeNull();
-    expect(screen.getByRole("link", { name: "Open task T95" }).closest("[inert]")).toBeNull();
+    expect(screen.getByRole("link", { name: "https://a.test/96" }).closest("[inert]")).toBeNull();
+    expect(screen.getByRole("link", { name: "https://a.test/95" }).closest("[inert]")).toBeNull();
   });
 
   it("keeps the clipped part of a collapsed brief out of the tab order until it is shown", async () => {
     const user = userEvent.setup();
-    const brief = [...Array.from({ length: 11 }, (_, i) => `Line ${i + 1}`), "Follow-up in T95."].join("\n");
+    const brief = [...Array.from({ length: 11 }, (_, i) => `Line ${i + 1}`), "Follow-up in https://a.test/95."].join("\n");
     await open({ events: [{ ...events[0], text: brief }], detail: { ...snapshot.detail, state: "ready" } });
     const toggle = screen.getByRole("button", { name: /Show full brief/ });
     const fold = document.getElementById(toggle.getAttribute("aria-controls") ?? "") as HTMLElement;
     expect(fold.hasAttribute("inert")).toBe(true);
     await user.click(toggle);
     expect(fold.hasAttribute("inert")).toBe(false);
-    expect(within(fold).getByRole("link", { name: "Open task T95" })).toBeTruthy();
+    expect(within(fold).getByRole("link", { name: "https://a.test/95" })).toBeTruthy();
   });
 });
 
@@ -518,7 +554,44 @@ describe("every chapter renders at most three rows in view", () => {
   });
 });
 
-it("renders every body through the body slot, so a Markdown renderer plugs in", async () => {
+it("renders message bodies as the safe Markdown subset", async () => {
+  const text = "Plan:\n\n- first item\n- second `code`\n\nSee [the docs](https://example.test/docs) and https://example.test/raw.\n\n<b>bold</b> [x](javascript:alert(1))";
+  const post: BoardEvent = { id: "e-2400", type: "post", at: "2026-12-04T04:00:00Z", author: "codex-a", text };
+  await open({ events: [...snapshot.events, post] });
+  const body = document.querySelector("[data-event='e-2400'] .task-body") as HTMLElement;
+  expect(body.querySelector(".markdown")).not.toBeNull();
+  expect(within(body).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["first item", "second code"]);
+  expect(body.querySelector("code")?.textContent).toBe("code");
+  const docs = within(body).getByRole("link", { name: "the docs" });
+  expect(docs.getAttribute("href")).toBe("https://example.test/docs");
+  expect(docs.getAttribute("rel")).toBe("noopener noreferrer");
+  expect(within(body).getByRole("link", { name: "https://example.test/raw" })).toBeTruthy();
+  expect(body.querySelector("b")).toBeNull();
+  expect(body.querySelector("a[href^='javascript']")).toBeNull();
+  expect(document.querySelector(".task-plain")).toBeNull();
+});
+
+it("renders the decision question as Markdown clamped to three lines", async () => {
+  const decision = { decision_id: "D-12", event_id: "e-2150", options: [], question: "Ship **the fold** behind `a setting`?", recommendation: "" };
+  await open({ detail: { ...snapshot.detail, state: "blocked_owner", open_decisions: [decision], owner_next: true } });
+  const card = screen.getByRole("region", { name: "Your decision" });
+  const question = card.querySelector(".markdown[data-clamped]") as HTMLElement;
+  expect(question.style.getPropertyValue("--markdown-clamp")).toBe("3");
+  expect(question.querySelector("code")?.textContent).toBe("a setting");
+});
+
+it("links the pull request to its page in the rail and in its thread row", async () => {
+  const pr: BoardEvent = { id: "e-2400", type: "pr", at: "2026-12-04T04:00:00Z", author: "observer", sha: "abc1234ffff", text: "https://example.test/o/r/pull/42" };
+  await open({ events: [...snapshot.events, pr] });
+  const rail = screen.getByRole("complementary", { name: "Properties" });
+  const link = within(rail).getByRole("link", { name: "#42" });
+  expect(link.getAttribute("href")).toBe("https://example.test/o/r/pull/42");
+  expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  const row = document.querySelector("[data-event='e-2400']") as HTMLElement;
+  expect(within(row).getByRole("link", { name: "#42" }).getAttribute("href")).toBe("https://example.test/o/r/pull/42");
+});
+
+it("renders every body through the body slot, so a test renderer can stand in", async () => {
   const source = createFixtureSource(snapshot);
   render(
     <BodyRenderer.Provider value={(text) => <p data-testid="md">{text.slice(0, 12)}</p>}>
