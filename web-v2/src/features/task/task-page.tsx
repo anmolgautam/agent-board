@@ -1,18 +1,14 @@
 import { useEffect, useState, type ReactElement } from "react";
-import fixture from "./fixture/t71.json";
 import { parseTaskLocation } from "./route";
-import { createFixtureSource, type TaskSource } from "./source";
+import type { TaskSource } from "./source";
 import { TaskStoryView } from "./task-view";
-import type { TaskSnapshot } from "./types";
-
-const defaultSource = createFixtureSource(fixture as TaskSnapshot);
 
 function readLocation() {
   return parseTaskLocation(window.location.pathname, window.location.hash);
 }
 
-/** Route glue for `/tasks/:id#m-…`. The shell mounts this in the right column. */
-export function TaskPage({ source = defaultSource }: { source?: TaskSource }): ReactElement {
+/** Route glue for `/tasks/:id#m-…` on a standalone page (the preview). The shell mounts `TaskView` instead. */
+export function TaskPage({ source }: { source: TaskSource }): ReactElement {
   const [location, setLocation] = useState(readLocation);
   useEffect(() => {
     const update = () => setLocation(readLocation());

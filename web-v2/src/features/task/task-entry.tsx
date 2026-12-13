@@ -1,16 +1,18 @@
 import { createContext, useContext, type ReactElement, type ReactNode } from "react";
-import fixture from "./fixture/t71.json";
 import { parseTaskLocation } from "./route";
-import { createFixtureSource, type TaskSource } from "./source";
+import type { TaskSource } from "./source";
 import type { ViewRoute } from "../../app/view-route";
 import { FragmentLinks } from "./entries";
 import { TaskStoryView } from "./task-view";
-import type { TaskSnapshot } from "./types";
 
-const fallbackSource = createFixtureSource(fixture as TaskSnapshot);
-const SourceContext = createContext<TaskSource>(fallbackSource);
+/** Without a provider there is no data: the view says the task was not found. */
+const noSource: TaskSource = {
+  load: async () => null,
+  subscribe: () => () => undefined,
+};
+const SourceContext = createContext<TaskSource>(noSource);
 
-/** Supplies the data for every task view below it. Swap in the T88 hooks adapter here; nothing else changes. */
+/** Supplies the data for every task view below it: the shell's reads over the data layer. */
 export function TaskSourceProvider({ source, children }: { source: TaskSource; children: ReactNode }): ReactElement {
   return <SourceContext.Provider value={source}>{children}</SourceContext.Provider>;
 }
