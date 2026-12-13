@@ -118,7 +118,8 @@ function matches(task: TaskSummary, q: string): boolean {
  * (sort key, task ID), so a page before a cursor never changes but the head moves when tasks change.
  * `rows` is live: change it and the next read sees it. `hold(page)` parks reads (all, or only the head page)
  * until released; `onRead(read)` runs just before a read is served; `fail(page)` makes
- * the next read of the head page, or of any later page, fail with a non-retryable error.
+ * the next read of the head page, or of any later page, fail with a non-retryable error. `skew` is added to every
+ * group count, to stand in for counts that disagree with the rows.
  */
 export function taskServer(initial: TaskSummary[]) {
   const server = {
@@ -128,6 +129,7 @@ export function taskServer(initial: TaskSummary[]) {
     gated: "all" as "all" | "head",
     onRead: null as ((query: TasksQuery) => void) | null,
     failures: new Set<"head" | "next">(),
+    skew: 0,
     hold(page: "all" | "head" = "all"): () => void {
       let release = () => {};
       server.gated = page;
@@ -149,14 +151,18 @@ export function taskServer(initial: TaskSummary[]) {
       if (server.failures.delete(query.before === undefined ? "head" : "next")) throw new ApiError(400, "invalid_input", "The read failed.");
       const sort = query.sort ?? "id";
       const searched = server.rows.filter((task) => (query.board === undefined || task.board === query.board) && matches(task, query.q ?? ""));
-      const counts = Object.fromEntries([["all", searched.length], ...GROUP_KEYS.map((group) => [group, searched.filter((task) => inGroup(task, group)).length])]);
+      const counts = Object.fromEntries([
+        ["all", searched.length + server.skew],
+        ...GROUP_KEYS.map((group) => [group, searched.filter((task) => inGroup(task, group)).length + server.skew]),
+      ]);
       const key = (task: TaskSummary) => `${sortValue(task, sort)}|${String(idNumber(task)).padStart(9, "0")}`;
       const order = searched
         .filter((task) => query.group === undefined || inGroup(task, query.group))
         .sort((a, b) => key(b).localeCompare(key(a)));
       const after = query.before === undefined ? order : order.filter((task) => key(task) < (query.before ?? ""));
       const limit = query.limit ?? 50;
-      const items = after.slice(0, limit);
+      // Copies, as a real read sends: a changed task is a new object.
+      const items = after.slice(0, limit).map((task) => ({ ...task }));
       const last = items[items.length - 1];
       return {
         items,
