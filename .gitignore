@@ -19,4 +19,5 @@ web-v2/shots/
 .coverage.*
 /build/
 /dist/
+dist-*-preview/
 .release-check/

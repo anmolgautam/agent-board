@@ -115,7 +115,9 @@ it("styles Markdown paragraphs that represent headings with the shared 15 px typ
 it("uses a two-pixel focus ring with 3:1 contrast on all adjacent theme surfaces", () => {
   const color = token(light, "ring")?.match(/^2px solid var\(--([\w-]+)\)$/)?.[1];
   expect(color).toBeTruthy();
-  expect(globalCss).toMatch(/:focus-visible\s*\{[^}]*outline:\s*var\(--ring\)/);
+  const globalRule = globalCss.match(/^:focus-visible\s*\{([^}]*)\}/m)?.[1];
+  expect(globalRule ?? "", "global :focus-visible outline").toMatch(/outline:\s*var\(--ring\)\s*;/);
+  expect(globalRule ?? "", "global :focus-visible offset").toMatch(/outline-offset:\s*2px\s*;/);
   expect(globalCss).toMatch(/\.task-attachment [^{]*:focus-visible\s*\{[^}]*outline:\s*var\(--ring\)/);
   expect(docsCss).not.toMatch(/:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\)/);
   for (const theme of [light, dark]) {
