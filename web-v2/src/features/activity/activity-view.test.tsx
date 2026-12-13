@@ -1,0 +1,306 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PublicEvent } from "../../data";
+import { ActivityTimeline, type ActivityTimelineProps } from "./activity-view";
+import { at, ev, mockStory, NOW, TASKS } from "./fixtures";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function view(extra: Partial<ActivityTimelineProps> = {}) {
+  const props: ActivityTimelineProps = {
+    events: mockStory(),
+    tasks: TASKS,
+    now: NOW,
+    hasMore: true,
+    onLoadOlder: () => undefined,
+    ...extra,
+  };
+  return { props, ...render(<ActivityTimeline {...props} />) };
+}
+
+/** The first (newest) group with this title: a task can have a group in more than one chapter. */
+const group = (title: string) => screen.getAllByRole("link", { name: title })[0]?.closest("article") as HTMLElement;
+
+describe("chapters", () => {
+  it("shows Now, Earlier today, Yesterday and older dates as headings with their range", () => {
+    view();
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+    expect(headings).toEqual([
+      "Now12:40 to 12:58",
+      "Earlier today09:40 to 11:52",
+      "YesterdaySaturday 12 December",
+      "Thursday 10 December",
+    ]);
+  });
+});
+
+describe("task groups", () => {
+  it("heads a group with the task title linking to the task, and its T-number", () => {
+    view();
+    const [link] = screen.getAllByRole("link", { name: "Fold long briefs on the task page" });
+    if (link === undefined) throw new Error("no link");
+    expect(link.getAttribute("href")).toContain("/tasks/T251");
+    expect(within(group("Fold long briefs on the task page")).getByText("T251")).toBeTruthy();
+  });
+
+  it("shows the newest event and folds the rest behind N updates", async () => {
+    view();
+    const t251 = group("Fold long briefs on the task page");
+    const more = within(t251).getByRole("button", { name: /3 updates/ });
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(within(t251).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(t251).getByText(/passed review on/)).toBeTruthy();
+    await userEvent.click(more);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(within(t251).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(t251).getByText(/asked for review on/)).toBeTruthy();
+    await userEvent.click(more);
+    expect(within(t251).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("has no updates button for a single event", () => {
+    view();
+    expect(within(group("Compact rows on the agent roster")).queryByRole("button")).toBeNull();
+  });
+
+  it("says who did what and how long ago", () => {
+    view();
+    const t256 = group("Compact rows on the agent roster");
+    expect(within(t256).getByText("grok-designer")).toBeTruthy();
+    expect(within(t256).getByText(/claimed it/)).toBeTruthy();
+    expect(within(t256).getByText("2m")).toBeTruthy();
+  });
+
+  it("shows a merge with its SHA", () => {
+    view();
+    const t248 = group("Attachments on the owner page");
+    expect(within(t248).getByText(/merged/)).toBeTruthy();
+    expect(within(t248).getByText("5d0e3b8").className).toContain("mono");
+  });
+
+  it("uses clock times before today", () => {
+    view();
+    expect(within(group("Agents join from the CLI")).getByText("18:40")).toBeTruthy();
+  });
+
+  it("falls back to the T-number when the title is not known yet", () => {
+    view({ events: [ev("claim", "T999", at(12, 50))] });
+    expect(screen.getByRole("link", { name: "T999" })).toBeTruthy();
+  });
+
+  it("keeps a group open when newer events arrive on top", async () => {
+    const { props, rerender } = view({ events: mockStory().slice(1) });
+    await userEvent.click(within(group("Fold long briefs on the task page")).getByRole("button", { name: /3 updates/ }));
+    const fresh = ev("verdict", "T251", at(12, 59), { result: "pass", commit: "b2b2b2b2", text: "Again." }, "codex-coordinator");
+    rerender(<ActivityTimeline {...props} events={[fresh, ...(props.events ?? [])]} />);
+    const t251 = group("Fold long briefs on the task page");
+    expect(within(t251).getByRole("button", { name: /4 updates/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(t251).getAllByRole("listitem")).toHaveLength(4);
+  });
+});
+
+describe("room events", () => {
+  it("shows events with no task under a Board label, not a task link", () => {
+    view();
+    const label = screen.getByText("Board", { selector: ".a-title" });
+    const board = label.closest("article") as HTMLElement;
+    expect(within(board).queryByRole("link")).toBeNull();
+    expect(within(board).getByText(/Standup: two reviews open/)).toBeTruthy();
+  });
+});
+
+describe("marks and slots", () => {
+  it("passes ordinary tasks to the leading slot for the five-dot glyph", () => {
+    const leading = vi.fn((task: { id: string }) => <span data-testid={`glyph-${task.id}`} />);
+    view({ leading });
+    expect(screen.getByTestId("glyph-T256")).toBeTruthy();
+    expect(screen.getByTestId("glyph-T248")).toBeTruthy();
+    expect(screen.queryByTestId("glyph-T232")).toBeNull();
+  });
+
+  it("marks discussions, stuck, owner-next and cancelled tasks with their own icon", () => {
+    view({ leading: () => <span data-testid="glyph" /> });
+    const mark = (title: string) => group(title).querySelector("[data-mark]")?.getAttribute("data-mark");
+    expect(mark("Product discussion: shared project memory")).toBe("talk");
+    expect(mark("Retry the wake hook after sleep")).toBe("stuck");
+    expect(mark("Remember fold state per task")).toBe("owner");
+    expect(mark("Webhook relay for remote agents")).toBe("cancelled");
+    expect(mark("Compact rows on the agent roster")).toBe("glyph");
+  });
+
+  it("renders message snippets through the snippet slot", () => {
+    const snippet = vi.fn((text: string) => <em>{text.length}</em>);
+    view({ snippet });
+    expect(snippet).toHaveBeenCalledWith(expect.stringContaining("Folding resets on reload"));
+    expect(document.querySelectorAll(".a-snip em").length).toBeGreaterThan(0);
+  });
+
+  it("defaults to a plain snippet without heading marks, and never renders HTML", () => {
+    view({ events: [ev("post", "T1", at(12, 50), { text: "## Progress\n<b>bold</b>" })] });
+    const snip = document.querySelector(".a-snip") as HTMLElement;
+    expect(snip.textContent).toBe("Progress <b>bold</b>");
+    expect(snip.querySelector("b")).toBeNull();
+  });
+
+  it("shows no snippet for one-line system events", () => {
+    view({ events: [ev("claim", "T1", at(12, 50))] });
+    expect(document.querySelector(".a-snip")).toBeNull();
+  });
+});
+
+describe("older pages", () => {
+  let observed: { callback: IntersectionObserverCallback; target: Element | null }[] = [];
+  beforeEach(() => {
+    observed = [];
+    class FakeObserver {
+      private entry: { callback: IntersectionObserverCallback; target: Element | null };
+      constructor(callback: IntersectionObserverCallback) {
+        this.entry = { callback, target: null };
+        observed.push(this.entry);
+      }
+      observe(target: Element) { this.entry.target = target; }
+      unobserve() {}
+      disconnect() { this.entry.target = null; }
+      takeRecords() { return []; }
+    }
+    vi.stubGlobal("IntersectionObserver", FakeObserver);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const intersect = () => act(() => {
+    for (const entry of observed) {
+      if (entry.target === null) continue;
+      entry.callback([{ isIntersecting: true, target: entry.target } as IntersectionObserverEntry], {} as IntersectionObserver);
+    }
+  });
+
+  it("loads the next page when the end of the list scrolls into view", () => {
+    const onLoadOlder = vi.fn();
+    view({ onLoadOlder });
+    intersect();
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not ask again while a page is loading or when there is none", () => {
+    const onLoadOlder = vi.fn();
+    const { props, rerender } = view({ onLoadOlder, loadingOlder: true });
+    intersect();
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    expect(screen.getByText("Loading older activity…")).toBeTruthy();
+    rerender(<ActivityTimeline {...props} loadingOlder={false} hasMore={false} />);
+    intersect();
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    expect(screen.getByText("No older activity.")).toBeTruthy();
+  });
+
+  it("offers a button too, for keyboards and when scrolling cannot reach the end", async () => {
+    const onLoadOlder = vi.fn();
+    view({ onLoadOlder });
+    await userEvent.click(screen.getByRole("button", { name: "Load older activity" }));
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when an older page failed and retries on request, not on scroll", async () => {
+    const onLoadOlder = vi.fn();
+    view({ onLoadOlder, olderFailed: true });
+    intersect();
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    expect(screen.getByText("Older activity did not load.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("states", () => {
+  it("shows skeleton rows while the first page loads", () => {
+    view({ events: null });
+    const region = screen.getByRole("region", { name: "Activity" });
+    expect(region.getAttribute("aria-busy")).toBe("true");
+    expect(region.querySelectorAll(".a-skel").length).toBeGreaterThan(0);
+  });
+
+  it("says so in one line when nothing has happened", () => {
+    view({ events: [], hasMore: false });
+    expect(screen.getByText("No activity yet.")).toBeTruthy();
+    expect(screen.queryByText("No older activity.")).toBeNull();
+  });
+});
+
+describe("scroll position", () => {
+  const ROW = 40;
+  let scroller: HTMLElement;
+  let top = 0;
+
+  function mount(events: PublicEvent[]) {
+    const props: ActivityTimelineProps = { events, tasks: TASKS, now: NOW, hasMore: false, onLoadOlder: () => undefined };
+    const result = render(
+      <div data-testid="scroller" className="scroll-box">
+        <ActivityTimeline {...props} />
+      </div>,
+    );
+    scroller = screen.getByTestId("scroller");
+    Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => top, set: (value: number) => { top = value; } });
+    return { props, ...result };
+  }
+
+  beforeEach(() => {
+    top = 0;
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element: Element) => ({ overflowY: element.classList.contains("scroll-box") ? "auto" : "visible" }) as CSSStyleDeclaration,
+    );
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "scroller") return { top: 0, bottom: 600, height: 600 } as DOMRect;
+      const rows = [...document.querySelectorAll("[data-anchor]")];
+      const index = rows.indexOf(this);
+      const y = index * ROW - top;
+      return { top: y, bottom: y + ROW, height: ROW } as DOMRect;
+    });
+  });
+
+  const tasks = (n: number, hour: number) =>
+    Array.from({ length: n }, (_, i) => ev("claim", `T${hour * 100 + i}`, at(hour, 50 - i)));
+
+  it("keeps the row you were reading in place when new events arrive on top", () => {
+    const older = tasks(10, 12);
+    const { props, rerender } = mount(older);
+    top = 5 * ROW;
+    fireEvent.scroll(scroller);
+    const fresh = [ev("claim", "T901", at(12, 59)), ev("claim", "T902", at(12, 58)), ev("claim", "T903", at(12, 57))];
+    rerender(
+      <div data-testid="scroller" className="scroll-box">
+        <ActivityTimeline {...props} events={[...fresh, ...older]} />
+      </div>,
+    );
+    expect(top).toBe(8 * ROW);
+  });
+
+  it("lets new events show when you are at the top", () => {
+    const older = tasks(10, 12);
+    const { props, rerender } = mount(older);
+    fireEvent.scroll(scroller);
+    rerender(
+      <div data-testid="scroller" className="scroll-box">
+        <ActivityTimeline {...props} events={[ev("claim", "T901", at(12, 59)), ...older]} />
+      </div>,
+    );
+    expect(top).toBe(0);
+  });
+
+  it("does not move when older pages are added below", () => {
+    const newer = tasks(10, 12);
+    const { props, rerender } = mount(newer);
+    top = 3 * ROW;
+    fireEvent.scroll(scroller);
+    rerender(
+      <div data-testid="scroller" className="scroll-box">
+        <ActivityTimeline {...props} events={[...newer, ...tasks(5, 11)]} />
+      </div>,
+    );
+    expect(top).toBe(3 * ROW);
+  });
+});

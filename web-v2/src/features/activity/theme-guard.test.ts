@@ -1,0 +1,40 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { expect, it } from "vitest";
+
+const dir = new URL("./", import.meta.url);
+const files: Record<string, string> = Object.fromEntries(
+  readdirSync(dir)
+    .filter((name) => /\.(css|tsx?)$/.test(name) && !/\.test\./.test(name) && name !== "fixtures.ts" && name !== "preview.tsx")
+    .map((name) => [`./${name}`, readFileSync(new URL(name, dir), "utf8")]),
+);
+
+/** Custom-property definitions are where a token may hold a value; everything else uses `var()`. */
+function offenders(pattern: RegExp, only?: RegExp): string[] {
+  const out: string[] = [];
+  for (const [name, text] of Object.entries(files)) {
+    if (only !== undefined && !only.test(name)) continue;
+    text.split("\n").forEach((line, index) => {
+      if (!/^\s*--[\w-]+\s*:/.test(line) && pattern.test(line)) out.push(`${name}:${index + 1} ${line.trim().slice(0, 90)}`);
+    });
+  }
+  return out;
+}
+
+it("scans the view's css and tsx", () => {
+  expect(Object.keys(files)).toEqual(expect.arrayContaining(["./activity.css", "./activity-view.tsx"]));
+});
+
+it("has no colour literal and no inline style", () => {
+  expect(offenders(/#[0-9a-fA-F]{3,8}\b|\b(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch)\(/)).toEqual([]);
+  expect(offenders(/\b(bg|text|border|ring|fill|stroke)-\[?#|style=/, /\.tsx$/)).toEqual([]);
+});
+
+it("takes every radius and shadow from a token", () => {
+  expect(offenders(/border-radius\s*:\s*(?=\S)(?!var\()[^;]*\d/)).toEqual([]);
+  expect(offenders(/box-shadow\s*:\s*(?=\S)(?!var\([^)]*\)\s*[;}])(?!none\s*[;}])/)).toEqual([]);
+  expect(offenders(/\b(rounded|shadow)(-[\w[\]]+)?(?=[\s"'`])/, /\.tsx$/)).toEqual([]);
+});
+
+it("never writes raw HTML", () => {
+  expect(offenders(/dangerouslySetInnerHTML|innerHTML/)).toEqual([]);
+});
