@@ -1,0 +1,4 @@
+/* Preview harness only: a stand-in for the shell's lane. */
+.preview-frame { display: grid; grid-template-columns: 288px minmax(0, 1fr); min-height: 100vh; }
+.preview-lane { background: var(--s1); border-right: 1px solid var(--hair); }
+@media (max-width: 1023px) { .preview-frame { grid-template-columns: minmax(0, 1fr); } .preview-lane { display: none; } }
