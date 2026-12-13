@@ -1,0 +1,7 @@
+/* Preview page only: a scroll box like the shell's content area, and a stand-in for the five-dot glyph (U4's). */
+.pv-scroll { height: 100vh; overflow-y: auto; background: var(--canvas); }
+.pv-mini { display: inline-flex; align-items: center; gap: 2px; width: 16px; height: 16px; }
+.pv-mini i { width: 2px; height: 2px; border-radius: var(--radius-row); background: var(--hair-2); }
+.pv-mini i.d { background: var(--t3); }
+.pv-mini i.c { height: 8px; background: var(--t1); }
+.pv-mini.full i { background: var(--t3); }
