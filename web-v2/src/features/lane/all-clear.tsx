@@ -2,8 +2,11 @@ import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { Link } from "../../app/router";
 import "./lane.css";
 
-/** One merge today: the task, the merged SHA when the board recorded one, and the board's merge time. */
-export type Merge = { id: string; title: string; sha: string | null; at: string };
+/**
+ * One merge today: the task, the merged SHA when the board recorded one, and the board's merge time. `at` is
+ * `null` while the lane read serves no merge time: the line then keeps order and SHAs and claims no time.
+ */
+export type Merge = { id: string; title: string; sha: string | null; at: string | null };
 
 export type MergeMark = Merge & { time: string; x: number; latest: boolean; label: boolean; end: boolean };
 
@@ -26,7 +29,7 @@ const clock = (date: Date) => date.toLocaleTimeString("en-GB", { hour: "2-digit"
  */
 export function mergeMarks(merges: readonly Merge[], now: Date, gap = DEFAULT_GAP): { start: string; end: string; items: MergeMark[] } {
   const dated = merges
-    .map((merge) => ({ merge, t: Date.parse(merge.at) }))
+    .map((merge) => ({ merge, t: merge.at === null ? Number.NaN : Date.parse(merge.at) }))
     .filter((entry) => !Number.isNaN(entry.t))
     .sort((a, b) => a.t - b.t)
     .slice(-MAX_MARKS);
@@ -55,6 +58,12 @@ function lede(count: number): string {
   if (count === 0) return "Nothing needs you. No merges yet today.";
   const number = WORDS[count] ?? String(count);
   return `Nothing needs you. ${number} ${count === 1 ? "merge" : "merges"} today.`;
+}
+
+/** Merges with no known time: evenly spaced in the order given, no latest mark, no clock. */
+function untimedMarks(merges: readonly Merge[]): MergeMark[] {
+  const shown = merges.slice(0, MAX_MARKS);
+  return shown.map((merge, index) => ({ ...merge, time: "", x: ((index + 1) / (shown.length + 1)) * 100, latest: false, label: true, end: false }));
 }
 
 /** Positions go through the CSSOM: the content security policy refuses style attributes. */
@@ -92,7 +101,8 @@ function useGap(): [(node: HTMLDivElement | null) => void, number] {
  */
 export function AllClear({ merges, total, now }: { merges: readonly Merge[]; total: number; now: Date }): ReactElement {
   const [measure, gap] = useGap();
-  const marks = mergeMarks(merges, now, gap);
+  const timed = merges.length > 0 && merges.every((merge) => merge.at !== null);
+  const marks = timed ? mergeMarks(merges, now, gap) : { start: "", end: "", items: untimedMarks(merges) };
   return (
     <section className="ab-page" aria-labelledby="ab-clear-h">
       <h1 id="ab-clear-h">You're caught up.</h1>
@@ -103,8 +113,8 @@ export function AllClear({ merges, total, now }: { merges: readonly Merge[]; tot
           {marks.items.map((mark, index) => (
             <span key={`dot-${mark.id}`} ref={place(mark.x, index)} className="ab-day-dot" data-latest={mark.latest ? "" : undefined} aria-hidden="true" />
           ))}
-          <span className="ab-day-tick ln-mono" aria-hidden="true">{marks.start}</span>
-          <ul className="ab-day-labs" aria-label={`Today's merges, ${marks.start} to ${marks.end}`}>
+          {timed ? <span className="ab-day-tick ln-mono" aria-hidden="true">{marks.start}</span> : null}
+          <ul className="ab-day-labs" aria-label={timed ? `Today's merges, ${marks.start} to ${marks.end}` : "Today's merges"}>
             {marks.items.map((mark, index) => (
               <li key={mark.id}>
                 <Link
@@ -114,9 +124,9 @@ export function AllClear({ merges, total, now }: { merges: readonly Merge[]; tot
                   data-end={mark.end ? "" : undefined}
                   data-quiet={mark.label ? undefined : ""}
                   title={`${mark.id} ${mark.title}`}
-                  aria-label={`${mark.id} ${mark.title}, merged ${mark.time}${mark.sha ? `, ${mark.sha}` : ""}`}
+                  aria-label={`${mark.id} ${mark.title}, merged ${timed ? mark.time : "today"}${mark.sha ? `, ${mark.sha}` : ""}`}
                 >
-                  <span>{mark.time}</span>
+                  {timed ? <span>{mark.time}</span> : null}
                   <span>{mark.sha ? mark.sha.slice(0, SHORT_SHA) : mark.id}</span>
                 </Link>
               </li>

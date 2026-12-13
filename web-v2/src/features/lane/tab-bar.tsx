@@ -9,8 +9,10 @@ type Props = {
   route: Route;
   /** The Needs you count, for the badge. `null` while unknown: no badge. */
   needsCount: number | null;
-  /** The theme control, inside More. */
+  /** The theme control, inside More. `null`: none here (the layout shows it elsewhere). */
   theme: ReactNode;
+  /** The board choices, inside More: the phone's only board picker. */
+  boards?: ReactNode;
 };
 
 /**
@@ -18,7 +20,7 @@ type Props = {
  * It closes when focus leaves it, on a press outside, on Escape (focus returns to the button) and when the
  * layout turns desktop, so a hidden panel never lingers.
  */
-function More({ current, theme }: { current: boolean; theme: ReactNode }): ReactElement {
+function More({ current, theme, boards }: { current: boolean; theme: ReactNode; boards?: ReactNode }): ReactElement {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -46,6 +48,10 @@ function More({ current, theme }: { current: boolean; theme: ReactNode }): React
       className="ab-tabcell"
       onBlur={(event) => {
         if (!wrap.current?.contains(event.relatedTarget as Node | null)) setOpen(false);
+      }}
+      onClick={(event) => {
+        // A board choice navigates; the panel closes like a link would.
+        if ((event.target as Element).closest("[data-closes]") !== null) setOpen(false);
       }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !open) return;
@@ -76,10 +82,13 @@ function More({ current, theme }: { current: boolean; theme: ReactNode }): React
             <Glyph name="dash" />
             Dashboard
           </Link>
-          <div className="ab-more-theme">
-            <span>Theme</span>
-            {theme}
-          </div>
+          {boards ? <div className="ab-more-boards">{boards}</div> : null}
+          {theme ? (
+            <div className="ab-more-theme">
+              <span>Theme</span>
+              {theme}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -87,7 +96,7 @@ function More({ current, theme }: { current: boolean; theme: ReactNode }): React
 }
 
 /** The phone's only navigation: Workspace, Needs you, Activity, Tasks, More. Every tab is a URL. */
-export function TabBar({ route, needsCount, theme }: Props): ReactElement {
+export function TabBar({ route, needsCount, theme, boards }: Props): ReactElement {
   const filter = route.view === "all" ? filterFrom(route.viewQuery) : null;
   const tab = (on: boolean) => (on ? "page" : undefined);
   return (
@@ -109,7 +118,7 @@ export function TabBar({ route, needsCount, theme }: Props): ReactElement {
         <Glyph name="list" />
         Tasks
       </Link>
-      <More current={route.view === "agents" || route.view === "dashboard"} theme={theme} />
+      <More current={route.view === "agents" || route.view === "dashboard"} theme={theme} boards={boards} />
     </nav>
   );
 }

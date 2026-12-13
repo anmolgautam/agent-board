@@ -132,6 +132,8 @@
 .ab-note .ab-retry { margin-top: 8px; }
 .ab-skeleton { display: grid; gap: 14px; padding: 72px 48px; max-width: 760px; }
 .ab-skeleton .ln-bone { height: 18px; }
+.ab-slow { display: flex; align-items: center; gap: 12px; margin: 12px 0 0; color: var(--t2); }
+.ln-retry { height: 22px; margin-left: 8px; padding: 0 8px; font-size: var(--fs-12); }
 .ab-skeleton .ln-bone:first-child { height: 32px; width: 55%; margin: 0 0 12px; }
 .ab-skeleton .ln-bone:nth-child(2) { width: 35%; }
 
@@ -187,6 +189,12 @@
   .ab-more { position: fixed; right: 8px; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px); z-index: 11; display: grid; gap: 2px; min-width: 200px; padding: 4px; border-radius: var(--radius-card); background: var(--s2); border: 1px solid var(--hair-2); }
   .ab-more > a { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: var(--radius-row); color: var(--t1); }
   .ab-more > a:hover, .ab-more > a:focus-visible { background: var(--s3); }
+  .ab-boards { display: grid; gap: 2px; padding: 6px 0 4px; border-top: 1px solid var(--hair); margin-top: 2px; }
+  .ab-boards-h { padding: 4px 10px; color: var(--t3); font-size: var(--fs-12); }
+  .ab-boards > button { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: var(--radius-row); color: var(--t2); text-align: left; }
+  .ab-boards > button:hover { background: var(--s3); }
+  .ab-boards > button[aria-pressed="true"] { color: var(--t1); font-weight: 500; background: var(--s4); box-shadow: var(--inset-hairline); }
+  .ab-boards .ln-lead-name { margin-left: auto; color: var(--t3); font-size: var(--fs-12); }
   .ab-more-theme { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px 6px; border-top: 1px solid var(--hair); margin-top: 2px; color: var(--t3); font-size: var(--fs-12); }
 }
 

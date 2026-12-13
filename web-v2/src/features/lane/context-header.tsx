@@ -35,10 +35,10 @@ export function ContextHeader({ title, detail, mono = false, back = false, onPre
       <div className="ab-ctx-right">
         {arrows ? (
           <span className="ab-desk ab-arrows">
-            <button type="button" className="ln-iconbtn" aria-label="Previous task, K" disabled={!onPrev} onClick={onPrev ?? undefined}>
+            <button type="button" className="ln-iconbtn" aria-label="Previous task" disabled={!onPrev} onClick={onPrev ?? undefined}>
               <Glyph name="up" />
             </button>
-            <button type="button" className="ln-iconbtn" aria-label="Next task, J" disabled={!onNext} onClick={onNext ?? undefined}>
+            <button type="button" className="ln-iconbtn" aria-label="Next task" disabled={!onNext} onClick={onNext ?? undefined}>
               <Glyph name="down" />
             </button>
           </span>

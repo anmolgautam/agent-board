@@ -231,3 +231,23 @@ it("a selected row, view or group link has a hairline cue besides its surface, a
   expect(css).toMatch(/\.ln-row\[data-owner\]\[aria-current="true"\]::before\s*\{[^}]*var\(--owner\)/);
   expect(css).not.toMatch(/data-group="needs_you"/);
 });
+
+it("the footer never claims no one is working when presence is unknown, and offers its Retry", async () => {
+  const retry = vi.fn();
+  setup({ working: null, workingRetry: retry });
+  const foot = screen.getByRole("contentinfo");
+  expect(foot.textContent).not.toContain("No one working");
+  expect(foot.textContent).toContain("Working unknown");
+  await userEvent.click(within(foot).getByRole("button", { name: "Retry" }));
+  expect(retry).toHaveBeenCalledTimes(1);
+});
+
+it("a roster with another page counts working agents as a lower bound", () => {
+  setup({ workingMore: true });
+  expect(screen.getByRole("contentinfo").textContent).toContain("3+ working");
+});
+
+it("a lane with no theme slot draws no theme control", () => {
+  setup({ theme: null });
+  expect(within(screen.getByRole("contentinfo")).queryByText("theme slot")).toBeNull();
+});

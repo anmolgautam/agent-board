@@ -40,15 +40,15 @@ describe("ContextHeader", () => {
     const onNext = vi.fn();
     render(<ContextHeader title="T251" mono back onPrev={onPrev} onNext={onNext} />);
     expect(screen.getByRole("link", { name: "Back to Workspace" }).getAttribute("href")).toBe("/");
-    await userEvent.click(screen.getByRole("button", { name: "Previous task, K" }));
-    await userEvent.click(screen.getByRole("button", { name: "Next task, J" }));
+    await userEvent.click(screen.getByRole("button", { name: "Previous task" }));
+    await userEvent.click(screen.getByRole("button", { name: "Next task" }));
     expect(onPrev).toHaveBeenCalledTimes(1);
     expect(onNext).toHaveBeenCalledTimes(1);
   });
 
   it("an arrow with nowhere to go is disabled", () => {
     render(<ContextHeader title="T251" mono onPrev={null} onNext={() => undefined} />);
-    expect((screen.getByRole("button", { name: "Previous task, K" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Previous task" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
@@ -223,5 +223,29 @@ describe("TabBar keeps the board", () => {
     window.history.replaceState(null, "", "/?board=web");
     render(<TabBar route={parseRoute("/", "?board=web")} needsCount={1} theme={null} />);
     expect(screen.getByRole("link", { name: /Activity/ }).getAttribute("href")).toBe("/activity?board=web");
+  });
+});
+
+describe("AllClear and TabBar edges", () => {
+  it("AllClear without merge times draws the merges in order with SHAs only, never a time it does not know", () => {
+    const merges = [
+      { id: "T1", title: "One", sha: "aaaaaaa1111", at: null },
+      { id: "T2", title: "Two", sha: "bbbbbbb2222", at: null },
+    ];
+    render(<AllClear merges={merges} total={2} now={new Date(2026, 11, 13, 13, 0)} />);
+    expect(screen.getByText("Nothing needs you. Two merges today.")).toBeTruthy();
+    const links = screen.getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("aria-label"))).toEqual(["T1 One, merged today, aaaaaaa1111", "T2 Two, merged today, bbbbbbb2222"]);
+    expect(links.map((link) => link.textContent)).toEqual(["aaaaaaa", "bbbbbbb"]);
+    expect(document.querySelector(".ab-day-tick")).toBeNull();
+    expect(document.querySelector("[data-latest]")).toBeNull();
+    expect(screen.getByRole("list").getAttribute("aria-label")).toBe("Today's merges");
+  });
+
+  it("TabBar puts the board choices in More, and leaves the theme out when it has none", async () => {
+    render(<TabBar route={parseRoute("/", "")} needsCount={0} theme={null} boards={<span>boards slot</span>} />);
+    await userEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByText("boards slot")).toBeTruthy();
+    expect(screen.queryByText("Theme")).toBeNull();
   });
 });

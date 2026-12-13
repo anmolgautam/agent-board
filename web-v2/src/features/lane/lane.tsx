@@ -25,8 +25,13 @@ type LaneProps = RowContext & {
   allCount: number | null;
   switcher: ReactNode;
   search: ReactNode;
-  /** Agent names working now, for the footer. */
-  working: readonly string[];
+  /** Agent names working now, for the footer. `null` while the presence read is unknown: never "No one working". */
+  working: readonly string[] | null;
+  /** The roster has another page: the count is a lower bound. */
+  workingMore?: boolean;
+  /** Repeats a failed presence read. */
+  workingRetry?: () => void;
+  /** The theme control; `null` where the layout shows it elsewhere. */
   theme: ReactNode;
   /** A notice for the lane read (stale or failed), shown above the groups. With no groups yet it replaces the skeleton. */
   notice?: ReactNode;
@@ -177,7 +182,22 @@ export function LaneSkeleton({ rows = 6 }: { rows?: number }): ReactElement {
   );
 }
 
-function Working({ names }: { names: readonly string[] }): ReactElement {
+function Working({ names, more, retry }: { names: readonly string[] | null; more: boolean; retry?: () => void }): ReactElement {
+  // Unknown is never "No one working": blank while the read is out, "Working unknown" with Retry once it failed.
+  if (names === null) {
+    return (
+      <span className="ln-working">
+        {retry ? (
+          <>
+            Working unknown
+            <button type="button" className="ab-retry ln-retry" onClick={retry}>
+              Retry
+            </button>
+          </>
+        ) : null}
+      </span>
+    );
+  }
   return (
     <span className="ln-working">
       {names.length > 0 ? (
@@ -187,7 +207,7 @@ function Working({ names }: { names: readonly string[] }): ReactElement {
           ))}
         </span>
       ) : null}
-      {names.length > 0 ? `${names.length} working` : "No one working"}
+      {names.length > 0 ? `${names.length}${more ? "+" : ""} working` : more ? "None working on this page" : "No one working"}
     </span>
   );
 }
@@ -197,7 +217,7 @@ function Working({ names }: { names: readonly string[] }): ReactElement {
  * a desktop. Reads nothing itself: the shell hands it the lane read and the slots.
  */
 export function Lane(props: LaneProps): ReactElement {
-  const { groups, view, folded, activeFilter, allCount, switcher, search, working, theme, notice } = props;
+  const { groups, view, folded, activeFilter, allCount, switcher, search, working, workingMore = false, workingRetry, theme, notice } = props;
   return (
     <div className="ln">
       <div className="ln-head">
@@ -222,7 +242,7 @@ export function Lane(props: LaneProps): ReactElement {
         <LaneGroups groups={groups} selectedTaskId={props.selectedTaskId} lead={props.lead} now={props.now} glyph={props.glyph} />
       )}
       <footer className="ln-foot">
-        <Working names={working} />
+        <Working names={working} more={workingMore} retry={workingRetry} />
         {theme}
       </footer>
     </div>
