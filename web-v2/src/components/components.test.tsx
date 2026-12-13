@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { AppShell } from "./app-shell";
 import { CommandMenu } from "./command-menu";
+import { ThemeToggle } from "./theme-toggle";
 import { WordReveal } from "./word-reveal";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
@@ -250,4 +251,11 @@ it("keeps Tab inside the dialog from the only tabbable control", async () => {
   expect(document.activeElement).toBe(input);
   await user.tab({ shift: true });
   expect(document.activeElement).toBe(input);
+});
+
+it("draws System in the theme switch as the mock's half-filled circle", () => {
+  render(<ThemeToggle />);
+  const icon = screen.getByRole("button", { name: "System" }).querySelector("svg") as SVGElement;
+  expect(icon.querySelector("circle")).not.toBeNull();
+  expect(icon.querySelector("path[fill='currentColor']")).not.toBeNull();
 });
