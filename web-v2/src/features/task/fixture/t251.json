@@ -39,6 +39,7 @@
    }
   ],
   "open_findings": [],
+  "owner_next": true,
   "review_request_id": "e-908",
   "reviewer": "codex-coordinator",
   "state": "blocked_owner",
