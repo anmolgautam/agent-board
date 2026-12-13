@@ -108,6 +108,29 @@ describe("page beats", () => {
     ]);
   });
 
+  it("pauses on the workflow, not the display milestone: an assignment is no claim, a resubmitted fix is in Review", () => {
+    const ask = (id: string): BoardEvent => ({ id, type: "ask", at: "2026-12-04T00:30:00Z", author: "observer", ref: "D-12", toOwner: true, text: "Ship it?" });
+    const blocked = (eventId: string) =>
+      detail({ state: "blocked_owner", open_decisions: [{ decision_id: "D-12", event_id: eventId, options: [], question: "Ship it?", recommendation: "" }] });
+    const states = (events: BoardEvent[], eventId: string) => pageBeats({ detail: blocked(eventId), story: buildStory(events), events }).nodes.map((node) => node.state);
+    const assigned: BoardEvent = { id: "e-2102", type: "claim", at: "2026-12-03T23:11:00Z", author: "observer", namedAgents: ["codex-a", "rev-a"], text: "Assigned." };
+    expect(states([snapshot.events[0], assigned, ask("e-2190")], "e-2190")).toEqual(["current", "upcoming", "upcoming", "upcoming", "upcoming"]);
+    const resubmitted = [...snapshot.events.filter((event) => event.id <= "e-2124"), ask("e-2190")];
+    expect(states(resubmitted, "e-2190")).toEqual(["done", "done", "done", "current", "upcoming"]);
+  });
+
+  it("counts one fix round once, even when a superseding request splits it on the page", () => {
+    const events: BoardEvent[] = [
+      ...snapshot.events.filter((event) => event.id <= "e-2124"),
+      { id: "e-2128", type: "claim", at: "2026-12-04T00:00:00Z", author: "observer", namedAgents: ["codex-a", "rev-b"], text: "Assigned." },
+      { id: "e-2129", type: "review_request", at: "2026-12-04T00:01:00Z", author: "codex-a", cause: "e-2124", sha: "abc1234", text: "Rebased." },
+    ];
+    const story = buildStory(events);
+    expect(story.groups.filter((group) => group.stage === "fix")).toHaveLength(2);
+    const beats = pageBeats({ detail: detail({ state: "in_review", next_to_act: "rev-b", current_verdict: null, review_request_id: "e-2129" }), story, events });
+    expect(beats.nodes[2].fact).toEqual({ text: "1 fix round" });
+  });
+
   it("takes a close without merge from the served close basis before its event arrives", () => {
     const beats = pageBeats({ detail: detail({ state: "done", next_to_act: null, close_basis: "closed_unmerged" }), story, events: snapshot.events });
     expect(beats.tone).toBe("closed");

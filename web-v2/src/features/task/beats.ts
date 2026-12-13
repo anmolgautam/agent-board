@@ -1,6 +1,7 @@
 import type { TaskDetail, TaskState } from "./api-types";
 import { formatClock } from "./format";
-import { isCloseWithoutMerge, type Story } from "./story-model";
+import { reviewRounds } from "./review-rounds";
+import { eventNumber, isCloseWithoutMerge, type Story } from "./story-model";
 import type { BoardEvent, Stage } from "./types";
 
 /**
@@ -127,8 +128,9 @@ function historyFact(beat: Beat, input: PageBeatsInput, startAt: string | undefi
     case "claim":
       return startAt === undefined ? undefined : { text: formatClock(startAt, timeZone), mono: true };
     case "build": {
-      // The board serves reviewed heads, not commit counts: Build states its fix rounds.
-      const rounds = input.story.groups.filter((group) => group.stage === "fix").length;
+      // The board serves reviewed heads, not commit counts: Build states its fix rounds, each once
+      // (a superseding request can split one round across two milestones on the page).
+      const rounds = fixRounds(events);
       return rounds === 0 ? undefined : { text: rounds === 1 ? "1 fix round" : `${rounds} fix rounds` };
     }
     case "review": {
@@ -165,18 +167,53 @@ function toneOf(detail: TaskDetail, events: readonly BoardEvent[]): LineTone {
   return detail.open_decisions.length > 0 ? "owner" : "normal";
 }
 
+function inBoardOrder(events: readonly BoardEvent[]): BoardEvent[] {
+  return [...events].sort((a, b) => eventNumber(a.id) - eventNumber(b.id));
+}
+
+/** Distinct fix rounds, from the review-round model (cause chains), not from display milestones. */
+function fixRounds(events: readonly BoardEvent[]): number {
+  return new Set([...reviewRounds(inBoardOrder(events)).roundOf.values()].filter((round) => round > 0)).size;
+}
+
+/**
+ * The workflow beat an event moves the task into, or null for one that moves nothing. Independent
+ * of the thread's milestones: an assignment is not a claim, and a submitted fix enters Review.
+ */
+function workflowBeat(event: BoardEvent): Beat | null {
+  switch (event.type) {
+    case "created":
+      return "brief";
+    case "claim":
+      return event.namedAgents === undefined ? "build" : null;
+    case "review_request":
+    case "fix_ready":
+      return "review";
+    case "review_verdict":
+      return event.verdict === "pass" ? "review" : "build";
+    case "pr":
+    case "merge":
+      return "merge";
+    default:
+      return null;
+  }
+}
+
 /**
  * The page's current beat. Same as a row's, except that an owner decision pauses the task where its
- * work last was: the beat of the latest milestone before it (asks are Q&A, so they do not count).
- * Unclaimed work waits at the brief; once claimed, work is in Build; findings send it back to Build.
- * With no milestone loaded, the state's own beat.
+ * workflow was when the owner was asked: the beat of the latest workflow event before the ask (all
+ * loaded events if the ask is not loaded). With none loaded, the state's own beat.
  */
-function pageCurrent(detail: TaskDetail, story: Story): number | null {
+function pageCurrent(detail: TaskDetail, events: readonly BoardEvent[]): number | null {
   if (detail.state !== "blocked_owner") return beatOfState(detail.state);
-  const latest = story.groups.filter((group) => group.stage !== "qa").at(-1);
-  if (latest === undefined) return beatOfState(detail.state);
-  if (latest.stage === "claim") return BEATS.indexOf("build");
-  return BEATS.indexOf(BEAT_OF_STAGE[latest.stage]);
+  const askId = detail.open_decisions[0]?.event_id;
+  const asked = askId === undefined || !events.some((event) => event.id === askId) ? Number.POSITIVE_INFINITY : eventNumber(askId);
+  const latest = inBoardOrder(events)
+    .filter((event) => eventNumber(event.id) < asked)
+    .map(workflowBeat)
+    .filter((beat): beat is Beat => beat !== null)
+    .at(-1);
+  return latest === undefined ? beatOfState(detail.state) : BEATS.indexOf(latest);
 }
 
 /**
@@ -191,7 +228,7 @@ export function pageBeats(input: PageBeatsInput): PageBeats {
     const beat = BEAT_OF_STAGE[group.stage];
     if (!first.has(beat)) first.set(beat, { anchor: group.anchor, startAt: group.startAt });
   }
-  const current = pageCurrent(detail, story);
+  const current = pageCurrent(detail, input.events);
   const nodes = BEATS.map((beat, index): BeatNode => {
     const reached = first.get(beat);
     let state: BeatState;
