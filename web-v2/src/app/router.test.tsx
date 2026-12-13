@@ -187,3 +187,10 @@ describe("Activity and All tasks routes (owner page v2)", () => {
     expect(window.location.pathname).toBe("/activity");
   });
 });
+
+it("keeps a board id up to the server's 16 KiB of UTF-8 and drops a longer one", () => {
+  const long = "é".repeat(8192);
+  expect(parseRoute("/all", `?board=${"b".repeat(65)}`).board).toBe("b".repeat(65));
+  expect(parseRoute("/all", `?board=${encodeURIComponent(long)}`).board).toBe(long);
+  expect(parseRoute("/all", `?board=${encodeURIComponent(long + "x")}`).board).toBeNull();
+});

@@ -29,8 +29,12 @@ const SPACE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
 const SHELL_PARAMS: ReadonlySet<string> = new Set(["space", "board", "panel"]);
 const EVENT = "ab-navigate";
 
-function short(value: string | null): string | null {
-  return value !== null && value.length > 0 && value.length <= 64 ? value : null;
+/** The server's text limit, which bounds a board id. */
+const BOARD_BYTES = 16 * 1024;
+const encoder = new TextEncoder();
+
+function boardParam(value: string | null): string | null {
+  return value !== null && value.length > 0 && encoder.encode(value).length <= BOARD_BYTES ? value : null;
 }
 
 /** The subject a path names, or null when it is not an app route. */
@@ -97,7 +101,7 @@ export function parseRoute(pathname: string, search: string, hash = ""): Route {
   return {
     ...(matchPath(pathname) ?? { view: "workspace", taskId: null, agent: null, docId: null }),
     space: space !== null && SPACE.test(space) ? space : "all",
-    board: short(shell.get("board")),
+    board: boardParam(shell.get("board")),
     panel: panel === "tasks" || panel === "board" ? panel : null,
     viewQuery: view,
     hash: hash.replace(/^#/, ""),
