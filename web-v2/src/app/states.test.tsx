@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { ContentSkeleton, EmptyBoard, ErrorPage, StaleNotice } from "./states";
+import { ContentSkeleton, EmptyBoard, ErrorPage, quoteArg, StaleNotice } from "./states";
 
 afterEach(cleanup);
 
@@ -38,7 +38,22 @@ it("offline says so; with no good update yet it names none; a retry in flight ig
 it("an empty board says how to open the first task, with the CLI command for that board", () => {
   render(<EmptyBoard board="agent-board" />);
   expect(screen.getByRole("heading", { level: 1, name: "Open your first task" })).toBeTruthy();
-  expect(screen.getByText('board task create agent-board --brief "…"')).toBeTruthy();
+  expect(screen.getByText("board task create agent-board --brief brief.md")).toBeTruthy();
+  expect(screen.getByText(/brief\.md/, { selector: "p" })).toBeTruthy();
+});
+
+it("quotes a board name with spaces, an apostrophe and shell syntax as one safe argument", () => {
+  render(<EmptyBoard board={"Release Train's $(rm -rf ~); `x` & y"} />);
+  expect(screen.getByText(`board task create 'Release Train'\\''s $(rm -rf ~); \`x\` & y' --brief brief.md`)).toBeTruthy();
+});
+
+it("quoteArg leaves plain names alone and single-quotes everything else", () => {
+  expect(quoteArg("agent-board")).toBe("agent-board");
+  expect(quoteArg("v0.9_web")).toBe("v0.9_web");
+  expect(quoteArg("Release Train")).toBe("'Release Train'");
+  expect(quoteArg("it's")).toBe("'it'\\''s'");
+  expect(quoteArg("")).toBe("''");
+  expect(quoteArg("-x")).toBe("'-x'");
 });
 
 it("an error says what happened and what to do, with Retry", async () => {
