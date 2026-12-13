@@ -11,6 +11,7 @@ import { chapterMembers, randomEvents, referenceRows, seeded } from "./random-ev
 import { buildStory } from "./story-model";
 import { BodyRenderer } from "./body";
 import { TaskStoryView as TaskView } from "./task-view";
+import { DecisionCard } from "./decision-card";
 import type { BoardEvent, TaskSnapshot } from "./types";
 
 const snapshot = fixture as TaskSnapshot;
@@ -614,6 +615,24 @@ it("renders message bodies as the safe Markdown subset", async () => {
   expect(body.querySelector("b")).toBeNull();
   expect(body.querySelector("a[href^='javascript']")).toBeNull();
   expect(document.querySelector(".task-plain")).toBeNull();
+});
+
+it("re-measures the decision question when its text changes in place", async () => {
+  const decision = { decision_id: "D-12", event_id: "e-2150", options: [], question: "q", recommendation: "" };
+  let linkTop = 0;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.classList.contains("task-dec-q")) return new DOMRect(0, 0, 600, 3 * 24);
+    if (this.matches("a[href$='/d']")) return new DOMRect(0, linkTop, 60, 24);
+    return new DOMRect(0, 0, 60, 24);
+  });
+  const card = (lead: string) => <DecisionCard decision={decision} more={0} lead={null} body={<p>{lead} <a href="https://docs.test/d">Details</a></p>} />;
+  const view = render(card("Short."));
+  expect(screen.getByRole("link", { name: "Details" }).closest("[inert]")).toBeNull();
+  // Only the text before the link changes: React updates that text node in place, the box keeps its size.
+  linkTop = 3 * 24;
+  view.rerender(card("A much longer lead that pushes the link below the third line."));
+  await waitFor(() => expect(screen.queryByRole("link", { name: "Details" })).toBeNull());
+  vi.restoreAllMocks();
 });
 
 it("renders the decision question as Markdown in a three-line box", async () => {
