@@ -1,5 +1,5 @@
 // PREVIEW ONLY: the real App on a sample board, for screenshots next to the mock. Not production.
-// States by hash: #task #busy #clear #activity #tasks #loading #stale #empty #error #phonelane. Add #light or #dark.
+// States by hash: #task #busy #clear #activity #tasks #loading #stale #empty #error #phonelane #noboards. Add #light or #dark.
 // The task, Activity and All tasks content and the row glyph are stand-ins for the views other tasks own.
 import { StrictMode, useEffect, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -11,7 +11,7 @@ import "./preview.css";
 
 const flags = new Set(window.location.hash.slice(1).split(/[,&]/));
 if (flags.has("dark") || flags.has("light")) document.documentElement.classList.toggle("dark", flags.has("dark"));
-const state = ["busy", "clear", "activity", "tasks", "loading", "stale", "empty", "error", "phonelane"].find((name) => flags.has(name)) ?? "task";
+const state = ["busy", "clear", "activity", "tasks", "loading", "stale", "empty", "error", "phonelane", "noboards"].find((name) => flags.has(name)) ?? "task";
 const PATH: Record<string, string> = { task: "/tasks/T251", busy: "/tasks/T251", stale: "/tasks/T251", activity: "/activity", tasks: "/all" };
 window.history.replaceState(null, "", `${PATH[state] ?? "/"}${window.location.hash}`);
 
@@ -46,7 +46,7 @@ const base = createFixtureAdapter();
 let broken = false;
 const adapter: ReadAdapter = {
   ...base,
-  boards: async () => ({ items: [{ id: "agent-board", label: "agent-board", lead: "claude-lead" }, { id: "web", label: "web", lead: "claude-lead" }], next_cursor: null }),
+  boards: async () => ({ items: state === "noboards" ? [] : [{ id: "agent-board", label: "agent-board", lead: "claude-lead" }, { id: "web", label: "web", lead: "claude-lead" }], next_cursor: null }),
   overview: async () => {
     const seed = await base.overview("board");
     const counts = Object.fromEntries(Object.keys(seed.counts).map((key) => [key, { count: key === "done" ? total : 0, capped: false }])) as typeof seed.counts;
@@ -54,7 +54,7 @@ const adapter: ReadAdapter = {
   },
   presence: async () => ({ items: state === "empty" ? [] : [agent("claude-lead", "active"), agent("codex-builder", "active"), agent("grok-designer", "active")], next_cursor: null }),
   // Any task id opens the sample task, so the task slot renders for the mock's T251.
-  taskDetail: async (id, signal) => ({ ...(await base.taskDetail("T71", signal)), id }),
+  taskDetail: async (id, signal) => ({ ...(await base.taskDetail("T71", signal)), id, board: "agent-board" }),
   thread: async (_id, query, signal) => base.thread("T71", query, signal),
   lane: async () => {
     if (state === "loading") return new Promise<LaneView>(() => undefined);
