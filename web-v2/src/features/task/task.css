@@ -274,7 +274,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-skeleton span:nth-child(3) { width: 100%; height: 54px; margin-top: 18px; }
 .task-skeleton span:nth-child(4) { width: 100%; height: 120px; margin-top: 18px; border-radius: var(--radius-panel); }
 
-/* Phone: one column, the rail hidden, room above the tab bar. */
+/* Phone: one column, the rail hidden, room above the tab bar. Message bodies keep their indent under the author. */
 @media (max-width: 1023px) {
   .task-page { padding: 24px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
   .task-next { flex-basis: 100%; margin-left: 0; padding-left: 0; border-left: 0; }
@@ -290,10 +290,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   .task-dec-copy { height: 44px; margin-left: 0; }
   .task-chapters { margin-top: 40px; }
   .task-chapter { column-gap: 12px; }
-  .task-body, .task-replies .task-body, .task-answer .task-body { padding-left: 0; }
   .task-msg .task-attachment-list, .task-loc, .task-links, .task-tests { margin-left: 0; }
   .task-replies, .task-answer, .task-lone { margin-left: 0; padding-left: 12px; }
-  .task-lone .task-body { padding-left: 0; }
   .task-earlier > summary { margin-left: 0; }
   .task-anchor { width: 32px; height: 32px; }
 }

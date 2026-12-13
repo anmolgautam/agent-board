@@ -70,3 +70,9 @@ it("clips a collapsed brief and the decision question by whole lines", () => {
   expect(css).toMatch(/\.task-fold\[data-open="false"\]\s*\{[^}]*-webkit-line-clamp:\s*8/);
   expect(css).toMatch(/\.task-dec-q\s*\{[^}]*-webkit-line-clamp:\s*3/);
 });
+
+it("keeps message bodies indented under the author on phones, as the mock does", () => {
+  const bodies = rules(css).filter(([selector]) => selector.includes(".task-body"));
+  expect(bodies.length).toBeGreaterThan(0);
+  for (const [selector, body] of bodies) expect(/(?:^|;)\s*padding-left\s*:\s*0(?:px)?\s*(?:;|$)/.test(body), selector).toBe(false);
+});
