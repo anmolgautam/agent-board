@@ -114,6 +114,15 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
   const asked = !whole && same !== null && current.depth > same.depth;
   const more = need?.status === "error" ? "error" : asked ? "loading" : "idle";
 
+  // A read that had answered and then failed to refresh keeps its rows; the footer says so and Retry asks again.
+  const stale = [head, ...chain.cursors.map((cursor) => reports.current.map.get(cursor))].filter(
+    (read): read is PageRead => read !== undefined && read.data !== undefined && read.status === "error",
+  );
+  const onRetry = () => {
+    if (headFailed) head.refresh();
+    for (const read of stale) read.refresh();
+  };
+
   const onShowMore = () => {
     if (need?.status === "error") need.refresh();
     else setPaging(requestMore(current));
@@ -131,12 +140,13 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
         counts={view?.counts ?? null}
         status={headFailed ? "error" : view === null ? "loading" : "ready"}
         refreshing={!whole && shown !== null && same === null}
+        refreshFailed={stale.length > 0}
         now={now}
         hasMore={footer.hasMore}
         capped={footer.capped}
         more={more}
         onShowMore={onShowMore}
-        onRetry={head.refresh}
+        onRetry={onRetry}
         glyph={glyph}
       />
     </>

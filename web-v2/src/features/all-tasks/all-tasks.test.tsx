@@ -320,6 +320,22 @@ describe("paging", () => {
 });
 
 describe("states", () => {
+  it("keeps the rows when a refresh fails, says so in the footer, and Retry asks again", () => {
+    const { onRetry } = setup({ refreshFailed: true });
+    expect(rowLinks()).toHaveLength(14);
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("14 of 98");
+    expect(status.textContent).toContain("Could not refresh.");
+    fireEvent.click(within(status).getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the load error when a refresh fails with no rows on screen", () => {
+    setup({ refreshFailed: true, rows: [], hasMore: false });
+    expect(screen.getByRole("alert").textContent).toContain("Tasks did not load.");
+    expect(screen.queryByText("No tasks yet.")).toBeNull();
+  });
+
   it("keeps the last rows on screen at full contrast while a new search or filter loads, and says it is loading", () => {
     setup({ refreshing: true, query: { ...DEFAULT_QUERY, group: "stuck" } });
     const list = screen.getByRole("list", { name: "Tasks" });

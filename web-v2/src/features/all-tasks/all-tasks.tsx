@@ -28,6 +28,8 @@ export type AllTasksProps = {
   more?: "idle" | "loading" | "error";
   /** A new search, filter or sort is loading: the last rows stay on screen (or skeletons, if there were none) and the count waits. */
   refreshing?: boolean;
+  /** A refresh of a page already on screen failed: its rows stay, the footer says so and offers Retry (`onRetry`). */
+  refreshFailed?: boolean;
   /** The page cap is reached while the group has more rows. */
   capped?: boolean;
   onShowMore?: () => void;
@@ -143,7 +145,7 @@ function SearchBox({ q, scope, onCommit, delay, handle }: { q: string; scope: st
 }
 
 export function AllTasks(props: AllTasksProps): ReactElement {
-  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
+  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, refreshFailed = false, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
   const latest = useRef({ query, onQueryChange });
   latest.current = { query, onQueryChange };
   const search = useRef<SearchHandle>(null);
@@ -184,6 +186,8 @@ export function AllTasks(props: AllTasksProps): ReactElement {
   // Skeletons for a first load, and for a refresh with nothing on screen yet: never "No tasks match" before the answer.
   const skeleton = status === "loading" || (status === "ready" && refreshing && rows.length === 0);
   const settled = status === "ready" && !refreshing;
+  // A failed refresh with nothing on screen is a failed load.
+  const failed = status === "error" || (settled && refreshFailed && rows.length === 0);
 
   return (
     <section className="at-page" aria-label="All tasks">
@@ -213,12 +217,12 @@ export function AllTasks(props: AllTasksProps): ReactElement {
           {skeleton ? <Skeleton /> : status === "ready" ? <RowList rows={rows} now={now} glyph={glyph} /> : null}
         </ul>
         {status === "loading" ? <p className="sr-only" role="status">Loading tasks</p> : null}
-        {status === "error" ? (
+        {failed ? (
           <p className="at-note" role="alert">
             Tasks did not load. <button type="button" className="at-linkbtn" onClick={onRetry}>Retry</button>
           </p>
         ) : null}
-        {settled && rows.length === 0 ? (
+        {settled && !failed && rows.length === 0 ? (
           filtered ? (
             <p className="at-note">
               No tasks match. <button type="button" className="at-linkbtn" onClick={clearFilter}>Clear filter</button>
@@ -237,6 +241,13 @@ export function AllTasks(props: AllTasksProps): ReactElement {
               <>
                 <span aria-hidden="true" className="at-sep"> · </span>
                 <span className="at-more-err">More tasks did not load.</span>
+              </>
+            ) : null}
+            {!refreshing && refreshFailed ? (
+              <>
+                <span aria-hidden="true" className="at-sep"> · </span>
+                <span className="at-more-err">Could not refresh.</span>{" "}
+                <button type="button" className="at-linkbtn" onClick={onRetry}>Retry</button>
               </>
             ) : null}
           </span>

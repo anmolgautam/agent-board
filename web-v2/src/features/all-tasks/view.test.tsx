@@ -203,6 +203,42 @@ describe("paging", () => {
   });
 });
 
+describe("a failed refresh", () => {
+  const refreshAll = () => act(() => {
+    setVisibility("hidden");
+    setVisibility("visible");
+  });
+  const status = () => screen.getByRole("status");
+
+  it("keeps the rows of a head page that read before, says so, and Retry reads it again", async () => {
+    const { server } = mount(board(3));
+    await waitFor(() => expect(ids()).toHaveLength(3));
+    server.fail("head");
+    refreshAll();
+    await waitFor(() => expect(status().textContent).toContain("Could not refresh."));
+    expect(ids()).toHaveLength(3);
+    expect(status().textContent).toContain("3 of 3");
+    server.rows.unshift(task(4));
+    fireEvent.click(within(status()).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(ids()).toEqual(["T4", "T3", "T2", "T1"]), { timeout: 3000 });
+    expect(status().textContent).not.toContain("Could not refresh.");
+  });
+
+  it("does the same for an older page that read before", async () => {
+    const { server } = mount(board(70));
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    fireEvent.click(showMore());
+    await waitFor(() => expect(ids()).toHaveLength(70));
+    server.fail("next");
+    refreshAll();
+    await waitFor(() => expect(status().textContent).toContain("Could not refresh."), { timeout: 3000 });
+    expect(ids()).toHaveLength(70);
+    fireEvent.click(within(status()).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(status().textContent).not.toContain("Could not refresh."), { timeout: 3000 });
+    expect(ids()).toHaveLength(70);
+  });
+});
+
 describe("the clock", () => {
   it("moves row ages on once a minute", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
