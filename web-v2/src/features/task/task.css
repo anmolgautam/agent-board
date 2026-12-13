@@ -148,19 +148,29 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-trail-round { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 0 8px; padding: 6px 0; border-top: 1px solid var(--hair); }
 .task-trail-round:first-child { border-top: 0; }
 .task-trail-n { color: var(--t3); font-family: var(--font-mono); font-size: var(--fs-12); line-height: 20px; font-variant-numeric: tabular-nums; }
-.task-trail-main { min-width: 0; }
+/* What was caught reads before the fix; wide, the fix sits at the right of the verdict line. */
+.task-trail-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; min-width: 0; }
+.task-trail-main > :not(.task-trail-fix) { grid-column: 1 / -1; }
+.task-trail-main > .task-trail-line { grid-column: 1; grid-row: 1; }
 .task-trail-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; line-height: 20px; }
 .task-trail-outcome { font-weight: 500; color: var(--t1); }
 .task-trail-outcome[data-tone="pass"] { color: var(--pass); }
 .task-trail-round[data-outcome="pending"] .task-trail-outcome, .task-trail-round[data-outcome="superseded"] .task-trail-outcome { font-weight: 400; color: var(--t2); }
 .task-view .task-trail-who { color: var(--t3); }
-.task-trail-fix { margin-left: auto; color: var(--t2); }
+.task-trail-fix { grid-column: 2; grid-row: 1; line-height: 20px; color: var(--t2); }
 .task-trail-excerpt { margin: 2px 0 0; color: var(--t2); overflow-wrap: anywhere; }
-.task-trail-landing { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 6px 0 0; padding-top: 8px; border-top: 1px solid var(--hair); line-height: 20px; color: var(--t2); }
+.task-trail-landing { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; gap: 0 8px; margin: 6px 0 0; padding-top: 8px; border-top: 1px solid var(--hair); line-height: 20px; color: var(--t2); }
+.task-trail-landing > .task-dot { margin-top: 7px; }
+.task-trail-landing-body { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; min-width: 0; }
 .task-trail-landing[data-status="exact"] .task-trail-verdict, .task-trail-landing[data-status="equivalent"] .task-trail-verdict { font-weight: 500; color: var(--t1); }
 .task-trail-fact { color: var(--t3); }
 .task-trail-link { color: inherit; text-decoration: none; border-radius: var(--radius-row); }
 .task-trail-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* Narrow: the fix takes its own line under the excerpt instead of hanging at the right edge. */
+@container (max-width: 560px) {
+  .task-trail-main { grid-template-columns: minmax(0, 1fr); }
+  .task-trail-main > .task-trail-fix { grid-column: 1; grid-row: auto; }
+}
 
 /* Chapters: the thread on a quiet left spine. */
 .task-chapters { margin-top: 48px; }

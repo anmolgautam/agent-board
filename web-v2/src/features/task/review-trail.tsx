@@ -108,9 +108,9 @@ function Round({ round, number, link }: { round: ReviewTrailRound; number: numbe
             {link(round.outcome_event_id, label)}
           </span>
           {round.reviewer !== null && <AgentName name={round.reviewer} className="task-trail-who" />}
-          {findings && <Fix round={round} link={link} />}
         </div>
         {findings && round.findings_excerpt !== null && <p className="task-trail-excerpt">{round.findings_excerpt}</p>}
+        {findings && <Fix round={round} link={link} />}
       </div>
     </li>
   );
@@ -122,18 +122,20 @@ function Landing({ landing, link }: { landing: ReviewTrailLanding; link: Linker 
   return (
     <p className="task-trail-landing" role="note" aria-label="Landing" data-status={landing.status}>
       <span className={verified ? "task-dot task-dot-pass" : "task-dot"} aria-hidden="true" />
-      <span className="task-trail-verdict">{LANDING_LABEL[landing.status]}</span>
-      {reviewed !== null && (
-        <span className="task-trail-fact">
-          {link(landing.pass_event_id, <>Passed <Sha value={reviewed} /></>, `Passed ${reviewed.slice(0, 7)}`)}
-        </span>
-      )}
-      {merged !== null && (
-        <span className="task-trail-fact">
-          {link(landing.close_event_id, <>Merged <Sha value={merged} /></>, `Merged ${merged.slice(0, 7)}`)}
-        </span>
-      )}
-      {merged === null && landing.close_event_id !== null && <span className="task-trail-fact">{link(landing.close_event_id, "Closed")}</span>}
+      <span className="task-trail-landing-body">
+        <span className="task-trail-verdict">{LANDING_LABEL[landing.status]}</span>
+        {reviewed !== null && (
+          <span className="task-trail-fact">
+            {link(landing.pass_event_id, <>Passed <Sha value={reviewed} /></>, `Passed ${reviewed.slice(0, 7)}`)}
+          </span>
+        )}
+        {merged !== null && (
+          <span className="task-trail-fact">
+            {link(landing.close_event_id, <>Merged <Sha value={merged} /></>, `Merged ${merged.slice(0, 7)}`)}
+          </span>
+        )}
+        {merged === null && landing.close_event_id !== null && <span className="task-trail-fact">{link(landing.close_event_id, "Closed")}</span>}
+      </span>
     </p>
   );
 }
