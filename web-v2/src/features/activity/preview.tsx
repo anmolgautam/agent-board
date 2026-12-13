@@ -1,24 +1,13 @@
-import { StrictMode, useCallback, useMemo, useState, type ReactElement } from "react";
+import { StrictMode, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import "../../styles.css";
 import "./preview.css";
-import type { PublicEvent } from "../../data";
-import { ActivityTimeline } from "./activity-view";
+import { createFixtureAdapter, DataProvider, type EventPage, type PublicEvent, type ReadAdapter } from "../../data";
+import { ActivityView } from "./index";
 import { at, ev, mockStory, NOW } from "./fixtures";
-import { mergePages, type ActivityTask } from "./timeline";
 
-/** Stand-in for U4's five-dot glyph, from the task state. Preview only. */
-const BEAT: Partial<Record<ActivityTask["state"], number>> = { ready: 0, building: 2, fixing: 2, in_review: 3, passed_review: 3 };
-
-function Glyph({ task }: { task: ActivityTask }): ReactElement {
-  if (task.state === "done") return <span className="pv-mini full" aria-hidden="true">{[0, 1, 2, 3, 4].map((i) => <i key={i} />)}</span>;
-  const beat = BEAT[task.state] ?? 0;
-  return (
-    <span className="pv-mini" aria-hidden="true">
-      {[0, 1, 2, 3, 4].map((i) => <i key={i} className={i < beat ? "d" : i === beat ? "c" : ""} />)}
-    </span>
-  );
-}
+// Screenshot page only, not part of the app build: the real ActivityView over the real data layer, with an
+// activity read that serves the mock's story (moved to the viewer's clock) and one older page.
 
 const OLDER: PublicEvent[] = [
   ev("post", null, at(18, 10, 9), { text: "Release notes drafted for the owner page." }, "claude-lead"),
@@ -30,27 +19,27 @@ const OLDER: PublicEvent[] = [
   ev("task.done", "T245", at(11, 12, 9), { merged_commit: "77c0a1e2bb" }, "claude-lead"),
 ];
 
+const shift = Date.now() - NOW;
+const moved = (events: PublicEvent[]) => events.map((event) => ({ ...event, created_at: new Date(Date.parse(event.created_at) + shift).toISOString() }));
+const pages: Record<string, EventPage> = {
+  head: { items: moved(mockStory()), next_cursor: "older" },
+  older: { items: moved(OLDER), next_cursor: null },
+};
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const adapter: ReadAdapter = {
+  ...createFixtureAdapter(),
+  activity: async (query) => {
+    await delay(query?.before === undefined ? 0 : 400);
+    return pages[query?.before ?? "head"] ?? { items: [], next_cursor: null };
+  },
+};
+
 function Preview(): ReactElement {
-  const [pages, setPages] = useState<PublicEvent[][]>([mockStory()]);
-  const [loading, setLoading] = useState(false);
-  const onLoadOlder = useCallback(() => {
-    setLoading(true);
-    window.setTimeout(() => {
-      setPages((current) => [...current, OLDER]);
-      setLoading(false);
-    }, 400);
-  }, []);
-  const events = useMemo(() => mergePages(pages), [pages]);
   return (
     <div className="pv-scroll">
-      <ActivityTimeline
-        events={events}
-        now={NOW}
-        hasMore={pages.length === 1}
-        loadingOlder={loading}
-        onLoadOlder={onLoadOlder}
-        leading={(task) => <Glyph task={task} />}
-      />
+      <DataProvider adapter={adapter}>
+        <ActivityView board="agent-board" />
+      </DataProvider>
     </div>
   );
 }
