@@ -3,13 +3,7 @@
 .task-view {
   --task-bg: var(--canvas);
   --task-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --task-fs-12: var(--fs-12, 12px);
-  --task-fs-13: var(--fs-13, 13px);
-  --task-fs-15: var(--fs-15, 15px);
-  --task-fs-18: var(--fs-18, 18px);
-  --task-fs-28: var(--fs-28, 28px);
   --task-r-pill: 9999px;
-  --task-owner-line: color-mix(in srgb, var(--owner) 36%, transparent);
   --task-code-bg: color-mix(in srgb, var(--t1) 6%, transparent);
   --task-node-ring: 0 0 0 3px var(--task-bg);
   --task-node-hollow: inset 0 0 0 1.5px var(--hair-2), 0 0 0 3px var(--task-bg);
@@ -25,14 +19,14 @@
   min-height: 100%;
   background: var(--task-bg);
   color: var(--t1);
-  font-size: var(--task-fs-13);
+  font-size: var(--fs-13);
   line-height: 1.45;
 }
 .task-view .agent-name { color: var(--t1); font-family: inherit; }
 .task-view .agent-name-header { font-weight: 500; }
 .task-view .agent-name.mention-pill { background: var(--task-code-bg); }
 .task-note { padding: 1.25rem; color: var(--t2); }
-.task-mono { font-family: var(--font-mono); font-size: var(--task-fs-12); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.task-mono { font-family: var(--font-mono); font-size: var(--fs-12); font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .task-muted { color: var(--t3); }
 .task-icon { width: 16px; height: 16px; flex: none; }
 .task-pass { color: var(--pass); }
@@ -54,7 +48,7 @@
 
 /* Title and byline */
 .task-head { min-width: 0; }
-.task-title { margin: 0; font-size: var(--task-fs-28); line-height: 1.15; font-weight: 600; letter-spacing: -0.022em; text-wrap: balance; overflow-wrap: anywhere; }
+.task-title { margin: 0; font-size: var(--fs-28); line-height: 1.15; font-weight: 600; letter-spacing: -0.022em; text-wrap: balance; overflow-wrap: anywhere; }
 .task-byline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 12px; color: var(--t2); }
 .task-byline-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .task-byline .agent-name { color: inherit; font-weight: inherit; }
@@ -80,7 +74,7 @@
   background: repeating-linear-gradient(90deg, var(--hair-2) 0 4px, transparent 4px 8px);
   animation: task-in 600ms var(--task-ease) 700ms both;
 }
-.task-line[data-tone="owner"] .task-line-pending { background: repeating-linear-gradient(90deg, var(--task-owner-line) 0 4px, transparent 4px 8px); }
+.task-line[data-tone="owner"] .task-line-pending { background: repeating-linear-gradient(90deg, var(--owner-line) 0 4px, transparent 4px 8px); }
 .task-line[data-tone="closed"] .task-line-fill, .task-line[data-tone="muted"] .task-line-fill { background: var(--hair-2); }
 .task-beats { position: absolute; inset: 0; margin: 0; padding: 0; list-style: none; }
 .task-beat { --i: 0; position: absolute; top: 0; left: calc(7px + (100% - 14px) * var(--at)); transform: translateX(-50%); text-align: center; white-space: nowrap; max-width: 24%; animation: task-in 500ms var(--task-ease) both; animation-delay: calc(120ms + var(--i) * 80ms); }
@@ -107,7 +101,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-beat[data-state="current"] .task-beat-label { color: var(--t1); }
 .task-beat[data-owner="true"] .task-beat-label, .task-beat[data-owner="true"] .task-beat-fact { color: var(--owner); }
 .task-beat-fact { display: block; color: var(--t3); overflow: hidden; text-overflow: ellipsis; }
-.task-beat-fact[data-mono="true"] { font-family: var(--font-mono); font-size: var(--task-fs-12); }
+.task-beat-fact[data-mono="true"] { font-family: var(--font-mono); font-size: var(--fs-12); }
 .task-line[data-tone="muted"] .task-beat[data-pos="4"] .task-beat-fact, .task-line[data-tone="closed"] .task-beat[data-pos="4"] .task-beat-fact { color: var(--t2); }
 .task-fact-short { display: none; }
 @keyframes task-grow { from { transform: scaleX(0); } }
@@ -115,17 +109,17 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 @keyframes task-ripple { 0% { box-shadow: var(--task-ripple-from); } 100% { box-shadow: var(--task-ripple-to); } }
 
 /* The decision card: the only card on the page. */
-.task-decision { margin-top: 28px; border: 1px solid var(--task-owner-line); border-radius: var(--radius-panel); background: var(--s2); }
+.task-decision { margin-top: 28px; border: 1px solid var(--owner-line); border-radius: var(--radius-panel); background: var(--s2); }
 .task-dec-top { display: flex; align-items: baseline; gap: 12px; padding: 16px 20px 0; }
-.task-dec-title { margin: 0; font-size: var(--task-fs-18); line-height: 1.25; font-weight: 600; letter-spacing: -0.012em; }
+.task-dec-title { margin: 0; font-size: var(--fs-18); line-height: 1.25; font-weight: 600; letter-spacing: -0.012em; }
 .task-dec-id { margin-left: auto; color: var(--t3); }
-.task-dec-question { padding: 6px 20px 0; font-size: var(--task-fs-15); color: var(--t1); }
+.task-dec-question { padding: 6px 20px 0; font-size: var(--fs-15); color: var(--t1); }
 .task-dec-question > * { margin: 0; }
-.task-dec-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 8px 20px 0; color: var(--t3); font-size: var(--task-fs-12); }
+.task-dec-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 8px 20px 0; color: var(--t3); font-size: var(--fs-12); }
 .task-dec-meta:empty { display: none; }
 .task-dec-meta .agent-name { color: var(--t2); }
 .task-dec-details { margin: 4px 20px 0; }
-.task-dec-details > summary { display: inline-flex; align-items: center; gap: 4px; height: 28px; list-style: none; cursor: pointer; color: var(--t3); font-size: var(--task-fs-12); border-radius: var(--radius-row); }
+.task-dec-details > summary { display: inline-flex; align-items: center; gap: 4px; height: 28px; list-style: none; cursor: pointer; color: var(--t3); font-size: var(--fs-12); border-radius: var(--radius-row); }
 .task-dec-details > summary::-webkit-details-marker { display: none; }
 .task-dec-details > summary:hover { color: var(--t1); }
 .task-dec-chev { width: 14px; height: 14px; transition: transform 200ms var(--task-ease); }
@@ -152,7 +146,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-chapter-dot { display: grid; place-items: center; width: 24px; height: 20px; }
 .task-chapter-dot::before { content: ""; width: 7px; height: 7px; border-radius: var(--task-r-pill); background: var(--t3); }
 .task-chapter[data-owner="true"] .task-chapter-dot::before { width: 10px; height: 10px; background: transparent; box-shadow: var(--task-dot-you); }
-.task-chapter-h { display: flex; align-items: center; gap: 10px; height: 20px; margin: 0; font-size: var(--task-fs-13); line-height: 20px; font-weight: 600; color: var(--t1); }
+.task-chapter-h { display: flex; align-items: center; gap: 10px; height: 20px; margin: 0; font-size: var(--fs-13); line-height: 20px; font-weight: 600; color: var(--t1); }
 .task-chapter-h time { color: var(--t3); }
 .task-chapter[data-target="true"] .task-chapter-h, .task-sub[data-target="true"] { width: fit-content; border-radius: var(--radius-row); background: var(--s3); box-shadow: var(--task-target); }
 .task-chapter-body { margin-top: 12px; }
@@ -167,7 +161,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-block:focus { outline: none; }
 .task-block[data-target="true"] { background: var(--s3); box-shadow: var(--task-target); }
 .task-chapter[data-beat="brief"] .task-who time { display: none; }
-.task-sub { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 22px; font-size: var(--task-fs-12); font-weight: 600; color: var(--t2); scroll-margin-top: 72px; }
+.task-sub { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 22px; font-size: var(--fs-12); font-weight: 600; color: var(--t2); scroll-margin-top: 72px; }
 .task-anchor { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-row); color: var(--t3); opacity: 0; }
 .task-anchor .task-icon { width: 13px; height: 13px; }
 .task-chapter-h:hover .task-anchor, .task-sub:hover .task-anchor, .task-anchor:focus-visible { opacity: 1; }
@@ -186,10 +180,10 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 /* Messages: a name line, then a body block in reading type. */
 .task-msg { min-width: 0; }
 .task-who { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-height: 22px; margin: 0; }
-.task-who time { margin-left: auto; font-family: var(--font-mono); font-size: var(--task-fs-12); color: var(--t3); }
+.task-who time { margin-left: auto; font-family: var(--font-mono); font-size: var(--fs-12); color: var(--t3); }
 .task-verb { color: var(--t3); }
-.task-ref { font-family: var(--font-mono); font-size: var(--task-fs-12); color: var(--t3); }
-.task-new { font-size: var(--task-fs-12); font-weight: 500; color: var(--t1); background: var(--s3); border-radius: var(--radius-row); padding: 0 6px; }
+.task-ref { font-family: var(--font-mono); font-size: var(--fs-12); color: var(--t3); }
+.task-new { font-size: var(--fs-12); font-weight: 500; color: var(--t1); background: var(--s3); border-radius: var(--radius-row); padding: 0 6px; }
 .task-tag { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
 .task-tag .task-icon { width: 14px; height: 14px; }
 .task-tag[data-tone="pass"] { color: var(--pass); }
@@ -199,13 +193,13 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-body { margin-top: 8px; padding-left: 32px; color: var(--t1); }
 /* Bodies are the shared Markdown, set at the reading measure. The brief measures its lines from this line height. */
 .task-view .markdown { max-width: 64ch; line-height: 1.6; }
-.task-body .word-reveal, .task-body > p { font-size: var(--task-fs-15); line-height: 1.6; }
-.task-sha { font-family: var(--font-mono); font-size: var(--task-fs-12); font-weight: 400; color: var(--t2); background: var(--task-code-bg); border-radius: var(--radius-row); padding: 1px 5px; overflow-wrap: anywhere; }
-.task-loc { margin: 6px 0 0 32px; font-family: var(--font-mono); font-size: var(--task-fs-12); color: var(--t3); }
+.task-body .word-reveal, .task-body > p { font-size: var(--fs-15); line-height: 1.6; }
+.task-sha { font-family: var(--font-mono); font-size: var(--fs-12); font-weight: 400; color: var(--t2); background: var(--task-code-bg); border-radius: var(--radius-row); padding: 1px 5px; overflow-wrap: anywhere; }
+.task-loc { margin: 6px 0 0 32px; font-family: var(--font-mono); font-size: var(--fs-12); color: var(--t3); }
 .task-links { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0 32px; }
 .task-links a { color: var(--t2); text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
 .task-links a:hover { color: var(--t1); text-decoration-color: currentColor; }
-.task-tests { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0 32px; color: var(--t2); font-size: var(--task-fs-12); }
+.task-tests { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0 32px; color: var(--t2); font-size: var(--fs-12); }
 .task-status { display: inline-flex; align-items: center; gap: 6px; }
 .task-msg .task-attachment-list { margin-left: 32px; margin-top: 12px; }
 .task-replies, .task-answer { display: grid; gap: 16px; margin: 16px 0 0 32px; padding-left: 16px; border-left: 1px solid var(--hair-2); }
@@ -215,16 +209,16 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-lone .task-body { padding-left: 32px; }
 /* A reply that shares the context line above continues the same rail. */
 .task-block > .task-lone[data-continued] { margin-top: 0; padding-top: 16px; }
-.task-context { display: flex; align-items: baseline; gap: 6px; min-width: 0; margin: 0; color: var(--t3); font-size: var(--task-fs-12); }
+.task-context { display: flex; align-items: baseline; gap: 6px; min-width: 0; margin: 0; color: var(--t3); font-size: var(--fs-12); }
 .task-context > span:first-child, .task-context .agent-name { flex: none; white-space: nowrap; }
 .task-context .agent-name { color: var(--t2); }
 .task-context-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-live:focus { outline: none; }
+.task-live:focus:not(:focus-visible) { outline: none; }
 
 /* The brief folds after eight lines, with a fade. */
 /* The brief's measure: a line is 24px (15px at 1.6), so eight lines are 192px. */
 .task-brief { position: relative; }
-.task-fold, .task-fold-preview { font-size: var(--task-fs-15); line-height: 1.6; }
+.task-fold, .task-fold-preview { font-size: var(--fs-15); line-height: 1.6; }
 /* Folded: the full body stays laid out (for measuring) but is invisible; the preview shows instead. */
 .task-fold[data-open="false"] { position: absolute; inset: 0 0 auto; visibility: hidden; pointer-events: none; }
 .task-fold-preview { max-height: 8lh; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, var(--t1) 70%, transparent); mask-image: linear-gradient(to bottom, var(--t1) 70%, transparent); }
@@ -246,16 +240,16 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 
 /* Properties rail */
 .task-rail { position: sticky; top: 24px; align-self: start; gap: 24px; padding-top: 6px; }
-.task-prop h4 { margin: 0 0 8px; font-size: var(--task-fs-12); line-height: 1; font-weight: 600; color: var(--t3); }
+.task-prop h4 { margin: 0 0 8px; font-size: var(--fs-12); line-height: 1; font-weight: 600; color: var(--t3); }
 .task-prop ul { display: grid; margin: 0; padding: 0; list-style: none; }
 .task-prop-row { display: flex; align-items: center; gap: 10px; min-height: 28px; min-width: 0; color: var(--t1); }
 .task-prop-icon { color: var(--t3); }
-.task-prop-note { margin-left: auto; padding-left: 8px; color: var(--t3); font-size: var(--task-fs-12); white-space: nowrap; }
+.task-prop-note { margin-left: auto; padding-left: 8px; color: var(--t3); font-size: var(--fs-12); white-space: nowrap; }
 .task-prop-note[data-tone="pass"] { color: var(--pass); }
 .task-prop-link { text-decoration: none; border-radius: var(--radius-row); }
 .task-prop-link:hover .task-prop-name { text-decoration: underline; text-underline-offset: 3px; }
 .task-prop-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-prop-more { margin: 4px 0 0; color: var(--t3); font-size: var(--task-fs-12); }
+.task-prop-more { margin: 4px 0 0; color: var(--t3); font-size: var(--fs-12); }
 
 /* Working now: shown only from a fresh heartbeat */
 .task-working { display: grid; gap: 8px; margin: 0; padding: 0 0 0 40px; list-style: none; color: var(--t2); }
@@ -366,7 +360,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 }
 .task-attachment-action:hover { background: var(--s3); color: var(--t1); }
 .task-attachment-action:focus-visible, .task-attachment-thumb:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: var(--ring);
   outline-offset: 2px;
 }
 .task-attachment-note, .task-attachment-issue { margin: 0; color: var(--t2); font-size: 12.5px; }
