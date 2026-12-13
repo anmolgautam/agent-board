@@ -131,6 +131,8 @@
 .ab-note { padding: 24px 48px; color: var(--t2); font-size: var(--fs-13); }
 .ab-note[data-compact] { padding: 8px 48px; font-size: var(--fs-12); border-bottom: 1px solid var(--hair); }
 .ab-note .ab-retry { margin-top: 8px; }
+/* In the lane the note lines up with the view labels: their 8 px padding, 16 px icon and 10 px gap. */
+.ln .ab-note[data-compact] { padding-left: 34px; padding-right: 8px; }
 .ab-skeleton { display: grid; gap: 14px; padding: 72px 48px; max-width: 760px; }
 .ab-skeleton .ln-bone { height: 18px; }
 .ab-slow { display: flex; align-items: center; gap: 12px; margin: 12px 0 0; color: var(--t2); }

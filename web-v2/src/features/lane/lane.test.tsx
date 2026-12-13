@@ -288,3 +288,13 @@ it("Activity's sticky chapter headings stop at the shell's --sticky-top, below t
   expect(heading).toMatch(/position:\s*sticky/);
   expect(heading).toMatch(/top:\s*var\(--sticky-top,\s*0\)/);
 });
+
+it("a note in the lane (No boards) starts where the view labels start, past their icon", () => {
+  const css = readFileSync("src/features/lane/lane.css", "utf8");
+  const px = (text: string | undefined) => Number(/(\d+)px/.exec(text ?? "")?.[1] ?? Number.NaN);
+  const view = /\.ln-view\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  const icon = /\.ln-ico\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  const labelX = px(/padding:\s*\S+\s+(\S+)/.exec(view)?.[1]) + px(/width:\s*(\S+)/.exec(icon)?.[1]) + px(/gap:\s*(\S+)/.exec(view)?.[1]);
+  const note = /\.ln \.ab-note\[data-compact\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(px(/padding-left:\s*(\S+)/.exec(note)?.[1])).toBe(labelX);
+});
