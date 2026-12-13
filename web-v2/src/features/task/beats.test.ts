@@ -118,6 +118,22 @@ describe("page beats", () => {
     expect(beats.nodes[4].fact).toEqual({ text: "Cancelled" });
   });
 
+  it("reads the current review from the detail, never an older verdict in history", () => {
+    // A passed; B is sent for review. History still holds A's pass, the detail has no verdict yet.
+    const resubmit: BoardEvent = { id: "e-2150", type: "review_request", at: "2026-12-04T01:00:00Z", author: "codex-a", sha: "b2b2b2b", text: "Sent for review." };
+    const events = [...snapshot.events, resubmit];
+    const inReview = detail({ state: "in_review", next_to_act: "rev-new", review_request_id: "e-2150", current_verdict: null });
+    const beats = pageBeats({ detail: inReview, story: buildStory(events), events });
+    expect(beats.nodes[3]).toMatchObject({ beat: "review", state: "current", fact: { text: "rev-new" } });
+    // A stale verdict for another request reads as no verdict too.
+    const stale = detail({ state: "in_review", next_to_act: "rev-new", review_request_id: "e-2150" });
+    expect(pageBeats({ detail: stale, story: buildStory(events), events }).nodes[3].fact).toEqual({ text: "rev-new" });
+    // The served verdict for the active request reads as its result, even before history holds it.
+    const unloaded = events.filter((event) => event.type !== "review_verdict");
+    const passed = detail({ state: "passed_review", review_request_id: "e-2150", current_verdict: { ...snapshot.detail.current_verdict!, cause_id: "e-2150", payload: { commit: "b2b2b2b", result: "pass", text: "ok" } } });
+    expect(pageBeats({ detail: passed, story: buildStory(unloaded), events: unloaded }).nodes[3].fact).toEqual({ text: "Passed" });
+  });
+
   it("names who acts on the current beat when history has no fact for it", () => {
     const events = snapshot.events.slice(0, 3);
     const beats = pageBeats({ detail: detail({ state: "building", next_to_act: "codex-a" }), story: buildStory(events), events });

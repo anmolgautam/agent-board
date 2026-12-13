@@ -111,8 +111,23 @@ function commitCount(events: readonly BoardEvent[]): number {
   return shas.size;
 }
 
-/** What history can say about each beat. Only real facts: a time, a commit count, a verdict, a SHA. */
-function historyFact(beat: Beat, input: PageBeatsInput, startAt: string | undefined): BeatFact | undefined {
+/**
+ * The server's verdict on the active review request. A verdict that belongs to another request (a
+ * detail that has not caught up) counts as none.
+ */
+function activeVerdict(detail: TaskDetail): TaskDetail["current_verdict"] {
+  const verdict = detail.current_verdict;
+  if (verdict === null) return null;
+  const request = detail.review_request_id;
+  return request === null || verdict.cause_id === null || verdict.cause_id === request ? verdict : null;
+}
+
+/**
+ * What history can say about each beat. Only real facts: a time, a commit count, a verdict, a SHA.
+ * The current Review beat reads only the server's verdict on the active request; a finished one may
+ * fall back to the last verdict in history.
+ */
+function historyFact(beat: Beat, input: PageBeatsInput, startAt: string | undefined, current: boolean): BeatFact | undefined {
   const { events, timeZone } = input;
   switch (beat) {
     case "brief":
@@ -123,9 +138,11 @@ function historyFact(beat: Beat, input: PageBeatsInput, startAt: string | undefi
       return count === 0 ? undefined : { text: count === 1 ? "1 commit" : `${count} commits` };
     }
     case "review": {
+      const served = activeVerdict(input.detail);
+      if (served !== null) return { text: served.payload.result === "pass" ? "Passed" : "Findings" };
+      if (current) return undefined;
       const verdict = [...events].reverse().find((event) => event.type === "review_verdict");
-      if (verdict === undefined) return undefined;
-      return { text: verdict.verdict === "pass" ? "Passed" : "Findings" };
+      return verdict === undefined ? undefined : { text: verdict.verdict === "pass" ? "Passed" : "Findings" };
     }
     case "merge": {
       const merge = [...events].reverse().find((event) => event.type === "merge" && !isCloseWithoutMerge(event));
@@ -180,7 +197,7 @@ export function pageBeats(input: PageBeatsInput): PageBeats {
     else if (tone === "muted") state = reached === undefined ? "upcoming" : "done";
     else state = index < (current ?? 0) ? "done" : index === current ? "current" : "upcoming";
 
-    let fact = finishFact(beat, detail, tone) ?? (state === "upcoming" ? undefined : historyFact(beat, input, reached?.startAt));
+    let fact = finishFact(beat, detail, tone) ?? (state === "upcoming" ? undefined : historyFact(beat, input, reached?.startAt, state === "current"));
     if (state === "current" && tone === "owner") fact = { text: "Your decision", short: "You", owner: true };
     else if (state === "current" && fact === undefined && detail.next_to_act !== null) fact = { text: detail.next_to_act };
     return { beat, state, ...(reached === undefined ? {} : { anchor: reached.anchor }), ...(fact === undefined ? {} : { fact }) };
