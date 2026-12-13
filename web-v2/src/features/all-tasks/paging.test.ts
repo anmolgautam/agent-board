@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskSummary } from "../../data";
-import { MAX_PAGES, chainState, judgeChain, followChain, footerLabel, mergeRows, overlayHead, pagingFor, requestMore, settle, type PageLike, type Paging } from "./paging";
+import { MAX_PAGES, chainState, judgeChain, followChain, footerLabel, mergeRows, overlayHead, pagingFor, requestMore, sameHeadMembership, settle, type PageLike, type Paging } from "./paging";
 
 const task = (n: number): TaskSummary => ({
   board: "web", builder: null, id: `T${n}`, latest_event_at: null, latest_event_id: null, reviewer: null, state: "ready", title: `Task ${n}`,
@@ -211,6 +211,18 @@ describe("footerLabel", () => {
     expect(footerLabel(14, null)).toBe("14 tasks");
     expect(footerLabel(1, null)).toBe("1 task");
   });
+});
+
+it("renews a head ask for changed ordered IDs or counts and ignores content-only changes", () => {
+  const counts = { all: 5, ready: 2, done: 1, cancelled: 0, in_motion: 2, discussions: 0, needs_you: 0, stuck: 0 };
+  const head = { items: [task(5), task(4)], next_cursor: "cursor", group_counts: counts };
+  expect(sameHeadMembership(head, { ...head, items: [task(5), task(3)] })).toBe(false);
+  expect(sameHeadMembership(head, { ...head, items: [task(4), task(5)] })).toBe(false);
+  expect(sameHeadMembership(head, { ...head, group_counts: { ...counts, done: 2 } })).toBe(false);
+  expect(sameHeadMembership(head, { ...head, group_counts: null })).toBe(false);
+  expect(sameHeadMembership(head, {
+    ...head, items: [task(5), { ...task(4), title: "New title" }], next_cursor: "new cursor", group_counts: { ...counts },
+  })).toBe(true);
 });
 
 describe("judgeChain", () => {

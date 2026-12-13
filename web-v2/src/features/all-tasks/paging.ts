@@ -5,8 +5,8 @@
 // read to the end (`end`). Each refresh re-follows the chain from the current head, one page's
 // `next_cursor` to the next, so a cursor from an older chain is never reused and no task is skipped.
 // Reads for those cursors live in the container's cache; these functions only decide which ones it needs.
-import type { TaskSort, TaskSummary } from "../../data";
-import { PAGE_SIZE } from "./query";
+import type { TaskPage, TaskSort, TaskSummary } from "../../data";
+import { GROUPS, PAGE_SIZE } from "./query";
 
 export type PageLike = { items: readonly TaskSummary[]; next_cursor: string | null };
 
@@ -61,6 +61,14 @@ export function settle(paging: Paging, chain: Chain): Paging {
   return depth === paging.depth && end === paging.end ? paging : { ...paging, depth, end };
 }
 
+/** A head reread confirms the same membership only when order and all group counts agree. */
+export function sameHeadMembership(left: TaskPage, right: TaskPage): boolean {
+  return left.items.length === right.items.length
+    && left.items.every((row, index) => row.id === right.items[index]?.id)
+    && left.group_counts?.all === right.group_counts?.all
+    && GROUPS.every(group => left.group_counts?.[group] === right.group_counts?.[group]);
+}
+
 /** When a page's data arrived (a counter shared with the head), and whether it lost a task the rest of the chain lacks. */
 export type PageAnswer = { seq: number; dropped: boolean };
 
@@ -74,7 +82,7 @@ export type Verdict = { show: boolean; askHead: boolean; refollow: boolean };
  * - pages that answered before the head are re-read behind its current cursor;
  * - a list read to its end must add up to the head's group total; if pages newer than the head do not, the head
  *   is read again, and if older ones do not, they are re-read.
- * The list is shown only when nothing disagrees. The caller bounds how often it acts on a verdict.
+ * Only a passing check settles the list. The caller may overlay a queued head on a provisional result.
  */
 export function judgeChain(headSeq: number, pages: readonly PageAnswer[], rows: number, total: number | null, readToEnd: boolean): Verdict {
   const newer = pages.filter((page) => page.seq > headSeq);
@@ -117,13 +125,14 @@ function compareUpdated(left: string | null, right: string | null): number {
   return fraction(left) - fraction(right);
 }
 
-function headCovers(row: TaskSummary, boundary: TaskSummary, sort: TaskSort): boolean {
+/** Newest first, with numeric task IDs breaking timestamp ties. */
+export function compareTaskOrder(left: TaskSummary, right: TaskSummary, sort: "id" | "updated"): number {
   if (sort === "updated") {
-    const order = compareUpdated(row.latest_event_at, boundary.latest_event_at);
-    if (order !== 0) return order > 0;
+    const order = compareUpdated(right.latest_event_at, left.latest_event_at);
+    if (order !== 0) return order;
   }
   // T-numbers are canonical decimal IDs and can exceed Number.MAX_SAFE_INTEGER.
-  return row.id.length === boundary.id.length ? row.id >= boundary.id : row.id.length > boundary.id.length;
+  return right.id.length - left.id.length || (left.id > right.id ? -1 : left.id < right.id ? 1 : 0);
 }
 
 /** Keep the accepted tail below the head's boundary. Remember proven departures only
@@ -143,7 +152,7 @@ export function overlayHead(
   const departed = new Set<string>();
   const tail = accepted.filter((row, index) => {
     if (headIds.has(row.id)) return false;
-    const covered = sort === "created" ? index < createdStart : boundary && headCovers(row, boundary, sort);
+    const covered = sort === "created" ? index < createdStart : boundary && compareTaskOrder(row, boundary, sort) <= 0;
     if (head.next_cursor !== null && !covered && !previousDepartures?.has(row.id)) return true;
     departed.add(row.id);
     return false;

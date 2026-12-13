@@ -1,12 +1,12 @@
 // Pin one cursor chain at a time and coalesce incoming heads into one latest follow-up.
 // A pass reads at most 20 pages back to back in cursor order. Boundary changes and rereads
-// share a one-second start interval. Reread older pages once per head answer and ask for a
-// newer head at most once until a pass checks out. Persistent disagreement stops at Retry.
-// Publish every passing result, including one with a queued successor. The view overlays
-// the newest arrived head on that result immediately while the remaining reads finish.
+// share a one-second start interval. Reread older pages once per head answer. Changed head
+// IDs or group counts renew the head ask. Identical answers that still disagree stop at Retry.
+// A finished pass with a queued successor can supply the provisional tail beneath the newest
+// head. Only a passing check settles paging and replaces the verified list.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTasks, type ReadResult, type TaskPage } from "../../data";
-import { followChain, judgeChain, mergeRows, type Chain, type PageAnswer, type Paging } from "./paging";
+import { followChain, judgeChain, mergeRows, sameHeadMembership, type Chain, type PageAnswer, type Paging } from "./paging";
 import { createPageReports, type PageRead, type Reported } from "./page-reports";
 import { tasksRead, type AllTasksQuery } from "./query";
 
@@ -39,8 +39,8 @@ function OlderPage({ board, query, cursor, gen, requireFresh, report }: {
   return null;
 }
 
-type Budget = { askedHead: boolean; refollowedFor: number; lastRefollow: number };
-const freshBudget = (): Budget => ({ askedHead: false, refollowedFor: -1, lastRefollow: -Infinity });
+type Budget = { askedHead: TaskPage | null; refollowedFor: number; lastRefollow: number };
+const freshBudget = (): Budget => ({ askedHead: null, refollowedFor: -1, lastRefollow: -Infinity });
 
 /** Both a moved boundary and a reread of the same boundary consume the same start budget. */
 function scheduleRefollow(budget: Budget, follow: () => void) {
@@ -63,6 +63,8 @@ export type TaskChain = {
   counts: Record<string, number> | null;
   /** A newer head is queued, or pages behind the active head need another read. */
   repairing: boolean;
+  /** A completed but mismatched pass overtaken by a newer head. */
+  provisional: boolean;
   /** A complete chain that is one consistent list. */
   whole: boolean;
   /** The chain disagrees and no bounded repair is left: keep the last whole list and offer Retry. */
@@ -135,6 +137,13 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
   const failed = chain.need !== null && readFor(chain.need)?.status === "error";
   const pending = target !== latest;
   useEffect(() => {
+    const asked = budget.current.askedHead;
+    if (asked && latest.data && !sameHeadMembership(asked, latest.data)) {
+      budget.current.askedHead = null;
+    }
+  }, [latest]);
+
+  useEffect(() => {
     const { prefix, previousIds } = reports;
     if (active !== target || (pending && (chain.complete || failed))) {
       if (active.key !== latest.key) budget.current = freshBudget();
@@ -166,10 +175,10 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
   }, [active, target, pending, latest, failed, current.depth, chain, answerFor, readFor, reports]);
 
   useEffect(() => {
-    if (verdict?.show) budget.current.askedHead = false;
+    if (verdict?.show) budget.current.askedHead = null;
     if (pending || active !== target || verdict === null) return;
-    if (verdict.askHead && !budget.current.askedHead) {
-      budget.current.askedHead = true;
+    if (verdict.askHead && target.data && !budget.current.askedHead) {
+      budget.current.askedHead = target.data;
       refreshHead();
     }
     if (!verdict.refollow || budget.current.refollowedFor === headSeq) return undefined;
@@ -204,5 +213,11 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
   // Publish a passing result even with a newer head queued. With no successor, finish any scheduled reread
   // before replacing the accepted tail, including the first recovery pass after Retry.
   const whole = verdict?.show === true && (pending || !verdict.refollow);
-  return { head, chain, rows, counts, repairing, whole, stuck, repair, readFor, older };
+  // A new head (including Retry) cannot republish a pass that finished before it arrived.
+  const finished = useRef<Chain<TaskPage> | null>(null);
+  const provisional = pending && verdict?.show === false && finished.current !== chain;
+  useEffect(() => {
+    if (verdict !== null) finished.current = chain;
+  }, [chain, verdict]);
+  return { head, chain, rows, counts, repairing, provisional, whole, stuck, repair, readFor, older };
 }

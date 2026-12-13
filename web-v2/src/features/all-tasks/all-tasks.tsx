@@ -220,7 +220,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
         </div>
         <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={skeleton || refreshing || updating || undefined}>
           {skeleton ? <Skeleton /> : status === "ready" ? <RowList rows={rows} now={now} glyph={glyph} /> : null}
-          {status === "ready" && reservedRows > 0 ? <Skeleton count={reservedRows} /> : null}
+          {updating && status === "ready" && reservedRows > 0 ? <Skeleton count={reservedRows} /> : null}
         </ul>
         {status === "loading" ? <p className="sr-only" role="status">Loading tasks</p> : null}
         {failed ? (

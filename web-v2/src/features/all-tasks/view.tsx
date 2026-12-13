@@ -9,7 +9,7 @@ import type { TaskPage, TaskSummary } from "../../data";
 import { AllTasks, type QueryChange } from "./all-tasks";
 import { useTaskChain } from "./chain";
 import type { PageRead } from "./page-reports";
-import { chainState, overlayHead, pagingFor, requestMore, settle, type Paging } from "./paging";
+import { chainState, compareTaskOrder, mergeRows, overlayHead, pagingFor, requestMore, settle, type Paging } from "./paging";
 import { allTasksSearch, parseAllTasksSearch, type AllTasksQuery } from "./query";
 
 export type AllTasksViewProps = {
@@ -22,7 +22,7 @@ export type AllTasksViewProps = {
 };
 
 type Footer = { hasMore: boolean; capped: boolean };
-type Shown = { key: string; head: TaskPage | undefined; rows: TaskSummary[]; counts: Record<string, number> | null; depth: number; footer: Footer };
+type Shown = { key: string; head: TaskPage | undefined; rows: TaskSummary[]; provisionalTail?: TaskSummary[]; counts: Record<string, number> | null; depth: number; footer: Footer };
 
 const MINUTE = 60_000;
 
@@ -66,19 +66,25 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
   const readKey = JSON.stringify([board, query.group, query.q, query.sort]);
   const [paging, setPaging] = useState<Paging>(() => pagingFor(readKey));
   const current = useMemo(() => pagingFor(readKey, paging), [readKey, paging]);
-  const { head, chain, rows, counts, repairing, whole, stuck, repair, readFor, older } = useTaskChain(board, query, readKey, current);
+  const { head, chain, rows, counts, repairing, provisional, whole, stuck, repair, readFor, older } = useTaskChain(board, query, readKey, current);
 
   // A passing pinned chain is a new base even when the tab cache already has a newer head.
   const [shown, setShown] = useState<Shown | null>(null);
-  const accepted = useMemo(() => whole
+  const accepted = useMemo<Shown | null>(() => whole
     ? { key: readKey, head: chain.pages[0], rows, counts, depth: chain.pages.length, footer: chainState(chain) }
     : null, [whole, readKey, chain, rows, counts]);
   useEffect(() => {
     if (accepted) {
       setPaging(settle(current, chain));
       setShown(accepted);
+    } else if (provisional && current.depth > 1) {
+      // The next head is already here. Keep this pass's fresher tail for its overlay,
+      // preserving the verified rows, depth and footer until a pass checks out.
+      setShown(base => base?.key === readKey ? { ...base, provisionalTail: rows } : base);
+    } else if (stuck) {
+      setShown(base => base?.provisionalTail ? { ...base, provisionalTail: undefined } : base);
     }
-  }, [accepted, current, chain]);
+  }, [accepted, current, chain, provisional, readKey, rows, stuck]);
 
   const same = accepted ?? (shown?.key === readKey ? shown : null);
   const headFailed = head.data === undefined && head.status === "error";
@@ -105,10 +111,19 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
   const departures = useMemo(() => ({ ids: new Set<string>() }), [readKey]);
   const overlay = useMemo(() => {
     if (!usable || stuck || !newHead || !same) return null;
-    // A list still on page one has no accepted continuation rows to carry forward.
-    const tail = same.depth > 1 ? same.rows : [];
-    return overlayHead(latest, tail, query.sort, total, departures.ids);
-  }, [usable, stuck, newHead, latest, same, query.sort, total, departures]);
+    const verified = same.depth > 1 ? same.rows : [];
+    const tail = updating ? same.provisionalTail : undefined;
+    const display = overlayHead(latest, tail ?? verified, query.sort, total, departures.ids);
+    // In unfiltered Updated order a task can move above the pinned boundary before its
+    // new head arrives. Keep its verified row if the provisional pass leaves a gap.
+    const floor = Math.min(verified.length, total ?? Infinity);
+    if (tail && query.group === "all" && !query.q && query.sort === "updated" && display.rows.length < floor) {
+      const previous = overlayHead(latest, verified, query.sort, total, departures.ids);
+      display.rows = mergeRows([{ items: display.rows }, { items: previous.rows }])
+        .slice(0, floor).sort((left, right) => compareTaskOrder(left, right, "updated"));
+    }
+    return display;
+  }, [usable, stuck, newHead, latest, same, updating, query, total, departures]);
   useEffect(() => {
     if (overlay) departures.ids = overlay.departed;
     else if (whole && !newHead) departures.ids.clear();
