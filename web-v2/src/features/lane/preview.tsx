@@ -1,8 +1,9 @@
-// PREVIEW ONLY (Phase A): the shell and lane with fixtures, for screenshots next to the mock. Not production.
+// PREVIEW ONLY: the shell and lane with fixtures, for screenshots next to the mock. Not production.
 // States by hash: #busy #clear #activity #tasks #loading #stale #empty #error. Add #light or #dark to force a theme.
-import { StrictMode, useEffect, useState, type ReactElement } from "react";
+import { StrictMode, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { parseRoute } from "../../app/router";
+import { useNarrow } from "../../app/use-narrow";
 import { ContentSkeleton, EmptyBoard, ErrorPage, StaleNotice } from "../../app/states";
 import { LaneShell } from "../../components/app-shell";
 import { CommandMenu } from "../../components/command-menu";
@@ -16,7 +17,6 @@ import { ContextHeader } from "./context-header";
 import { BUSY, CLEAR, LANE, NOW } from "./fixtures";
 import { Lane, LaneGroups } from "./lane";
 import type { LaneGroup } from "./model";
-import "./preview-tokens.css";
 import { TabBar } from "./tab-bar";
 
 const flags = new Set(window.location.hash.slice(1).split(/[,&]/));
@@ -45,19 +45,6 @@ const MERGES = [
   { id: "T250", title: "Keyboard shortcuts in the search palette", sha: "9b31e06", at: new Date(2026, 11, 13, 12, 8).toISOString() },
   { id: "T251", title: "Fold long briefs on the task page", sha: "a1c94e7", at: new Date(2026, 11, 13, 12, 58).toISOString() },
 ];
-
-/** One search menu for the page: in the lane on a desktop, in the header on a phone (the lane is hidden there). */
-function useNarrow(): boolean {
-  const query = "(max-width: 1023px)";
-  const [narrow, setNarrow] = useState(() => matchMedia(query).matches);
-  useEffect(() => {
-    const media = matchMedia(query);
-    const apply = () => setNarrow(media.matches);
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, []);
-  return narrow;
-}
 
 function Preview(): ReactElement {
   const narrow = useNarrow();

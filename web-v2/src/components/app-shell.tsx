@@ -25,8 +25,8 @@ type Props = {
 };
 
 /**
- * The three-column shell of the first owner page (rail, task list, selected view). Kept while the app and the
- * component gallery still mount it; owner page v2 mounts `LaneShell` below instead.
+ * The three-column shell of the first owner page (rail, task list, selected view). Kept while the
+ * component gallery still mounts it; the app mounts `LaneShell` below.
  *
  * Three columns: the rail, the task list and the selected view.
  * The centre width is a pixel value held in the CSS variable `--centre-w` and written through
