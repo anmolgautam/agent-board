@@ -59,7 +59,7 @@ for (const phone of [false, true])
           errors.push(directive),
         );
         try {
-          const [origin, code] = await new Promise<[string, string]>(
+          const [origin, code, reviewCommit] = await new Promise<[string, string, string]>(
             (done, fail) => {
               const failed = () => {
                 clearTimeout(timer);
@@ -145,7 +145,7 @@ for (const phone of [false, true])
           await expect(page.getByText("Live discussion update.", { exact: true })).toBeVisible({ timeout: 12_000 });
           await checkWidth();
           const card = page.getByRole("region", { name: "What happens next" });
-          await expect(card).toContainText("60f39e4" + "ab12cd34ef5".repeat(3));
+          await expect(card).toContainText(reviewCommit);
           expect(
             await card
               .locator("p")

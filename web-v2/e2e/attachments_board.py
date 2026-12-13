@@ -4,13 +4,12 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 from threading import Thread
 
 from agent_board.server import create_server
 from agent_board.store import Store
-from agent_board.store_repo import Repository
+from agent_board.store_repo import Repository, git, head
 from agent_board.web_api import attachments
 from agent_board.web_api.errors import ApiError
 from test_attachment_types import _pdf, _png
@@ -18,7 +17,10 @@ from test_attachment_types import _pdf, _png
 
 def seed(root: Path) -> tuple[str, str, str]:
     project = root / "repository"
-    subprocess.run(["git", "init", "-q", str(project)], check=True, timeout=5)  # noqa: S603, S607 - Fixed command in a disposable project.
+    git(root, "init", "-q", str(project))
+    git(project, "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid",
+        "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "Attachment acceptance")
+    commit = head(project)
     channel, lead, builder, reviewer = "fixture", "fixture-lead", "codex-fixture", "claude-fixture"
     pixel_rows = [
         bytes(55 if 42 <= column < 118 and 24 <= row < 72 else 225 for column in range(160))
@@ -44,9 +46,9 @@ def seed(root: Path) -> tuple[str, str, str]:
             question = store.ask(builder, task.task_id, reviewer, "Does the missing file show a message?", attachments=files)
         with store.stage_attachments([("pruned.md", b"Old file.")]) as files:
             answer = store.answer(reviewer, str(question.data["question_id"]), "This retained reference is pruned.", attachments=files)
-        request = store.review_request(builder, task.task_id, claim.id, "abc1234")
+        request = store.review_request(builder, task.task_id, claim.id, commit)
         with store.stage_attachments([("busy.md", b"Busy fixture.")]) as files:
-            verdict = store.verdict(reviewer, task.task_id, "abc1234", "pass", "Transfer test.", cause=request.id, attachments=files)
+            verdict = store.verdict(reviewer, task.task_id, commit, "pass", "Transfer test.", cause=request.id, attachments=files)
         busy = store.attachment_metadata(reviewer, verdict.id)[0].id
         pruned = store.attachment_metadata(reviewer, answer.id)[0].id
         with store._write():
