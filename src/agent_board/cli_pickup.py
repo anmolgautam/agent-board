@@ -5,7 +5,8 @@ from collections.abc import Callable
 import re
 
 from .client import Client, InvalidResponse
-from .errors import BoardError
+from .errors import BoardError, InvalidInput, NotAllowed
+from .store_identity import canonical_name
 
 _UNAVAILABLE_WAKE = {
     "terminal_channel_required": "Start this agent in Claude Code in a terminal with the board channel to wake it.",
@@ -134,6 +135,13 @@ def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
     """Explain how to recover from wake errors."""
     if args.command != "wake":
         return None
+    if args.action == "approve" and error.code == "not_allowed" and isinstance(channel := error.details.get("control_channel"), str):
+        try:
+            target = canonical_name(args.name)
+        except (InvalidInput, NotAllowed):
+            target = "NAME"
+        return (f"Ask the lead of control channel {_line(channel)} to run board --as LEAD@HANDLE "
+                f"wake approve {target} with their own selector and the owner's consent.")
     if error.code == "not_found":
         return "If the board predates W2, ask the lead to restart it on the current version."
     if error.code == "invalid_transition":

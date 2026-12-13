@@ -14,6 +14,7 @@ from typing import cast
 from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store_roles import membership
 from .store_wake_cancel import cancel_reserved
+from .store_wake_controls import _leads
 from .store_wake_controls import disable as disable_wake_control
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -111,7 +112,13 @@ def approve(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
     """Approve a pending binding as the control-channel lead."""
     _clock(now)
     channel = _control_channel(db)
-    if channel is None or _control_lead(db, channel) != actor or membership(db, channel, actor) is None:
+    if channel is None:
+        raise NotAllowed()
+    if _control_lead(db, channel) != actor or membership(db, channel, actor) is None:
+        if _leads(db, actor, agent) and db.execute(
+            "SELECT 1 FROM wake_targets WHERE agent=? AND state='pending'", (agent,),
+        ).fetchone() is not None:
+            raise NotAllowed(control_channel=channel)
         raise NotAllowed()
     target = db.execute("SELECT kind FROM agents WHERE name=?", (agent,)).fetchone()
     binding = db.execute("SELECT state, method FROM wake_targets WHERE agent=?", (agent,)).fetchone()
