@@ -49,11 +49,14 @@ export function followChain<P extends PageLike>(head: P | undefined, paging: Pag
   return { pages, cursors, need: null, complete: true };
 }
 
-/** After a complete chain: keep the depth reached, and note whether the list was read to its end. */
+/**
+ * After a complete chain: keep the depth reached, and note whether the owner read the list to its end. Only a list
+ * the owner expanded with Show more counts: a head page that happened to hold everything (or nothing) stays one page.
+ */
 export function settle(paging: Paging, chain: Chain): Paging {
   if (!chain.complete) return paging;
   const depth = Math.max(paging.depth, chain.pages.length);
-  const end = chain.pages[chain.pages.length - 1]?.next_cursor === null;
+  const end = depth > 1 && chain.pages[chain.pages.length - 1]?.next_cursor === null;
   return depth === paging.depth && end === paging.end ? paging : { ...paging, depth, end };
 }
 

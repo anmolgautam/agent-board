@@ -103,6 +103,38 @@ describe("search", () => {
     expect(onQueryChange).not.toHaveBeenCalled();
   });
 
+  it("drops a pending search when Back changes only the group, so the restored entry is not replaced", () => {
+    vi.useFakeTimers();
+    const { rerender, props, onQueryChange } = setup({ query: { ...DEFAULT_QUERY, group: "done" } });
+    const input = screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter tasks" });
+    fireEvent.change(input, { target: { value: "draft" } });
+    rerender(<AllTasks {...props} query={{ ...DEFAULT_QUERY, group: "ready" }} />);
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(input.value).toBe("");
+    expect(onQueryChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps what the owner typed after a search commits, when that search comes back through the URL", () => {
+    vi.useFakeTimers();
+    const { rerender, props } = setup();
+    const input = screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter tasks" });
+    fireEvent.change(input, { target: { value: "fold" } });
+    act(() => void vi.advanceTimersByTime(250));
+    fireEvent.change(input, { target: { value: "fold b" } });
+    rerender(<AllTasks {...props} query={{ ...DEFAULT_QUERY, q: "fold" }} />);
+    expect(input.value).toBe("fold b");
+  });
+
+  it("carries a pending search into a chip or sort change instead of dropping it", () => {
+    vi.useFakeTimers();
+    const { onQueryChange } = setup();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter tasks" }), { target: { value: " draft " } });
+    fireEvent.click(within(screen.getByRole("group", { name: "Status" })).getByRole("button", { name: /^Done/ }));
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(onQueryChange).toHaveBeenCalledTimes(1);
+    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, group: "done", q: "draft" }, "push");
+  });
+
   it("does not render the rows again while the owner types", () => {
     vi.useFakeTimers();
     const glyph = vi.fn(() => <i />);

@@ -121,6 +121,22 @@ describe("refresh while paged", () => {
   });
 });
 
+describe("a list the owner never expanded", () => {
+  it("does not follow to the end after a refresh, even when it first had nothing (empty board grows to 1,000)", () => {
+    const empty = server([]);
+    let paging = pagingFor("k");
+    ({ paging } = load(empty, paging, new Map(), empty.read()));
+    expect(paging.end).toBe(false);
+
+    const busy = server(range(1000, 1));
+    const reads: string[] = [];
+    const { chain } = load({ ...busy, read: (before?: string) => (before !== undefined && reads.push(before), busy.read(before)) }, paging, new Map(), busy.read());
+    expect(reads).toEqual([]);
+    expect(mergeRows(chain.pages)).toHaveLength(50);
+    expect(chainState(chain).hasMore).toBe(true);
+  });
+});
+
 describe("settle", () => {
   it("remembers the depth reached and whether the list was read to its end", () => {
     const paging = { key: "k", depth: 2, end: false };

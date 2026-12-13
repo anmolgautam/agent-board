@@ -52,26 +52,33 @@ const SORT_LABELS: Record<SortKey, string> = { updated: "Updated", created: "Cre
 const SKELETON_ROWS = 8;
 
 
-type SearchHandle = { reset(): void; focus(): void };
+/** `take` ends a pending search and returns its words, so a chip or sort change carries them. */
+type SearchHandle = { reset(): void; focus(): void; take(): string };
 
 /**
  * The search box. Its text lives here, so typing never redraws the list. The text is committed to the query
  * after a pause, on Enter, or at once when cleared; a change of the URL from outside wins over a pending commit.
  */
-function SearchBox({ q, onCommit, delay, handle }: { q: string; onCommit: (q: string) => void; delay: number; handle: Ref<SearchHandle> }): ReactElement {
+function SearchBox({ q, scope, onCommit, delay, handle }: { q: string; scope: string; onCommit: (q: string) => void; delay: number; handle: Ref<SearchHandle> }): ReactElement {
   const [text, setText] = useState(q);
   const committed = useRef(q);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const input = useRef<HTMLInputElement>(null);
 
-  // The URL changed from outside (back, Clear filter, a lane link): show what it says and drop any pending search,
-  // so it cannot replace the entry the owner just went back to.
+  // The query changed (Back, a lane link, Clear filter, or a chip or sort change that already took the draft):
+  // show what the URL says and drop any pending search, so it cannot replace the entry the owner went back to.
+  // `scope` (group and sort) counts too: Back to another group with the same search is still an outside change.
+  const seen = useRef({ q, scope });
   useEffect(() => {
-    if (q === committed.current) return;
+    const before = seen.current;
+    seen.current = { q, scope };
+    if (q === before.q && scope === before.scope) return;
+    // Our own search arriving back: keep whatever the owner has typed since.
+    if (scope === before.scope && q === committed.current) return;
     clearTimeout(timer.current);
     committed.current = q;
     setText(q);
-  }, [q]);
+  }, [q, scope]);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const flush = (raw: string) => {
@@ -94,6 +101,11 @@ function SearchBox({ q, onCommit, delay, handle }: { q: string; onCommit: (q: st
     },
     focus() {
       input.current?.focus();
+    },
+    take() {
+      clearTimeout(timer.current);
+      committed.current = cleanQ(text);
+      return committed.current;
     },
   }));
 
@@ -140,7 +152,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
   const commitSearch = useCallback((q: string) => latest.current.onQueryChange({ ...latest.current.query, q }, "replace"), []);
 
   const pick = (group: GroupFilter) => {
-    if (group !== query.group) onQueryChange({ ...query, group }, "push");
+    if (group !== query.group) onQueryChange({ ...query, group, q: search.current?.take() ?? query.q }, "push");
   };
   const clearFilter = () => {
     search.current?.reset();
@@ -175,7 +187,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
   return (
     <section className="at-page" aria-label="All tasks">
       <div className="at-tools">
-        <SearchBox q={query.q} onCommit={commitSearch} delay={searchDelay} handle={search} />
+        <SearchBox q={query.q} scope={`${query.group}|${query.sort}`} onCommit={commitSearch} delay={searchDelay} handle={search} />
         <div className="at-chips" role="group" aria-label="Status">
           {CHIPS.map((group) => (
             <button key={group} type="button" className="at-chip" aria-pressed={group === query.group} onClick={() => pick(group)}>
@@ -194,7 +206,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
           <span aria-hidden="true">State</span>
           <span aria-hidden="true">People</span>
           <span aria-hidden="true">Commit</span>
-          <SortControl value={query.sort} onChange={(sort) => onQueryChange({ ...query, sort }, "push")} />
+          <SortControl value={query.sort} onChange={(sort) => onQueryChange({ ...query, sort, q: search.current?.take() ?? query.q }, "push")} />
         </div>
         <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={skeleton || refreshing || undefined}>
           {skeleton ? <Skeleton /> : status === "ready" ? <RowList rows={rows} now={now} glyph={glyph} /> : null}
