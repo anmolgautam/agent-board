@@ -192,6 +192,13 @@ describe("eventLine", () => {
     expect(line("task.create", { text: "Brief" })).toMatchObject({ verb: "opened the task", text: "Brief" });
   });
 
+  it("speaks of replies in a discussion", () => {
+    const talk = (type: Parameters<typeof ev>[0]) => eventLine(ev(type, "T1", at(12, 0), { text: "x" }), { discussion: true }).verb;
+    expect(talk("post")).toBe("replied");
+    expect(talk("task.create")).toBe("opened the discussion");
+    expect(talk("claim")).toBe("claimed it");
+  });
+
   it("names system events plainly and never throws on unknown types", () => {
     expect(line("state.stale").verb).toBe("claim expired");
     expect(line("pickup").verb).toBe("picked it up");

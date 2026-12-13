@@ -133,6 +133,11 @@ describe("marks and slots", () => {
     expect(mark("Compact rows on the agent roster")).toBe("glyph");
   });
 
+  it("says replied in a discussion, as the mock does", () => {
+    view();
+    expect(within(group("Product discussion: shared project memory")).getByText(/replied/)).toBeTruthy();
+  });
+
   it("renders message snippets through the snippet slot", () => {
     const snippet = vi.fn((text: string) => <em>{text.length}</em>);
     view({ snippet });

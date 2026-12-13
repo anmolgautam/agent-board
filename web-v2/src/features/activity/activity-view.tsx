@@ -47,8 +47,15 @@ function markOf(group: ActivityGroup, task: ActivityTask | undefined): Mark {
 
 const plain = (text: string): ReactNode => plainSnippet(text);
 
-function EventRow({ event, now, snippet }: { event: PublicEvent; now: number; snippet: (text: string) => ReactNode }): ReactElement {
-  const line = eventLine(event);
+interface EventRowProps {
+  event: PublicEvent;
+  now: number;
+  discussion: boolean;
+  snippet: (text: string) => ReactNode;
+}
+
+function EventRow({ event, now, discussion, snippet }: EventRowProps): ReactElement {
+  const line = eventLine(event, { discussion });
   const verb = event.author === null ? line.verb.charAt(0).toUpperCase() + line.verb.slice(1) : line.verb;
   return (
     <li className="a-ev" data-anchor={event.id}>
@@ -106,7 +113,7 @@ function Group({ group, task, open, onToggle, now, leading, snippet }: GroupProp
         ) : null}
       </header>
       <ol className="a-evs" id={listId}>
-        {shown.map((event) => <EventRow key={event.id} event={event} now={now} snippet={snippet} />)}
+        {shown.map((event) => <EventRow key={event.id} event={event} now={now} discussion={mark === "talk"} snippet={snippet} />)}
       </ol>
     </article>
   );

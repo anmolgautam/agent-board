@@ -193,12 +193,20 @@ function shaLine(verb: string, sha: string | null, text: string | null = null): 
   return { verb: sha === null ? verb.replace(/ on$/, "") : verb, sha, text };
 }
 
-/** Words for one event. Unknown types and malformed payloads read as a quiet "updated it", never an error. */
-export function eventLine(event: PublicEvent): EventLine {
+const DISCUSSION_VERBS: Readonly<Record<string, string>> = { post: "replied", "task.create": "opened the discussion" };
+
+/**
+ * Words for one event. Unknown types and malformed payloads read as a quiet "updated it", never an error. In a
+ * discussion task, posts are replies.
+ */
+export function eventLine(event: PublicEvent, { discussion = false }: { discussion?: boolean } = {}): EventLine {
   const type: string = event.type;
   const payload: unknown = event.payload;
   const message = MESSAGE_VERBS[type];
-  if (message !== undefined) return { verb: message[0], sha: null, text: field(payload, message[1]) };
+  if (message !== undefined) {
+    const verb = (discussion ? DISCUSSION_VERBS[type] : undefined) ?? message[0];
+    return { verb, sha: null, text: field(payload, message[1]) };
+  }
   switch (type) {
     case "task.done": {
       const sha = short(field(payload, "merged_commit"));
