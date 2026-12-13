@@ -73,7 +73,7 @@
 .task-line[data-pending="3"] { --to: 0.75; }
 .task-line[data-pending="4"] { --to: 1; }
 .task-line-track { position: absolute; top: 6px; left: 7px; right: 7px; height: 2px; border-radius: var(--task-r-pill); background: var(--hair-2); overflow: hidden; }
-.task-line-fill { position: absolute; inset: 0; background: var(--t2); transform-origin: left center; transform: scaleX(var(--fill)); animation: task-grow 900ms var(--task-ease) 120ms both; }
+.task-line-fill { position: absolute; inset: 0; background: var(--t2); transform-origin: left center; transform: scaleX(var(--fill)); transition: transform 600ms var(--task-ease); animation: task-grow 900ms var(--task-ease) 120ms backwards; }
 .task-line-pending {
   position: absolute; top: 6px; height: 2px;
   left: calc(7px + (100% - 14px) * var(--from) + 8px);
