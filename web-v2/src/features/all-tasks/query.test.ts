@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_QUERY, MAX_QUERY_LENGTH, allTasksHref, cleanQ, parseAllTasksSearch, tasksRead } from "./query";
+
+describe("parseAllTasksSearch", () => {
+  it("reads group, q and sort from the URL", () => {
+    expect(parseAllTasksSearch("?group=stuck&q=fold%20brief&sort=created")).toEqual({ group: "stuck", q: "fold brief", sort: "created" });
+  });
+
+  it("falls back to All, no search and Updated", () => {
+    expect(parseAllTasksSearch("")).toEqual(DEFAULT_QUERY);
+    expect(DEFAULT_QUERY).toEqual({ group: "all", q: "", sort: "updated" });
+  });
+
+  it("ignores unknown groups and sorts instead of failing", () => {
+    expect(parseAllTasksSearch("?group=merged_today&sort=title")).toEqual(DEFAULT_QUERY);
+    expect(parseAllTasksSearch("?group=__proto__&sort=constructor")).toEqual(DEFAULT_QUERY);
+  });
+
+  it("accepts every group key the API takes", () => {
+    for (const group of ["needs_you", "ready", "in_motion", "stuck", "discussions", "done", "cancelled"] as const)
+      expect(parseAllTasksSearch(`?group=${group}`).group).toBe(group);
+  });
+
+  it("trims the search and caps it at the API bound", () => {
+    expect(parseAllTasksSearch("?q=%20%20T251%20").q).toBe("T251");
+    expect(parseAllTasksSearch(`?q=${"a".repeat(400)}`).q).toHaveLength(MAX_QUERY_LENGTH);
+    expect(MAX_QUERY_LENGTH).toBe(256);
+  });
+
+  it("works with or without the leading question mark", () => {
+    expect(parseAllTasksSearch("group=done")).toEqual({ ...DEFAULT_QUERY, group: "done" });
+  });
+});
+
+describe("allTasksHref", () => {
+  it("is bare /all for the defaults", () => {
+    expect(allTasksHref(DEFAULT_QUERY)).toBe("/all");
+  });
+
+  it("writes only what differs from the defaults, in group, q, sort order", () => {
+    expect(allTasksHref({ group: "needs_you", q: "", sort: "updated" })).toBe("/all?group=needs_you");
+    expect(allTasksHref({ group: "all", q: "fold brief", sort: "id" })).toBe("/all?q=fold+brief&sort=id");
+    expect(allTasksHref({ group: "done", q: "a&b=c", sort: "created" })).toBe("/all?group=done&q=a%26b%3Dc&sort=created");
+  });
+
+  it("round-trips through the parser", () => {
+    const query = { group: "discussions", q: "  shared memory?#", sort: "created" } as const;
+    const href = allTasksHref(query);
+    expect(parseAllTasksSearch(href.slice("/all".length))).toEqual({ ...query, q: "shared memory?#" });
+  });
+});
+
+describe("cleanQ", () => {
+  it("trims and bounds", () => {
+    expect(cleanQ("  x  ")).toBe("x");
+    expect(cleanQ("b".repeat(300))).toBe("b".repeat(256));
+  });
+});
+
+describe("tasksRead", () => {
+  it("always sends the sort and a 50-row limit, and omits All and an empty search", () => {
+    expect(tasksRead("web", DEFAULT_QUERY)).toEqual({ board: "web", sort: "updated", limit: 50 });
+  });
+
+  it("passes group, search and cursor through", () => {
+    expect(tasksRead("web", { group: "stuck", q: "wake", sort: "id" }, "c2")).toEqual({
+      board: "web", group: "stuck", q: "wake", sort: "id", before: "c2", limit: 50,
+    });
+  });
+});
