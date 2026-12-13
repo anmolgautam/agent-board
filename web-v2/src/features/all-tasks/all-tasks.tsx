@@ -30,8 +30,10 @@ export type AllTasksProps = {
   refreshing?: boolean;
   /** A refresh of a page already on screen failed: its rows stay, the footer says so and offers Retry (`onRetry`). */
   refreshFailed?: boolean;
-  /** The newest pages are visible while a live repair completes. */
+  /** The newest head is visible over the accepted rows while a live repair completes. */
   updating?: boolean;
+  /** Places held for confirmed departures until their replacement rows arrive. */
+  reservedRows?: number;
   /** The page cap is reached while the group has more rows. */
   capped?: boolean;
   onShowMore?: () => void;
@@ -147,7 +149,7 @@ function SearchBox({ q, scope, onCommit, delay, handle }: { q: string; scope: st
 }
 
 export function AllTasks(props: AllTasksProps): ReactElement {
-  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, refreshFailed = false, updating = false, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
+  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, refreshFailed = false, updating = false, reservedRows = 0, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
   const latest = useRef({ query, onQueryChange });
   latest.current = { query, onQueryChange };
   const search = useRef<SearchHandle>(null);
@@ -176,12 +178,12 @@ export function AllTasks(props: AllTasksProps): ReactElement {
     const from = pendingFocus.current;
     if (from === null) return;
     if (rows.length < from) pendingFocus.current = null;
-    if (rows.length <= from) return;
+    if (rows.length <= from || more !== "idle") return;
     pendingFocus.current = null;
     const active = document.activeElement;
     if (active !== null && active !== document.body && active !== moreRef.current) return;
     listRef.current?.querySelectorAll<HTMLElement>("[data-nav-row]")[from]?.focus();
-  }, [rows.length]);
+  }, [rows.length, more]);
 
   const total = counts?.[query.group] ?? null;
   const displayedTotal = updating && total !== null && rows.length > total ? null : total;
@@ -218,6 +220,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
         </div>
         <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={skeleton || refreshing || updating || undefined}>
           {skeleton ? <Skeleton /> : status === "ready" ? <RowList rows={rows} now={now} glyph={glyph} /> : null}
+          {status === "ready" && reservedRows > 0 ? <Skeleton count={reservedRows} /> : null}
         </ul>
         {status === "loading" ? <p className="sr-only" role="status">Loading tasks</p> : null}
         {failed ? (
@@ -343,10 +346,10 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
   );
 });
 
-function Skeleton(): ReactElement {
+function Skeleton({ count = SKELETON_ROWS }: { count?: number }): ReactElement {
   return (
     <>
-      {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+      {Array.from({ length: count }, (_, index) => (
         <li key={index} className="at-row at-skel" data-skeleton="" data-w={index % 4} aria-hidden="true">
           <span className="at-bar at-bar-dot" />
           <span className="at-bar at-bar-id" />

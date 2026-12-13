@@ -5,7 +5,8 @@
 // read to the end (`end`). Each refresh re-follows the chain from the current head, one page's
 // `next_cursor` to the next, so a cursor from an older chain is never reused and no task is skipped.
 // Reads for those cursors live in the container's cache; these functions only decide which ones it needs.
-import type { TaskSummary } from "../../data";
+import type { TaskSort, TaskSummary } from "../../data";
+import { PAGE_SIZE } from "./query";
 
 export type PageLike = { items: readonly TaskSummary[]; next_cursor: string | null };
 
@@ -103,6 +104,52 @@ export function mergeRows<T extends TaskSummary>(pages: readonly { items: readon
     }
   }
   return rows;
+}
+
+/** The catalog compares timestamps to microsecond precision, then numeric task IDs. */
+function compareUpdated(left: string | null, right: string | null): number {
+  if (left === right) return 0;
+  if (left === null) return -1;
+  if (right === null) return 1;
+  const millis = Date.parse(left) - Date.parse(right);
+  if (millis !== 0) return millis;
+  const fraction = (date: string) => Number(`0.${date.match(/\.(\d+)/)?.[1] ?? "0"}`);
+  return fraction(left) - fraction(right);
+}
+
+function headCovers(row: TaskSummary, boundary: TaskSummary, sort: TaskSort): boolean {
+  if (sort === "updated") {
+    const order = compareUpdated(row.latest_event_at, boundary.latest_event_at);
+    if (order !== 0) return order > 0;
+  }
+  // T-numbers are canonical decimal IDs and can exceed Number.MAX_SAFE_INTEGER.
+  return row.id.length === boundary.id.length ? row.id >= boundary.id : row.id.length > boundary.id.length;
+}
+
+/** Keep the accepted tail below the head's boundary. Remember proven departures only
+ * among those accepted rows, until a head shows the task again or a whole pass replaces them. */
+export function overlayHead(
+  head: PageLike, accepted: readonly TaskSummary[], sort: TaskSort, total: number | null,
+  previousDepartures?: ReadonlySet<string>,
+): { rows: TaskSummary[]; departed: Set<string> } {
+  const headIds = new Set(head.items.map(row => row.id));
+  const boundary = head.items.at(-1);
+  let createdStart = 0;
+  if (sort === "created") {
+    // Creation time is immutable but absent from TaskSummary. A common ID proves relative order.
+    createdStart = accepted.length;
+    while (createdStart > 0 && !headIds.has(accepted[createdStart - 1]!.id)) createdStart--;
+  }
+  const departed = new Set<string>();
+  const tail = accepted.filter((row, index) => {
+    if (headIds.has(row.id)) return false;
+    const covered = sort === "created" ? index < createdStart : boundary && headCovers(row, boundary, sort);
+    if (head.next_cursor !== null && !covered && !previousDepartures?.has(row.id)) return true;
+    departed.add(row.id);
+    return false;
+  });
+  const rows = mergeRows([head, { items: tail }]).slice(0, Math.min(total ?? Infinity, MAX_PAGES * PAGE_SIZE));
+  return { rows, departed };
 }
 
 /** A count with thousands separators, the same in every locale. */

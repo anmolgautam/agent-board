@@ -1,13 +1,15 @@
-// Each mounted cursor subscribes to the tab cache. Finish following one head before adopting the
-// latest queued answer; the view can display its arrived prefix while the current repair finishes.
+// Pin one cursor chain at a time and coalesce incoming heads into one latest follow-up.
+// A pass reads at most 20 pages back to back in cursor order. Boundary changes and rereads
+// share a one-second start interval. Reread older pages once per head answer and ask for a
+// newer head at most once until a pass checks out. Persistent disagreement stops at Retry.
+// Publish every passing result, including one with a queued successor. The view overlays
+// the newest arrived head on that result immediately while the remaining reads finish.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTasks, type ReadResult, type TaskPage } from "../../data";
 import { followChain, judgeChain, mergeRows, type Chain, type PageAnswer, type Paging } from "./paging";
+import { createPageReports, type PageRead, type Reported } from "./page-reports";
 import { tasksRead, type AllTasksQuery } from "./query";
 
-export type PageRead = Pick<ReadResult<TaskPage>, "data" | "status" | "error" | "refresh">;
-/** A page read with its answer number and the tasks its newest answer lost against the one before. */
-export type Reported = PageRead & { seq: number; lost: readonly string[]; gen: number };
 type Report = (cursor: string, read: PageRead | undefined, gen: number) => void;
 
 /** Re-reads of the older pages start at most this often. */
@@ -52,12 +54,6 @@ function scheduleRefollow(budget: Budget, follow: () => void) {
   return () => clearTimeout(timer);
 }
 
-const pageReports = () => ({
-  live: new Map<string, Reported>(),
-  prefix: new Map<string, Reported>(),
-  previousIds: new Map<string, string[]>(),
-});
-
 type HeadAnswer = { key: string; data: TaskPage | undefined; seq: number };
 
 export type TaskChain = {
@@ -65,8 +61,8 @@ export type TaskChain = {
   chain: Chain<TaskPage>;
   rows: TaskPage["items"];
   counts: Record<string, number> | null;
-  /** The latest head and its contiguous, freshly answered pages for bounded-staleness publication. */
-  latestRows: () => TaskPage["items"];
+  /** A newer head is queued, or pages behind the active head need another read. */
+  repairing: boolean;
   /** A complete chain that is one consistent list. */
   whole: boolean;
   /** The chain disagrees and no bounded repair is left: keep the last whole list and offer Retry. */
@@ -83,7 +79,7 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
   // Each new answer, head or older page, takes the next number, so the chain can tell which read is newer.
   const answers = useRef(0);
   // A new query gets its own maps and reporting callback, including during old-page cleanup.
-  const reports = useMemo(pageReports, [readKey]);
+  const reports = useMemo(createPageReports, [readKey]);
   const [version, bump] = useState(0);
   const report = useCallback<Report>((cursor, read, gen) => {
     const before = reports.live.get(cursor);
@@ -120,10 +116,6 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
     () => followChain(target.data, current, (cursor) => answerFor(cursor)?.data),
     [target, current, answerFor, version], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  const latestRows = () => mergeRows(followChain(latest.data, current, (cursor) => {
-    const page = readFor(cursor);
-    return page && page.seq > latest.seq ? page.data : undefined;
-  }).pages);
   const rows = useMemo(() => mergeRows(chain.pages), [chain]);
   const counts = target.data?.group_counts ?? null;
   const verdict = useMemo(() => {
@@ -174,8 +166,8 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
   }, [active, target, pending, latest, failed, current.depth, chain, answerFor, readFor, reports]);
 
   useEffect(() => {
+    if (verdict?.show) budget.current.askedHead = false;
     if (pending || active !== target || verdict === null) return;
-    if (verdict.show) budget.current.askedHead = false;
     if (verdict.askHead && !budget.current.askedHead) {
       budget.current.askedHead = true;
       refreshHead();
@@ -208,5 +200,9 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
     <OlderPage key={`${readKey}|${gen}|${cursor}`} board={board} query={query} cursor={cursor}
       gen={gen} requireFresh={current.end || index + 2 <= refreshDepth.current} report={report} />
   ));
-  return { head, chain, rows, counts, latestRows, whole: !pending && verdict?.show === true, stuck, repair, readFor, older };
+  const repairing = pending || !chain.complete || verdict?.refollow === true;
+  // Publish a passing result even with a newer head queued. With no successor, finish any scheduled reread
+  // before replacing the accepted tail, including the first recovery pass after Retry.
+  const whole = verdict?.show === true && (pending || !verdict.refollow);
+  return { head, chain, rows, counts, repairing, whole, stuck, repair, readFor, older };
 }

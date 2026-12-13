@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { DataProvider, useTasks, type TaskSummary } from "../../data";
 import * as cacheModule from "../../data/cache";
+import * as pageReports from "./page-reports";
 import { taskServer } from "./fixtures";
 import { AllTasksView } from "./view";
 
@@ -11,10 +12,10 @@ const task = (n: number): TaskSummary => ({
   board: "test", id: `T${n}`, title: `Task ${n}`, state: "ready", builder: null, reviewer: null,
   latest_event_at: null, latest_event_id: null,
 });
-const route = { params: {}, search: new URLSearchParams("sort=id"), hash: "", navigate: () => {} };
-const list = <AllTasksView board="test" route={route} />;
 
-function setup(size: number) {
+function setup(size: number, search = "sort=id") {
+  const route = { params: {}, search: new URLSearchParams(search), hash: "", navigate: () => {} };
+  const list = <AllTasksView board="test" route={route} />;
   const { adapter, server } = taskServer(Array.from({ length: size }, (_, i) => task(i + 1)));
   const cache = vi.spyOn(cacheModule, "createDataCache");
   const mount = (extra?: ReactNode) => {
@@ -54,71 +55,230 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("publishes arriving pages during 24 seconds of inserts and converges when inserts stop", async () => {
-  const { adapter, server, mount, invalidate } = setup(300);
+it.each([
+  { size: 300, seconds: 24, delay: 450, change: "insert" },
+  { size: 300, seconds: 30, delay: 300, change: "touch" },
+  { size: 1000, seconds: 30, delay: 100, change: "insert" },
+])("retains $size loaded rows during $seconds seconds of $change events at $delay ms per page", async ({ size, seconds, delay, change }) => {
+  const touching = change === "touch";
+  const { adapter, server, mount, invalidate } = setup(size, touching ? "" : "sort=id");
+  if (touching) {
+    for (const [i, row] of server.rows.entries()) row.latest_event_at = new Date(Date.UTC(2020, 0, 1) + i * 1000).toISOString();
+  }
   const read = adapter.tasks;
   const aborted: string[] = [];
-  // The cache also revalidates completed pages. Track the first answer required by each repair.
   const completed = new Set<string>();
   let delayed = false;
+  let latestId = `T${size}`;
+  let latestTotal = size;
   adapter.tasks = async (query, signal) => {
     if (delayed) {
-      await new Promise((resolve) => setTimeout(resolve, query?.before ? 450 : 25));
+      await new Promise((resolve) => setTimeout(resolve, query?.before ? delay : 25));
       if (query?.before) {
         if (signal?.aborted && !completed.has(query.before)) aborted.push(query.before);
         if (!signal?.aborted) completed.add(query.before);
       }
     }
-    return read(query, signal);
+    const page = await read(query, signal);
+    if (!query?.before && !signal?.aborted) {
+      latestId = page.items[0]!.id;
+      latestTotal = page.group_counts!.all;
+    }
+    return page;
   };
   const root = mount().container;
   await advance(25);
-  for (let page = 1; page < 6; page++) {
+  for (let page = 1; page < size / 50; page++) {
     more(root);
     await advance(25);
   }
-  expect(footer(root)).toBe("300 of 300");
-
+  expect(ids(root)).toHaveLength(size);
+  const initialReads = server.calls.length;
   delayed = true;
-  const start = Date.now();
+  let sawUpdate = false;
   let firstProgress = Infinity;
-  let behindSince: number | null = null;
-  let sawPartialPages = false;
-  let latestArrived = 300;
-  server.onRead = (query) => {
-    if (!query.before) latestArrived = server.rows.length;
-  };
-  for (let second = 0; second < 24; second++) {
-    server.rows.push(task(301 + second));
+  const start = Date.now();
+  for (let second = 0; second < seconds; second++) {
+    if (touching) server.rows[second]!.latest_event_at = new Date(start + second * 1000).toISOString();
+    else server.rows.push(task(size + second + 1));
     invalidate();
     for (let sample = 0; sample < 10; sample++) {
       await advance(100);
       const visible = ids(root);
-      if (visible[0] !== "T300") firstProgress = Math.min(firstProgress, Date.now() - start);
+      expect(visible.length).toBeGreaterThanOrEqual(size);
+      expect(visible.length).toBeLessThanOrEqual(1000);
       expect(new Set(visible).size).toBe(visible.length);
-      if (Number(visible[0]!.slice(1)) === latestArrived) behindSince = null;
-      else {
-        behindSince ??= Date.now();
-        expect(Date.now() - behindSince).toBeLessThanOrEqual(2000);
-      }
+      expect(visible[0]).toBe(latestId);
+      if (visible[0] !== `T${size}`) firstProgress = Math.min(firstProgress, Date.now() - start);
       if (footer(root)?.includes("Updating…")) {
-        expect(Number(visible[0]!.slice(1))).toBe(latestArrived);
-        if (visible.length > 50) sawPartialPages = true;
-        expect(footer(root)).toContain(`${visible.length} of ${visible[0]!.slice(1)}`);
+        expect(visible[0]).toBe(latestId);
+        const shown = visible.length.toLocaleString("en-GB");
+        expect(footer(root)).toBe(`${shown} of ${latestTotal.toLocaleString("en-GB")} · Updating…`);
+        sawUpdate = true;
       }
     }
   }
   expect(firstProgress).toBeLessThanOrEqual(2100);
-  expect(sawPartialPages).toBe(true);
-  expect(Number(ids(root)[0]!.slice(1))).toBeGreaterThan(320);
+  expect(sawUpdate).toBe(true);
+  expect(ids(root)[0]).toBe(touching ? latestId : `T${latestTotal}`);
+  expect(Number(latestId.slice(1))).toBeGreaterThan((touching ? 0 : size) + seconds - 4);
   expect(aborted).toEqual([]);
-  await advance(15_000);
-  expect(footer(root)).toBe("324 of 324");
-  expect(ids(root)).toEqual(Array.from({ length: 324 }, (_, i) => `T${324 - i}`));
+  await advance(35_000);
+  const expected = touching
+    ? [...server.rows.slice(0, seconds).reverse(), ...server.rows.slice(seconds).reverse()]
+    : server.rows.slice().reverse().slice(0, 1000);
+  expect(ids(root)).toEqual(expected.map((row) => row.id));
+  expect(footer(root)).toBe(`${expected.length.toLocaleString("en-GB")} of ${server.rows.length.toLocaleString("en-GB")}`);
   const reads = server.calls.length;
+  // One cache refresh start per second plus at most one bounded continuation pass per start.
+  expect(reads - initialReads).toBeLessThanOrEqual((seconds + 2) * (Math.min(20, size / 50 + 1) + 1));
   await advance(30_000);
   expect(server.calls).toHaveLength(reads);
-}, 20_000);
+}, 30_000);
+
+it("shows a finished pass's deep change while the next head is queued", async () => {
+  const { adapter, server, mount, invalidate } = setup(75);
+  const read = adapter.tasks;
+  let gate: Promise<void> | undefined;
+  adapter.tasks = async (query, signal) => {
+    if (query?.before) await gate;
+    return read(query, signal);
+  };
+  const root = mount().container;
+  await advance(25);
+  more(root);
+  await advance(25);
+  server.rows[0]!.title = "Updated on the pinned pass";
+  let release!: () => void;
+  gate = new Promise((resolve) => { release = resolve; });
+  server.rows.push(task(76));
+  invalidate();
+  await advance(100);
+  server.rows.push(task(77));
+  invalidate();
+  await advance(2200);
+  expect(ids(root)[0]).toBe("T77");
+  // Only the pinned pass may finish. The next pass cannot supply the changed title.
+  gate = new Promise(() => {});
+  await act(async () => release());
+  await advance(100);
+  expect(within(root).queryByText("Updated on the pinned pass")).toBeTruthy();
+  expect(ids(root)).toHaveLength(77);
+  expect(footer(root)).toBe("77 of 77 · Updating…");
+});
+
+it("keeps Show more usable during repair and reconciles the requested depth", async () => {
+  const { adapter, server, mount, invalidate } = setup(180);
+  const read = adapter.tasks;
+  let delay = 0;
+  adapter.tasks = async (query, signal) => {
+    if (delay && query?.before) await new Promise((resolve) => setTimeout(resolve, delay));
+    return read(query, signal);
+  };
+  const root = mount().container;
+  await advance(25);
+  more(root);
+  await advance(25);
+  delay = 3000;
+  server.rows.push(task(181));
+  invalidate();
+  await advance(2200);
+  expect(footer(root)).toContain("Updating…");
+  const button = within(root).getByRole("button", { name: "Show more" });
+  button.focus();
+  fireEvent.click(button);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  server.rows.push(task(182));
+  invalidate();
+  await advance(200);
+  expect(ids(root)[0]).toBe("T182");
+  expect(document.activeElement).toBe(button);
+  await advance(16_000);
+  expect(footer(root)).toBe("150 of 182");
+  expect(ids(root)).toHaveLength(150);
+});
+
+it.each(["id", "updated", "created"])("drops a proven group departure and retains the tail in %s order", async (sort) => {
+  const { adapter, server, mount, invalidate } = setup(100, `group=ready&sort=${sort}`);
+  const read = adapter.tasks;
+  let hold = false;
+  adapter.tasks = async (query, signal) => {
+    if (hold && query?.before) await new Promise(() => {});
+    return read(query, signal);
+  };
+  const root = mount().container;
+  await advance(25);
+  more(root);
+  await advance(25);
+  hold = true;
+  server.rows[98]!.state = "building";
+  invalidate();
+  await advance(2200);
+  expect(ids(root)).toEqual(server.rows.filter(row => row.state === "ready").reverse().map(row => row.id));
+  expect(footer(root)).toBe("99 of 99 · Updating…");
+});
+
+it("retains evidence of a departure across queued heads until the task reappears", async () => {
+  const { adapter, server, mount, invalidate } = setup(100, "group=ready");
+  const read = adapter.tasks;
+  let blocked = false;
+  adapter.tasks = async (query, signal) => {
+    if (query?.before && blocked) await new Promise(() => {});
+    return read(query, signal);
+  };
+  const root = mount().container;
+  await advance(25);
+  more(root);
+  await advance(25);
+  blocked = true;
+  server.rows[94]!.state = "building";
+  invalidate();
+  await advance(100);
+  expect(ids(root)).not.toContain("T95");
+  // T95 is now below the visible head boundary. The pending pass still holds its old Ready row.
+  server.rows.push(...Array.from({ length: 55 }, (_, i) => task(101 + i)));
+  invalidate();
+  await advance(2000);
+  expect(ids(root)[0]).toBe("T155");
+  expect(ids(root)).not.toContain("T95");
+  server.rows[94]!.state = "ready";
+  server.rows[94]!.latest_event_at = new Date().toISOString();
+  invalidate();
+  await advance(2000);
+  expect(ids(root)[0]).toBe("T95");
+  expect(ids(root).filter(id => id === "T95")).toHaveLength(1);
+});
+
+it("reserves the loaded depth when a known departure's replacement has not arrived", async () => {
+  const { adapter, server, mount, invalidate } = setup(180, "group=ready&sort=id");
+  server.rows[0]!.state = "building";
+  const read = adapter.tasks;
+  let gate: Promise<void> | undefined;
+  adapter.tasks = async (query, signal) => {
+    if (query?.before) await gate;
+    return read(query, signal);
+  };
+  const root = mount().container;
+  await advance(25);
+  more(root);
+  await advance(25);
+  expect(footer(root)).toBe("100 of 179");
+  let release!: () => void;
+  gate = new Promise((resolve) => { release = resolve; });
+  server.rows[178]!.state = "building";
+  server.rows[0]!.state = "ready";
+  invalidate();
+  await advance(100);
+  expect(ids(root)).not.toContain("T179");
+  expect(footer(root)).toBe("99 of 179 · Updating…");
+  expect(root.querySelectorAll(".at-list > li")).toHaveLength(100);
+  expect(root.querySelectorAll("[data-skeleton]")).toHaveLength(1);
+  await act(async () => release());
+  await advance(1500);
+  expect(footer(root)).toBe("100 of 179");
+  expect(ids(root).at(-1)).toBe("T80");
+  expect(root.querySelectorAll("[data-skeleton]")).toHaveLength(0);
+});
 
 it("spaces follow-up repairs when two delayed head answers arrive close together", async () => {
   const { adapter, server, mount, invalidate } = setup(75);
@@ -264,35 +424,49 @@ it("requests a fresh warm continuation once when repairing behind a new head", a
 });
 
 it("releases ID history for retired cursors after replacement pages settle", async () => {
-  const { mount, server, invalidate } = setup(101);
+  const makeReports = vi.spyOn(pageReports, "createPageReports");
+  const { adapter, mount, server, invalidate } = setup(101);
+  const read = adapter.tasks;
+  let gate: Promise<void> | undefined;
+  adapter.tasks = async (query, signal) => {
+    if (query?.before) await gate;
+    return read(query, signal);
+  };
   const root = mount().container;
   await advance(25);
   for (let page = 1; page < 3; page++) {
     more(root);
     await advance(25);
   }
-  for (let id = 102; id < 126; id++) {
+  const reports = makeReports.mock.results[0]!.value;
+  const oldCursors = [...reports.live.keys()];
+  expect(oldCursors).toHaveLength(2);
+
+  // An unchanged head boundary forces a generation reread and populates the actual ID history.
+  let release!: () => void;
+  gate = new Promise((resolve) => { release = resolve; });
+  server.rows[0]!.title = "Reread this page";
+  invalidate();
+  await advance(200);
+  expect([...reports.previousIds.keys()]).toEqual(oldCursors);
+  expect([...reports.previousIds.values()].flat()).toHaveLength(51);
+
+  server.rows.push(task(102));
+  invalidate();
+  await advance(1500);
+  await act(async () => release());
+  await advance(2000);
+  for (let id = 103; id <= 126; id++) {
     server.rows.push(task(id));
     invalidate();
     await advance(1000);
   }
-
-  // Inspect indexes used by the final replacement (discarded indexes are free to be collected).
-  // A long-lived map can otherwise grow without changing the visible rows or request count.
-  const earlier = new Set(server.calls.flatMap((call) => call.before ?? []));
-  const set = vi.spyOn(Map.prototype, "set");
-  server.rows.push(task(126));
-  invalidate();
   await advance(3000);
-  const cursors = new Set(server.calls.slice(-2).map((query) => query.before));
-  const indexes = set.mock.contexts.filter((_, i) => cursors.has(set.mock.calls[i]![0]));
-  set.mockRestore();
   expect(footer(root)).toBe("126 of 126");
-  expect(cursors.size).toBe(2);
-  expect(cursors.has(undefined)).toBe(false);
-  const retired = [...earlier].filter((cursor) => !cursors.has(cursor));
-  expect(indexes.length).toBeGreaterThan(0);
-  expect(indexes.some((index) => index instanceof Map && retired.some((cursor) => index.has(cursor)))).toBe(false);
+  expect(reports.live.size).toBe(2);
+  expect(oldCursors.some(cursor => reports.live.has(cursor))).toBe(false);
+  expect(reports.prefix.size).toBe(0);
+  expect(reports.previousIds.size).toBe(0);
 });
 
 it.each([true, false])("repairs an exhausted head once and offers Retry (previous list %s)", async (previous) => {

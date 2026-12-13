@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskSummary } from "../../data";
-import { MAX_PAGES, chainState, judgeChain, followChain, footerLabel, mergeRows, pagingFor, requestMore, settle, type PageLike, type Paging } from "./paging";
+import { MAX_PAGES, chainState, judgeChain, followChain, footerLabel, mergeRows, overlayHead, pagingFor, requestMore, settle, type PageLike, type Paging } from "./paging";
 
 const task = (n: number): TaskSummary => ({
   board: "web", builder: null, id: `T${n}`, latest_event_at: null, latest_event_id: null, reviewer: null, state: "ready", title: `Task ${n}`,
@@ -173,6 +173,31 @@ describe("chainState", () => {
 describe("mergeRows", () => {
   it("joins pages in order and keeps the first copy of a task", () => {
     expect(mergeRows([page([9, 5], "a"), page([9, 4], null)]).map((t) => t.id)).toEqual(["T9", "T5", "T4"]);
+  });
+});
+
+describe("overlayHead", () => {
+  it.each(["id", "updated"] as const)("drops missing IDs above a disjoint %s boundary", (sort) => {
+    const accepted = [100, 99, 10, 9].map(n => task(n));
+    const newest = page([80, 79], "older");
+    expect(overlayHead(newest, accepted, sort, 4).rows.map(row => row.id)).toEqual(["T80", "T79", "T10", "T9"]);
+  });
+
+  it("resolves sub-millisecond boundaries and numeric ID ties", () => {
+    const at = (n: number, micros: number) => ({
+      ...task(n), latest_event_at: `2026-12-01T00:00:00.12300${micros}Z`,
+    });
+    const newest = { items: [at(10, 4)], next_cursor: "older" };
+    const previous = [at(9, 5), at(100, 4), at(2, 4), at(99, 3)];
+    expect(overlayHead(newest, previous, "updated", null).rows.map(row => row.id)).toEqual(["T10", "T2", "T99"]);
+  });
+
+  it("keeps displaced rows below a promoted task and uses the head's new content", () => {
+    const accepted = [4, 3, 2, 1].map(n => task(n));
+    const newest = { items: [{ ...task(1), latest_event_at: "2026-12-01T00:00:00Z", title: "Touched" }, task(4)], next_cursor: "older" };
+    const { rows } = overlayHead(newest, accepted, "updated", 4);
+    expect(rows.map(row => row.id)).toEqual(["T1", "T4", "T3", "T2"]);
+    expect(rows[0]?.title).toBe("Touched");
   });
 });
 

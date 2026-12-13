@@ -1,14 +1,15 @@
 // The mounted All tasks view (`/all`). It reads the view's URL through the shell's view route, pages the
 // task-list read along its cursor chain, and hands the presentational `AllTasks` its rows, counts and paging.
 //
-// A live repair can hold the last whole list for up to two seconds before showing the latest arrived pages.
+// A live repair keeps the accepted tail on screen behind the newest head.
 import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { navigateView, useRoute, viewRouteOf } from "../../app/router";
 import type { ViewRoute, ViewTarget } from "../../app/view-route";
 import type { TaskPage, TaskSummary } from "../../data";
 import { AllTasks, type QueryChange } from "./all-tasks";
-import { useTaskChain, type PageRead } from "./chain";
-import { chainState, pagingFor, requestMore, settle, type Paging } from "./paging";
+import { useTaskChain } from "./chain";
+import type { PageRead } from "./page-reports";
+import { chainState, overlayHead, pagingFor, requestMore, settle, type Paging } from "./paging";
 import { allTasksSearch, parseAllTasksSearch, type AllTasksQuery } from "./query";
 
 export type AllTasksViewProps = {
@@ -23,7 +24,6 @@ export type AllTasksViewProps = {
 type Footer = { hasMore: boolean; capped: boolean };
 type Shown = { key: string; head: TaskPage | undefined; rows: TaskSummary[]; counts: Record<string, number> | null; depth: number; footer: Footer };
 
-const MAX_STALE_MS = 2000;
 const MINUTE = 60_000;
 
 /** The time row ages are measured from, moved on once a minute. */
@@ -66,19 +66,23 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
   const readKey = JSON.stringify([board, query.group, query.q, query.sort]);
   const [paging, setPaging] = useState<Paging>(() => pagingFor(readKey));
   const current = useMemo(() => pagingFor(readKey, paging), [readKey, paging]);
-  const { head, chain, rows, counts, latestRows, whole, stuck, repair, readFor, older } = useTaskChain(board, query, readKey, current);
+  const { head, chain, rows, counts, repairing, whole, stuck, repair, readFor, older } = useTaskChain(board, query, readKey, current);
 
-  // The last whole list, so a refresh or a new filter never shows a list with a gap.
+  // A passing pinned chain is a new base even when the tab cache already has a newer head.
   const [shown, setShown] = useState<Shown | null>(null);
+  const accepted = useMemo(() => whole
+    ? { key: readKey, head: chain.pages[0], rows, counts, depth: chain.pages.length, footer: chainState(chain) }
+    : null, [whole, readKey, chain, rows, counts]);
   useEffect(() => {
-    if (!whole) return;
-    setPaging(settle(current, chain));
-    setShown({ key: readKey, head: chain.pages[0], rows, counts, depth: chain.pages.length, footer: chainState(chain) });
-  }, [whole, current, chain, readKey, rows, counts]);
+    if (accepted) {
+      setPaging(settle(current, chain));
+      setShown(accepted);
+    }
+  }, [accepted, current, chain]);
 
-  const same = shown !== null && shown.key === readKey ? shown : null;
+  const same = accepted ?? (shown?.key === readKey ? shown : null);
   const headFailed = head.data === undefined && head.status === "error";
-  const footer = whole ? chainState(chain) : same?.footer ?? { hasMore: false, capped: false };
+  const footer = same?.footer;
   const need = chain.need === null ? undefined : readFor(chain.need);
   // A page the owner asked for with Show more is on its way; a re-followed chain keeps the footer it had.
   const asked = !whole && !stuck && same !== null && current.depth > same.depth;
@@ -90,20 +94,29 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
   const stale = [head, ...chain.cursors.map(readFor)].filter(
     (read): read is PageRead => read !== undefined && read.data !== undefined && read.status === "error",
   );
-  // Depend on the waiting state, not individual answers: a new head cannot restart the deadline.
-  const waiting = same !== null && head.data !== undefined && (!asked || head.data !== same.head)
-    && !whole && !stuck && !needFailed;
-  const [expiredKey, setExpiredKey] = useState<string | null>(null);
+  const latest = head.data;
+  const latestCounts = latest?.group_counts ?? null;
+  const total = latestCounts?.[query.group] ?? null;
+  const newHead = latest !== undefined && latest !== same?.head;
+  // An exhausted, contradictory head still needs its bounded validation and Retry.
+  const usable = latest !== undefined && (latest.next_cursor !== null || total === null || new Set(latest.items.map(row => row.id)).size === total);
+  const updating = same !== null && usable && !stuck && !needFailed && stale.length === 0
+    && (newHead || (repairing && !asked));
+  const departures = useMemo(() => ({ ids: new Set<string>() }), [readKey]);
+  const overlay = useMemo(() => {
+    if (!usable || stuck || !newHead || !same) return null;
+    // A list still on page one has no accepted continuation rows to carry forward.
+    const tail = same.depth > 1 ? same.rows : [];
+    return overlayHead(latest, tail, query.sort, total, departures.ids);
+  }, [usable, stuck, newHead, latest, same, query.sort, total, departures]);
   useEffect(() => {
-    if (!waiting) {
-      setExpiredKey(null);
-      return;
-    }
-    const timer = setTimeout(() => setExpiredKey(readKey), MAX_STALE_MS);
-    return () => clearTimeout(timer);
-  }, [waiting, readKey]);
-  const updating = waiting && expiredKey === readKey;
-  const view = updating ? { rows: latestRows(), counts: head.data?.group_counts ?? null } : whole ? { rows, counts } : shown;
+    if (overlay) departures.ids = overlay.departed;
+    else if (whole && !newHead) departures.ids.clear();
+  }, [overlay, whole, newHead, departures]);
+  const view = overlay ? { rows: overlay.rows, counts: latestCounts } : same ?? shown;
+  // A filtered head can prove a departure before any page identifies its replacement.
+  // Reserve that row's space and count only the task IDs we can actually show.
+  const reservedRows = same && view ? Math.max(0, Math.min(same.rows.length, total ?? Infinity) - view.rows.length) : 0;
   const onRetry = () => {
     if (headFailed) head.refresh();
     for (const read of stale) read.refresh();
@@ -128,10 +141,11 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
         refreshing={!whole && shown !== null && same === null}
         refreshFailed={stale.length > 0 || stuck || (needFailed && !asked)}
         updating={updating}
+        reservedRows={reservedRows}
         now={now}
-        hasMore={!updating && footer.hasMore}
-        capped={!updating && footer.capped}
-        more={updating ? "idle" : more}
+        hasMore={footer?.hasMore}
+        capped={footer?.capped}
+        more={more}
         onShowMore={onShowMore}
         onRetry={onRetry}
         glyph={glyph}
