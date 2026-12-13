@@ -216,3 +216,54 @@ def test_close_without_merge_projects_a_typed_done_event(scope_fixture):
         [(key, item)] = rows
         assert key == event and item.type == "task.done"
         assert item.payload.model_dump() == {"merged_commit": None}
+
+
+def test_explicit_task_group_is_served_on_scoped_list_and_detail(scope_fixture):
+    db, scope, visible, hidden, oldest, _ = scope_fixture
+    with db:
+        db.execute("UPDATE tasks SET task_group='discussion' WHERE id IN (?, ?)", (visible, hidden))
+    rows = tasks.read_tasks(db, scope, board="#ctx-fix", limit=5, now=100)
+    assert [(key, item.task_group) for key, item in rows] == [(visible, "discussion"), (oldest, None)]
+    detail = tasks.read_task_detail(db, scope, f"T{visible}", now=100)
+    assert detail.task_group == "discussion"
+
+
+def test_activity_enriches_task_rows_without_turning_rooms_into_tasks(scope_fixture):
+    db, scope, visible, _, _, _ = scope_fixture
+    with db:
+        db.execute("UPDATE tasks SET task_group='discussion' WHERE id=?", (visible,))
+        room = db.execute(
+            "INSERT INTO threads(channel, kind, name) VALUES ('#ctx-fix', 'room', 'general') RETURNING id",
+        ).fetchone()[0]
+        _insert_event(db, room, "post", {"text": "Board-level conversation"})
+    rows = tasks.read_activity(db, scope, board="#ctx-fix", limit=2, now=100)
+    room_event, task_event = (event for _, event in rows)
+    assert (room_event.task_id, room_event.task_title, room_event.task_state, room_event.task_group) == (None, None, None, None)
+    assert (task_event.task_id, task_event.task_title, task_event.task_state, task_event.task_group) == (
+        f"T{visible}", "Public title", "ready", "discussion",
+    )
+
+
+def test_lane_prioritizes_owner_decisions_and_uses_recorded_day_boundaries(scope_fixture):
+    db, scope, visible, _, oldest, _ = scope_fixture
+    with db:
+        db.execute("UPDATE tasks SET state='blocked_owner', task_group='discussion' WHERE id=?", (visible,))
+        ask = _insert_event(
+            db, visible, "decision.ask",
+            {"decision_id": "D-1", "question": "Which option?", "recommendation": "A", "options": ["A", "B"]},
+        )
+        db.execute(
+            "INSERT INTO decisions(task_id,question,recommendation,options,ask_event_id) VALUES (?, ?, ?, ?, ?)",
+            (visible, "Which option?", "A", '["A","B"]', ask),
+        )
+        db.execute("UPDATE tasks SET state='done', merged_commit='abcd123' WHERE id=?", (oldest,))
+        _insert_event(db, oldest, "task.done", {"merged_commit": "abcd123"})
+        closed = _insert_task(db, "#ctx-fix", "Closed without merge")
+        db.execute("UPDATE tasks SET state='done' WHERE id=?", (closed,))
+        _insert_event(db, closed, "task.done", {"merged_commit": None})
+    inside = {group.key: group for group in tasks.read_lane(db, scope, "#ctx-fix", 100, 100, 200).groups}
+    outside = {group.key: group for group in tasks.read_lane(db, scope, "#ctx-fix", 100, 0, 100).groups}
+    assert [item.id for item in inside["needs_you"].preview] == [f"T{visible}"]
+    assert inside["discussions"].count == 0
+    assert [item.merged_commit for item in inside["merged_today"].preview] == ["abcd123"]
+    assert outside["merged_today"].count == 0

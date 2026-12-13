@@ -231,6 +231,17 @@
           "payload": {
             "$ref": "#/components/schemas/DecisionAnswerPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -241,6 +252,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "decision.answer",
@@ -330,6 +374,17 @@
           "payload": {
             "$ref": "#/components/schemas/DecisionAskPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -340,6 +395,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "decision.ask",
@@ -1332,6 +1420,58 @@
         ],
         "type": "string"
       },
+      "LaneGroup": {
+        "description": "One task group, with its total and short preview.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "key": {
+            "enum": [
+              "needs_you",
+              "stuck",
+              "in_motion",
+              "discussions",
+              "ready",
+              "merged_today"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "preview": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSummary"
+            },
+            "title": "Preview",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "count",
+          "preview"
+        ],
+        "title": "LaneGroup",
+        "type": "object"
+      },
+      "LaneView": {
+        "description": "The ordered sidebar groups from one read snapshot.",
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/LaneGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "title": "LaneView",
+        "type": "object"
+      },
       "Limit": {
         "description": "Fall back to visible polling before another admission attempt.",
         "properties": {
@@ -2040,6 +2180,17 @@
           "payload": {
             "$ref": "#/components/schemas/PullRequestPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -2050,6 +2201,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "pr.opened",
@@ -2139,6 +2323,17 @@
           "payload": {
             "$ref": "#/components/schemas/QuestionAnswerPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -2149,6 +2344,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "question.answer",
@@ -2238,6 +2466,17 @@
           "payload": {
             "$ref": "#/components/schemas/QuestionAskPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -2248,6 +2487,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "question.ask",
@@ -2408,6 +2680,17 @@
           "payload": {
             "$ref": "#/components/schemas/ReviewAcceptPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -2418,6 +2701,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "review.accept",
@@ -2523,6 +2839,17 @@
           "payload": {
             "$ref": "#/components/schemas/ReviewPoolPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -2533,6 +2860,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "review.pool",
@@ -2625,6 +2985,17 @@
           "payload": {
             "$ref": "#/components/schemas/CommitPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -2635,6 +3006,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "review.request",
@@ -2769,6 +3173,17 @@
           "payload": {
             "$ref": "#/components/schemas/PublicPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -2779,6 +3194,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "enum": [
@@ -2911,6 +3359,17 @@
           "payload": {
             "$ref": "#/components/schemas/AssignmentPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -2921,6 +3380,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "task.assign",
@@ -2990,6 +3482,17 @@
           "payload": {
             "$ref": "#/components/schemas/CancellationPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -3000,6 +3503,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "task.cancel",
@@ -3153,6 +3689,17 @@
             ],
             "title": "Latest Event Id"
           },
+          "merged_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Commit"
+          },
           "next_to_act": {
             "anyOf": [
               {
@@ -3225,6 +3772,17 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "title": {
             "title": "Title",
@@ -3302,6 +3860,17 @@
           "payload": {
             "$ref": "#/components/schemas/TaskDonePayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -3312,6 +3881,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "task.done",
@@ -3403,6 +4005,17 @@
           "payload": {
             "$ref": "#/components/schemas/GrantPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -3413,6 +4026,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "task.grant",
@@ -3436,6 +4082,20 @@
       "TaskPage": {
         "description": "A descending page of visible tasks.",
         "properties": {
+          "group_counts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Counts"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/TaskSummary"
@@ -3507,6 +4167,17 @@
             ],
             "title": "Latest Event Id"
           },
+          "merged_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Commit"
+          },
           "reviewer": {
             "anyOf": [
               {
@@ -3532,6 +4203,17 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "title": {
             "title": "Title",
@@ -3600,6 +4282,17 @@
           "payload": {
             "$ref": "#/components/schemas/TeamMemberPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -3610,6 +4303,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "team.member",
@@ -3741,6 +4467,17 @@
           "payload": {
             "$ref": "#/components/schemas/TextPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -3751,6 +4488,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "enum": [
@@ -3865,6 +4635,17 @@
           "payload": {
             "$ref": "#/components/schemas/VerdictPayload"
           },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -3875,6 +4656,39 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "verdict",
@@ -6269,6 +7083,151 @@
         "summary": "Live"
       }
     },
+    "/api/v1/lane": {
+      "get": {
+        "description": "Return prioritized lane counts and previews, including today's recorded merges.",
+        "operationId": "getLane",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "board",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 16384,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Board"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tz"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaneView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Method Not Allowed"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Get Lane"
+      }
+    },
     "/api/v1/overview": {
       "get": {
         "description": "Return one visible snapshot of counts and recent work.",
@@ -6831,7 +7790,7 @@
     },
     "/api/v1/tasks": {
       "get": {
-        "description": "Return visible tasks in descending task ID order.",
+        "description": "Return visible tasks, using ID order for calls with no new options.",
         "operationId": "listTasks",
         "parameters": [
           {
@@ -6905,6 +7864,69 @@
                 }
               ],
               "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "needs_you",
+                    "ready",
+                    "in_motion",
+                    "stuck",
+                    "discussions",
+                    "done",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "updated",
+                    "created",
+                    "id"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
             }
           }
         ],

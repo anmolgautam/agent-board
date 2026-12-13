@@ -67,8 +67,14 @@ export interface ErrorResponse {
   error: ErrorMessage;
 }
 
+interface ActivityTaskContext {
+  task_title?: string | null;
+  task_state?: TaskState | null;
+  task_group?: string | null;
+}
+
 export interface EventPage {
-  items: Array<TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | SystemEvent>;
+  items: Array<(TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | SystemEvent) & ActivityTaskContext>;
   next_cursor: string | null;
 }
 
@@ -282,6 +288,7 @@ export interface TaskDonePayload {
 export interface TaskPage {
   items: Array<TaskSummary>;
   next_cursor: string | null;
+  group_counts?: Record<"all" | TaskGroup, number> | null;
 }
 
 export interface TaskSummary {
@@ -293,6 +300,8 @@ export interface TaskSummary {
   reviewer: string | null;
   state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
   title: string;
+  task_group?: string | null;
+  merged_commit?: string | null;
 }
 
 export interface TextEvent {
@@ -342,14 +351,31 @@ export interface ScopeQuery extends PageQuery {
   board?: string;
 }
 
+export type TaskGroup = "needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "done" | "cancelled";
+export type TaskSort = "updated" | "created" | "id";
+export type LaneKey = Exclude<TaskGroup, "done" | "cancelled"> | "merged_today";
+
+export interface LaneView {
+  groups: Array<{ key: LaneKey; count: number; preview: TaskSummary[] }>;
+}
+
+export interface LaneQuery {
+  board?: string;
+  tz?: string;
+}
+
 export interface TasksQuery extends ScopeQuery {
   state?: TaskState;
+  q?: string;
+  group?: TaskGroup;
+  sort?: TaskSort;
 }
 
 /** Both adapters expose the same read-only resource contract. */
 export interface ReadAdapter {
   overview(board?: string, signal?: AbortSignal): Promise<Overview>;
   tasks(query?: TasksQuery, signal?: AbortSignal): Promise<TaskPage>;
+  lane(query?: LaneQuery, signal?: AbortSignal): Promise<LaneView>;
   taskDetail(taskId: string, signal?: AbortSignal): Promise<TaskDetail>;
   thread(taskId: string, query?: PageQuery, signal?: AbortSignal): Promise<EventPage>;
   activity(query?: ScopeQuery, signal?: AbortSignal): Promise<EventPage>;

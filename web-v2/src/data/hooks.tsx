@@ -6,7 +6,7 @@ import { createDataCache, type ReadSnapshot, type Resource } from "./cache";
 import { createFixtureAdapter } from "./fixtures";
 import { browserLivePlatform, startLiveClient, type LivePlatform } from "./live";
 import { eventNumber, type StreamStatus } from "./stream-types";
-import type { PageQuery, ReadAdapter, ScopeQuery, TasksQuery } from "./types";
+import type { LaneView, PageQuery, ReadAdapter, ScopeQuery, TasksQuery } from "./types";
 
 const fixture = createFixtureAdapter();
 const defaultCache = createDataCache();
@@ -128,14 +128,28 @@ export function useOverview(board?: string) {
   return useResource(resource);
 }
 
-/** Read a task page with optional board and state filters. */
-export function useTasks({ board, state, before, limit }: TasksQuery = {}) {
+/** Read a task page with the selected scope, filters and sort. */
+export function useTasks({ board, state, q, group, sort, before, limit }: TasksQuery = {}) {
   const { adapter } = useContext(DataContext);
   const resource = useMemo(() => ({
-    key: JSON.stringify(["tasks", board, state, before, limit]), kind: "tasks" as const, board,
-    load: (signal: AbortSignal) => adapter.tasks({ board, state, before, limit }, signal),
-  }), [adapter, board, state, before, limit]);
+    key: JSON.stringify(["tasks", board, state, q, group, sort, before, limit]), kind: "tasks" as const, board,
+    load: (signal: AbortSignal) => adapter.tasks({ board, state, q, group, sort, before, limit }, signal),
+  }), [adapter, board, state, q, group, sort, before, limit]);
   return useResource(resource);
+}
+
+const emptyLane: LaneView["groups"] = [];
+
+/** Read the board's bounded lane previews using the browser's local day. */
+export function useLane(board?: string) {
+  const { adapter } = useContext(DataContext);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const resource = useMemo(() => ({
+    key: JSON.stringify(["lane", board, tz]), kind: "tasks" as const, board,
+    load: (signal: AbortSignal) => adapter.lane({ board, tz }, signal),
+  }), [adapter, board, tz]);
+  const lane = useResource(resource);
+  return { ...lane, groups: lane.data?.groups ?? emptyLane };
 }
 
 /** Read the selected task, with no read while there is no selection. */

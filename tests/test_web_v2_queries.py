@@ -300,3 +300,34 @@ def test_cancel_reasons_drives_task_lookups_from_selected_ids(tmp_path):
         plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql)]
         assert "SCAN selected" in plan[0], plan
         assert any("SEARCH tasks" in step and "id=?" in step for step in plan), plan
+
+
+def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_board):
+    from agent_board.web_api.tasks import TaskQuery, _read_catalog, read_lane
+
+    db = sparse_board
+    scope = Boards(frozenset({"a"}))
+    statements = []
+    db.set_trace_callback(statements.append)
+    started = perf_counter()
+    try:
+        rows, counts = _read_catalog(
+            db, scope, TaskQuery(board="a", q="fixture", group="needs_you", sort="updated", limit=5),
+            now=100, normalized="fixture", before=None,
+        )
+        lane = read_lane(db, scope, "a", 100, 0, 86_400)
+    finally:
+        db.set_trace_callback(None)
+    elapsed_ms = 1000 * (perf_counter() - started)
+    assert counts["all"] == 10_000 and counts["needs_you"] == 20
+    assert len(rows) == 6
+    groups = {group.key: group for group in lane.groups}
+    assert groups["needs_you"].count == 20 and len(groups["needs_you"].preview) == 5
+    assert groups["stuck"].count == 40 and len(groups["stuck"].preview) == 3
+    assert len(statements) == 3
+    plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql)] for sql in statements]
+    for plan in plans:
+        assert any("tasks_by_channel" in step for step in plan)
+        assert any("events_by_thread" in step for step in plan)
+        assert any("decisions_open" in step for step in plan)
+    print(f"10k task query and lane: {elapsed_ms:.1f} ms; scoped plans: {plans}")

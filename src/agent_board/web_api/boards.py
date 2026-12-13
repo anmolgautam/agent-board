@@ -605,7 +605,7 @@ def _overview(db: sqlite3.Connection, context: ApiContext, board: str | None, li
     pending = _pending_page(db, context.scope, board=board, before=None, limit=_OVERVIEW_PREVIEW_LIMIT + 1)
     pending_rows = [(int(item.event_id[2:]), item) for item in pending]
     task_rows = read_tasks(db, context.scope, board=board, state=None, before=None, limit=_OVERVIEW_PREVIEW_LIMIT + 1, now=context.now)
-    event_rows = read_activity(db, context.scope, board=board, before=None, limit=_OVERVIEW_PREVIEW_LIMIT + 1)
+    event_rows = read_activity(db, context.scope, board=board, limit=_OVERVIEW_PREVIEW_LIMIT + 1, now=context.now)
     _, pending_sign = context.cursors.page(
         scope=context.scope, endpoint="pending", filters={"board": board}, direction="desc", before=None, key_type=int,
     )

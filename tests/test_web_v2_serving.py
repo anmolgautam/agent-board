@@ -56,7 +56,7 @@ def test_navigation_and_assets(http_board):
 
     auth = http_board.owner_headers()
     html = document()
-    for path in ("/", "/index.html", "/tasks/T1", "/dashboard?board=%23alpha", "/agents/builder", "/docs/DOC-5", "/other/path"):
+    for path in ("/", "/index.html", "/tasks/T1", "/dashboard?board=%23alpha", "/agents/builder", "/docs/DOC-5", "/all?sort=updated", "/other/path"):
         status, headers, payload = get(http_board, path, auth)
         assert status == 200 and payload == html
         assert headers["cache-control"] == "no-store"
@@ -352,3 +352,61 @@ def test_skipped_entries_log_one_count_without_names(tmp_path, monkeypatch, capl
     assert web_static.load_build()
     records = [r.message for r in caplog.records if r.name == "agent_board.web_static"]
     assert records == ["web_dist_skipped count=5"]
+
+
+def test_all_tasks_search_counts_and_cursor_use_the_same_query(http_board):
+    from urllib.parse import urlencode
+
+    first = http_board.create()["task_id"]
+    second = http_board.create()["task_id"]
+    headers = http_board.owner_headers()
+    path = "/api/v1/tasks?" + urlencode({"q": "old tool", "sort": "updated", "limit": 1})
+    reply = http_board.call("GET", path, headers=headers)
+    assert reply.status == 200
+    assert [row["id"] for row in reply.data["items"]] == [second]
+    assert reply.data["group_counts"]["all"] == 2
+    cursor = reply.data["next_cursor"]
+    following = http_board.call("GET", path + "&" + urlencode({"before": cursor}), headers=headers)
+    assert [row["id"] for row in following.data["items"]] == [first]
+    invalid = http_board.call("GET", path.replace("sort=updated", "sort=created") + "&" + urlencode({"before": cursor}), headers=headers)
+    assert invalid.status == 400 and invalid.data["error"]["code"] == "invalid_cursor"
+    incompatible = http_board.call("GET", "/api/v1/tasks?state=done&group=ready", headers=headers)
+    assert incompatible.status == 400 and incompatible.data["error"]["code"] == "invalid_input"
+
+
+def test_lane_counts_and_previews_are_exclusive_bounded_and_authenticated(http_board):
+    for _ in range(7):
+        http_board.create()
+    assert http_board.call("GET", "/api/v1/lane").status == 401
+    headers = http_board.owner_headers()
+    reply = http_board.call("GET", "/api/v1/lane?tz=Asia%2FKolkata", headers=headers)
+    assert reply.status == 200
+    groups = {group["key"]: group for group in reply.data["groups"]}
+    assert groups["ready"]["count"] == 7
+    assert len(groups["ready"]["preview"]) == 5
+    assert sum(group["count"] for group in groups.values()) == 7
+    invalid = http_board.call("GET", "/api/v1/lane?tz=Mars%2FBase", headers=headers)
+    assert invalid.status == 400 and invalid.data["error"]["code"] == "invalid_input"
+
+
+def test_all_tasks_updated_paging_refreshes_new_and_moved_tasks_without_duplicates(http_board):
+    from urllib.parse import urlencode
+
+    from conftest import COORDINATOR
+
+    first = http_board.create()["task_id"]
+    middle = http_board.create()["task_id"]
+    latest = http_board.create()["task_id"]
+    headers = http_board.owner_headers()
+    path = "/api/v1/tasks?sort=updated&limit=1"
+    page = http_board.ok("GET", path, headers=headers)
+    assert [row["id"] for row in page["items"]] == [latest]
+    http_board.clock.advance(1)
+    inserted = http_board.create()["task_id"]
+    http_board.clock.advance(1)
+    http_board.ok("POST", f"/tasks/{first}/post", as_agent=COORDINATOR, body={"text": "Updated during paging."})
+    after = http_board.ok("GET", path + "&" + urlencode({"before": page["next_cursor"]}), headers=headers)
+    assert [row["id"] for row in after["items"]] == [middle]
+    assert after["next_cursor"] is None
+    refreshed = http_board.ok("GET", "/api/v1/tasks?sort=updated", headers=headers)
+    assert [row["id"] for row in refreshed["items"]] == [first, inserted, latest, middle]

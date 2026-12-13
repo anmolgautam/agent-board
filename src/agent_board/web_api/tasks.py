@@ -1,11 +1,13 @@
 """Public task and event resources."""
 
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 import json
 import logging
+import re
 import sqlite3
 from typing import Annotated, Literal, cast, get_args
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -18,13 +20,21 @@ from ..store_records import CloseBasis, stored_event_type
 from ..store_threads import AllBoards, BoardScope, Boards, read_closure
 from .context import OwnerContext, reject_query
 from .errors import ApiError
-from .pagination import BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
+from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page, visibility_fingerprint
 from .scope import board_scope_clause, require_board
 
 TaskState = Literal[
     "ready", "building", "blocked_owner", "in_review", "fixing", "stale",
     "passed_review", "done", "cancelled",
 ]
+
+
+TaskGroup = Literal["needs_you", "ready", "in_motion", "stuck", "discussions", "done", "cancelled"]
+TaskSort = Literal["updated", "created", "id"]
+LaneKey = Literal["needs_you", "stuck", "in_motion", "discussions", "ready", "merged_today"]
+_LANE_LIMITS: dict[LaneKey, int] = {
+    "needs_you": 5, "stuck": 3, "in_motion": 5, "discussions": 3, "ready": 5, "merged_today": 5,
+}
 
 
 class TaskSummary(BaseModel):
@@ -38,6 +48,8 @@ class TaskSummary(BaseModel):
     reviewer: str | None
     latest_event_id: str | None
     latest_event_at: datetime | None
+    task_group: str | None = None
+    merged_commit: str | None = None
 
 
 class PublicPayload(BaseModel):
@@ -174,6 +186,9 @@ class EventFields(BaseModel):
     board: str
     task_id: str | None
     cause_id: str | None
+    task_title: str | None = None
+    task_state: TaskState | None = None
+    task_group: str | None = None
     attachments: list[EventAttachment] = Field(default_factory=list, max_length=MAX_FILES, exclude_if=lambda items: not items)
 
 
@@ -326,6 +341,8 @@ class TaskDetail(TaskSummary):
 class TaskPage(Page[TaskSummary]):
     """A descending page of visible tasks."""
 
+    group_counts: dict[str, int] | None = Field(default=None, exclude_if=lambda counts: counts is None)
+
 
 class EventPage(Page[EventItem]):
     """A full-item page of visible public events."""
@@ -335,6 +352,31 @@ class TaskQuery(BoardPageQuery):
     """Task filters and page parameters."""
 
     state: TaskState | None = None
+    q: str | None = Field(default=None, max_length=256)
+    group: TaskGroup | None = None
+    sort: TaskSort | None = None
+
+
+class LaneQuery(BaseModel):
+    """Bounded workspace previews in the viewer's local day."""
+
+    model_config = ConfigDict(extra="forbid")
+    board: BoardFilter | None = None
+    tz: str | None = Field(default=None, max_length=128)
+
+
+class LaneGroup(BaseModel):
+    """One task group, with its total and short preview."""
+
+    key: LaneKey
+    count: int
+    preview: list[TaskSummary]
+
+
+class LaneView(BaseModel):
+    """The ordered sidebar groups from one read snapshot."""
+
+    groups: list[LaneGroup]
 
 
 router = APIRouter()
@@ -344,7 +386,11 @@ TaskId = Annotated[str, Path(max_length=20)]
 
 @router.get("/tasks", operation_id="listTasks")
 async def list_tasks(context: OwnerContext, query: Annotated[TaskQuery, Query()]) -> TaskPage:
-    """Return visible tasks in descending task ID order."""
+    """Return visible tasks, using ID order for calls with no new options."""
+    if query.state is not None and query.group is not None:
+        raise ApiError("invalid_input")
+    if query.q is not None or query.group is not None or query.sort is not None:
+        return await _catalog_page(context, query)
     key, sign = context.cursors.page(
         scope=context.scope, endpoint="tasks", filters={"board": query.board, "state": query.state},
         direction="desc", before=query.before, key_type=int,
@@ -356,6 +402,26 @@ async def list_tasks(context: OwnerContext, query: Annotated[TaskQuery, Query()]
 
     rows = await context.read(project)
     return fit_page(rows, limit=query.limit, cursor_for=lambda item: sign(item[0]), build=TaskPage.from_rows)
+
+
+@router.get("/lane", operation_id="getLane")
+async def get_lane(context: OwnerContext, query: Annotated[LaneQuery, Query()]) -> LaneView:
+    """Return prioritized lane counts and previews, including today's recorded merges."""
+    try:
+        zone = UTC if query.tz is None else ZoneInfo(query.tz)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ApiError("invalid_input") from None
+    day = datetime.combine(datetime.fromtimestamp(context.now, zone).date(), time.min, zone)
+    next_day = day + timedelta(days=1)
+
+    def project(db: sqlite3.Connection) -> LaneView:
+        require_board(db, context.scope, query.board)
+        return read_lane(db, context.scope, query.board, context.now, day.timestamp(), next_day.timestamp())
+
+    result = await context.read(project)
+    if len(result.model_dump_json().encode("utf-8")) > RESPONSE_BYTE_BUDGET:
+        raise ApiError("response_too_large")
+    return result
 
 
 @router.get("/tasks/{task_id}", operation_id="getTask", dependencies=[Depends(reject_query)])
@@ -393,7 +459,7 @@ async def list_activity(context: OwnerContext, query: Annotated[BoardPageQuery, 
 
     def project(db: sqlite3.Connection) -> list[tuple[int, EventItem]]:
         require_board(db, context.scope, query.board)
-        return read_activity(db, context.scope, board=query.board, before=key, limit=query.limit + 1)
+        return read_activity(db, context.scope, board=query.board, before=key, limit=query.limit + 1, now=context.now)
 
     rows = await context.read(project)
     return fit_page(rows, limit=query.limit, cursor_for=lambda item: sign(item[0]), build=EventPage.from_rows)
@@ -434,16 +500,20 @@ _EVENT_COLUMNS = f"""
     e.id, e.thread_id, e.type, e.created_at, e.author, c.id AS cause,
     {_payload_projection()} AS payload
 """
-_TASK_COLUMNS = """
-    t.id, t.channel, t.builder, t.reviewer,
+_TASK_STATE = """
     CASE WHEN t.state IN ('building', 'fixing') AND cl.lease_until <= ?
-         THEN 'stale' ELSE t.state END AS visible_state
+         THEN 'stale' ELSE t.state END
 """
-_TASK_BRIEF = """
+_TASK_COLUMNS = f"""
+    t.id, t.channel, t.builder, t.reviewer, t.task_group, t.merged_commit, {_TASK_STATE} AS visible_state
+"""
+_BRIEF_TEXT = """
     COALESCE((SELECT CASE WHEN json_valid(data) THEN
          CASE WHEN json_type(data, '$.text') = 'text' THEN json_extract(data, '$.text') END
-     END FROM events WHERE thread_id=t.id AND type='task.create' ORDER BY id LIMIT 1), '') AS brief,
-    latest_event.id AS latest, latest_event.created_at AS latest_at
+     END FROM events WHERE thread_id=t.id AND type='task.create' ORDER BY id LIMIT 1), '')
+"""
+_TASK_BRIEF = f"""
+    {_BRIEF_TEXT} AS brief, latest_event.id AS latest, latest_event.created_at AS latest_at
 """
 _LATEST_JOIN = """LEFT JOIN events latest_event ON latest_event.id=(
     SELECT id FROM events WHERE thread_id=t.id ORDER BY id DESC LIMIT 1
@@ -470,14 +540,22 @@ def _check_decision(payload: DecisionAskPayload) -> None:
     _check_public_text(payload.question, payload.recommendation, *payload.options)
 
 
-def _task_fields(row: sqlite3.Row) -> TaskSummary:
-    brief: str = row["brief"]
-    _check_public_text(brief, limit=MAX_BRIEF_BYTES)
+def _first_line(brief: str) -> str:
     lines = brief.splitlines()
+    return lines[0] if lines else ""
+
+
+def _title(brief: str) -> str:
+    _check_public_text(brief, limit=MAX_BRIEF_BYTES)
+    return _first_line(brief)
+
+
+def _task_fields(row: sqlite3.Row) -> TaskSummary:
     return TaskSummary(
-        id=f"T{row['id']}", title=lines[0] if lines else "", board=row["channel"], state=row["visible_state"],
+        id=f"T{row['id']}", title=_title(row["brief"]), board=row["channel"], state=row["visible_state"],
         builder=row["builder"], reviewer=row["reviewer"], latest_event_id=_optional_event_id(row["latest"]),
         latest_event_at=datetime.fromtimestamp(row["latest_at"], UTC) if row["latest_at"] is not None else None,
+        task_group=row["task_group"], merged_commit=row["merged_commit"],
     )
 
 
@@ -567,6 +645,186 @@ def read_tasks(
     return [(row["id"], _task_fields(row)) for row in rows]
 
 
+# These trusted predicates apply to the scoped catalog's projected columns.
+_GROUP_WHERE: dict[TaskGroup, str] = {
+    "needs_you": "lane='needs_you'",
+    "ready": "lane='ready'",
+    "in_motion": "lane='in_motion'",
+    "stuck": "lane='stuck'",
+    "discussions": "task_group='discussion'",
+    "done": "visible_state='done'",
+    "cancelled": "visible_state='cancelled'",
+}
+_SORT_VALUES: dict[TaskSort, str] = {
+    "updated": "COALESCE(CAST(latest_at * 1000000 AS INTEGER), -9223372036854775808)",
+    "created": "COALESCE(CAST(created_at * 1000000 AS INTEGER), -9223372036854775808)",
+    "id": "id",
+}
+_CATALOG_BRIEF = """
+    COALESCE((SELECT CASE WHEN json_valid(data) THEN
+         CASE WHEN json_type(data, '$.text') = 'text' THEN json_extract(data, '$.text') END
+     END FROM events WHERE id=creation), '')
+"""
+_HEX_SEARCH = re.compile(r"[0-9a-f]+", re.ASCII)
+_TASK_SEARCH = re.compile(r"t[1-9][0-9]*", re.ASCII)
+_OPEN_DECISION = """
+    t.state NOT IN ('done', 'cancelled') AND EXISTS (
+        SELECT 1 FROM decisions AS d
+        WHERE d.task_id=t.id AND d.answer_event_id IS NULL AND d.ask_event_id IS NOT NULL
+    )
+"""
+_MERGE_TIME = """
+    CASE WHEN t.state='done' AND t.merged_commit IS NOT NULL
+         THEN (SELECT created_at FROM events WHERE thread_id=t.id AND type='task.done'
+               AND CASE WHEN json_valid(data) THEN json_type(data, '$.merged_commit')='text' END
+               ORDER BY id DESC LIMIT 1)
+    END
+"""
+
+
+def _catalog(scope: BoardScope, board: str | None, now: float) -> tuple[str, tuple[_SqlValue, ...]]:
+    visible, params = board_scope_clause(scope, "t.channel", board)
+    sql = f"""
+        WITH inventory AS MATERIALIZED (
+            SELECT {_TASK_COLUMNS}, t.review_commit, latest_event.id AS latest, latest_event.created_at AS latest_at,
+                   created_event.id AS creation, created_event.author AS creator, created_event.created_at,
+                   {_OPEN_DECISION} AS owner_next, {_MERGE_TIME} AS merged_at
+            FROM tasks AS t
+            {_CLAIM_JOIN} {_LATEST_JOIN}
+            LEFT JOIN events AS created_event ON created_event.id=(
+                SELECT id FROM events WHERE thread_id=t.id AND type='task.create' ORDER BY id LIMIT 1
+            )
+            WHERE {visible}
+        ), catalog AS (
+            SELECT *, CASE
+                WHEN owner_next THEN 'needs_you'
+                WHEN visible_state='stale' THEN 'stuck'
+                WHEN visible_state NOT IN ('done','cancelled') AND task_group='discussion' THEN 'discussions'
+                WHEN visible_state IN ('building','fixing','in_review','passed_review','blocked_owner') THEN 'in_motion'
+                WHEN visible_state='ready' THEN 'ready'
+            END AS lane
+            FROM inventory
+        )
+    """  # noqa: S608 - Trusted projections and scoped bind placeholders.
+    return sql, (now, *params)
+
+
+def _normal_search(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _title_matches(brief: str, query: str) -> bool:
+    title = _first_line(brief)
+    return query in _normal_search(title.lstrip("# "))
+
+
+def _search_clause(q: str) -> tuple[str, tuple[_SqlValue, ...]]:
+    if not q:
+        return "1", ()
+    if _TASK_SEARCH.fullmatch(q):
+        return "('t' || id)=?", (q,)
+    if _HEX_SEARCH.fullmatch(q) and len(q) < 7:
+        return f"ab_title_matches({_CATALOG_BRIEF}, ?)", (q,)
+    search = (
+        f"ab_title_matches({_CATALOG_BRIEF}, ?) OR instr(lower(creator), ?) > 0 "
+        "OR instr(lower(builder), ?) > 0 OR instr(lower(reviewer), ?) > 0"
+    )
+    if _HEX_SEARCH.fullmatch(q):
+        return search + " OR instr(lower(review_commit), ?) = 1 OR instr(lower(merged_commit), ?) = 1", (q,) * 6
+    return search, (q,) * 4
+
+
+def _read_catalog(
+    db: sqlite3.Connection, scope: BoardScope, query: TaskQuery, *, now: float, normalized: str,
+    before: tuple[int, int] | None,
+) -> tuple[list[tuple[tuple[int, int], TaskSummary]], dict[str, int]]:
+    sql, params = _catalog(scope, query.board, now)
+    db.create_function("ab_title_matches", 2, _title_matches, deterministic=True)
+    search, q_params = _search_clause(normalized)
+    matching = sql + f", matching AS (SELECT * FROM catalog WHERE {search})"  # noqa: S608 - Fixed search predicates.
+    counts_sql = ", ".join(f"COUNT(*) FILTER (WHERE {where}) AS {key}" for key, where in _GROUP_WHERE.items())
+    counts = db.execute(
+        f'{matching} SELECT COUNT(*) AS "all", {counts_sql} FROM matching',  # noqa: S608 - Trusted group predicates.
+        (*params, *q_params),
+    ).fetchone()
+    group = _GROUP_WHERE[query.group] if query.group is not None else "1"
+    state = "AND visible_state=?" if query.state is not None else ""
+    state_params: tuple[str, ...] = (query.state,) if query.state is not None else ()
+    sort_value = _SORT_VALUES[query.sort or "id"]
+    cursor = "WHERE (sort_value, id) < (?, ?)" if before is not None else ""
+    rows = db.execute(
+        f"""
+        {matching}, sorted AS (
+            SELECT *, {sort_value} AS sort_value
+            FROM matching WHERE {group} {state}
+        ), selected AS MATERIALIZED (
+            SELECT * FROM sorted {cursor} ORDER BY sort_value DESC, id DESC LIMIT ?
+        )
+        SELECT selected.*, {_CATALOG_BRIEF} AS brief FROM selected ORDER BY sort_value DESC, id DESC
+        """,  # noqa: S608 - Query fragments are fixed and values are bound.
+        (*params, *q_params, *state_params, *(before or ()), query.limit + 1),
+    )
+    return [((row["sort_value"], row["id"]), _task_fields(row)) for row in rows], dict(counts)
+
+
+async def _catalog_page(context: OwnerContext, query: TaskQuery) -> TaskPage:
+    normalized = _normal_search(query.q or "")
+    signature = {
+        "board": query.board, "state": query.state, "q": normalized, "group": query.group, "sort": query.sort or "id",
+    }
+    visibility = visibility_fingerprint(context.scope)
+    before = None
+    if query.before is not None:
+        key = context.cursors.decode(
+            query.before, endpoint="tasks", filters=signature, direction="desc", visibility=visibility,
+        )
+        if len(key) != 2 or not isinstance(key[0], int) or not isinstance(key[1], int) or not 0 < key[1] < 2**63:
+            raise ApiError("invalid_cursor")
+        before = (key[0], key[1])
+
+    def project(db: sqlite3.Connection) -> tuple[list[tuple[tuple[int, int], TaskSummary]], dict[str, int]]:
+        require_board(db, context.scope, query.board)
+        return _read_catalog(db, context.scope, query, now=context.now, normalized=normalized, before=before)
+
+    rows, counts = await context.read(project)
+    return fit_page(
+        rows, limit=query.limit, cursor_for=lambda item: context.cursors.encode(
+            endpoint="tasks", filters=signature, direction="desc", visibility=visibility, key=item[0],
+        ),
+        build=lambda items, cursor: TaskPage(items=[row for _, row in items], next_cursor=cursor, group_counts=counts),
+    )
+
+
+def read_lane(
+    db: sqlite3.Connection, scope: BoardScope, board: str | None, now: float, day_start: float, day_end: float,
+) -> LaneView:
+    """Rank up to the configured number of rows in each lane from a single snapshot."""
+    sql, params = _catalog(scope, board, now)
+    limits = ", ".join("(?, ?)" for _ in _LANE_LIMITS)
+    limit_params = tuple(value for pair in _LANE_LIMITS.items() for value in pair)
+    rows = db.execute(
+        f"""
+        {sql}, lanes AS (
+            SELECT *, CASE WHEN merged_at >= ? AND merged_at < ? THEN 'merged_today' ELSE lane END AS lane_key
+            FROM catalog
+        ), ranked AS (
+            SELECT *, COUNT(*) OVER (PARTITION BY lane_key) AS lane_count,
+                   ROW_NUMBER() OVER (PARTITION BY lane_key ORDER BY latest_at DESC, id DESC) AS rank
+            FROM lanes WHERE lane_key IS NOT NULL
+        ), limits(lane_key, cap) AS (VALUES {limits})
+        SELECT ranked.*, {_CATALOG_BRIEF} AS brief
+        FROM ranked JOIN limits USING (lane_key) WHERE rank <= cap ORDER BY lane_key, rank
+        """,  # noqa: S608 - Trusted projections and bound values.
+        (*params, day_start, day_end, *limit_params),
+    )
+    groups = {key: LaneGroup(key=key, count=0, preview=[]) for key in _LANE_LIMITS}
+    for row in rows:
+        group = groups[row["lane_key"]]
+        group.count = row["lane_count"]
+        group.preview.append(_task_fields(row))
+    return LaneView(groups=list(groups.values()))
+
+
 def _lookup_task_board(db: sqlite3.Connection, scope: BoardScope, task: int) -> str:
     visible, params = board_scope_clause(scope, "channel")
     row = db.execute(
@@ -587,7 +845,7 @@ def read_task_detail(
     visible, params = board_scope_clause(scope, "t.channel")
     row = db.execute(
         f"""
-        SELECT {_TASK_COLUMNS}, {_TASK_BRIEF}, channels.lead AS coordinator, req.id AS request, t.merged_commit
+        SELECT {_TASK_COLUMNS}, {_TASK_BRIEF}, channels.lead AS coordinator, req.id AS request
         FROM tasks AS t {_CLAIM_JOIN} {_LATEST_JOIN} JOIN channels ON channels.channel=t.channel
         LEFT JOIN events AS req ON req.id=t.review_request_id AND req.thread_id=t.id AND req.type='review.request'
         WHERE t.id=? AND {visible}
@@ -710,24 +968,34 @@ def _activity_keys(
 
 def read_activity(
     db: sqlite3.Connection, scope: BoardScope, *, board: str | None = None,
-    before: int | None = None, limit: int,
+    before: int | None = None, limit: int, now: float = 0,
 ) -> list[tuple[int, EventItem]]:
-    """Read an exact event-ID keyset from the visible boards."""
+    """Read a bounded event-ID page with available task context."""
     keys_sql, params = _activity_keys(scope, board, before, limit)
-    visible, scope_params = board_scope_clause(scope, "t.channel", board)
+    visible, scope_params = board_scope_clause(scope, "th.channel", board)
     rows = db.execute(
         f"""
         WITH newest AS MATERIALIZED ({keys_sql})
-        SELECT {_EVENT_COLUMNS}, t.channel, t.kind
+        SELECT {_EVENT_COLUMNS}, th.channel, th.kind, t.task_group,
+               {_TASK_STATE} AS visible_state, {_BRIEF_TEXT} AS brief
         FROM newest CROSS JOIN events AS e ON e.id=newest.id
-        JOIN threads AS t ON t.id=e.thread_id
+        JOIN threads AS th ON th.id=e.thread_id
+        LEFT JOIN tasks AS t ON t.id=th.id AND th.kind='task'
+        {_CLAIM_JOIN}
         LEFT JOIN events AS c ON c.id=e.cause AND c.thread_id=e.thread_id
         WHERE {visible}
         ORDER BY e.id DESC
         """,  # noqa: S608 - Keys, trusted columns and visibility predicate bind request inputs.
-        (*params, *scope_params),
+        (*params, now, *scope_params),
     )
-    events = [(row["id"], _event_fields(row, board=row["channel"], task=row["kind"] == "task")) for row in rows]
+    events = []
+    for row in rows:
+        event = _event_fields(row, board=row["channel"], task=row["kind"] == "task")
+        if row["visible_state"] is not None:
+            event.task_title = _title(row["brief"])
+            event.task_state = row["visible_state"]
+            event.task_group = row["task_group"]
+        events.append((row["id"], event))
     _attach_metadata(db, events)
     return events
 

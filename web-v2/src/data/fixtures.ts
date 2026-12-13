@@ -1,7 +1,7 @@
 import t71 from "../fixtures/t71.json";
 import { ApiError } from "./adapters";
 import type {
-  BoardItem, Overview, PageQuery, PendingItem, PresenceItem, PublicEvent,
+  BoardItem, LaneKey, Overview, PageQuery, PendingItem, PresenceItem, PublicEvent,
   ReadAdapter, TaskCounts, TaskDetail, TaskState, TaskSummary, VerdictEvent,
 } from "./types";
 
@@ -103,14 +103,74 @@ function overview(board?: string, bootstrap = false): Overview {
   };
 }
 
-/** Return isolated data for the pilot screens using T81's read shapes. */
+const laneLimits: Record<LaneKey, number> = {
+  needs_you: 5, stuck: 3, in_motion: 5, discussions: 3, ready: 5, merged_today: 5,
+};
+
+function laneKey(item: TaskSummary): LaneKey | null {
+  if (item.state === "done" || item.state === "cancelled") return null;
+  if (pending.some((ask) => ask.thread_id === item.id && ask.kind === "decision.ask")) return "needs_you";
+  if (item.state === "stale") return "stuck";
+  if (item.task_group === "discussion") return "discussions";
+  return item.state === "ready" ? "ready" : "in_motion";
+}
+
+/** Return isolated data for the pilot screens using the read shapes. */
 export function createFixtureAdapter(): ReadAdapter {
   return {
     overview: async (board) => overview(board),
     tasks: async (query) => {
       const visible = scoped(tasks, query?.board);
-      const filtered = query?.state === undefined ? visible : visible.filter((item) => item.state === query.state);
-      return page(filtered, JSON.stringify(["tasks", query?.board, query?.state]), query);
+      if (query?.state !== undefined && query.group !== undefined) {
+        throw new ApiError(400, "invalid_input", "Choose either a state or a group.");
+      }
+      const q = query?.q?.trim().toLowerCase();
+      const candidates = q ? visible.filter((item) => {
+        if (/^t[1-9][0-9]*$/.test(q)) return item.id.toLowerCase() === q;
+        if (item.title.toLowerCase().includes(q)) return true;
+        const hex = /^[0-9a-f]+$/.test(q);
+        if (hex && q.length < 7) return false;
+        const created = events.find((event) => event.task_id === item.id && event.type === "task.create");
+        if ([item.builder, item.reviewer, created?.author].some((name) => name?.toLowerCase().includes(q))) return true;
+        return hex && (item.merged_commit?.toLowerCase().startsWith(q) === true || events.some(
+          (event) => event.task_id === item.id && event.type === "review.request" && event.payload.commit.toLowerCase().startsWith(q),
+        ));
+      }) : visible;
+      const groupMatches = (item: TaskSummary, group: NonNullable<typeof query>["group"]) => {
+        if (group === undefined) return true;
+        if (group === "discussions") return item.task_group === "discussion";
+        if (group === "done" || group === "cancelled") return item.state === group;
+        return laneKey(item) === group;
+      };
+      const filtered = candidates.filter((item) => (query?.state === undefined || item.state === query.state)
+        && groupMatches(item, query?.group));
+      const sort = query?.sort;
+      const stamp = (item: TaskSummary) => sort === "created"
+        ? events.find((event) => event.task_id === item.id && event.type === "task.create")?.created_at ?? ""
+        : item.latest_event_at ?? "";
+      const sorted = sort === "updated" || sort === "created"
+        ? [...filtered].sort((left, right) => stamp(right).localeCompare(stamp(left)) || Number(right.id.slice(1)) - Number(left.id.slice(1)))
+        : filtered;
+      const result = page(sorted, JSON.stringify(["tasks", query?.board, query?.state, q, query?.group, sort]), query);
+      if (q === undefined && query?.sort === undefined && query?.group === undefined) return result;
+      const count = (group: NonNullable<typeof query>["group"]) => candidates.filter((item) => groupMatches(item, group)).length;
+      return {
+        ...result,
+        group_counts: {
+          all: candidates.length, needs_you: count("needs_you"), ready: count("ready"),
+          in_motion: count("in_motion"), stuck: count("stuck"), discussions: count("discussions"),
+          done: count("done"), cancelled: count("cancelled"),
+        },
+      };
+    },
+    lane: async (query) => {
+      const visible = scoped(tasks, query?.board);
+      return {
+        groups: Object.entries(laneLimits).map(([key, limit]) => {
+          const rows = visible.filter((item) => laneKey(item) === key);
+          return { key: key as LaneKey, count: rows.length, preview: structuredClone(rows.slice(0, limit)) };
+        }),
+      };
     },
     taskDetail: async (id) => {
       const item = task(id);

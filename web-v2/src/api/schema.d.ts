@@ -284,6 +284,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/lane": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Lane
+         * @description Return prioritized lane counts and previews, including today's recorded merges.
+         */
+        get: operations["getLane"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/overview": {
         parameters: {
             query?: never;
@@ -370,7 +390,7 @@ export interface paths {
         };
         /**
          * List Tasks
-         * @description Return visible tasks in descending task ID order.
+         * @description Return visible tasks, using ID order for calls with no new options.
          */
         get: operations["listTasks"];
         put?: never;
@@ -513,8 +533,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["DecisionAnswerPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -552,8 +578,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["DecisionAskPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -917,6 +949,29 @@ export interface components {
         /** @enum {string} */
         Kind: "heading" | "paragraph" | "quote" | "code" | "list" | "table";
         /**
+         * LaneGroup
+         * @description One task group, with its total and short preview.
+         */
+        LaneGroup: {
+            /** Count */
+            count: number;
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "needs_you" | "stuck" | "in_motion" | "discussions" | "ready" | "merged_today";
+            /** Preview */
+            preview: components["schemas"]["TaskSummary"][];
+        };
+        /**
+         * LaneView
+         * @description The ordered sidebar groups from one read snapshot.
+         */
+        LaneView: {
+            /** Groups */
+            groups: components["schemas"]["LaneGroup"][];
+        };
+        /**
          * Limit
          * @description Fall back to visible polling before another admission attempt.
          */
@@ -1202,8 +1257,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["PullRequestPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1241,8 +1302,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["QuestionAnswerPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1280,8 +1347,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["QuestionAskPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1356,8 +1429,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["ReviewAcceptPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1404,8 +1483,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["ReviewPoolPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1443,8 +1528,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["CommitPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1501,8 +1592,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["PublicPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1550,8 +1647,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["AssignmentPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1579,8 +1682,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["CancellationPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1624,6 +1733,8 @@ export interface components {
             latest_event_at: string | null;
             /** Latest Event Id */
             latest_event_id: string | null;
+            /** Merged Commit */
+            merged_commit?: string | null;
             /** Next To Act */
             next_to_act: string | null;
             /** Open Decisions */
@@ -1641,6 +1752,8 @@ export interface components {
              * @enum {string}
              */
             state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+            /** Task Group */
+            task_group?: string | null;
             /** Title */
             title: string;
         };
@@ -1665,8 +1778,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["TaskDonePayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1702,8 +1821,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["GrantPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1715,6 +1840,10 @@ export interface components {
          * @description A descending page of visible tasks.
          */
         TaskPage: {
+            /** Group Counts */
+            group_counts?: {
+                [key: string]: number;
+            } | null;
             /** Items */
             items: components["schemas"]["TaskSummary"][];
             /** Next Cursor */
@@ -1735,6 +1864,8 @@ export interface components {
             latest_event_at: string | null;
             /** Latest Event Id */
             latest_event_id: string | null;
+            /** Merged Commit */
+            merged_commit?: string | null;
             /** Reviewer */
             reviewer: string | null;
             /**
@@ -1742,6 +1873,8 @@ export interface components {
              * @enum {string}
              */
             state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+            /** Task Group */
+            task_group?: string | null;
             /** Title */
             title: string;
         };
@@ -1766,8 +1899,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["TeamMemberPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1819,8 +1958,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["TextPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1867,8 +2012,14 @@ export interface components {
             /** Id */
             id: string;
             payload: components["schemas"]["VerdictPayload"];
+            /** Task Group */
+            task_group?: string | null;
             /** Task Id */
             task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -3422,6 +3573,110 @@ export interface operations {
             };
         };
     };
+    getLane: {
+        parameters: {
+            query?: {
+                board?: string | null;
+                tz?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LaneView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Method Not Allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     getOverview: {
         parameters: {
             query?: {
@@ -3844,6 +4099,9 @@ export interface operations {
                 limit?: number;
                 board?: string | null;
                 state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+                q?: string | null;
+                group?: ("needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "done" | "cancelled") | null;
+                sort?: ("updated" | "created" | "id") | null;
             };
             header?: never;
             path?: never;

@@ -31,6 +31,7 @@ def test_read_contract_complete():
             "events/live",
             "boards",
             "overview",
+            "lane",
             "tasks",
             "tasks/{task_id}",
             "tasks/{task_id}/events",
@@ -153,7 +154,7 @@ def test_failed_reader_open_prevents_ready_and_releases_lock(tmp_path, monkeypat
 
 
 def _resources(task):
-    return ("session", "boards", "overview?live_bootstrap=true", "tasks", f"tasks/{task}", f"tasks/{task}/events", "activity", "pending", "presence")
+    return ("session", "boards", "overview?live_bootstrap=true", "lane", "tasks", f"tasks/{task}", f"tasks/{task}/events", "activity", "pending", "presence")
 
 
 def _assert_public_keys(value):
