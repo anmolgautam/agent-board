@@ -69,8 +69,9 @@ const STATES: TaskRow["state"][] = ["building", "in_review", "done", "ready", "f
 /** A board of `total` tasks for paging: the mock's rows first, then older generated ones. */
 export function busyBoard(total = 167): TaskRow[] {
   const rows = [...MOCK_ROWS];
-  for (let i = 0; rows.length < total; i++) {
-    const n = 243 - i;
+  const used = new Set(rows.map((row) => row.id));
+  for (let i = 0, n = 243; rows.length < total; i++, n--) {
+    while (used.has(`T${n}`)) n--;
     const state = STATES[i % STATES.length] ?? "done";
     const builder = state === "ready" ? null : AGENTS[i % AGENTS.length] ?? null;
     const reviewer = state === "in_review" || state === "done" ? AGENTS[(i + 2) % AGENTS.length] ?? null : null;

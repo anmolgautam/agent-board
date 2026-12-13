@@ -26,6 +26,7 @@
   border: 0; outline: 0; background: transparent;
   color: var(--t1); font: inherit; font-size: var(--fs-13, 13px);
 }
+.at-search:focus-within kbd { visibility: hidden; }
 .at-search input::placeholder { color: var(--t3); opacity: 1; }
 .at-search input::-webkit-search-cancel-button { display: none; }
 .at-search kbd {
@@ -48,7 +49,8 @@
 
 /* ---------- Table ---------- */
 .at-table { margin-top: 20px; border-top: 1px solid var(--hair); }
-.at-list { list-style: none; margin: 0; padding: 0; }
+.at-list { list-style: none; margin: 0; padding: 0; transition: opacity 160ms ease-out; }
+.at-list[data-refreshing] { opacity: 0.55; transition-delay: 120ms; }
 
 .at-row {
   display: grid;
@@ -65,7 +67,7 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 .at-head-task { grid-column: 2 / 4; }
 
 .at-mark { display: grid; place-items: center; width: 16px; height: 16px; color: var(--t3); }
-.at-mark > span { display: grid; place-items: center; }
+.at-mark > [data-mark] { display: grid; place-items: center; }
 .at-id { font: 400 var(--fs-12, 12px)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); }
 .at-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -153,4 +155,8 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 
 @media (hover: none) {
   .at-search kbd { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .at-list, .at-list[data-refreshing] { transition: none; }
 }

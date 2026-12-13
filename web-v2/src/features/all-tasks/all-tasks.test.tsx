@@ -233,6 +233,15 @@ describe("paging", () => {
 });
 
 describe("states", () => {
+  it("keeps the last rows on screen, dimmed, while a new search or filter loads", () => {
+    setup({ refreshing: true });
+    const list = screen.getByRole("list", { name: "Tasks" });
+    expect(list.getAttribute("aria-busy")).toBe("true");
+    expect(list.hasAttribute("data-refreshing")).toBe(true);
+    expect(rowLinks()).toHaveLength(14);
+    expect(document.querySelectorAll("[data-skeleton]")).toHaveLength(0);
+  });
+
   it("asks the owner to narrow the search at the page cap", () => {
     setup({ hasMore: false, capped: true });
     expect(screen.getByText("Search to narrow the list.")).toBeTruthy();

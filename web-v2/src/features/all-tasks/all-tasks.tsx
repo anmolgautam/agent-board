@@ -25,6 +25,8 @@ export type AllTasksProps = {
   hasMore?: boolean;
   /** The page after the last one: idle, loading, or failed (with Retry). */
   more?: "idle" | "loading" | "error";
+  /** A new search, filter or sort is loading: the last rows stay on screen, dimmed, instead of skeletons. */
+  refreshing?: boolean;
   /** The page cap is reached while the group has more rows. */
   capped?: boolean;
   onShowMore?: () => void;
@@ -90,7 +92,7 @@ function useSearchText(q: string, commit: (q: string) => void, delay: number) {
 }
 
 export function AllTasks(props: AllTasksProps): ReactElement {
-  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
+  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
   const latest = useRef(query);
   latest.current = query;
   const inputRef = useRef<HTMLInputElement>(null);
@@ -181,7 +183,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
           <span aria-hidden="true">Commit</span>
           <SortControl value={query.sort} onChange={(sort) => onQueryChange({ ...query, sort }, "push")} />
         </div>
-        <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={status === "loading" || undefined}>
+        <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={status === "loading" || refreshing || undefined} data-refreshing={refreshing || undefined}>
           {status === "loading"
             ? Array.from({ length: SKELETON_ROWS }, (_, i) => <SkeletonRow key={i} index={i} />)
             : status === "ready"
