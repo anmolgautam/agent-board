@@ -48,6 +48,13 @@ describe("rowFacts", () => {
     expect(rowFacts("needs_you", LANE[0]!.preview[0]!, ctx)).toEqual({ kind: "ask", meta: "Asks you", id: "T254", age: "8m" });
   });
 
+  it("only owner_next makes a row ask you: a Needs you row without it reads as work in motion", () => {
+    const asked = task("T7", "x", "building", 1, { builder: "codex-builder", owner_next: true });
+    expect(rowFacts("in_motion", asked, ctx)).toMatchObject({ kind: "ask", meta: "Asks you", id: "T7" });
+    const notAsked = task("T8", "x", "building", 1, { builder: "codex-builder", owner_next: false });
+    expect(rowFacts("needs_you", notAsked, ctx)).toMatchObject({ kind: "glyph", meta: "codex-builder building", id: null });
+  });
+
   it("a stuck row names the expired claim, never a silent-since time it cannot know", () => {
     expect(rowFacts("stuck", LANE[1]!.preview[0]!, ctx)).toMatchObject({ kind: "stuck", meta: "codex-builder's claim expired", id: null, age: "3h" });
     expect(rowFacts("stuck", task("T9", "x", "stale", 1), ctx).meta).toBe("Claim expired");
@@ -67,7 +74,11 @@ describe("rowFacts", () => {
   it("discussion, ready and merged rows show the task number", () => {
     expect(rowFacts("discussions", LANE[3]!.preview[0]!, ctx)).toMatchObject({ kind: "talk", meta: "", id: "T232" });
     expect(rowFacts("ready", LANE[4]!.preview[0]!, ctx)).toMatchObject({ kind: "glyph", meta: "", id: "T255", age: "40m" });
-    expect(rowFacts("merged_today", LANE[5]!.preview[0]!, ctx)).toMatchObject({ kind: "merged", meta: "", id: "T250", age: "52m" });
+    expect(rowFacts("merged_today", task("T250", "x", "done", 52), ctx)).toMatchObject({ kind: "merged", meta: "", id: "T250", age: "52m" });
+  });
+
+  it("a merged row shows its merged SHA, cut to seven characters, when the board recorded one", () => {
+    expect(rowFacts("merged_today", LANE[5]!.preview[0]!, ctx)).toMatchObject({ kind: "merged", meta: "", id: "9b31e06", age: "52m" });
   });
 });
 

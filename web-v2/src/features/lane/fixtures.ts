@@ -17,8 +17,8 @@ export const LANE: LaneGroup[] = [
     key: "needs_you",
     count: 2,
     preview: [
-      task("T254", "Keep folded briefs open after reload?", "building", 8, { builder: "grok-builder" }),
-      task("T251", "Fold long briefs on the task page", "passed_review", 4, { builder: "grok-builder", reviewer: "codex-coordinator" }),
+      task("T254", "Keep folded briefs open after reload?", "building", 8, { builder: "grok-builder", owner_next: true }),
+      task("T251", "Fold long briefs on the task page", "passed_review", 4, { builder: "grok-builder", reviewer: "codex-coordinator", owner_next: true }),
     ],
   },
   { key: "stuck", count: 1, preview: [task("T151", "Retry the wake hook after sleep", "stale", 180, { builder: "codex-builder" })] },
@@ -45,10 +45,10 @@ export const LANE: LaneGroup[] = [
     key: "merged_today",
     count: 4,
     preview: [
-      task("T250", "Keyboard shortcuts in the search palette", "done", 52),
-      task("T248", "Attachments on the owner page", "done", 98),
-      task("T249", "Image lightbox with focus return", "done", 149),
-      task("T247", "Owner API for attachments", "done", 193),
+      task("T250", "Keyboard shortcuts in the search palette", "done", 52, { merged_commit: "9b31e06d4c2a17f0b8e3a5c6d7e8f9a0b1c2d3e4" }),
+      task("T248", "Attachments on the owner page", "done", 98, { merged_commit: "5d0e3b8" }),
+      task("T249", "Image lightbox with focus return", "done", 149, { merged_commit: "c47a2d1" }),
+      task("T247", "Owner API for attachments", "done", 193, { merged_commit: "066ff91" }),
     ],
   },
 ];
@@ -58,7 +58,7 @@ const many = (prefix: number, count: number, state: TaskSummary["state"], title:
 
 /** The `#busy` acceptance load: 73 open, 167 in total. The server sends more rows than the lane may show. */
 export const BUSY: LaneGroup[] = [
-  { key: "needs_you", count: 7, preview: [...LANE[0]!.preview, task("T263", "Pick a default idle timeout for agents", "building", 1), ...many(300, 6, "building", "Owner question")] },
+  { key: "needs_you", count: 7, preview: [...LANE[0]!.preview, task("T263", "Pick a default idle timeout for agents", "building", 1, { owner_next: true }), ...many(300, 6, "building", "Owner question", { owner_next: true })] },
   {
     key: "stuck",
     count: 4,

@@ -194,3 +194,40 @@ it("a folded group with nothing in it is a plain label, not a toggle that opens 
   expect(within(ready).queryByRole("button")).toBeNull();
   expect(within(ready).getByText("Ready to claim")).toBeTruthy();
 });
+
+it("the owner colour follows owner_next only: an asked row in any group, never a Needs you row without it", () => {
+  const glyph = vi.fn(() => <i data-glyph="" />);
+  setup({
+    glyph,
+    selectedTaskId: "T7",
+    groups: [
+      { key: "needs_you", count: 1, preview: [task("T8", "Filed under Needs you", "building", 1, { builder: "codex-builder", owner_next: false })] },
+      { key: "in_motion", count: 1, preview: [task("T7", "Asked while in motion", "building", 1, { owner_next: true })] },
+    ],
+  });
+  const asked = within(section("In motion")).getByRole("link", { name: /Asked while in motion/ });
+  expect(asked.hasAttribute("data-owner")).toBe(true);
+  expect(asked.textContent).toContain("Asks you");
+  const filed = within(section("Needs you")).getByRole("link", { name: /Filed under Needs you/ });
+  expect(filed.hasAttribute("data-owner")).toBe(false);
+  expect(filed.textContent).toContain("codex-builder building");
+  expect(glyph).toHaveBeenCalledWith(expect.objectContaining({ id: "T8" }), false);
+});
+
+it("a merged row names its merged SHA", async () => {
+  setup();
+  await userEvent.click(within(section("Merged today")).getByRole("button", { name: /Merged today/ }));
+  const row = within(section("Merged today")).getByRole("link", { name: /Keyboard shortcuts in the search palette/ });
+  expect(row.textContent).toContain("9b31e06");
+  expect(row.textContent).not.toContain("9b31e06d");
+});
+
+it("a selected row, view or group link has a hairline cue besides its surface, and the owner bar keys on owner_next", () => {
+  const css = readFileSync("src/features/lane/lane.css", "utf8");
+  for (const selector of [".ln-row[aria-current=\"true\"]", ".ln-view[aria-current=\"page\"]", ".ln-glink[aria-current=\"true\"]"]) {
+    const rule = new RegExp(`${selector.replace(/[[\]."=]/g, "\\$&")}\\s*\\{[^}]*box-shadow:\\s*var\\(--inset-hairline\\)`);
+    expect(css, selector).toMatch(rule);
+  }
+  expect(css).toMatch(/\.ln-row\[data-owner\]\[aria-current="true"\]::before\s*\{[^}]*var\(--owner\)/);
+  expect(css).not.toMatch(/data-group="needs_you"/);
+});

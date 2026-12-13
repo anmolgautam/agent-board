@@ -1,14 +1,14 @@
 // The lane's display model: which groups show, in what order, how many rows, and what each row says.
-// Pure: no React, no reads. The lane read (U1 `useLane`) supplies `LaneGroup[]`.
-import type { TaskSummary } from "../../data";
+// Pure: no React, no reads. The lane read (`useLane`) supplies the groups.
+import type { LaneKey, LaneView, TaskGroup, TaskSummary } from "../../data";
 
-export type LaneGroupKey = "needs_you" | "stuck" | "in_motion" | "discussions" | "ready" | "merged_today";
+export type LaneGroupKey = LaneKey;
 
 /** One lane group as the lane read serves it: an exact count and a bounded preview. */
-export type LaneGroup = { key: LaneGroupKey; count: number; preview: TaskSummary[] };
+export type LaneGroup = LaneView["groups"][number];
 
-/** The `group` filter of the All tasks view (`/all?group=`). */
-export type TaskFilter = "needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "done" | "cancelled";
+/** The `group` filter of the All tasks view (`/all?group=`), as the task list read takes it. */
+export type TaskFilter = TaskGroup;
 
 type Spec = { label: string; bound: number; folded: boolean; hideWhenEmpty: boolean; filter: TaskFilter };
 
@@ -69,14 +69,21 @@ function motion(task: TaskSummary, lead: string): string {
   }
 }
 
+/** Characters of a merged SHA in a row. */
+const SHORT_SHA = 7;
+
+/**
+ * `owner_next` is the only source for "Asks you" and the owner colour, in any group: a row the read files under
+ * Needs you without it reads as the work in motion it is.
+ */
 export function rowFacts(key: LaneGroupKey, task: TaskSummary, ctx: { lead: string; now: Date }): RowFacts {
   const when = age(task.latest_event_at, ctx.now);
+  if (task.owner_next === true) return { kind: "ask", meta: "Asks you", id: task.id, age: when };
   switch (key) {
-    case "needs_you":
-      return { kind: "ask", meta: "Asks you", id: task.id, age: when };
     case "stuck":
       // The board serves no per-task stale time, so the row never claims one.
       return { kind: "stuck", meta: task.builder ? `${task.builder}'s claim expired` : "Claim expired", id: null, age: when };
+    case "needs_you":
     case "in_motion":
       return { kind: "glyph", meta: motion(task, ctx.lead), id: null, age: when };
     case "discussions":
@@ -84,7 +91,7 @@ export function rowFacts(key: LaneGroupKey, task: TaskSummary, ctx: { lead: stri
     case "ready":
       return { kind: "glyph", meta: "", id: task.id, age: when };
     case "merged_today":
-      return { kind: "merged", meta: "", id: task.id, age: when };
+      return { kind: "merged", meta: "", id: task.merged_commit ? task.merged_commit.slice(0, SHORT_SHA) : task.id, age: when };
   }
 }
 

@@ -57,7 +57,7 @@ function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSumma
     );
   return (
     <li>
-      <Link to={{ view: "workspace", taskId: task.id }} className="ln-row" data-nav-row="" data-task={task.id} data-group={section.key} aria-current={selected ? "true" : undefined}>
+      <Link to={{ view: "workspace", taskId: task.id }} className="ln-row" data-nav-row="" data-task={task.id} data-group={section.key} data-owner={facts.kind === "ask" ? "" : undefined} aria-current={selected ? "true" : undefined}>
         {lead}
         <span className="ln-title">{task.title}</span>
         <span className="ln-sub">
