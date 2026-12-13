@@ -36,6 +36,8 @@ function mountViews(views: Parameters<typeof App>[0]["views"], adapter: ReadAdap
 const fail = (status: number): ApiError => new ApiError(status, status === 401 ? "unauthorized" : status === 0 ? "connection_error" : "internal_error", "The read request failed.");
 const taskTitle = (name: RegExp) => screen.findByRole("heading", { level: 2, name });
 const lane = () => document.querySelector("[data-column='lane']") as HTMLElement;
+/** The real Activity view's first chapter heading, once its read answers. */
+const activityChapter = () => within(document.querySelector("[data-column='content']") as HTMLElement).findByRole("heading", { level: 2 }, { timeout: 3000 });
 const content = () => document.querySelector("[data-column='content']") as HTMLElement;
 const group = (name: string) => within(lane()).getByRole("region", { name });
 
@@ -266,16 +268,6 @@ it("mounts Activity at /activity and All tasks at /all with the resolved board, 
   await screen.findByText("all tasks view");
   expect(seen.at(-1)).toEqual({ all: "board", group: "stuck" });
   expect(content().querySelector(".ab-ctx")?.textContent).toContain("All tasks");
-});
-
-it("until Activity and All tasks land, their routes show marked placeholders, never a task", async () => {
-  start("/activity?board=board");
-  const { unmount } = mount();
-  expect((await screen.findByText(/Placeholder for Activity/)).closest("[data-stub]")).toBeTruthy();
-  unmount();
-  start("/all?board=board");
-  mount();
-  expect((await screen.findByText(/Placeholder for All tasks/)).closest("[data-stub]")).toBeTruthy();
 });
 
 it("passes the story glyph slot to the lane rows", async () => {
@@ -568,7 +560,7 @@ it("on a phone, More holds the board choices: switching boards pushes a new entr
   const user = userEvent.setup();
   start("/activity");
   mount();
-  await screen.findByText(/Placeholder for Activity/);
+  await activityChapter();
   const before = window.history.length;
   await user.click(within(screen.getByRole("navigation", { name: "Tabs" })).getByRole("button", { name: "More" }));
   const choices = screen.getByRole("group", { name: "Boards" });
@@ -673,8 +665,67 @@ it("a board id longer than 64 characters stays in the URL for the next view", as
   const lanes: (string | undefined)[] = [];
   start(`/activity?board=${id}`);
   mount({ ...base, lane: async (query, signal) => (lanes.push(query?.board), base.lane({ ...query, board: "board" }, signal)) });
-  await screen.findByText(/Placeholder for Activity/);
+  // No activity on this made-up board: wait for the lane's views instead of a chapter.
+  await within(lane()).findByRole("navigation", { name: "Views" });
   await user.click(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: /All tasks/ }));
   expect(here()).toBe(`/all?board=${id}`);
   expect(lanes.every((board) => board === id)).toBe(true);
+});
+
+// ---- The mounted Activity and All tasks views ----
+
+it("/activity and /all mount the real views in the shell, scoped to the resolved board", async () => {
+  start("/activity?board=board");
+  const { unmount } = mount();
+  expect(await activityChapter()).toBeTruthy();
+  expect(content().querySelector(".act")).not.toBeNull();
+  expect(content().querySelector("[data-stub]")).toBeNull();
+  unmount();
+  start("/all?board=web");
+  mount();
+  const page = await within(content()).findByRole("region", { name: "All tasks" });
+  expect(await within(page).findByText(/Build the task workspace/)).toBeTruthy();
+  expect(content().querySelector("[data-stub]")).toBeNull();
+});
+
+it("All tasks writes its filter to /all through the shell: board kept, one entry pushed, Back restores it", async () => {
+  const user = userEvent.setup();
+  start("/all?board=web");
+  mount();
+  const chips = await within(content()).findByRole("group", { name: "Status" });
+  const before = window.history.length;
+  await user.click(within(chips).getByRole("button", { name: /Stuck/ }));
+  expect(window.location.pathname).toBe("/all");
+  expect(new URLSearchParams(window.location.search).get("board")).toBe("web");
+  expect(new URLSearchParams(window.location.search).get("group")).toBe("stuck");
+  expect(window.history.length).toBe(before + 1);
+  expect(within(chips).getByRole("button", { name: /Stuck/ }).getAttribute("aria-pressed")).toBe("true");
+  back("/all?board=web");
+  expect(here()).toBe("/all?board=web");
+  expect(within(within(content()).getByRole("group", { name: "Status" })).getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("true");
+});
+
+it("lane rows and All tasks rows draw U4's story glyph by default", async () => {
+  mount();
+  await vi.waitFor(() => expect(lane().querySelector(".story-glyph")).not.toBeNull());
+  cleanup();
+  start("/all?board=web");
+  mount();
+  const page = await within(content()).findByRole("region", { name: "All tasks" });
+  await vi.waitFor(() => expect(page.querySelector(".story-glyph")).not.toBeNull());
+});
+
+it("hands All tasks the same glyph on every render, so its rows are not drawn again", async () => {
+  const seen: unknown[] = [];
+  function AllTasksView({ glyph }: { board: string; route: ViewRoute; glyph?: unknown }): ReactElement {
+    seen.push(glyph);
+    return <p>all tasks view</p>;
+  }
+  start("/all?board=board");
+  mountViews({ AllTasksView });
+  await screen.findByText("all tasks view");
+  await within(lane()).findByRole("navigation", { name: "Task groups" });
+  expect(seen.length).toBeGreaterThan(1);
+  expect(typeof seen[0]).toBe("function");
+  expect(new Set(seen).size).toBe(1);
 });

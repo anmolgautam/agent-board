@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
-import { useTaskDetail } from "../data";
+import { useTaskDetail, type TaskSummary } from "../data";
 import { LaneShell } from "../components/app-shell";
 import { CommandMenu, type CommandItem } from "../components/command-menu";
 import { ThemeToggle } from "../components/theme-toggle";
+import { ActivityView } from "../features/activity";
 import { AgentsTab } from "../features/agents";
+import { AllTasksView } from "../features/all-tasks";
 import { DashboardTab } from "../features/dashboard";
 import { AllClear, type Merge } from "../features/lane/all-clear";
 import { ContextHeader } from "../features/lane/context-header";
@@ -12,10 +14,10 @@ import { filterFrom, laneSections, type LaneGroup } from "../features/lane/model
 import { TabBar } from "../features/lane/tab-bar";
 import { BoardChoices, BoardSwitcher } from "../features/nav/board-switcher";
 import { useRowKeys } from "../features/nav/use-row-keys";
-import { TaskView } from "../features/task";
+import { StoryGlyph, TaskView } from "../features/task";
 import { navigate, routeUrl, useRoute, viewRouteOf, type Route } from "./router";
 import { ContentSkeleton, EmptyBoard, ErrorPage, NoBoards, Notice, StaleNotice, TaskPane } from "./states";
-import { ActivityStub, AllTasksStub, DocsStub } from "./stubs/stubs";
+import { DocsStub } from "./stubs/stubs";
 import { TaskData } from "./task-source";
 import { useNarrow } from "./use-narrow";
 import { useDayChange, useNow } from "./use-now";
@@ -24,8 +26,8 @@ import type { ViewRoute } from "./view-route";
 import { workspaceHome } from "./workspace-home";
 
 /**
- * What the shell mounts in the content slot. Defaults are the real screens; Docs, Activity and All tasks are
- * marked stubs until their views land. Every view gets `route` (see `./view-route`): the only way a view reads or
+ * What the shell mounts in the content slot. Defaults are the real screens; Docs is a marked stub until its
+ * view lands. Every view gets `route` (see `./view-route`): the only way a view reads or
  * changes the URL. A view typed without `route` (`ActivityView({ board })`) still fits its slot and ignores it.
  */
 type Mounted = { route: ViewRoute };
@@ -37,12 +39,15 @@ export type Views = {
   DocsTab: ComponentType<Mounted>;
   /** Owner page v2: the board timeline at `/activity` and the task list at `/all`. */
   ActivityView: ComponentType<{ board: string } & Mounted>;
-  AllTasksView: ComponentType<{ board: string } & Mounted>;
-  /** The five-dot story glyph for lane rows; `done` asks for the complete line of a merged task. */
+  AllTasksView: ComponentType<{ board: string; glyph?: (task: TaskSummary) => ReactNode } & Mounted>;
+  /** The five-dot story glyph for lane and All tasks rows; `done` asks for the complete line of a merged task. */
   glyph?: GlyphSlot;
 };
 
-const DEFAULTS: Views = { TaskView, DashboardTab, AgentsTab, DocsTab: DocsStub, ActivityView: ActivityStub, AllTasksView: AllTasksStub };
+/** U4's story glyph. Module-level, so every row gets the same function and is not drawn again. */
+const storyGlyph: GlyphSlot = (task, done) => <StoryGlyph state={done ? "done" : task.state} ownerNext={task.owner_next === true} />;
+
+const DEFAULTS: Views = { TaskView, DashboardTab, AgentsTab, DocsTab: DocsStub, ActivityView, AllTasksView, glyph: storyGlyph };
 
 const TITLES = { activity: "Activity", all: "All tasks", agents: "Agents", dashboard: "Dashboard", docs: "Docs" } as const;
 
@@ -163,7 +168,9 @@ export function App({ views }: { views?: Partial<Views> }): ReactElement {
 }
 
 /** What the content column shows for the route. */
-function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewRoute: ViewRoute, taskHref: (taskId: string) => string): ReactNode {
+type ListGlyph = ((task: TaskSummary) => ReactNode) | undefined;
+
+function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewRoute: ViewRoute, taskHref: (taskId: string) => string, listGlyph: ListGlyph): ReactNode {
   const taskId = route.view === "workspace" ? route.taskId : null;
   const board = shell.board;
   const { DashboardTab: Dashboard, AgentsTab: Agents, DocsTab: Docs, TaskView: Task, ActivityView: Activity, AllTasksView: AllTasks } = views;
@@ -183,7 +190,7 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
     return shell.status === "none" ? <NoBoards onRefresh={shell.refreshBoards} /> : <ContentSkeleton slow />;
   }
   if (route.view === "activity") return <Activity board={board.id} route={viewRoute} />;
-  if (route.view === "all") return <AllTasks board={board.id} route={viewRoute} />;
+  if (route.view === "all") return <AllTasks board={board.id} route={viewRoute} glyph={listGlyph} />;
   if (route.view === "dashboard") return <Dashboard board={board.id} taskHref={taskHref} route={viewRoute} />;
   return <Agents board={board.id} taskHref={taskHref} selectedAgent={route.agent} route={viewRoute} />;
 }
@@ -232,7 +239,10 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
   const taskId = route.view === "workspace" ? route.taskId : null;
   // One view route per URL: views may key effects on it.
   const viewRoute = useMemo(() => viewRouteOf(route), [route]);
-  const content = contentOf(shell, place, viewRoute, taskHref);
+  // All tasks keeps the same glyph function for as long as the lane's slot is the same.
+  const slot = views.glyph;
+  const listGlyph = useMemo<ListGlyph>(() => (slot === undefined ? undefined : (task: TaskSummary) => slot(task, false)), [slot]);
+  const content = contentOf(shell, place, viewRoute, taskHref, listGlyph);
 
   // A failed refresh keeps what is shown and says when it was last good. A first failure names itself in the
   // lane on a desktop; a phone hides the lane, so there it goes above the content, unless the content is
