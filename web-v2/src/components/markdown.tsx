@@ -40,7 +40,7 @@ export function SafeLink({ href, children }: { href: string; children: ReactNode
   if (!/^https?:\/\//i.test(href) || !URL.canParse(href)) return <>{children}</>;
   return (
     <a className="safe-link" href={href} target="_blank" rel="noopener noreferrer">
-      {children}<span aria-hidden="true"> ↗</span>
+      {children}<span aria-hidden="true">{"\u00a0↗"}</span>
     </a>
   );
 }

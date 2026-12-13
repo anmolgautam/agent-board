@@ -52,7 +52,9 @@ it("only links explicit HTTP(S) destinations and marks external links", () => {
   for (const link of links) {
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     expect(link.getAttribute("target")).toBe("_blank");
-    expect(within(link).getByText("↗").getAttribute("aria-hidden")).toBe("true");
+    const marker = within(link).getByText("↗");
+    expect(marker.getAttribute("aria-hidden")).toBe("true");
+    expect(marker.textContent).toBe("\u00a0↗");
   }
   expect(screen.getByRole("link", { name: "HTTPS" })).toBeTruthy();
 });
@@ -83,7 +85,7 @@ it("autolinks bare web URLs outside code, link labels and literal markup", () =>
   expect(links.map((link) => link.getAttribute("href"))).toEqual([
     "https://example.test/path_(a)?q=a&b=2", "HTTP://example.test/docs", "https://target.test",
   ]);
-  expect(container.textContent).toContain("↗), HTTP://example.test/docs ↗!");
+  expect(container.textContent).toContain("↗), HTTP://example.test/docs\u00a0↗!");
   expect(container.textContent).toContain("~~strike~~");
   for (const link of links) expect(link.getAttribute("rel")).toBe("noopener noreferrer");
 });
