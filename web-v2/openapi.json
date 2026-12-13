@@ -3147,6 +3147,191 @@
         "title": "ReviewRequestEvent",
         "type": "object"
       },
+      "ReviewTrail": {
+        "description": "The newest review rounds in chronological order and their task's recorded landing.",
+        "properties": {
+          "landing": {
+            "$ref": "#/components/schemas/ReviewTrailLanding"
+          },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewTrailRound"
+            },
+            "title": "Rounds",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rounds",
+          "truncated",
+          "landing"
+        ],
+        "title": "ReviewTrail",
+        "type": "object"
+      },
+      "ReviewTrailLanding": {
+        "description": "Recorded close and the strength of its link to a passing review.",
+        "properties": {
+          "close_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Event Id"
+          },
+          "merged_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Commit"
+          },
+          "pass_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pass Event Id"
+          },
+          "reviewed_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Commit"
+          },
+          "status": {
+            "enum": [
+              "exact",
+              "equivalent",
+              "unknown",
+              "not_recorded"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "pass_event_id",
+          "close_event_id",
+          "reviewed_commit",
+          "merged_commit"
+        ],
+        "title": "ReviewTrailLanding",
+        "type": "object"
+      },
+      "ReviewTrailRound": {
+        "description": "One review request, its outcome and any submitted follow-up to findings.",
+        "properties": {
+          "findings_excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings Excerpt"
+          },
+          "fix_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fix Commit"
+          },
+          "fix_request_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fix Request Event Id"
+          },
+          "outcome": {
+            "enum": [
+              "pending",
+              "superseded",
+              "findings",
+              "pass",
+              "accepted"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "outcome_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Event Id"
+          },
+          "request_event_id": {
+            "title": "Request Event Id",
+            "type": "string"
+          },
+          "requested_commit": {
+            "title": "Requested Commit",
+            "type": "string"
+          },
+          "reviewer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer"
+          }
+        },
+        "required": [
+          "request_event_id",
+          "requested_commit",
+          "reviewer",
+          "outcome",
+          "outcome_event_id",
+          "findings_excerpt",
+          "fix_request_event_id",
+          "fix_commit"
+        ],
+        "title": "ReviewTrailRound",
+        "type": "object"
+      },
       "Run": {
         "anyOf": [
           {
@@ -3862,6 +4047,16 @@
             ],
             "title": "Review Request Id"
           },
+          "review_trail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewTrail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reviewer": {
             "anyOf": [
               {
@@ -3932,7 +4127,8 @@
           "signoff_recorded_by",
           "current_verdict",
           "open_findings",
-          "open_decisions"
+          "open_decisions",
+          "review_trail"
         ],
         "title": "TaskDetail",
         "type": "object"

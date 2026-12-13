@@ -1,5 +1,6 @@
 """Public task and event resources."""
 
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
 import json
@@ -10,7 +11,7 @@ from typing import Annotated, Literal, cast, get_args
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ..errors import NotFound, TooLarge
+from ..errors import Busy, NotFound, TooLarge
 from ..states import is_closed
 from ..store_attachments import MAX_FILES, metadata
 from ..store_common import MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES, MAX_PAGE_SIZE, MAX_QUESTION_BYTES, _check_sequence, _check_text, _id_number, _optional_event_id
@@ -19,6 +20,8 @@ from ..store_threads import AllBoards, BoardScope, Boards, read_closure
 from .context import OwnerContext, reject_query
 from .errors import ApiError
 from .pagination import BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
+from .review_landing import LandingEvidence, prove_landing
+from .review_trail import ReviewTrail, read_review_trail
 from .scope import board_scope_clause, require_board
 
 TaskState = Literal[
@@ -328,6 +331,7 @@ class TaskDetail(TaskSummary):
     current_verdict: VerdictEvent | None
     open_findings: list[VerdictEvent]
     open_decisions: list[OpenDecision]
+    review_trail: ReviewTrail | None
 
 
 class TaskPage(Page[TaskSummary]):
@@ -348,7 +352,11 @@ TaskId = Annotated[str, Path(max_length=20)]
 @router.get("/tasks/{task_id}", operation_id="getTask", dependencies=[Depends(reject_query)])
 async def get_task(context: OwnerContext, task_id: TaskId) -> TaskDetail:
     """Return the visible task's current public handoff."""
-    result = await context.read(lambda db: read_task_detail(db, context.scope, task_id, now=context.now))
+    result, evidence = await context.read(lambda db: _read_task_detail(db, context.scope, task_id, now=context.now))
+    if evidence is not None and result.review_trail is not None:
+        with suppress(Busy):
+            result.review_trail.landing.status = await context.compute(lambda: prove_landing(evidence))
+        context.validate()
     if len(result.model_dump_json().encode("utf-8")) > RESPONSE_BYTE_BUDGET:
         raise ApiError("response_too_large")
     return result
@@ -589,11 +597,19 @@ def read_task_detail(
     db: sqlite3.Connection, scope: BoardScope, task_id: str, *, now: float,
 ) -> TaskDetail:
     """Return a visible task's public handoff without changing expired claims."""
+    detail, _ = _read_task_detail(db, scope, task_id, now=now)
+    return detail
+
+
+def _read_task_detail(
+    db: sqlite3.Connection, scope: BoardScope, task_id: str, *, now: float,
+) -> tuple[TaskDetail, LandingEvidence | None]:
     task = _id_number(task_id, "T")
     visible, params = board_scope_clause(scope, "t.channel")
     row = db.execute(
         f"""
-        SELECT {_TASK_COLUMNS}, {_TASK_BRIEF}, channels.lead AS coordinator, req.id AS request
+        SELECT {_TASK_COLUMNS}, {_TASK_BRIEF}, channels.lead AS coordinator, req.id AS request,
+               channels.git_dir, channels.branch, t.resume_state
         FROM tasks AS t {_CLAIM_JOIN} {_LATEST_JOIN} JOIN channels ON channels.channel=t.channel
         LEFT JOIN events AS req ON req.id=t.review_request_id AND req.thread_id=t.id AND req.type='review.request'
         WHERE t.id=? AND {visible}
@@ -612,12 +628,18 @@ def read_task_detail(
         "blocked_owner": coordinator, "in_review": summary.reviewer, "passed_review": coordinator,
     }.get(summary.state)
     basis, recorder = read_closure(db, task, summary.state, row["merged_commit"])
-    return TaskDetail(
+    reviewing = summary.state == "in_review" or (summary.state == "blocked_owner" and row["resume_state"] == "in_review")
+    trail, evidence = read_review_trail(
+        db, task, pending_request=row["request"] if reviewing else None, reviewer=summary.reviewer,
+        done=summary.state == "done", git_dir=row["git_dir"], branch=row["branch"],
+    )
+    detail = TaskDetail(
         **summary.model_dump(), brief=row["brief"], coordinator=coordinator, next_to_act=next_to_act,
         review_request_id=_optional_event_id(row["request"]), current_verdict=verdict,
         open_findings=findings, open_decisions=decisions,
-        close_basis=basis, signoff_recorded_by=recorder,
+        close_basis=basis, signoff_recorded_by=recorder, review_trail=trail,
     )
+    return detail, evidence
 
 
 def _read_verdict(db: sqlite3.Connection, board: str, task: int, request: int | None) -> VerdictEvent | None:

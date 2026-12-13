@@ -1558,6 +1558,61 @@ export interface components {
              */
             type: "review.request";
         };
+        /**
+         * ReviewTrail
+         * @description The newest review rounds in chronological order and their task's recorded landing.
+         */
+        ReviewTrail: {
+            landing: components["schemas"]["ReviewTrailLanding"];
+            /** Rounds */
+            rounds: components["schemas"]["ReviewTrailRound"][];
+            /** Truncated */
+            truncated: boolean;
+        };
+        /**
+         * ReviewTrailLanding
+         * @description Recorded close and the strength of its link to a passing review.
+         */
+        ReviewTrailLanding: {
+            /** Close Event Id */
+            close_event_id: string | null;
+            /** Merged Commit */
+            merged_commit: string | null;
+            /** Pass Event Id */
+            pass_event_id: string | null;
+            /** Reviewed Commit */
+            reviewed_commit: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "exact" | "equivalent" | "unknown" | "not_recorded";
+        };
+        /**
+         * ReviewTrailRound
+         * @description One review request, its outcome and any submitted follow-up to findings.
+         */
+        ReviewTrailRound: {
+            /** Findings Excerpt */
+            findings_excerpt: string | null;
+            /** Fix Commit */
+            fix_commit: string | null;
+            /** Fix Request Event Id */
+            fix_request_event_id: string | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "pending" | "superseded" | "findings" | "pass" | "accepted";
+            /** Outcome Event Id */
+            outcome_event_id: string | null;
+            /** Request Event Id */
+            request_event_id: string;
+            /** Requested Commit */
+            requested_commit: string;
+            /** Reviewer */
+            reviewer: string | null;
+        };
         Run: components["schemas"]["TextRun"] | components["schemas"]["IdRun"];
         /**
          * SessionStatus
@@ -1770,6 +1825,7 @@ export interface components {
             owner_next: boolean;
             /** Review Request Id */
             review_request_id: string | null;
+            review_trail: components["schemas"]["ReviewTrail"] | null;
             /** Reviewer */
             reviewer: string | null;
             /** Signoff Recorded By */
