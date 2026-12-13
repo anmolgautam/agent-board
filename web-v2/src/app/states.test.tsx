@@ -38,13 +38,18 @@ it("offline says so; with no good update yet it names none; a retry in flight ig
 it("an empty board says how to open the first task, with the CLI command for that board", () => {
   render(<EmptyBoard board="agent-board" />);
   expect(screen.getByRole("heading", { level: 1, name: "Open your first task" })).toBeTruthy();
-  expect(screen.getByText("board task create agent-board --brief brief.md")).toBeTruthy();
+  expect(screen.getByText("board task create --brief brief.md -- agent-board")).toBeTruthy();
   expect(screen.getByText(/brief\.md/, { selector: "p" })).toBeTruthy();
 });
 
 it("quotes a board name with spaces, an apostrophe and shell syntax as one safe argument", () => {
   render(<EmptyBoard board={"Release Train's $(rm -rf ~); `x` & y"} />);
-  expect(screen.getByText(`board task create 'Release Train'\\''s $(rm -rf ~); \`x\` & y' --brief brief.md`)).toBeTruthy();
+  expect(screen.getByText(`board task create --brief brief.md -- 'Release Train'\\''s $(rm -rf ~); \`x\` & y'`)).toBeTruthy();
+});
+
+it("ends options before the board name, so a name like -x is never read as a flag", () => {
+  render(<EmptyBoard board="-x" />);
+  expect(screen.getByText("board task create --brief brief.md -- '-x'")).toBeTruthy();
 });
 
 it("quoteArg leaves plain names alone and single-quotes everything else", () => {

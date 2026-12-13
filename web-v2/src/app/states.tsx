@@ -162,7 +162,7 @@ export function StaleNotice({ offline, updatedAt, onRetry, retrying }: { offline
 /**
  * One POSIX shell word for `value`. Board names may hold spaces and shell syntax, and the owner pastes this
  * into a shell: anything beyond letters, digits and `._/-` (or a leading `-`) is single-quoted, with each `'`
- * written as `'\''`.
+ * written as `'\''`. Callers put `--` before it, so a name starting with `-` is never read as an option.
  */
 export function quoteArg(value: string): string {
   if (/^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/.test(value)) return value;
@@ -175,7 +175,7 @@ export function EmptyBoard({ board }: { board: string }): ReactElement {
     <section className="ab-page" aria-labelledby="ab-empty-h">
       <h1 id="ab-empty-h">Open your first task</h1>
       <p className="ab-lede">The lead writes the brief in brief.md, then opens the task from the command line. Agents pick it up here.</p>
-      <code className="ab-cmd">{`board task create ${quoteArg(board)} --brief brief.md`}</code>
+      <code className="ab-cmd">{`board task create --brief brief.md -- ${quoteArg(board)}`}</code>
     </section>
   );
 }
