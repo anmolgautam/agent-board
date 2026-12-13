@@ -3,7 +3,7 @@ import { BoardText } from "../../components/ui/board-text";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import { WordReveal } from "../../components/word-reveal";
 import { useBody } from "./body";
-import { briefLines, briefPreview, FOLD_LINES, WRAP } from "./brief";
+import { briefLines, briefPreview, FOLD_LINES, measuredBriefPreview } from "./brief";
 import { formatClock } from "./format";
 import { Chevron, Tick } from "./icons";
 import { Message, Person } from "./message";
@@ -327,28 +327,22 @@ function StatusRow({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
 interface BriefLayout {
   text: string;
   lines: number;
-  perLine: number;
+  preview: string;
 }
 
-/**
- * The brief's rendered length and line width at the reading width, measured on the full body once
- * laid out and again on resize. Before layout (and where there is none) both are estimated.
- */
-function useBriefLayout(ref: RefObject<HTMLDivElement | null>, text: string): { lines: number; fold: boolean; perLine: number } {
+/** Measure the inert full body at its reading width, including when a resize changes the wrap. */
+function useBriefLayout(ref: RefObject<HTMLDivElement | null>, text: string): BriefLayout {
   const [measured, setMeasured] = useState<BriefLayout | null>(null);
   useLayoutEffect(() => {
     const element = ref.current;
-    if (element === null) return;
+    if (!element) return;
     const measure = () => {
-      const style = getComputedStyle(element);
-      const line = Number.parseFloat(style.lineHeight);
-      const height = element.scrollHeight;
-      if (!(line > 0) || !(height > 0)) return;
-      const lines = Math.round(height / line);
-      const em = Number.parseFloat(style.fontSize);
-      // An average character is about half an em wide in the body face.
-      const perLine = element.clientWidth > 0 && em > 0 ? Math.max(20, Math.floor(element.clientWidth / (em * 0.5))) : WRAP;
-      setMeasured((last) => (last?.text === text && last.lines === lines && last.perLine === perLine ? last : { text, lines, perLine }));
+      const line = Number.parseFloat(getComputedStyle(element).lineHeight);
+      if (!(line > 0) || !element.scrollHeight) return;
+      const lines = Math.round(element.scrollHeight / line);
+      const preview = lines > FOLD_LINES ? measuredBriefPreview(element, text, line) ?? briefPreview(text) : text;
+      setMeasured((last) => last?.text === text && last.lines === lines && last.preview === preview
+        ? last : { text, lines, preview });
     };
     measure();
     if (typeof ResizeObserver !== "function") return;
@@ -356,8 +350,7 @@ function useBriefLayout(ref: RefObject<HTMLDivElement | null>, text: string): { 
     observer.observe(element);
     return () => observer.disconnect();
   }, [ref, text]);
-  if (measured === null || measured.text !== text) return { ...briefLines(text), perLine: WRAP };
-  return { lines: measured.lines, fold: measured.lines > FOLD_LINES, perLine: measured.perLine };
+  return measured?.text === text ? measured : { text, lines: briefLines(text).lines, preview: briefPreview(text) };
 }
 
 /**
@@ -369,7 +362,8 @@ function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   const render = useBody();
   const body = useEventBody(event, ctx);
   const ref = useRef<HTMLDivElement>(null);
-  const { lines, fold, perLine } = useBriefLayout(ref, event.text);
+  const { lines, preview } = useBriefLayout(ref, event.text);
+  const fold = lines > FOLD_LINES;
   const deepLinked = ctx.target === "m-brief";
   const [open, setOpen] = useState(deepLinked);
   useEffect(() => {
@@ -379,7 +373,7 @@ function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   const shown = open || !fold;
   return (
     <div className="task-brief">
-      {!shown && <div className="task-fold-preview">{render(briefPreview(event.text, perLine), { names: event.namedAgents })}</div>}
+      {!shown && <div className="task-fold-preview">{render(preview, { names: event.namedAgents })}</div>}
       <div ref={ref} id={id} className="task-fold" data-open={shown} inert={!shown} aria-hidden={shown ? undefined : true}>
         {body}
       </div>

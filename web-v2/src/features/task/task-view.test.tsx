@@ -222,6 +222,39 @@ describe("the brief folds by the lines it renders to", () => {
     expect(screen.queryByRole("button", { name: /Show full brief/ })).toBeNull();
   });
 
+  it("excludes links below the eighth rendered line at a narrow reading width", async () => {
+    const text = `T94 ${"界".repeat(190)} T95`;
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("task-fold") ? 240 : 0;
+    });
+    const styleFor = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) =>
+      element.classList.contains("task-fold") ? { lineHeight: "24px", fontSize: "15px" } as CSSStyleDeclaration : styleFor(element, pseudo));
+    // Lay the CJK text out at 20 glyphs per line, with T94 on the first and T95 on the tenth.
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (this: Range) {
+      const node = this.endContainer;
+      const start = node.textContent === "T94" ? 0 : node.textContent === "T95" ? text.length - 3 : 3;
+      const line = Math.ceil((start + this.endOffset) / 20);
+      return new DOMRect(0, (line - 1) * 24, 15, 24);
+    });
+    await open({ events: [{ ...events[0], text }] });
+    const preview = document.querySelector(".task-fold-preview") as HTMLElement;
+    expect(within(preview).queryByRole("link", { name: "Open task T95" })).toBeNull();
+    expect(within(preview).getByRole("link", { name: "Open task T94" })).toBeTruthy();
+    expect(preview.textContent?.replace(/[^界]/g, "")).toHaveLength(156);
+    await userEvent.setup().click(screen.getByRole("button", { name: /Show full brief/ }));
+    expect(screen.getByRole("link", { name: "Open task T95" })).toBeTruthy();
+  });
+
+  it("keeps every collapsed task link destination present in the full brief", async () => {
+    const text = [...Array(7).fill("See T95."), `${"x".repeat(76)}(T1234)`, "More."].join("\n");
+    await open({ events: [{ ...events[0], text }] });
+    const links = (selector: string) => [...document.querySelectorAll<HTMLAnchorElement>(selector)].map((link) => link.href);
+    const full = new Set(links(".task-fold a"));
+    expect(links(".task-fold-preview a").filter((href) => !full.has(href))).toEqual([]);
+  });
+
   it("keeps a link in the collapsed preview working, and a clipped one out of reach until shown", async () => {
     const user = userEvent.setup();
     const brief = ["See T95 first.", ...Array.from({ length: 10 }, (_, i) => `Line ${i + 2}`), "Follow-up in T96."].join("\n");
@@ -306,6 +339,22 @@ describe("a long history stays cheap and steady", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
+  it("keeps the reply preview and restores focus to its replacement trigger when the parent folds", async () => {
+    const source = await open({ events: [...base, post(3), post(4, { cause: "e-3", attachments: [wide] }), post(5)] });
+    const user = userEvent.setup();
+    const trigger = screen.getByRole("button", { name: "Open image wide.png" });
+    expect(trigger.closest(".task-replies")).not.toBeNull();
+    await user.click(trigger);
+    const dialog = screen.getByRole("dialog");
+    act(() => source.push("T71", { events: [post(6)] }));
+    expect(screen.queryByRole("dialog")).toBe(dialog);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    const replacement = screen.getByRole("button", { name: "Open image wide.png" });
+    expect(replacement.closest(".task-lone")).not.toBeNull();
+    expect(document.activeElement).toBe(replacement);
+  });
+
   it("keeps an open preview open on the first fold, in an ordinary and in a wrapped milestone", async () => {
     const user = userEvent.setup();
     const source = await open({ events: [...base, post(3, { attachments: [wide] }), post(4)], detail: { ...snapshot.detail, state: "building" } });
@@ -344,6 +393,19 @@ describe("a long history stays cheap and steady", () => {
     await waitFor(() => expect(document.activeElement).toBe(target));
   });
 
+  it("keeps focus on the milestone when returning to the anchor of a previous file selection", async () => {
+    const source = createFixtureSource({ ...snapshot, events: [...base, post(3, { attachments: [wide] }), post(4), post(5), post(6)] });
+    const page = (anchor: string) => <TaskView source={source} taskId="T71" anchor={anchor} nowMs={NOW} />;
+    const view = render(page("m-brief"));
+    const rail = await screen.findByRole("complementary", { name: "Properties" });
+    await userEvent.setup().click(within(rail).getByRole("link", { name: "wide.png" }));
+    expect(document.activeElement?.closest("[data-file]")).not.toBeNull();
+    view.rerender(page("m-claim"));
+    expect(document.activeElement?.id).toBe("m-claim");
+    view.rerender(page("m-brief"));
+    expect(document.activeElement?.id).toBe("m-brief");
+  });
+
   it("opens the fold and focuses the file when its name is picked in the rail", async () => {
     await open({ events: [...base, post(3, { attachments: [notes] }), post(4), post(5), post(6)], detail: { ...snapshot.detail, state: "building" } });
     const fold = screen.getByText("2 earlier events").closest("details") as HTMLDetailsElement;
@@ -375,13 +437,39 @@ describe("every chapter renders at most three rows in view", () => {
       (row) => row.closest("details.task-earlier, .task-chatter-rows") === null && row.getAttribute("data-event") !== "e-1",
     );
 
-  it("holds for random histories of up to 200 events", async () => {
+  function rowIds(row: Element): string[] {
+    return row.hasAttribute("data-event") ? [row.getAttribute("data-event")!]
+      : [...row.querySelectorAll("[data-event]")].map((event) => event.getAttribute("data-event")!);
+  }
+
+  function toggleFolds(open: boolean) {
+    act(() => {
+      for (const fold of document.querySelectorAll<HTMLDetailsElement>("details.task-earlier")) {
+        fold.open = open;
+        fold.dispatchEvent(new Event("toggle"));
+      }
+    });
+  }
+
+  it("shows the final three rendered rows across random histories and live appends", async () => {
     const sizes = seeded(11);
     for (let seed = 1; seed <= 24; seed++) {
       const events = randomEvents(seed, Math.floor(sizes() * 201));
-      await open({ events, detail: { ...snapshot.detail, state: "building" } });
-      for (const section of document.querySelectorAll("section.task-chapter")) {
-        expect(rowsInView(section).length, `seed ${seed}, ${section.getAttribute("aria-label")}`).toBeLessThanOrEqual(3);
+      const source = await open({ events, detail: { ...snapshot.detail, state: "building" } });
+      const parent = events.find((event) => event.type === "post" && !event.cause) ?? events[0];
+      const reply: BoardEvent = { ...parent, type: "post", id: `e-${events.length + 1}`, cause: parent.id };
+      for (const append of [false, true]) {
+        if (append) act(() => source.push("T71", { events: [reply] }));
+        const chapters = [...document.querySelectorAll("section.task-chapter")];
+        const visible = chapters.map((chapter) => rowsInView(chapter).map(rowIds));
+        toggleFolds(true);
+        chapters.forEach((chapter, index) => {
+          const full = [...chapter.querySelectorAll("[data-row]")].filter(
+            (row) => !row.closest(".task-chatter-rows") && row.getAttribute("data-event") !== "e-1",
+          ).map(rowIds);
+          expect(visible[index], `seed ${seed}, live ${append}, chapter ${index}`).toEqual(full.slice(-3));
+        });
+        toggleFolds(false);
       }
       cleanup();
     }

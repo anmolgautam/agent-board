@@ -57,13 +57,6 @@ function followersOf(entry: Holder): { event: BoardEvent; answer: boolean }[] {
   return [...answer, ...entry.replies.map((event) => ({ event, answer: false }))];
 }
 
-/** The entry holding only the followers in `keep`. */
-function withFollowers(entry: Holder, keep: ReadonlySet<string>): Holder {
-  const replies = entry.replies.filter((event) => keep.has(event.id));
-  if (entry.type !== "question") return { ...entry, replies };
-  return { ...entry, replies, answer: entry.answer !== undefined && keep.has(entry.answer.id) ? entry.answer : undefined };
-}
-
 function chatterKey(entry: Chatter): string {
   return `s-${entry.events[0]?.id ?? "none"}`;
 }
@@ -75,7 +68,7 @@ function pinnedOf(chapter: Chapter): Holder | undefined {
   return entry?.type === "message" && entry.event.type === "created" ? entry : undefined;
 }
 
-/** Every row of a chapter, in story order. The single definition the bound is applied to. */
+/** Every row of a chapter, in board order. The single definition the bound is applied to. */
 export function rowsOf(chapter: Chapter): Row[] {
   const pinned = pinnedOf(chapter);
   const rows: Row[] = [];
@@ -91,12 +84,12 @@ export function rowsOf(chapter: Chapter): Row[] {
       }
     }
   });
-  return rows;
+  return rows.sort((a, b) => a.number - b.number);
 }
 
 /** The rows in view: the newest `keep` by board order. Everything else on the page derives from this. */
-export function visibleRows(rows: readonly Row[], keep = 3): Set<Row> {
-  return new Set([...rows].sort((a, b) => b.number - a.number).slice(0, keep));
+export function visibleRows(rows: readonly Row[], keep = 3): Row[] {
+  return rows.slice(Math.max(0, rows.length - keep));
 }
 
 interface Placed {
@@ -130,64 +123,61 @@ function eventsOfRow(row: Row): string[] {
   return [row.kind === "head" ? headOf(row.entry).id : row.event.id];
 }
 
-/**
- * Splits a chapter into the rows in view and the fold, from `visibleRows` alone. In view, rows keep
- * board order; a follower whose parent is in view nests under it, otherwise it stands on its own
- * with its parent's context line. The fold keeps story order. A milestone's anchor goes with its
- * first block on the page, so a milestone that starts inside the fold stays folded and a deep link
- * opens the fold; only the chapter's first sub-heading stays above it.
- */
+/** Copy only the head. Adjacent followers are added as the slice is traversed in board order. */
+function headOnly(entry: Holder): Holder {
+  if (entry.type === "question") return { ...entry, replies: [], answer: undefined };
+  return { ...entry, replies: [] };
+}
+
+/** A follower can nest only if doing so preserves its place in the rendered list. */
+function placeRows(rows: Row[], pinned?: Holder): Placed[] {
+  const placed: Placed[] = [];
+  let parent = pinned;
+  for (const row of rows) {
+    if (row.kind === "follower") {
+      const head = headOf(row.entry);
+      if (parent && headOf(parent) === head) {
+        if (!row.answer) {
+          parent.replies.push(row.event);
+          continue;
+        }
+        // Question renders its answer first. An answer after replies needs its own row.
+        if (parent.type === "question" && parent.replies.length === 0) {
+          parent.answer = row.event;
+          continue;
+        }
+      }
+      placed.push({ group: row.group, item: { type: "reply", key: row.event.id, event: row.event, parent: head, answer: row.answer } });
+      parent = undefined;
+    } else if (row.kind === "status") {
+      placed.push({ group: row.group, item: { type: "entry", key: chatterKey(row.entry), entry: row.entry } });
+      parent = undefined;
+    } else {
+      parent = headOnly(row.entry);
+      placed.push({ group: row.group, item: { type: "entry", key: headOf(parent).id, entry: parent } });
+    }
+  }
+  return placed;
+}
+
+/** Split once in board order, then nest adjacent followers independently on each side. */
 export function foldChapter(chapter: Chapter, keep = 3): Fold {
-  const pinned = pinnedOf(chapter);
   const rows = rowsOf(chapter);
   const shown = visibleRows(rows, keep);
-  const shownEvents = new Set([...shown].flatMap(eventsOfRow));
-  if (pinned !== undefined) shownEvents.add(headOf(pinned).id);
-  const inView = (event: BoardEvent) => shownEvents.has(event.id);
-
-  const hidden: Placed[] = [];
-  const hiddenEvents: string[] = [];
-  const after: { number: number; placed: Placed }[] = [];
-  for (const row of rows) {
-    const visible = shown.has(row);
-    if (row.kind === "status") {
-      if (visible) after.push({ number: row.number, placed: { group: row.group, item: { type: "entry", key: chatterKey(row.entry), entry: row.entry } } });
-      else {
-        hidden.push({ group: row.group, item: { type: "entry", key: chatterKey(row.entry), entry: row.entry } });
-        hiddenEvents.push(...eventsOfRow(row));
-      }
-      continue;
-    }
-    const head = headOf(row.entry);
-    const keepHere = new Set(followersOf(row.entry).filter(({ event }) => inView(event) === visible).map(({ event }) => event.id));
-    if (row.kind === "head") {
-      const item: Item = { type: "entry", key: head.id, entry: withFollowers(row.entry, keepHere) };
-      if (visible) after.push({ number: row.number, placed: { group: row.group, item } });
-      else {
-        hidden.push({ group: row.group, item });
-        hiddenEvents.push(head.id, ...keepHere);
-      }
-      continue;
-    }
-    // A follower nests under its parent when both sit on the same side; otherwise it stands alone.
-    if (inView(head) === visible) continue;
-    const item: Item = { type: "reply", key: row.event.id, event: row.event, parent: head, answer: row.answer };
-    if (visible) after.push({ number: row.number, placed: { group: row.group, item } });
-    else {
-      hidden.push({ group: row.group, item });
-      hiddenEvents.push(row.event.id);
-    }
-  }
-  after.sort((a, b) => a.number - b.number);
+  const older = rows.slice(0, rows.length - shown.length);
+  const hiddenEvents = older.flatMap(eventsOfRow);
+  const hidden = placeRows(older);
 
   const before: Block[] = [];
-  if (pinned !== undefined) {
-    const keepHere = new Set(followersOf(pinned).filter(({ event }) => inView(event)).map(({ event }) => event.id));
+  const pinned = pinnedOf(chapter);
+  const brief = pinned && headOnly(pinned);
+  if (brief) {
     const group = chapter.groups[0].group;
-    before.push({ key: `b:${group.anchor}:1`, group, mark: "none", items: [{ type: "entry", key: headOf(pinned).id, entry: withFollowers(pinned, keepHere) }] });
+    before.push({ key: `b:${group.anchor}:1`, group, mark: "none", items: [{ type: "entry", key: headOf(brief).id, entry: brief }] });
   }
+  const after = placeRows(shown, older.length ? undefined : brief);
   const hiddenBlocks = blocksOf(hidden, chapter, "h");
-  const shownBlocks = blocksOf(after.map(({ placed }) => placed), chapter, "a");
+  const shownBlocks = blocksOf(after, chapter, "a");
   const hiddenSet = new Set(hiddenBlocks.map(({ block }) => block));
   const hiddenAnchors: string[] = [];
   const marked = new Set<number>(pinned === undefined ? [] : [0]);

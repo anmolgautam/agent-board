@@ -134,6 +134,7 @@ export function buildStory(input: BoardEvent[]): Story {
   const fixGroups = new Map<number, StoryGroup>();
   const pendingChatter: BoardEvent[] = [];
   let current: StoryGroup | undefined;
+  let previous: BoardEvent | undefined;
 
   function open(stage: Stage, event: BoardEvent, titleRound?: number): StoryGroup {
     const round = (seen.get(stage) ?? 0) + 1;
@@ -157,7 +158,7 @@ export function buildStory(input: BoardEvent[]): Story {
   function addChatter(group: StoryGroup, events: BoardEvent[]): void {
     const labels = events.map(statusLabel);
     const last = group.entries.at(-1);
-    if (last?.type === "chatter") {
+    if (last?.type === "chatter" && last.events.at(-1) === previous) {
       last.labels.push(...labels);
       last.events.push(...events);
       last.count = last.labels.length;
@@ -184,6 +185,7 @@ export function buildStory(input: BoardEvent[]): Story {
     }
     const group = current;
     if (group === undefined) {
+      previous = event;
       if (event.type === "status") pendingChatter.push(event);
       continue;
     }
@@ -208,6 +210,7 @@ export function buildStory(input: BoardEvent[]): Story {
         register(event, { type: "message", event, replies: [] }, group);
       }
     }
+    previous = event;
   }
 
   linkFindings(events, rounds, holders, groupOf);

@@ -1,6 +1,7 @@
 import { TaskLink } from "../../components/ui/task-link";
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import "./task.css";
+import { AttachmentPreviews } from "./attachments";
 import type { TaskDetail } from "./api-types";
 import { pageBeats } from "./beats";
 import { useBody } from "./body";
@@ -45,6 +46,7 @@ function WorkingLive({ taskId, signals, nowMs }: { taskId: string; signals: Acti
 }
 
 interface Reveal {
+  taskId: string;
   id: string;
   file: string;
   /** The deep link when the file was picked. A new deep link supersedes the file request. */
@@ -129,10 +131,10 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
   const story = useMemo(() => buildStory(state.events), [state.events]);
   const chapters = useMemo(() => buildChapters(story.groups), [story]);
   const files = useMemo(() => filesOf(story), [story]);
-  const [picked, setPicked] = useState<Reveal | null>(null);
-  const openFile = useCallback((ref: FileRef) => setPicked({ id: ref.eventId, file: ref.file.id, anchor }), [anchor]);
+  const [reveal, setReveal] = useState<Reveal | null>(null);
+  const openFile = useCallback((ref: FileRef) => setReveal({ id: ref.eventId, file: ref.file.id, anchor, taskId }), [anchor, taskId]);
   // The latest navigation wins: a deep link that arrives after a file request replaces it at once.
-  const reveal = picked !== null && picked.anchor === anchor ? picked : null;
+  if (reveal && (reveal.anchor !== anchor || reveal.taskId !== taskId)) setReveal(null);
   const liveIds = state.liveIds;
   const ctx = useMemo(() => ({ taskId, liveIds, timeZone, target: anchor, reveal }), [taskId, liveIds, timeZone, anchor, reveal]);
   useDeepLink(anchor, state.status === "ready");
@@ -160,7 +162,9 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
           <TaskHeader detail={detail} next={nextLine(detail, next, story, ownerNext)} />
           <StoryLine beats={beats} taskId={taskId} />
           <Decision detail={detail} events={events} timeZone={timeZone} />
-          <Thread chapters={chapters} ctx={ctx} ownerNext={ownerNext} />
+          <AttachmentPreviews key={taskId}>
+            <Thread chapters={chapters} ctx={ctx} ownerNext={ownerNext} />
+          </AttachmentPreviews>
           <WorkingLive taskId={taskId} signals={state.signals} nowMs={nowMs} />
         </article>
         <Properties taskId={taskId} detail={detail} requestedCommit={facts.commit} pr={pr} files={files} onOpenFile={openFile} />
