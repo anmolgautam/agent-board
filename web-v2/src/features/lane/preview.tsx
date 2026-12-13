@@ -1,11 +1,13 @@
 // PREVIEW ONLY: the real App on a sample board, for screenshots next to the mock. Not production.
 // States by hash: #task #busy #clear #activity #tasks #loading #stale #empty #error #phonelane #noboards. Add #light or #dark.
-// The task, Activity and All tasks content and the row glyph are stand-ins for the views other tasks own.
-import { StrictMode, useEffect, type ReactElement } from "react";
+// The task content is a stand-in. Activity, All tasks and the row glyph are the real views, on their own fixtures.
+import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "../../app/app";
-import { ApiError, createFixtureAdapter, DataProvider, useLane, type LaneView, type PresenceItem, type ReadAdapter, type TaskSummary } from "../../data";
+import { ApiError, createFixtureAdapter, DataProvider, useLane, type LaneView, type PresenceItem, type ReadAdapter } from "../../data";
 import "../../styles.css";
+import { mockStory, NOW as STORY_NOW } from "../activity/fixtures";
+import { busyBoard, taskServer } from "../all-tasks/fixtures";
 import { BUSY, CLEAR, LANE, NOW } from "./fixtures";
 import "./preview.css";
 
@@ -14,20 +16,6 @@ if (flags.has("dark") || flags.has("light")) document.documentElement.classList.
 const state = ["busy", "clear", "activity", "tasks", "loading", "stale", "empty", "error", "phonelane", "noboards"].find((name) => flags.has(name)) ?? "task";
 const PATH: Record<string, string> = { task: "/tasks/T251", busy: "/tasks/T251", stale: "/tasks/T251", activity: "/activity", tasks: "/all" };
 window.history.replaceState(null, "", `${PATH[state] ?? "/"}${window.location.hash}`);
-
-const BEAT = { ready: 0, building: 2, fixing: 2, in_review: 3, passed_review: 3, stale: 2, blocked_owner: 2, done: 5, cancelled: 5 } as const;
-
-/** A stand-in for the five-dot story glyph (the task page owns the real one). */
-function Mini(task: TaskSummary, done: boolean): ReactElement {
-  const at = BEAT[task.state];
-  return (
-    <span className="pv-mini" data-done={done ? "" : undefined}>
-      {[0, 1, 2, 3, 4].map((beat) => (
-        <i key={beat} data-d={beat < at ? "" : undefined} data-c={beat === at ? "" : undefined} />
-      ))}
-    </span>
-  );
-}
 
 /** The fixture times, moved so that the fixture's 13:00 is now: ages and the day line read as in the mock. */
 const shift = Date.now() - NOW.getTime();
@@ -42,6 +30,9 @@ const agent = (name: string, status: PresenceItem["status"]): PresenceItem => ({
 });
 
 const base = createFixtureAdapter();
+/** U6's stand-in task list and U5's sample story, both served for whichever board the shell resolved. */
+const list = taskServer(busyBoard(total)).server;
+const story = mockStory().map((event) => ({ ...event, created_at: new Date(Date.parse(event.created_at) + Date.now() - STORY_NOW).toISOString() }));
 /** #stale: set once the lane has loaded, so the next read fails. */
 let broken = false;
 const adapter: ReadAdapter = {
@@ -56,6 +47,8 @@ const adapter: ReadAdapter = {
   // Any task id opens the sample task, so the task slot renders for the mock's T251.
   taskDetail: async (id, signal) => ({ ...(await base.taskDetail("T71", signal)), id, board: "agent-board" }),
   thread: async (_id, query, signal) => base.thread("T71", query, signal),
+  tasks: async (query) => list.tasks({ ...query, board: undefined }),
+  activity: async (query) => (query?.before === undefined ? { items: story, next_cursor: null } : { items: [], next_cursor: null }),
   lane: async () => {
     if (state === "loading") return new Promise<LaneView>(() => undefined);
     if (state === "error" || broken) throw new ApiError(0, "connection_error", "The server could not be reached.");
@@ -74,12 +67,8 @@ function Stale(): null {
   return null;
 }
 
-const slot = (text: string) => (): ReactElement => <p className="pv-slot">{text}</p>;
 const views = {
   TaskView: ({ taskId }: { taskId: string }) => <p className="pv-slot">TaskView taskId="{taskId}" (task page)</p>,
-  ActivityView: slot('ActivityView board="agent-board" (Activity)'),
-  AllTasksView: slot('AllTasksView board="agent-board" (All tasks)'),
-  glyph: Mini,
 };
 
 const root = document.getElementById("root");
