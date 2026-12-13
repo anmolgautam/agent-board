@@ -293,6 +293,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   .task-msg .task-attachment-list, .task-loc, .task-links, .task-tests { margin-left: 0; }
   .task-replies, .task-answer, .task-lone { margin-left: 0; padding-left: 12px; }
   .task-earlier > summary { margin-left: 0; }
+  /* As in the mock: the brief's text keeps its indent, its Show full brief control sits under the author. */
+  .task-brief > .task-unfold { margin-left: -32px; }
   .task-anchor { width: 32px; height: 32px; }
 }
 

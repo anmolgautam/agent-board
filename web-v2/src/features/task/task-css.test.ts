@@ -76,3 +76,9 @@ it("keeps message bodies indented under the author on phones, as the mock does",
   expect(bodies.length).toBeGreaterThan(0);
   for (const [selector, body] of bodies) expect(/(?:^|;)\s*padding-left\s*:\s*0(?:px)?\s*(?:;|$)/.test(body), selector).toBe(false);
 });
+
+it("on phones the brief's Show full brief control sits under the author, as in the mock, while its text stays indented", () => {
+  const indent = /(?:^|;)\s*padding-left:\s*(\d+)px/.exec(rules(css).find(([selector]) => selector === ".task-body")?.[1] ?? "")?.[1];
+  const toggle = rules(css).find(([selector]) => selector === ".task-brief > .task-unfold")?.[1] ?? "";
+  expect(/margin-left:\s*(-\d+)px/.exec(toggle)?.[1]).toBe(`-${indent}`);
+});
