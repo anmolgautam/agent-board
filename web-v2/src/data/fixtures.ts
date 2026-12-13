@@ -128,13 +128,12 @@ export function createFixtureAdapter(): ReadAdapter {
       const candidates = q ? visible.filter((item) => {
         if (/^t[1-9][0-9]*$/.test(q)) return item.id.toLowerCase() === q;
         if (item.title.toLowerCase().includes(q)) return true;
-        const hex = /^[0-9a-f]+$/.test(q);
-        if (hex && q.length < 7) return false;
         const created = events.find((event) => event.task_id === item.id && event.type === "task.create");
         if ([item.builder, item.reviewer, created?.author].some((name) => name?.toLowerCase().includes(q))) return true;
-        return hex && (item.merged_commit?.toLowerCase().startsWith(q) === true || events.some(
+        if (q.length < 7 || !/^[0-9a-f]+$/.test(q)) return false;
+        return item.merged_commit?.toLowerCase().startsWith(q) === true || events.some(
           (event) => event.task_id === item.id && event.type === "review.request" && event.payload.commit.toLowerCase().startsWith(q),
-        ));
+        );
       }) : visible;
       const groupMatches = (item: TaskSummary, group: NonNullable<typeof query>["group"]) => {
         if (group === undefined) return true;

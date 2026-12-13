@@ -307,7 +307,7 @@ def test_metadata_queries_follow_the_bounded_scoped_event_windows(http_board, at
             batches = [json.loads(line.split("json_each('", 1)[1].split("')", 1)[0]) for line in attachment_queries]
             assert [len(batch) for batch in batches] == expected
             assert [key for batch in batches for key in batch] == [key for key, _ in rows]
-        rows, sql = _traced(db, lambda: read_activity(db, Boards(frozenset({"elsewhere"})), limit=50))
+        rows, sql = _traced(db, lambda: read_activity(db, Boards(frozenset({"elsewhere"})), limit=50, now=100))
         assert rows == []
         assert all("FROM attachments" not in line for line in sql)
 

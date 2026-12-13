@@ -410,3 +410,34 @@ def test_all_tasks_updated_paging_refreshes_new_and_moved_tasks_without_duplicat
     assert after["next_cursor"] is None
     refreshed = http_board.ok("GET", "/api/v1/tasks?sort=updated", headers=headers)
     assert [row["id"] for row in refreshed["items"]] == [first, inserted, latest, middle]
+
+
+def test_legacy_task_list_keeps_its_shape_and_fast_path(http_board, monkeypatch):
+    from agent_board.web_api import task_catalog
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Legacy call entered the task catalog")
+
+    monkeypatch.setattr(task_catalog, "catalog_page", unexpected)
+    first = http_board.create()["task_id"]
+    second = http_board.create()["task_id"]
+    headers = http_board.owner_headers()
+    reply = http_board.ok("GET", "/api/v1/tasks?limit=1", headers=headers)
+    assert set(reply) == {"items", "next_cursor"}
+    assert [row["id"] for row in reply["items"]] == [second]
+    after = http_board.ok("GET", "/api/v1/tasks?before=" + reply["next_cursor"], headers=headers)
+    assert [row["id"] for row in after["items"]] == [first]
+
+
+def test_lane_accepts_utc_without_an_installed_zone_database(http_board, monkeypatch):
+    from zoneinfo import ZoneInfoNotFoundError
+
+    from agent_board.web_api import task_catalog
+
+    def missing_zone(key):
+        raise ZoneInfoNotFoundError(key)
+
+    monkeypatch.setattr(task_catalog, "ZoneInfo", missing_zone)
+    headers = http_board.owner_headers()
+    assert http_board.call("GET", "/api/v1/lane?tz=UTC", headers=headers).status == 200
+    assert http_board.call("GET", "/api/v1/lane?tz=Asia%2FKolkata", headers=headers).data["error"]["code"] == "invalid_input"

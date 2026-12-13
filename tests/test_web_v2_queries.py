@@ -303,7 +303,7 @@ def test_cancel_reasons_drives_task_lookups_from_selected_ids(tmp_path):
 
 
 def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_board):
-    from agent_board.web_api.tasks import TaskQuery, _read_catalog, read_lane
+    from agent_board.web_api.task_catalog import TaskQuery, _read_catalog, read_lane
 
     db = sparse_board
     scope = Boards(frozenset({"a"}))

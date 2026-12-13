@@ -26,7 +26,7 @@ def test_migrated_v3_history_with_partial_payloads(tmp_path, caplog, allow_legac
         scope = AllBoards()
         public_id = f"T{task_id}"
         thread = read_task_events(store._db, scope, public_id, limit=50)
-        activity = read_activity(store._db, scope, limit=50)
+        activity = read_activity(store._db, scope, limit=50, now=100)
         for page in (thread, activity):
             item = dict(page)[event_id]
             assert item.type == "unknown"

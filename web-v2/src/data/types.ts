@@ -71,6 +71,7 @@ interface ActivityTaskContext {
   task_title?: string | null;
   task_state?: TaskState | null;
   task_group?: string | null;
+  owner_next?: boolean | null;
 }
 
 export interface EventPage {
@@ -302,6 +303,7 @@ export interface TaskSummary {
   title: string;
   task_group?: string | null;
   merged_commit?: string | null;
+  owner_next?: boolean;
 }
 
 export interface TextEvent {

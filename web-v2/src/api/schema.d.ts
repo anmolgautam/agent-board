@@ -532,6 +532,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["DecisionAnswerPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -577,6 +579,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["DecisionAskPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1256,6 +1260,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["PullRequestPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1301,6 +1307,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["QuestionAnswerPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1346,6 +1354,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["QuestionAskPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1428,6 +1438,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["ReviewAcceptPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1482,6 +1494,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["ReviewPoolPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1527,6 +1541,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["CommitPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1591,6 +1607,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["PublicPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1646,6 +1664,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["AssignmentPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1681,6 +1701,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["CancellationPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1741,6 +1763,11 @@ export interface components {
             open_decisions: components["schemas"]["OpenDecision"][];
             /** Open Findings */
             open_findings: components["schemas"]["VerdictEvent"][];
+            /**
+             * Owner Next
+             * @default false
+             */
+            owner_next: boolean;
             /** Review Request Id */
             review_request_id: string | null;
             /** Reviewer */
@@ -1777,6 +1804,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["TaskDonePayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1820,6 +1849,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["GrantPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1866,6 +1897,11 @@ export interface components {
             latest_event_id: string | null;
             /** Merged Commit */
             merged_commit?: string | null;
+            /**
+             * Owner Next
+             * @default false
+             */
+            owner_next: boolean;
             /** Reviewer */
             reviewer: string | null;
             /**
@@ -1898,6 +1934,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["TeamMemberPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -1957,6 +1995,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["TextPayload"];
             /** Task Group */
             task_group?: string | null;
@@ -2011,6 +2051,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
             payload: components["schemas"]["VerdictPayload"];
             /** Task Group */
             task_group?: string | null;

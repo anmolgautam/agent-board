@@ -228,6 +228,17 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/DecisionAnswerPayload"
           },
@@ -370,6 +381,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
           },
           "payload": {
             "$ref": "#/components/schemas/DecisionAskPayload"
@@ -2177,6 +2199,17 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/PullRequestPayload"
           },
@@ -2320,6 +2353,17 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/QuestionAnswerPayload"
           },
@@ -2462,6 +2506,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
           },
           "payload": {
             "$ref": "#/components/schemas/QuestionAskPayload"
@@ -2677,6 +2732,17 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/ReviewAcceptPayload"
           },
@@ -2836,6 +2902,17 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/ReviewPoolPayload"
           },
@@ -2981,6 +3058,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
           },
           "payload": {
             "$ref": "#/components/schemas/CommitPayload"
@@ -3170,6 +3258,17 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/PublicPayload"
           },
@@ -3356,6 +3455,17 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/AssignmentPayload"
           },
@@ -3478,6 +3588,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
           },
           "payload": {
             "$ref": "#/components/schemas/CancellationPayload"
@@ -3725,6 +3846,11 @@
             "title": "Open Findings",
             "type": "array"
           },
+          "owner_next": {
+            "default": false,
+            "title": "Owner Next",
+            "type": "boolean"
+          },
           "review_request_id": {
             "anyOf": [
               {
@@ -3856,6 +3982,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
           },
           "payload": {
             "$ref": "#/components/schemas/TaskDonePayload"
@@ -4001,6 +4138,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
           },
           "payload": {
             "$ref": "#/components/schemas/GrantPayload"
@@ -4178,6 +4326,11 @@
             ],
             "title": "Merged Commit"
           },
+          "owner_next": {
+            "default": false,
+            "title": "Owner Next",
+            "type": "boolean"
+          },
           "reviewer": {
             "anyOf": [
               {
@@ -4278,6 +4431,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
           },
           "payload": {
             "$ref": "#/components/schemas/TeamMemberPayload"
@@ -4464,6 +4628,17 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/TextPayload"
           },
@@ -4631,6 +4806,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
           },
           "payload": {
             "$ref": "#/components/schemas/VerdictPayload"

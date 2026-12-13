@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import {
   ApiError, createFixtureAdapter, DataProvider, useLane, useOverview, useTasks, useTaskDetail, useThread,
+  type PublicEvent, type TaskSummary,
 } from "./index";
 
 afterEach(cleanup);
@@ -67,4 +68,19 @@ it("keys task reads by search and sort and keeps lane reads scoped to the board 
   expect(tasks).toHaveBeenCalledWith(
     expect.objectContaining({ q: "handoff", sort: "created", group: "done" }), expect.any(AbortSignal),
   );
+});
+
+it.each([
+  [" 3C ", ["T90"]],
+  ["ace", ["T91", "T90"]],
+  ["410715", []],
+  ["410715b", ["T71"]],
+] as const)("applies the SHA length minimum only to commit matches for %j", async (q, expected) => {
+  const page = await createFixtureAdapter().tasks({ q });
+  expect(page.items.map(({ id }) => id)).toEqual(expected);
+});
+
+it("allows owner-next facts on task summaries and nullable activity rows", () => {
+  expectTypeOf<TaskSummary["owner_next"]>().toEqualTypeOf<boolean | undefined>();
+  expectTypeOf<PublicEvent["owner_next"]>().toEqualTypeOf<boolean | null | undefined>();
 });
