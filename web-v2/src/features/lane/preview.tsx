@@ -1,6 +1,6 @@
 // PREVIEW ONLY (Phase A): the shell and lane with fixtures, for screenshots next to the mock. Not production.
 // States by hash: #busy #clear #activity #tasks #loading #stale #empty #error. Add #light or #dark to force a theme.
-import { StrictMode, type ReactElement } from "react";
+import { StrictMode, useEffect, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { parseRoute } from "../../app/router";
 import { ContentSkeleton, EmptyBoard, ErrorPage, StaleNotice } from "../../app/states";
@@ -46,14 +46,31 @@ const MERGES = [
   { id: "T251", title: "Fold long briefs on the task page", sha: "a1c94e7", at: new Date(2026, 11, 13, 12, 58).toISOString() },
 ];
 
+/** One search menu for the page: in the lane on a desktop, in the header on a phone (the lane is hidden there). */
+function useNarrow(): boolean {
+  const query = "(max-width: 1023px)";
+  const [narrow, setNarrow] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const media = matchMedia(query);
+    const apply = () => setNarrow(media.matches);
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, []);
+  return narrow;
+}
+
 function Preview(): ReactElement {
-  useRowKeys({ onSearch: () => document.querySelector<HTMLButtonElement>(".ln-search button")?.click() });
+  const narrow = useNarrow();
+  useRowKeys({ onSearch: () => document.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")?.click() });
   const groups: LaneGroup[] | null = state === "loading" ? null : state === "busy" ? BUSY : state === "clear" || state === "empty" ? CLEAR : LANE;
   const empty = state === "empty" ? CLEAR.map((group) => ({ ...group, count: 0, preview: [] })) : groups;
   const view = state === "activity" ? "activity" : state === "tasks" ? "all" : "workspace";
   const route = parseRoute(view === "activity" ? "/activity" : view === "all" ? "/all" : state === "task" || state === "busy" ? "/tasks/T251" : "/", "");
   const theme = <ThemeToggle />;
   const items = LANE.flatMap((group) => group.preview).map((task) => ({ id: task.id, title: task.title, kind: "task" as const }));
+  const search = <CommandMenu items={items} label="Search tasks and agents" triggerText="Search" />;
+  const needsCount = empty === null ? null : (empty.find((group) => group.key === "needs_you")?.count ?? 0);
+  const merged = CLEAR.find((group) => group.key === "merged_today")?.count ?? 0;
   const lane = (
     <Lane
       groups={empty}
@@ -65,7 +82,7 @@ function Preview(): ReactElement {
       now={NOW}
       allCount={empty === null ? null : state === "busy" ? 167 : state === "empty" ? 0 : 98}
       switcher={<BoardSwitcher boards={BOARDS} current={BOARDS[0]!} onBoard={() => undefined} />}
-      search={<CommandMenu items={items} label="Search tasks and agents" triggerText="Search" />}
+      search={narrow ? null : search}
       working={state === "empty" ? [] : ["claude-lead", "codex-builder", "grok-designer"]}
       theme={theme}
       glyph={Mini}
@@ -73,12 +90,12 @@ function Preview(): ReactElement {
   );
   const date = NOW.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
   const header =
-    state === "activity" ? <ContextHeader title="Activity" detail="All tasks, newest first" />
-    : state === "tasks" ? <ContextHeader title="All tasks" detail={<span className="ln-mono">98</span>} />
-    : state === "task" || state === "busy" || state === "stale" ? <ContextHeader title="T251" mono back onPrev={() => undefined} onNext={() => undefined} />
-    : <ContextHeader title="Workspace" detail={date} />;
+    state === "activity" ? <ContextHeader title="Activity" detail="All tasks, newest first" actions={narrow ? search : null} />
+    : state === "tasks" ? <ContextHeader title="All tasks" detail={<span className="ln-mono">98</span>} actions={narrow ? search : null} />
+    : state === "task" || state === "busy" || state === "stale" ? <ContextHeader title="T251" mono back onPrev={() => undefined} onNext={() => undefined} actions={narrow ? search : null} />
+    : <ContextHeader title="Workspace" detail={date} actions={narrow ? search : null} />;
   const content =
-    state === "clear" ? <AllClear merges={MERGES} now={NOW} />
+    state === "clear" ? <AllClear merges={MERGES} total={merged} now={NOW} />
     : state === "empty" ? <EmptyBoard board="agent-board" />
     : state === "loading" ? <ContentSkeleton />
     : state === "error" ? <ErrorPage title="Board unreachable" detail="The board did not answer. Check that it is running, then retry." onRetry={() => undefined} retrying={false} />
@@ -91,7 +108,7 @@ function Preview(): ReactElement {
         <p className="pv-slot">TaskView taskId="T251" (U4)</p>
       </>
     );
-  return <LaneShell lane={lane} header={header} content={content} tabBar={<TabBar route={route} needsCount={state === "clear" || state === "empty" ? 0 : 2} theme={theme} />} />;
+  return <LaneShell lane={lane} header={header} content={content} tabBar={<TabBar route={route} needsCount={needsCount} theme={theme} />} />;
 }
 
 const root = document.getElementById("root");

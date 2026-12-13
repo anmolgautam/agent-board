@@ -66,11 +66,10 @@
 .ln-glink[data-key="needs_you"] { color: var(--t1); }
 .ln-glink[data-key="needs_you"] .ln-n { color: var(--owner); }
 
-/* Skeleton: the lane's shape while it loads. A slow fade, off under reduced motion. */
+/* Skeleton: the lane's shape while it loads. One fade in, never a loop; off under reduced motion. */
 .ln-skeleton { display: grid; gap: 10px; padding: 20px 8px; }
-.ln-bone { display: block; height: 30px; border-radius: var(--radius-ctl); background: var(--s3); animation: ln-breathe 1.6s ease-in-out infinite; }
+.ln-bone { display: block; height: 30px; border-radius: var(--radius-ctl); background: var(--s3); animation: ab-in 600ms cubic-bezier(.16, 1, .3, 1) both; }
 .ln-bone:nth-child(3n + 1) { height: 12px; width: 40%; margin-top: 8px; }
-@keyframes ln-breathe { 50% { opacity: .55; } }
 
 .ln-foot { position: sticky; bottom: 0; margin: auto -12px 0; padding: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--s1); border-top: 1px solid var(--hair); }
 .ln-working { display: flex; align-items: center; gap: 8px; padding-left: 8px; color: var(--t3); font-size: var(--fs-12, 12px); }
@@ -83,7 +82,7 @@
 .ln-switcher:hover, .ln-iconbtn:hover { background: var(--s3); }
 .ln-switcher > .ln-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ln-switcher > .ln-ico { margin-left: auto; color: var(--t3); }
-.ln-menu { position: absolute; left: -4px; right: 0; top: calc(100% + 4px); z-index: 40; display: grid; gap: 2px; padding: 4px; min-width: 200px; border-radius: var(--radius-card); background: var(--s2); border: 1px solid var(--hair-2); box-shadow: var(--pop-shadow, none); }
+.ln-menu { position: absolute; left: -4px; right: 0; top: calc(100% + 4px); z-index: 40; display: grid; gap: 2px; padding: 4px; min-width: 200px; border-radius: var(--radius-card); background: var(--s2); border: 1px solid var(--hair-2); }
 .ln-menu > button { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: var(--radius-row); color: var(--t2); text-align: left; }
 .ln-menu > button:hover, .ln-menu > button:focus-visible { background: var(--s3); color: var(--t1); }
 .ln-menu > button[aria-checked="true"] { color: var(--t1); font-weight: 500; }
@@ -91,6 +90,10 @@
 .ln-iconbtn { height: 32px; min-width: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px; border-radius: var(--radius-ctl); color: var(--t2); }
 /* The search slot holds the command menu; its trigger is drawn as the lane's icon button with the ⌘K key. */
 .ln-search { flex: none; }
+.ln-search:empty { display: none; }
+.ab-phone button[aria-haspopup="dialog"] { height: 32px; min-width: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border: 0; border-radius: var(--radius-ctl); background: none; color: var(--t2); }
+.ab-phone button[aria-haspopup="dialog"] > :not(svg) { display: none; }
+.ab-phone button[aria-haspopup="dialog"] > svg { width: 18px; height: 18px; }
 .ln-search button[aria-haspopup="dialog"] { height: 32px; min-width: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; border: 0; border-radius: var(--radius-ctl); background: none; color: var(--t2); }
 .ln-search button[aria-haspopup="dialog"]:hover { background: var(--s3); }
 .ln-search button[aria-haspopup="dialog"] > span { display: none; }
@@ -154,7 +157,9 @@
   .ab-lane { display: none; }
   .ab-main { padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 32px); scroll-padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 32px); }
   .ab-phone-lane { display: block; padding: 8px 12px 0; }
-  .ab-ctx { padding: 0 8px 0 4px; }
+  /* The phone header holds the search menu: no backdrop filter (it would trap the fixed dialog inside the
+     header) and a layer above the tab bar so the dialog's scrim covers it. */
+  .ab-ctx { padding: 0 8px 0 4px; z-index: 20; background: var(--canvas); backdrop-filter: none; -webkit-backdrop-filter: none; }
   .ab-ctx[data-centred] .ab-where { position: absolute; left: 50%; transform: translateX(-50%); }
   .ab-ctx:not([data-centred]) .ab-where { padding-left: 12px; }
   .ab-back, .ab-phone { display: inline-flex; color: var(--t2); }
@@ -169,11 +174,12 @@
     background: color-mix(in srgb, var(--s1) 92%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
     border-top: 1px solid var(--hair);
   }
+  .ab-tabcell { display: grid; }
   .ab-tab { position: relative; display: grid; justify-items: center; align-content: center; gap: 4px; font-size: var(--fs-12, 12px); color: var(--t3); }
   .ab-tab[aria-current="page"], .ab-tab[aria-expanded="true"] { color: var(--t1); }
   .ab-tab .ln-ico { width: 20px; height: 20px; }
   .ab-badge { position: absolute; top: 8px; left: calc(50% + 6px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--owner); color: var(--canvas); font: 600 var(--fs-12, 12px)/16px var(--font-mono); text-align: center; }
-  .ab-more { position: fixed; right: 8px; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px); z-index: 11; display: grid; gap: 2px; min-width: 200px; padding: 4px; border-radius: var(--radius-card); background: var(--s2); border: 1px solid var(--hair-2); box-shadow: var(--pop-shadow, none); }
+  .ab-more { position: fixed; right: 8px; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px); z-index: 11; display: grid; gap: 2px; min-width: 200px; padding: 4px; border-radius: var(--radius-card); background: var(--s2); border: 1px solid var(--hair-2); }
   .ab-more > a { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: var(--radius-row); color: var(--t1); }
   .ab-more > a:hover, .ab-more > a:focus-visible { background: var(--s3); }
   .ab-more-theme { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px 6px; border-top: 1px solid var(--hair); margin-top: 2px; color: var(--t3); font-size: var(--fs-12, 12px); }

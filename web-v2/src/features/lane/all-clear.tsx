@@ -9,6 +9,8 @@ export type MergeMark = Merge & { time: string; x: number; latest: boolean; labe
 
 /** The day line holds at most this many merges (the Merged today preview is 5). */
 const MAX_MARKS = 12;
+/** Characters of a SHA on the line; the full value is in the link's label. */
+const SHORT_SHA = 7;
 /** A label's width in px (time over a 7-character SHA): the gap two labels need. */
 const LABEL_PX = 60;
 /** The gap on a desktop-width line (about 660 px), in percent. */
@@ -63,7 +65,6 @@ function place(x: number, index: number) {
   };
 }
 
-/** The Workspace when nothing needs the owner: one line, and today's merges as a time line. */
 /** The label gap for the line's drawn width, so a phone drops labels a desktop can keep. */
 function useGap(): [(node: HTMLDivElement | null) => void, number] {
   const [node, setNode] = useState<HTMLDivElement | null>(null);
@@ -85,13 +86,17 @@ function useGap(): [(node: HTMLDivElement | null) => void, number] {
   return [setNode, gap];
 }
 
-export function AllClear({ merges, now }: { merges: readonly Merge[]; now: Date }): ReactElement {
+/**
+ * The Workspace when nothing needs the owner: one line, and today's merges as a time line. `total` is the exact
+ * Merged today count; `merges` is only what the line can draw (a bounded preview).
+ */
+export function AllClear({ merges, total, now }: { merges: readonly Merge[]; total: number; now: Date }): ReactElement {
   const [measure, gap] = useGap();
   const marks = mergeMarks(merges, now, gap);
   return (
     <section className="ab-page" aria-labelledby="ab-clear-h">
       <h1 id="ab-clear-h">You're caught up.</h1>
-      <p className="ab-lede">{lede(marks.items.length)}</p>
+      <p className="ab-lede">{lede(total)}</p>
       {marks.items.length > 0 ? (
         <div className="ab-day" ref={measure}>
           <span className="ab-day-track" aria-hidden="true" />
@@ -109,10 +114,10 @@ export function AllClear({ merges, now }: { merges: readonly Merge[]; now: Date 
                   data-end={mark.end ? "" : undefined}
                   data-quiet={mark.label ? undefined : ""}
                   title={`${mark.id} ${mark.title}`}
-                  aria-label={`${mark.id} ${mark.title}, merged ${mark.time}`}
+                  aria-label={`${mark.id} ${mark.title}, merged ${mark.time}${mark.sha ? `, ${mark.sha}` : ""}`}
                 >
                   <span>{mark.time}</span>
-                  <span>{mark.sha ?? mark.id}</span>
+                  <span>{mark.sha ? mark.sha.slice(0, SHORT_SHA) : mark.id}</span>
                 </Link>
               </li>
             ))}

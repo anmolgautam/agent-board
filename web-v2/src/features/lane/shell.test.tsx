@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { parseRoute } from "../../app/router";
+import { parseRoute, useRoute } from "../../app/router";
 import { LaneShell } from "../../components/app-shell";
 import { AllClear, mergeMarks } from "./all-clear";
 import { ContextHeader } from "./context-header";
@@ -89,19 +89,56 @@ describe("TabBar", () => {
     expect(screen.getByRole("link", { name: "Needs you" }).textContent).toBe("Needs you");
   });
 
-  it("More opens Agents, Dashboard and the theme, and Escape closes it back onto the button", async () => {
+  it("More opens Agents, Dashboard and the theme as plain links, and Escape closes it back onto the button", async () => {
     const user = userEvent.setup();
     bar("/agents");
     const more = screen.getByRole("button", { name: "More" });
     expect(more.getAttribute("aria-current")).toBe("page");
     await user.click(more);
-    const menu = screen.getByRole("menu", { name: "More" });
-    expect(within(menu).getByRole("menuitem", { name: "Agents" }).getAttribute("href")).toBe("/agents");
-    expect(within(menu).getByRole("menuitem", { name: "Dashboard" }).getAttribute("href")).toBe("/dashboard");
-    expect(within(menu).getByText("theme slot")).toBeTruthy();
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    const panel = screen.getByRole("group", { name: "More" });
+    expect(document.querySelector("[role='menu']")).toBeNull();
+    expect(within(panel).getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/agents");
+    expect(within(panel).getByRole("link", { name: "Dashboard" }).getAttribute("href")).toBe("/dashboard");
+    expect(within(panel).getByText("theme slot")).toBeTruthy();
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("group", { name: "More" })).toBeNull();
     expect(document.activeElement).toBe(more);
+  });
+
+  it("More is reachable by Tab and closes when focus leaves it", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <TabBar route={parseRoute("/", "")} needsCount={1} theme={<button type="button">Dark</button>} />
+        <button type="button">After</button>
+      </>,
+    );
+    await user.click(screen.getByRole("button", { name: "More" }));
+    expect(document.activeElement?.textContent).toBe("Agents");
+    await user.tab();
+    expect(document.activeElement?.textContent).toBe("Dashboard");
+    await user.tab();
+    expect(document.activeElement?.textContent).toBe("Dark");
+    await user.tab();
+    expect(document.activeElement?.textContent).toBe("After");
+    expect(screen.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Agents")).toBeNull();
+  });
+
+  it("Tasks from the Needs you filter goes to the unfiltered list, keeping the board", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/all?board=web&group=needs_you#x");
+    function Live() {
+      return <TabBar route={useRoute()} needsCount={2} theme={null} />;
+    }
+    render(<Live />);
+    const tasks = screen.getByRole("link", { name: "Tasks" });
+    expect(tasks.getAttribute("href")).toBe("/all?board=web");
+    await user.click(tasks);
+    expect(`${window.location.pathname}${window.location.search}${window.location.hash}`).toBe("/all?board=web");
+    expect(screen.getByRole("link", { name: "Tasks" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: /Needs you/ }).getAttribute("aria-current")).toBeNull();
   });
 });
 
@@ -113,23 +150,39 @@ describe("AllClear", () => {
   ];
 
   it("says the owner is caught up and counts today's merges in words", () => {
-    render(<AllClear merges={merges} now={NOW} />);
+    render(<AllClear merges={merges} total={3} now={NOW} />);
     expect(screen.getByRole("heading", { level: 1, name: "You're caught up." })).toBeTruthy();
     expect(screen.getByText("Nothing needs you. Three merges today.")).toBeTruthy();
   });
 
+  it("counts the exact merges of the day, not the marks it can draw", () => {
+    const { unmount } = render(<AllClear merges={merges} total={18} now={NOW} />);
+    expect(screen.getByText("Nothing needs you. 18 merges today.")).toBeTruthy();
+    unmount();
+    render(<AllClear merges={[]} total={2} now={NOW} />);
+    expect(screen.getByText("Nothing needs you. Two merges today.")).toBeTruthy();
+  });
+
+  it("shows a full SHA abbreviated, and keeps the full value in the label", () => {
+    const full = "a1c94e7f0b2d4c6e8a0b1c2d3e4f5a6b7c8d9e0f";
+    render(<AllClear merges={[{ id: "T251", title: "Fold", sha: full, at: merges[2]!.at }]} total={1} now={NOW} />);
+    const link = screen.getByRole("link");
+    expect(link.textContent).toBe("12:58a1c94e7");
+    expect(link.getAttribute("aria-label")).toBe(`T251 Fold, merged 12:58, ${full}`);
+  });
+
   it("draws each merge on the day line as a link to its task, with time and SHA", () => {
-    render(<AllClear merges={merges} now={NOW} />);
+    render(<AllClear merges={merges} total={3} now={NOW} />);
     const line = screen.getByRole("list", { name: "Today's merges, 09:00 to 13:00" });
     const links = within(line).getAllByRole("link");
     expect(links.map((link) => link.getAttribute("href"))).toEqual(["/tasks/T247", "/tasks/T249", "/tasks/T251"]);
     expect(links[0]!.textContent).toBe("09:47066ff91");
     expect(links[2]!.textContent).toBe("12:58T251");
-    expect(links[0]!.getAttribute("aria-label")).toBe("T247 Owner API for attachments, merged 09:47");
+    expect(links[0]!.getAttribute("aria-label")).toBe("T247 Owner API for attachments, merged 09:47, 066ff91");
   });
 
   it("with no merges yet says so and draws no line", () => {
-    render(<AllClear merges={[]} now={NOW} />);
+    render(<AllClear merges={[]} total={0} now={NOW} />);
     expect(screen.getByText("Nothing needs you. No merges yet today.")).toBeTruthy();
     expect(screen.queryByRole("list")).toBeNull();
   });
@@ -159,7 +212,7 @@ describe("AllClear", () => {
   });
 
   it("writes positions through the CSSOM, never a style attribute", () => {
-    const { container } = render(<AllClear merges={merges} now={NOW} />);
+    const { container } = render(<AllClear merges={merges} total={3} now={NOW} />);
     const dot = container.querySelector(".ab-day-dot") as HTMLElement;
     expect(dot.style.getPropertyValue("--x")).toMatch(/%$/);
   });

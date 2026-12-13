@@ -2,6 +2,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BUSY, CLEAR, LANE, NOW, task } from "./fixtures";
 import { Lane, LaneGroups } from "./lane";
@@ -154,6 +155,37 @@ it("LaneGroups alone draws the groups for the phone Workspace page", () => {
   render(<LaneGroups groups={LANE} selectedTaskId={null} lead="claude-lead" now={NOW} />);
   expect(screen.getAllByRole("region")).toHaveLength(6);
   expect(screen.queryByRole("navigation", { name: "Views" })).toBeNull();
+});
+
+it("a positive Needs you count with no preview rows never says nothing is waiting, and keeps View all", () => {
+  setup({ groups: [{ key: "needs_you", count: 2, preview: [] }] });
+  const needs = section("Needs you");
+  expect(within(needs).queryByText("Nothing waiting")).toBeNull();
+  expect(within(needs).getByText("2")).toBeTruthy();
+  expect(within(needs).getByRole("link", { name: "View all Needs you" })).toBeTruthy();
+});
+
+it("other groups at zero still show their count and View all (only Needs you hides them when clear)", () => {
+  setup({ groups: CLEAR.map((group) => ({ ...group, count: 0, preview: [] })) });
+  const motion = section("In motion");
+  expect(within(motion).getByText("0")).toBeTruthy();
+  expect(within(motion).getByRole("link", { name: "View all In motion" }).getAttribute("href")).toBe("/all?group=in_motion");
+  expect(within(section("Merged today")).getByRole("link", { name: "View all Merged today" })).toBeTruthy();
+});
+
+it("the All tasks view link clears an All tasks filter, keeping the board", async () => {
+  window.history.replaceState(null, "", "/all?board=web&group=stuck");
+  setup({ folded: true, view: "all", activeFilter: "stuck" });
+  const all = within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: /All tasks/ });
+  expect(all.getAttribute("href")).toBe("/all?board=web");
+  await userEvent.click(all);
+  expect(`${window.location.pathname}${window.location.search}`).toBe("/all?board=web");
+});
+
+it("loading skeleton bones never loop an animation", () => {
+  const css = readFileSync("src/features/lane/lane.css", "utf8");
+  expect(css).not.toMatch(/infinite/);
+  expect(css).not.toMatch(/--pop-shadow/);
 });
 
 it("a folded group with nothing in it is a plain label, not a toggle that opens nothing", () => {

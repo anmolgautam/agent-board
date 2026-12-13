@@ -42,7 +42,9 @@ const VIEWS: { view: View; label: string; icon: GlyphName }[] = [
 
 const LEAD: Record<"ask" | "stuck" | "talk", GlyphName> = { ask: "ask", stuck: "stuck", talk: "talk" };
 
-const filterLink = (filter: TaskFilter) => ({ view: "all" as const, viewQuery: `group=${filter}` });
+const filterLink = (filter: TaskFilter) => ({ view: "all" as const, viewQuery: `group=${filter}`, hash: "" });
+/** A view opened from navigation starts clean: no filter or anchor carried over from the same view. */
+export const viewLink = (view: View) => ({ view, viewQuery: null, hash: "" });
 
 function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSummary; ctx: RowContext }): ReactElement {
   const facts = rowFacts(section.key, task, ctx);
@@ -91,8 +93,10 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
     setOpen(!open);
     storeChoice(storeKey, open ? "closed" : "open");
   };
-  // At zero the count says nothing the empty line does not; a folded group has nothing to unfold.
-  const count = section.count > 0 ? <span className="ln-n">{section.count}</span> : null;
+  // Needs you at zero says "Nothing waiting" instead of a count and a link to an empty list (the all-clear
+  // mock); every other group keeps both. A folded group with nothing in it has nothing to unfold.
+  const clear = section.key === "needs_you" && section.count === 0;
+  const count = clear ? null : <span className="ln-n">{section.count}</span>;
   const toggles = section.folded && section.count > 0;
   const shown = open && (!section.folded || toggles);
   return (
@@ -110,16 +114,16 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
             {count}
           </span>
         )}
-        {section.count > 0 ? (
+        {!clear ? (
           <Link to={filterLink(section.filter)} className="ln-all" aria-label={`View all ${section.label}`}>
             View all
           </Link>
         ) : null}
       </h2>
       <div id={bodyId} hidden={!shown}>
-        {!shown ? null : section.rows.length === 0 ? (
+        {!shown ? null : section.count === 0 ? (
           <Empty section={section} />
-        ) : (
+        ) : section.rows.length === 0 ? null : (
           <ul className="ln-rows">
             {section.rows.map((task) => (
               <LaneRow key={task.id} section={section} task={task} ctx={ctx} />
@@ -202,7 +206,7 @@ export function Lane(props: LaneProps): ReactElement {
       </div>
       <nav aria-label="Views" className="ln-views">
         {VIEWS.map((item) => (
-          <Link key={item.view} to={{ view: item.view }} className="ln-view" aria-current={view === item.view ? "page" : undefined}>
+          <Link key={item.view} to={viewLink(item.view)} className="ln-view" aria-current={view === item.view ? "page" : undefined}>
             <Glyph name={item.icon} />
             {item.label}
             {item.view === "all" && allCount !== null ? <span className="ln-n">{allCount}</span> : null}

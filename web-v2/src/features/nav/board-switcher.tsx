@@ -1,4 +1,3 @@
-import { AgentName } from "../../components/ui/agent-name";
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import type { Board } from "../../app/shim/types";
 import { Glyph, Mark } from "../lane/glyphs";
@@ -81,7 +80,7 @@ export function BoardSwitcher({ boards, current, onBoard }: Props): ReactElement
               }}
             >
               <span className="ln-name">{board.label}</span>
-              <span className="ln-lead-name"><AgentName name={board.lead} /></span>
+              <span className="ln-lead-name">{board.lead}</span>
             </button>
           ))}
         </div>

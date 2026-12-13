@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Link, type Route } from "../../app/router";
 import { Glyph } from "./glyphs";
+import { viewLink } from "./lane";
 import { filterFrom } from "./model";
 import "./lane.css";
 
@@ -12,33 +13,53 @@ type Props = {
   theme: ReactNode;
 };
 
-/** More: Agents, Dashboard and the theme. Escape or a press outside closes it and focus returns to the button. */
+/**
+ * More: Agents, Dashboard and the theme, as a disclosure of plain links and buttons (Tab moves through them).
+ * It closes when focus leaves it, on a press outside, on Escape (focus returns to the button) and when the
+ * layout turns desktop, so a hidden panel never lingers.
+ */
 function More({ current, theme }: { current: boolean; theme: ReactNode }): ReactElement {
   const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
+  const panelId = useId();
   useEffect(() => {
     if (!open) return;
-    menu.current?.querySelector<HTMLElement>("[role='menuitem']")?.focus();
+    wrap.current?.querySelector<HTMLElement>(".ab-more a")?.focus();
     const onDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!menu.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
+      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const desktop = typeof matchMedia === "function" ? matchMedia("(min-width: 1024px)") : null;
+    const onWide = () => {
+      if (desktop?.matches) setOpen(false);
     };
     document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
+    desktop?.addEventListener("change", onWide);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      desktop?.removeEventListener("change", onWide);
+    };
   }, [open]);
-  const close = () => {
-    setOpen(false);
-    button.current?.focus();
-  };
   return (
-    <>
+    <div
+      ref={wrap}
+      className="ab-tabcell"
+      onBlur={(event) => {
+        if (!wrap.current?.contains(event.relatedTarget as Node | null)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open) return;
+        event.preventDefault();
+        setOpen(false);
+        button.current?.focus();
+      }}
+    >
       <button
         ref={button}
         type="button"
         className="ab-tab"
-        aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
         aria-current={current ? "page" : undefined}
         onClick={() => setOpen(!open)}
       >
@@ -46,22 +67,12 @@ function More({ current, theme }: { current: boolean; theme: ReactNode }): React
         More
       </button>
       {open ? (
-        <div
-          ref={menu}
-          role="menu"
-          aria-label="More"
-          className="ab-more"
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            event.preventDefault();
-            close();
-          }}
-        >
-          <Link role="menuitem" to={{ view: "agents" }} onClick={() => setOpen(false)}>
+        <div id={panelId} role="group" aria-label="More" className="ab-more">
+          <Link to={viewLink("agents")} onClick={() => setOpen(false)}>
             <Glyph name="agents" />
             Agents
           </Link>
-          <Link role="menuitem" to={{ view: "dashboard" }} onClick={() => setOpen(false)}>
+          <Link to={viewLink("dashboard")} onClick={() => setOpen(false)}>
             <Glyph name="dash" />
             Dashboard
           </Link>
@@ -71,7 +82,7 @@ function More({ current, theme }: { current: boolean; theme: ReactNode }): React
           </div>
         </div>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -81,20 +92,20 @@ export function TabBar({ route, needsCount, theme }: Props): ReactElement {
   const tab = (on: boolean) => (on ? "page" : undefined);
   return (
     <nav aria-label="Tabs" className="ab-tabbar">
-      <Link to={{ view: "workspace" }} className="ab-tab" aria-current={tab(route.view === "workspace")}>
+      <Link to={viewLink("workspace")} className="ab-tab" aria-current={tab(route.view === "workspace")}>
         <Glyph name="work" />
         Workspace
       </Link>
-      <Link to={{ view: "all", viewQuery: "group=needs_you" }} className="ab-tab" aria-current={tab(filter === "needs_you")}>
+      <Link to={{ view: "all", viewQuery: "group=needs_you", hash: "" }} className="ab-tab" aria-current={tab(filter === "needs_you")}>
         <Glyph name="inbox" />
         Needs you
         {needsCount !== null && needsCount > 0 ? <span className="ab-badge">{needsCount}</span> : null}
       </Link>
-      <Link to={{ view: "activity" }} className="ab-tab" aria-current={tab(route.view === "activity")}>
+      <Link to={viewLink("activity")} className="ab-tab" aria-current={tab(route.view === "activity")}>
         <Glyph name="pulse" />
         Activity
       </Link>
-      <Link to={{ view: "all" }} className="ab-tab" aria-current={tab(route.view === "all" && filter !== "needs_you")}>
+      <Link to={viewLink("all")} className="ab-tab" aria-current={tab(route.view === "all" && filter !== "needs_you")}>
         <Glyph name="list" />
         Tasks
       </Link>
