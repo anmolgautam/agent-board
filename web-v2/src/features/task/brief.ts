@@ -38,10 +38,17 @@ function cutPoint(text: string, end: number): number {
   return boundary;
 }
 
-/** The text before the cut, with an ellipsis when the cut falls inside a line. An address keeps a space before it. */
+/** A line that holds only a list, quote or heading marker: it says nothing once its words are cut. */
+const BARE_MARKER = /(?:^|\n)[^\S\n]*(?:[-*+>]|\d+[.)]|#{1,6})$/;
+
+/**
+ * The text before the cut, with an ellipsis when the cut falls inside a line. An address keeps a
+ * space before it. A line left with only its marker is dropped, so the preview ends on the line before.
+ */
 function previewAt(text: string, end: number): string {
   const cut = cutPoint(text, end);
   const prefix = text.slice(0, cut).trimEnd();
+  if (BARE_MARKER.test(prefix)) return prefix.replace(BARE_MARKER, "").trimEnd();
   if (prefix === "" || /^[^\S\n]*(\n|$)/.test(text.slice(cut))) return prefix;
   return `${prefix}${/\S*:\/\/\S*$/.test(prefix) ? " " : ""}…`;
 }
