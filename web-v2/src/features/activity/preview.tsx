@@ -21,6 +21,10 @@ function Glyph({ task }: { task: ActivityTask }): ReactElement {
 }
 
 const OLDER: PublicEvent[] = [
+  ev("post", null, at(18, 10, 9), { text: "Release notes drafted for the owner page." }, "claude-lead"),
+  ev("post", null, at(18, 2, 9), { text: "Two agents idle; picking up the review queue." }, "codex-coordinator"),
+  ev("post", "T260", at(17, 40, 9), { text: "Task facts not loaded yet: the title falls back to the T-number." }, "grok-builder"),
+  ev("claim", "T260", at(17, 31, 9), {}, "grok-builder"),
   ev("post", "T151", at(16, 30, 9), { text: "Repro on a closed lid: two wake events 40 ms apart." }, "codex-builder"),
   ev("claim", "T151", at(15, 2, 9), {}, "codex-builder"),
   ev("task.done", "T245", at(11, 12, 9), { merged_commit: "77c0a1e2bb" }, "claude-lead"),
