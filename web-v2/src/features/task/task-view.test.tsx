@@ -135,7 +135,7 @@ it("shows a reply whose parent is folded on its own, under the parent's context 
   await open({ events, detail: { ...snapshot.detail, state: "building" } });
   const reply = document.querySelector("[data-event=e-7]")?.closest(".task-lone") as HTMLElement;
   expect(reply.querySelector(".task-context")?.textContent).toBe("Reply to codex-aWhich fixture do I extend?");
-  expect(within(reply).getByText("The shared one.")).toBeTruthy();
+  expect(reply.querySelector("[data-event=e-7] .markdown")?.textContent).toBe("The shared one.");
   await user.click(screen.getByText("3 earlier events"));
   expect(document.querySelectorAll("[data-event=e-7]")).toHaveLength(1);
   expect(document.querySelector("[data-event=e-3]")?.textContent).not.toContain("The shared one.");
@@ -666,6 +666,42 @@ it("re-measures the decision question when its text changes in place", async () 
   linkTop = 3 * 24;
   view.rerender(card("A much longer lead that pushes the link below the third line."));
   await waitFor(() => expect(screen.queryByRole("link", { name: "Details" })).toBeNull());
+  vi.restoreAllMocks();
+});
+
+it("drops the period before the ellipsis when the question's three lines end a paragraph", async () => {
+  const decision = { decision_id: "D-12", event_id: "e-2150", options: [], question: "Ship it?\n\nThe focus ring.\n\nHidden detail.", recommendation: "" };
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.classList.contains("task-dec-q")) return new DOMRect(0, 0, 600, 3 * 24);
+    if (this.closest("p")?.textContent?.startsWith("Hidden")) return new DOMRect(0, 3 * 24, 600, 24);
+    return new DOMRect(0, 24, 600, 24);
+  });
+  await open({ detail: { ...snapshot.detail, state: "blocked_owner", open_decisions: [decision], owner_next: true } });
+  const card = screen.getByRole("region", { name: "Your decision" });
+  expect(card.querySelector(".markdown-stop[data-cut]")?.parentElement?.textContent).toBe("The focus ring.");
+  vi.restoreAllMocks();
+});
+
+it("drops the period before the folded brief's ellipsis when its eight lines end a paragraph", async () => {
+  const brief = Array.from({ length: 12 }, (_, i) => `Paragraph ${i + 1}.`).join("\n\n");
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("task-fold") ? 12 * 24 : 0;
+  });
+  const styleFor = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) =>
+    element.classList.contains("task-fold") ? { lineHeight: "24px", fontSize: "15px" } as CSSStyleDeclaration : styleFor(element, pseudo));
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const fold = this.closest(".task-fold");
+    if (this.classList.contains("task-fold")) return new DOMRect(0, 0, 600, this.getAttribute("data-open") === "false" ? 8 * 24 : 12 * 24);
+    const block = this.closest("p");
+    const index = fold === null || block === null ? 0 : [...fold.querySelectorAll("p")].indexOf(block);
+    return new DOMRect(0, index * 24, 600, 24);
+  });
+  await open({ events: [{ id: "e-1", type: "created", at: "2026-12-04T00:01:00Z", author: "observer", text: brief }], detail: { ...snapshot.detail, state: "ready" } });
+  const fold = document.querySelector(".task-fold") as HTMLElement;
+  expect(fold.querySelector(".markdown-stop[data-cut]")?.parentElement?.textContent).toBe("Paragraph 8.");
+  await userEvent.setup().click(screen.getByRole("button", { name: /Show full brief/ }));
+  expect(fold.querySelector(".markdown-stop[data-cut]")).toBeNull();
   vi.restoreAllMocks();
 });
 

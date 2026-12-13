@@ -250,6 +250,8 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
   overflow: hidden;
   font-size: inherit;
 }
+/* A line clamp that cuts right after a block drops the block's closing stops, so its ellipsis reads "ring…". */
+.markdown-stop[data-cut] { display: none; }
 .task-attachment-text.markdown-preview { font: inherit; white-space: normal; }
 .task-attachment-dialog[data-preview] { background: var(--s2); }
 .task-attachment :is(.task-attachment-action, .task-attachment-thumb):focus-visible { outline: var(--ring); }

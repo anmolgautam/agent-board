@@ -1,3 +1,4 @@
+import { useClampEnd } from "../../components/clamp-end";
 import { SafeLink } from "../../components/markdown";
 import { AgentName } from "../../components/ui/agent-name";
 import { BoardText } from "../../components/ui/board-text";
@@ -57,7 +58,8 @@ const wordsOf = (text: string) => text.split(/\s+/).filter((word) => word.length
  * of the raw text look the same as the rendered body it hands over to.
  */
 function readsAsWords(rendered: HTMLElement, text: string): boolean {
-  const elements = [...rendered.querySelectorAll("*")];
+  // A paragraph's closing stops sit in their own span (for line clamps); they are still its plain words.
+  const elements = [...rendered.querySelectorAll("*")].filter((element) => !element.matches(".markdown-stop"));
   const plain = elements.every((element) => (element.tagName === "P" || element.tagName === "DIV") && !element.matches("p[class]"));
   return plain && elements.filter((element) => element.tagName === "P").length <= 1 && wordsOf(rendered.textContent ?? "") === wordsOf(text);
 }
@@ -411,6 +413,7 @@ function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   const id = `brief-${event.id}`;
   const shown = open || !fold;
   useClipped(ref, !shown, event.text);
+  useClampEnd(ref, !shown, event.text);
   return (
     <div className="task-brief">
       <div ref={ref} id={id} className="task-fold" data-open={shown}>

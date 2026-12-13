@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useClampEnd } from "../../components/clamp-end";
 import { AgentName } from "../../components/ui/agent-name";
 import type { OpenDecision } from "./api-types";
 import { useClipped } from "./clip";
@@ -96,6 +97,7 @@ export function DecisionCard({ decision, more, lead, asked, verdict, timeZone, b
   const leadName = lead ?? "the lead";
   const question = useRef<HTMLDivElement>(null);
   useClipped(question, true, decision.question);
+  useClampEnd(question, true, decision.question);
   return (
     <section className="task-decision" aria-labelledby={headingId}>
       <div className="task-dec-top">

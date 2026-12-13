@@ -168,3 +168,21 @@ it("renders a hostile 128 KiB input within the render budget", () => {
   expect(markup).not.toMatch(/<(?:script|img|a)\b/);
   expect(markup.includes("javascript:")).toBe(false);
 });
+
+it("keeps a block's closing full stops in their own span, so a line clamp can drop them before its ellipsis", () => {
+  const { container } = render(<Markdown text={"Ship it?\n\nThe focus ring.\n\n- one item.\n- two\n\nwait...\n\n# Done."} />);
+  expect([...container.querySelectorAll(".markdown-stop")].map((stop) => stop.textContent)).toEqual([".", ".", "...", "."]);
+  expect([...container.querySelectorAll("p, li")].map((block) => block.textContent)).toEqual(["Ship it?", "The focus ring.", "one item.", "two", "wait...", "Done."]);
+  expect(container.querySelector("p")?.querySelector(".markdown-stop")).toBeNull();
+});
+
+it("drops the stop that would sit before a clamped snippet's ellipsis", () => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.classList.contains("markdown")) return new DOMRect(0, 0, 400, 2 * 20);
+    if (this.closest("p")?.textContent?.startsWith("Hidden")) return new DOMRect(0, 2 * 20, 400, 20);
+    return new DOMRect(0, 20, 400, 20);
+  });
+  const { container } = render(<Markdown text={"Shown first.\n\nShown second.\n\nHidden third."} clamp={2} />);
+  const stops = [...container.querySelectorAll(".markdown-stop")];
+  expect(stops.map((stop) => stop.hasAttribute("data-cut"))).toEqual([false, true, false]);
+});

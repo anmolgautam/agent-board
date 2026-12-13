@@ -1,5 +1,6 @@
 import { Lexer, Tokenizer, type MarkedToken, type Token, type Tokens } from "marked";
-import { Fragment, useCallback, useMemo, type JSX, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, useRef, type JSX, type ReactNode } from "react";
+import { useClampEnd } from "./clamp-end";
 
 const MAX_NESTING = 32;
 const SNIPPET_BYTES = 4 * 1024;
@@ -125,6 +126,20 @@ function inline(tokens: Token[], bareLinks = true): ReactNode {
   });
 }
 
+/**
+ * A block's inline content with its closing full stops in their own span. A line clamp that cuts right after the
+ * block hides them (`useClampEnd`), so its ellipsis reads "ring…", never "ring.…". The text stays the same.
+ */
+function closing(tokens: Token[]): ReactNode {
+  const last = tokens.at(-1) as MarkedToken | undefined;
+  if (last?.type !== "text") return inline(tokens);
+  const raw = last.raw.trimEnd();
+  const stops = /\.+$/.exec(raw)?.[0] ?? "";
+  if (stops === "" || stops.length === raw.length) return inline(tokens);
+  const head = { ...last, raw: raw.slice(0, -stops.length) };
+  return <>{inline([...tokens.slice(0, -1), head])}<span className="markdown-stop">{stops}</span></>;
+}
+
 function literal(text: string): ReactNode {
   return <p className="markdown-literal">{text}</p>;
 }
@@ -141,11 +156,11 @@ function block(token: MarkedToken): ReactNode {
     case "def":
       return null;
     case "heading":
-      return <p className="markdown-heading">{inline(token.tokens)}</p>;
+      return <p className="markdown-heading">{closing(token.tokens)}</p>;
     case "paragraph":
-      return <p>{inline(token.tokens)}</p>;
+      return <p>{closing(token.tokens)}</p>;
     case "text":
-      return token.tokens ? inline(token.tokens) : lineBreaks(token.text);
+      return token.tokens ? closing(token.tokens) : lineBreaks(token.text);
     case "blockquote":
       return <blockquote>{blocks(token.tokens)}</blockquote>;
     case "list": {
@@ -182,7 +197,10 @@ export function Markdown({ text, clamp }: { text: string; clamp?: number }): JSX
   const lines = clamp !== undefined && Number.isInteger(clamp) && clamp > 0 ? clamp : undefined;
   const source = lines === undefined ? text : snippetSource(text);
   const content = useMemo(() => renderMarkdown(source), [source]);
+  const box = useRef<HTMLDivElement | null>(null);
+  useClampEnd(box, lines !== undefined, content);
   const setClamp = useCallback((node: HTMLDivElement | null) => {
+    box.current = node;
     if (node === null) return;
     if (lines === undefined) node.style.removeProperty("--markdown-clamp");
     else node.style.setProperty("--markdown-clamp", String(lines));
