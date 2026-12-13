@@ -6,7 +6,9 @@ import type { PublicEvent, TaskDetail } from "./api-types";
 import fixture from "./fixture/t71.json";
 import { eventsFromApi } from "./from-api";
 import { createFixtureSource } from "./source";
-import { randomEvents, seeded } from "./random-events";
+import { buildChapters } from "./chapters";
+import { chapterMembers, randomEvents, referenceRows, seeded } from "./random-events";
+import { buildStory } from "./story-model";
 import { BodyRenderer } from "./body";
 import { TaskStoryView as TaskView } from "./task-view";
 import type { BoardEvent, TaskSnapshot } from "./types";
@@ -527,7 +529,7 @@ describe("every chapter renders at most three rows in view", () => {
     });
   }
 
-  it("shows the final three rendered rows across random histories and live appends", async () => {
+  it("renders the newest three of a reference built from raw event order, across random histories and live appends", async () => {
     const sizes = seeded(11);
     for (let seed = 1; seed <= 24; seed++) {
       const events = randomEvents(seed, Math.floor(sizes() * 201));
@@ -536,14 +538,20 @@ describe("every chapter renders at most three rows in view", () => {
       const reply: BoardEvent = { ...parent, type: "post", id: `e-${events.length + 1}`, cause: parent.id };
       for (const append of [false, true]) {
         if (append) act(() => source.push("T71", { events: [reply] }));
-        const chapters = [...document.querySelectorAll("section.task-chapter")];
-        const visible = chapters.map((chapter) => rowsInView(chapter).map(rowIds));
+        const history = append ? [...events, reply] : events;
+        // Membership comes from the story model; order and status runs only from the raw history.
+        const expected = buildChapters(buildStory(history).groups).map((chapter) => referenceRows(history, chapterMembers(chapter)));
+        const sections = [...document.querySelectorAll("section.task-chapter")];
+        expect(sections).toHaveLength(expected.length);
+        const visible = sections.map((section) => rowsInView(section).map(rowIds));
         toggleFolds(true);
-        chapters.forEach((chapter, index) => {
-          const full = [...chapter.querySelectorAll("[data-row]")].filter(
+        sections.forEach((section, index) => {
+          const context = `seed ${seed}, live ${append}, chapter ${index}`;
+          const full = [...section.querySelectorAll("[data-row]")].filter(
             (row) => !row.closest(".task-chatter-rows") && row.getAttribute("data-event") !== "e-1",
           ).map(rowIds);
-          expect(visible[index], `seed ${seed}, live ${append}, chapter ${index}`).toEqual(full.slice(-3));
+          expect(full, context).toEqual(expected[index]);
+          expect(visible[index], context).toEqual(expected[index].slice(-3));
         });
         toggleFolds(false);
       }

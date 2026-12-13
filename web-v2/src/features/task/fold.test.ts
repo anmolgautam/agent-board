@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildChapters } from "./chapters";
 import { foldChapter, type Block } from "./fold";
-import { randomEvents, seeded } from "./random-events";
+import { chapterMembers, randomEvents, referenceRows, seeded } from "./random-events";
 import { buildStory } from "./story-model";
 import type { BoardEvent } from "./types";
 
@@ -19,21 +19,6 @@ function renderedRows(blocks: Block[]): string[][] {
 
 const eventIds = (blocks: Block[]) => renderedRows(blocks).flat();
 
-/** The chapter supplies membership only. Order and status adjacency come from the input stream. */
-function referenceRows(events: BoardEvent[], members: Set<string>): string[][] {
-  const rows: string[][] = [];
-  let previousWasStatus = false;
-  for (const event of events) {
-    const included = members.has(event.id) && event.type !== "created";
-    if (included) {
-      if (previousWasStatus && event.type === "status") rows[rows.length - 1].push(event.id);
-      else rows.push([event.id]);
-    }
-    previousWasStatus = included && event.type === "status";
-  }
-  return rows;
-}
-
 describe("the newest-three bound holds for any chapter", () => {
   it("renders the last three board-ordered rows before and after live replies to earlier parents", () => {
     const sizes = seeded(7);
@@ -45,10 +30,7 @@ describe("the newest-three bound holds for any chapter", () => {
       for (const history of [events, [...events, append]]) {
         const seen: string[] = [];
         for (const chapter of buildChapters(buildStory(history).groups)) {
-          const members = new Set(chapter.groups.flatMap(({group}) => eventIds([{
-            key: "", group, mark: "none", items: group.entries.map((entry) => ({type: "entry", key: "", entry})),
-          }])));
-          const expected = referenceRows(history, members);
+          const expected = referenceRows(history, chapterMembers(chapter));
           const fold = foldChapter(chapter);
           const before = renderedRows(fold.before).filter(([id]) => id !== "e-1");
           const after = renderedRows(fold.after);

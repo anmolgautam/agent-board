@@ -1,3 +1,4 @@
+import type { Chapter } from "./chapters";
 import type { BoardEvent } from "./types";
 
 /** A small seeded generator (mulberry32), so a failing case can be replayed from its seed. */
@@ -45,4 +46,35 @@ export function randomEvents(seed: number, size: number): BoardEvent[] {
     else add({ type: "pr", sha: "ccccccc", text: "" });
   }
   return events;
+}
+
+/** Every event a chapter holds, from the story model. Membership only: no order, no grouping. */
+export function chapterMembers(chapter: Chapter): Set<string> {
+  const ids = new Set<string>();
+  for (const { group } of chapter.groups) {
+    for (const entry of group.entries) {
+      if (entry.type === "chatter") entry.events.forEach((event) => ids.add(event.id));
+      else if (entry.type === "question") [entry.question, ...(entry.answer ? [entry.answer] : []), ...entry.replies].forEach((event) => ids.add(event.id));
+      else [entry.event, ...entry.replies].forEach((event) => ids.add(event.id));
+    }
+  }
+  return ids;
+}
+
+/**
+ * The rows a chapter must render, independent of the fold model: its members in raw input order,
+ * one row per event, except that consecutive status events form one row. The brief is not a row.
+ */
+export function referenceRows(events: readonly BoardEvent[], members: ReadonlySet<string>): string[][] {
+  const rows: string[][] = [];
+  let previousWasStatus = false;
+  for (const event of events) {
+    const included = members.has(event.id) && event.type !== "created";
+    if (included) {
+      if (previousWasStatus && event.type === "status") rows[rows.length - 1].push(event.id);
+      else rows.push([event.id]);
+    }
+    previousWasStatus = included && event.type === "status";
+  }
+  return rows;
 }
