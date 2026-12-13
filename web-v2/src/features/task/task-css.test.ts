@@ -36,16 +36,34 @@ it("uses the shared type and owner tokens without local stand-ins", () => {
   expect(css).toMatch(/\.task-decision\s*\{[^}]*border:\s*1px solid var\(--owner-line\)/);
 });
 
-it("sets every font size on the shared type scale", () => {
-  for (const [selector, body] of rules(css)) {
+/** Every font size in the source that is not on the shared type scale, as "selector: value". */
+function offScale(text: string): string[] {
+  const scale = /^(var\(--fs-(12|13|15|18|28)\)|inherit)$/;
+  const found: string[] = [];
+  for (const [selector, body] of rules(text)) {
     for (const [, value] of body.matchAll(/(?:^|;)\s*font-size\s*:\s*([^;]+)/g)) {
-      expect(value.trim(), selector).toMatch(/^(var\(--fs-(12|13|15|18|28)\)|inherit)$/);
+      if (!scale.test(value.trim())) found.push(`${selector}: ${value.trim()}`);
     }
     for (const [, value] of body.matchAll(/(?:^|;)\s*font\s*:\s*([^;]+)/g)) {
-      if (value.trim() === "inherit") continue;
-      expect(value, selector).toMatch(/var\(--fs-(12|13|15|18|28)\)/);
+      const shorthand = value.trim();
+      if (shorthand === "inherit") continue;
+      // The size is the part before the slash, or else the part before the family.
+      const size = /(\S+)\s*\//.exec(shorthand)?.[1] ?? shorthand.split(/\s+(?![^(]*\))/).at(-2) ?? "";
+      if (!scale.test(size)) found.push(`${selector}: ${shorthand}`);
     }
   }
+  return found;
+}
+
+it("sets every font size on the shared type scale", () => {
+  expect(offScale(css)).toEqual([]);
+});
+
+it("reads the size, not the line height, in a font shorthand", () => {
+  expect(offScale(".a { font: 400 var(--fs-12)/20px var(--font-mono); }")).toEqual([]);
+  expect(offScale(".a { font: 400 11px/var(--fs-18) var(--font-mono); }")).toHaveLength(1);
+  expect(offScale(".a { font: 600 11px var(--font-mono); }")).toHaveLength(1);
+  expect(offScale(".a { font: 11px/20px var(--font-mono); }")).toHaveLength(1);
 });
 
 it("clips a collapsed brief and the decision question by whole lines", () => {
