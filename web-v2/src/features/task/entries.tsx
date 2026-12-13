@@ -48,12 +48,19 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
+ * Text that reads the same as plain words and as Markdown: no escapes, code, links, raw HTML,
+ * entities, addresses, paragraph breaks, indented code or block markers. Only such text is revealed
+ * word by word; anything else would show its raw syntax during the reveal.
+ */
+const MARKDOWN_SYNTAX = /[\\`[\]<&]|https?:\/\/|\n[^\S\n]*\n|^[^\S\n]{4}|^[^\S\n]*(?:#{1,6}(?:\s|$)|[-+*>](?:\s|$)|\d+[.)](?:\s|$)|~{3}|[-_*=]{3,}[^\S\n]*$)/m;
+
+/**
  * A live post reveals word by word, then hands its text to the body renderer: when the reveal ends,
- * when the reader skips it, or at once under reduced motion.
+ * when the reader skips it, or at once under reduced motion. A post with Markdown renders at once.
  */
 function LiveBody({ event }: { event: BoardEvent }): ReactNode {
   const render = useBody();
-  const [done, setDone] = useState(prefersReducedMotion);
+  const [done, setDone] = useState(() => prefersReducedMotion() || MARKDOWN_SYNTAX.test(event.text));
   const ref = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
   useEffect(() => {

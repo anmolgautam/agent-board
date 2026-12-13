@@ -708,6 +708,16 @@ const live: BoardEvent = {
   text: "Merge is yours whenever you are ready and the PR waits for nobody else.",
 };
 
+it("shows a live post with Markdown formatted at once, never its raw syntax", async () => {
+  const source = await open();
+  const post: BoardEvent = { id: "e-2301", type: "post", at: "2026-12-04T04:59:00Z", author: "codex-a", text: "[handbook](https://docs.test/book) has the steps for this change" };
+  act(() => source.push("T71", { events: [post] }));
+  const body = document.querySelector("[data-event=e-2301] .task-body") as HTMLElement;
+  expect(within(body).getByRole("link", { name: "handbook" }).getAttribute("href")).toBe("https://docs.test/book");
+  expect(body.textContent).not.toContain("[handbook]");
+  expect(screen.queryByTestId("live-reveal")).toBeNull();
+});
+
 it("reveals a new live message word by word and skips on click", async () => {
   const user = userEvent.setup();
   const source = await open();
