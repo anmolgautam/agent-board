@@ -3,6 +3,7 @@ import { Link, type View } from "../../app/router";
 import { Avatar } from "../../components/ui/avatar";
 import type { TaskSummary } from "../../data";
 import { readStored, storeChoice } from "../../shell-size";
+import { allTasksSearch, DEFAULT_QUERY } from "../all-tasks/query";
 import { Glyph, type GlyphName } from "./glyphs";
 import { laneSections, rowFacts, type LaneGroup, type LaneSection, type TaskFilter } from "./model";
 import "./lane.css";
@@ -47,7 +48,8 @@ const VIEWS: { view: View; label: string; icon: GlyphName }[] = [
 
 const LEAD: Record<"ask" | "stuck" | "talk", GlyphName> = { ask: "ask", stuck: "stuck", talk: "talk" };
 
-const filterLink = (filter: TaskFilter) => ({ view: "all" as const, viewQuery: `group=${filter}`, hash: "" });
+/** All tasks' own URL for a group (`allTasksHref`'s query), through the shell's Link so the board is kept. */
+const filterLink = (filter: TaskFilter) => ({ view: "all" as const, viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group: filter }), hash: "" });
 /** A view opened from navigation starts clean: no filter or anchor carried over from the same view. */
 export const viewLink = (view: View) => ({ view, viewQuery: null, hash: "" });
 

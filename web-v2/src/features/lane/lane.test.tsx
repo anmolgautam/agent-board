@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { allTasksHref, DEFAULT_QUERY } from "../all-tasks/query";
 import { BUSY, CLEAR, LANE, NOW, task } from "./fixtures";
 import { Lane, LaneGroups } from "./lane";
 
@@ -259,4 +260,24 @@ it("a roster kept after a failed refresh says it may be out of date, with Retry"
   expect(foot.textContent).toContain("3 working, not current");
   await userEvent.click(within(foot).getByRole("button", { name: "Retry" }));
   expect(retry).toHaveBeenCalledTimes(1);
+});
+
+it("every View all and folded group link is All tasks' own URL for that group; Merged today is Done", () => {
+  const href = (group: Parameters<typeof allTasksHref>[0]["group"]) => allTasksHref({ ...DEFAULT_QUERY, group });
+  setup();
+  for (const [name, group] of [["Needs you", "needs_you"], ["Stuck", "stuck"], ["In motion", "in_motion"], ["Discussions", "discussions"], ["Ready to claim", "ready"], ["Merged today", "done"]] as const) {
+    const link = screen.queryByRole("link", { name: `View all ${name}` });
+    if (link !== null) expect(link.getAttribute("href")).toBe(href(group));
+  }
+  cleanup();
+  setup({ folded: true, view: "all", activeFilter: null });
+  const groups = screen.getByRole("navigation", { name: "Task groups" });
+  expect(within(groups).getByRole("link", { name: /Merged today/ }).getAttribute("href")).toBe(href("done"));
+  expect(within(groups).getByRole("link", { name: /Discussions/ }).getAttribute("href")).toBe(href("discussions"));
+});
+
+it("the content scroller tells views how far below the sticky header their own sticky headings must sit", () => {
+  const css = readFileSync("src/features/lane/lane.css", "utf8");
+  const main = /\.ab-main\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(main).toMatch(/--sticky-top:\s*var\(--head-h\)/);
 });

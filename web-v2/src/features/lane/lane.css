@@ -6,7 +6,8 @@
 /* ---------- Shell: lane + content ---------- */
 .ab-shell { --lane-w: 288px; --head-h: 52px; --tabbar-h: 60px; display: grid; grid-template-columns: var(--lane-w) minmax(0, 1fr); height: 100dvh; background: var(--canvas); color: var(--t1); }
 .ab-lane { height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--hair-2) transparent; background: var(--s1); border-right: 1px solid var(--hair); }
-.ab-main { position: relative; min-width: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: var(--head-h); }
+/* `--sticky-top`: where a view's own sticky heading must stop, below the sticky context header. */
+.ab-main { --sticky-top: var(--head-h); position: relative; min-width: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: var(--head-h); }
 .ab-phone-lane { display: none; }
 
 /* ---------- Lane ---------- */
