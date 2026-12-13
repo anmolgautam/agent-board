@@ -1,12 +1,19 @@
 import { TaskLink } from "../../components/ui/task-link";
-
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import "./task.css";
-import { NextBanner, TaskHeader } from "./header";
+import type { TaskDetail } from "./api-types";
+import { pageBeats } from "./beats";
+import { useBody } from "./body";
+import { buildChapters } from "./chapters";
+import { DecisionCard } from "./decision-card";
+import { TaskHeader } from "./header";
+import { deriveNext, historyFacts } from "./next";
+import { filesOf, Properties } from "./properties";
 import type { TaskSource } from "./source";
-import { currentStage, deriveNext, historyFacts } from "./next";
 import { buildStory, workingNow } from "./story-model";
-import { Milestone, PendingOwner } from "./story-view";
+import { StoryLine } from "./story-line";
+import { Thread } from "./thread";
+import type { BoardEvent } from "./types";
 import { useTask } from "./use-task";
 import { WorkingNow } from "./working";
 
@@ -40,13 +47,53 @@ function useDeepLink(anchor: string | null, ready: boolean): void {
   }, [anchor, ready]);
 }
 
+/** The open owner decision's card, with who asked and the current verdict from what is loaded. */
+function Decision({ detail, events, timeZone }: { detail: TaskDetail; events: readonly BoardEvent[]; timeZone?: string }): ReactElement | null {
+  const render = useBody();
+  const [decision, ...rest] = detail.open_decisions;
+  if (decision === undefined || detail.state === "done" || detail.state === "cancelled") return null;
+  const ask = events.find((event) => event.id === decision.event_id);
+  const verdict = detail.current_verdict;
+  return (
+    <DecisionCard
+      decision={decision}
+      more={rest.length}
+      lead={detail.coordinator}
+      asked={ask === undefined ? undefined : { author: ask.author, at: ask.at }}
+      verdict={verdict === null ? undefined : { author: verdict.author ?? "board", result: verdict.payload.result, commit: verdict.payload.commit, at: verdict.created_at }}
+      timeZone={timeZone}
+      body={render(decision.question, { clamp: 3 })}
+    />
+  );
+}
+
+function Loading({ taskId }: { taskId: string }): ReactElement {
+  return (
+    <div className="task-view" aria-busy="true">
+      <div className="task-page">
+        <div className="task-thread task-skeleton" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+          <span />
+        </div>
+      </div>
+      <p className="sr-only" role="status">
+        Loading <TaskLink id={taskId} />…
+      </p>
+    </div>
+  );
+}
+
 export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskStoryViewProps): ReactElement {
   const state = useTask(source, taskId);
   const now = useNow(nowMs);
   const story = useMemo(() => buildStory(state.events), [state.events]);
+  const chapters = useMemo(() => buildChapters(story.groups), [story]);
+  const files = useMemo(() => filesOf(story), [story]);
   useDeepLink(anchor, state.status === "ready");
 
-  if (state.status === "loading") return <p className="task-view task-note" role="status">Loading <TaskLink id={taskId} />…</p>;
+  if (state.status === "loading") return <Loading taskId={taskId} />;
   if (state.status === "missing") {
     return (
       <p className="task-view task-note" role="alert">
@@ -54,19 +101,25 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
       </p>
     );
   }
-  const ctx = { taskId, liveIds: state.liveIds, timeZone };
-  const next = deriveNext(state.detail, historyFacts(state.detail, state.events));
+  const { detail, events } = state;
+  const facts = historyFacts(detail, events);
+  const next = deriveNext(detail, facts);
+  const finished = detail.state === "done" || detail.state === "cancelled";
+  const ownerNext = !finished && detail.open_decisions.length > 0;
+  const beats = pageBeats({ detail, story, events, timeZone });
+  const pr = [...events].reverse().find((event) => event.type === "pr");
+  const ctx = { taskId, liveIds: state.liveIds, timeZone, target: anchor };
   return (
     <main className="task-view" aria-labelledby="task-title-heading">
-      <TaskHeader task={state.task} detail={state.detail} story={story} next={next} current={currentStage(state.detail)} />
-      <NextBanner next={next} names={[state.detail.next_to_act, state.detail.coordinator]} />
-      <div className="task-story">
-        {story.groups.map((group) => (
-          <Milestone key={group.anchor} group={group} ctx={ctx} target={group.anchor === anchor} />
-        ))}
-        {next.awaitsMerge && <PendingOwner />}
-        <WorkingNow taskId={taskId} working={workingNow(state.signals, taskId, now)} />
-        <p className="task-readonly">Read-only. Agents write from the CLI; the owner answers through the lead.</p>
+      <div className="task-page">
+        <article className="task-thread">
+          <TaskHeader detail={detail} next={next} ownerNext={ownerNext} />
+          <StoryLine beats={beats} taskId={taskId} />
+          <Decision detail={detail} events={events} timeZone={timeZone} />
+          <Thread chapters={chapters} ctx={ctx} ownerNext={ownerNext} />
+          <WorkingNow taskId={taskId} working={workingNow(state.signals, taskId, now)} />
+        </article>
+        <Properties taskId={taskId} detail={detail} requestedCommit={facts.commit} pr={pr} files={files} />
       </div>
     </main>
   );

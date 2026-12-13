@@ -1,0 +1,159 @@
+import { AgentName } from "../../components/ui/agent-name";
+import type { ReactElement } from "react";
+import type { EventAttachment } from "../../data/types";
+import type { TaskDetail } from "./api-types";
+import { useMilestoneHref } from "./entries";
+import { CommitIcon, FileIcon, ImageIcon, MergeIcon } from "./icons";
+import { Person } from "./message";
+import type { Entry, Story } from "./story-model";
+import type { BoardEvent } from "./types";
+
+const MAX_FILES = 8;
+const PULL = /\/pull\/(\d+)/;
+
+export interface FileRef {
+  file: EventAttachment;
+  /** The milestone that holds the event the file came with. */
+  anchor: string;
+}
+
+function eventsOf(entry: Entry): BoardEvent[] {
+  switch (entry.type) {
+    case "message":
+    case "finding":
+    case "verdict":
+      return [entry.event, ...entry.replies];
+    case "question":
+      return [entry.question, ...(entry.answer === undefined ? [] : [entry.answer]), ...entry.replies];
+    case "chatter":
+      return [];
+  }
+}
+
+/** Every file in the loaded history, newest first, with the milestone its event sits in. */
+export function filesOf(story: Story): FileRef[] {
+  const files: FileRef[] = [];
+  for (const group of story.groups) {
+    for (const entry of group.entries) {
+      for (const event of eventsOf(entry)) {
+        for (const file of event.attachments ?? []) files.push({ file, anchor: group.anchor });
+      }
+    }
+  }
+  return files.reverse();
+}
+
+export interface PropertiesProps {
+  taskId: string;
+  detail: TaskDetail;
+  /** The commit of the current review request, when it is loaded. */
+  requestedCommit?: string;
+  /** The newest pull request event, when it is loaded. */
+  pr?: BoardEvent;
+  files: FileRef[];
+}
+
+function PersonRow({ name, role }: { name: string; role: string }): ReactElement {
+  return (
+    <li className="task-prop-row" role="group" aria-label={`${role}: ${name}`}>
+      <Person name={name} size="sm" />
+      <AgentName name={name} />
+      <span className="task-prop-note">{role}</span>
+    </li>
+  );
+}
+
+function People({ detail }: { detail: TaskDetail }): ReactElement | null {
+  const people = [
+    { role: "Lead", name: detail.coordinator },
+    { role: "Builder", name: detail.builder },
+    { role: "Reviewer", name: detail.reviewer },
+  ].filter((person): person is { role: string; name: string } => person.name !== null);
+  if (people.length === 0) return null;
+  return (
+    <section className="task-prop" aria-label="People">
+      <h4>People</h4>
+      <ul>
+        {people.map((person) => (
+          <PersonRow key={person.role} name={person.name} role={person.role} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Review({ detail, requestedCommit }: Pick<PropertiesProps, "detail" | "requestedCommit">): ReactElement | null {
+  const verdict = detail.current_verdict;
+  const commit = verdict?.payload.commit ?? requestedCommit;
+  if (commit === undefined) return null;
+  const note = verdict === null ? "requested" : verdict.payload.result === "pass" ? "passed" : "findings";
+  return (
+    <section className="task-prop" aria-label="Review">
+      <h4>Review</h4>
+      <ul>
+        <li className="task-prop-row">
+          <CommitIcon className="task-icon task-prop-icon" />
+          <span className="task-mono">{commit.slice(0, 7)}</span>
+          <span className="task-prop-note" data-tone={note === "passed" ? "pass" : undefined}>
+            {note}
+          </span>
+        </li>
+      </ul>
+    </section>
+  );
+}
+
+function PullRequest({ pr }: { pr?: BoardEvent }): ReactElement | null {
+  if (pr === undefined) return null;
+  const number = PULL.exec(pr.text)?.[1];
+  return (
+    <section className="task-prop" aria-label="Pull request">
+      <h4>Pull request</h4>
+      <ul>
+        <li className="task-prop-row">
+          <MergeIcon className="task-icon task-prop-icon" />
+          <span className="task-mono">{number === undefined ? "Opened" : `#${number}`}</span>
+          {pr.sha !== undefined && <span className="task-prop-note task-mono">{pr.sha.slice(0, 7)}</span>}
+        </li>
+      </ul>
+    </section>
+  );
+}
+
+function Files({ taskId, files }: { taskId: string; files: FileRef[] }): ReactElement | null {
+  const href = useMilestoneHref();
+  if (files.length === 0) return null;
+  const shown = files.slice(0, MAX_FILES);
+  return (
+    <section className="task-prop" aria-label="Files">
+      <h4>Files</h4>
+      <ul>
+        {shown.map(({ file, anchor }) => (
+          <li key={file.id}>
+            <a className="task-prop-row task-prop-link" href={href(taskId, anchor)} title={file.filename}>
+              {file.media_type.startsWith("image/") ? <ImageIcon className="task-icon task-prop-icon" /> : <FileIcon className="task-icon task-prop-icon" />}
+              <span className="task-prop-name">{file.filename}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+      {files.length > shown.length && <p className="task-prop-more">{files.length - shown.length} more in the thread</p>}
+    </section>
+  );
+}
+
+/**
+ * The properties rail, at 1280 px and wider. Only facts with a real source: the people from the task
+ * detail, the reviewed commit, the pull request and the files in the loaded history. Branch names and
+ * diff counts are not served, so they are not shown.
+ */
+export function Properties({ taskId, detail, requestedCommit, pr, files }: PropertiesProps): ReactElement {
+  return (
+    <aside className="task-rail" aria-label="Properties">
+      <People detail={detail} />
+      <Review detail={detail} requestedCommit={requestedCommit} />
+      <PullRequest pr={pr} />
+      <Files taskId={taskId} files={files} />
+    </aside>
+  );
+}

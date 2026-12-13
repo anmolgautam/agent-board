@@ -6,6 +6,7 @@ import type { PublicEvent, TaskDetail } from "./api-types";
 import fixture from "./fixture/t71.json";
 import { eventsFromApi } from "./from-api";
 import { createFixtureSource } from "./source";
+import { BodyRenderer } from "./body";
 import { TaskStoryView as TaskView } from "./task-view";
 import type { BoardEvent, TaskSnapshot } from "./types";
 
@@ -38,33 +39,51 @@ async function open(extra: Partial<TaskSnapshot> = {}, anchor: string | null = n
   return source;
 }
 
-it("shows the compact header: title, risk, ring, stage chips and people", async () => {
+it("shows the title, who builds it for whom, and what happens next", async () => {
   await open();
-  expect(screen.getByText("High risk")).toBeTruthy();
-  expect(screen.getByRole("img", { name: "8 of 9 stages done" })).toBeTruthy();
-  const flow = screen.getByRole("list", { name: "Task flow" });
-  const chips = within(flow).getAllByRole("listitem").map((item) => item.textContent);
-  expect(chips).toEqual(["Brief", "Claim", "Q&A", "Review", "Findings", "Fix", "Verdict", "PR", "Merge"]);
-  expect(within(flow).getByRole("link", { name: "Fix" }).getAttribute("href")).toBe("#m-fix");
-  expect(within(flow).getByText("PR").closest("[aria-current]")?.getAttribute("aria-current")).toBe("step");
-  expect(screen.getByLabelText("Build: codex-a")).toBeTruthy();
-  expect(screen.getByLabelText("Review: reviewer-claude-1")).toBeTruthy();
+  const head = screen.getByRole("banner");
+  expect(head.textContent).toContain("codex-a for observer");
+  expect(screen.getByRole("note", { name: "What happens next" }).textContent).toBe("Review passed at 410715b. Next: observer. Your merge comes after.");
+  expect(screen.queryByText("High risk")).toBeNull();
 });
 
-it("shows the owner marker as a pill with a dot, not a side stripe", async () => {
+it("tells the story in five beats, filled to the state's beat, each linked to its first milestone", async () => {
+  await open();
+  const line = screen.getByRole("list", { name: "Story" });
+  const beats = within(line).getAllByRole("listitem");
+  expect(beats.map((item) => item.textContent)).toEqual(["Brief23:11", "Claim23:11", "Build2 commits", "ReviewPassed", "Mergeobserver"]);
+  expect(beats[3].getAttribute("aria-current")).toBe("step");
+  expect(within(line).getByRole("link", { name: /^Build/ }).getAttribute("href")).toBe("/tasks/T71#m-qa");
+  expect(within(line).queryByRole("link", { name: /^Merge/ })).toBeNull();
+});
+
+it("shows no decision card when no owner decision is open, even when the server names the owner next", async () => {
   await open({ detail: { ...snapshot.detail, next_to_act: "owner" } });
-  const pill = screen.getByText("Needs you");
-  expect(pill.className).toContain("task-needs");
-  expect(pill.querySelector("i")).not.toBeNull();
+  expect(screen.queryByRole("region", { name: "Your decision" })).toBeNull();
+  expect(screen.getByRole("note", { name: "What happens next" }).getAttribute("data-owner")).toBe("false");
 });
 
-it("says the owner has nothing to do when the next step is not theirs", async () => {
-  const fixing = { ...snapshot.detail, state: "fixing" as const, next_to_act: "codex-a", current_verdict: null, review_request_id: "e-2108" };
-  await open({ events: snapshot.events.filter((item) => item.id <= "e-2121"), detail: fixing });
-  expect(screen.queryByText("Your merge")).toBeNull();
-  const banner = screen.getByRole("region", { name: "What happens next" });
-  expect(within(banner).getByText("No action from you")).toBeTruthy();
-  expect(within(banner).queryByText("Needs you")).toBeNull();
+it("shows the one decision card for an open owner decision and reads You on the current beat", async () => {
+  const ask: BoardEvent = { id: "e-2150", type: "ask", at: "2026-12-04T00:30:00Z", author: "observer", ref: "D-12", toOwner: true, text: "Ship the fold behind a setting?" };
+  const decision = { decision_id: "D-12", event_id: "e-2150", options: [], question: "Ship the fold behind a setting?", recommendation: "" };
+  await open({ events: [...snapshot.events, ask], detail: { ...snapshot.detail, state: "blocked_owner", next_to_act: "observer", open_decisions: [decision] } });
+  const card = screen.getByRole("region", { name: "Your decision" });
+  expect(card.textContent).toContain("observer asked");
+  expect(within(card).getByRole("button", { name: "Copy answer for observer" })).toBeTruthy();
+  expect(within(card).getByText("Details")).toBeTruthy();
+  const current = screen.getByRole("list", { name: "Story" }).querySelector("[aria-current='step']");
+  expect(current?.textContent).toContain("Build");
+  expect(current?.textContent).toContain("Your decision");
+  expect(screen.getByRole("note", { name: "What happens next" }).getAttribute("data-owner")).toBe("true");
+  expect(document.querySelector(".task-chapter:last-child")?.getAttribute("data-owner")).toBe("true");
+});
+
+it("shows a decision that arrives live", async () => {
+  const source = await open();
+  expect(screen.queryByRole("region", { name: "Your decision" })).toBeNull();
+  const decision = { decision_id: "D-13", event_id: "e-9999", options: [], question: "Keep it?", recommendation: "" };
+  act(() => source.push("T71", { detail: { ...snapshot.detail, state: "blocked_owner", open_decisions: [decision] } }));
+  expect(screen.getByRole("region", { name: "Your decision" }).textContent).toContain("Keep it?");
 });
 
 it("nests the answer inside its question card", async () => {
@@ -90,11 +109,93 @@ it("links each finding to its fix round and its verdict", async () => {
   expect(within(card).getByRole("link", { name: /Passed on 410715b/ }).getAttribute("href")).toBe("/tasks/T71#m-verdict");
 });
 
-it("makes verdicts, findings and the PR stand out and leaves the rest plain", async () => {
+it("tells the thread in chapters that follow the beats, in time order", async () => {
   await open();
-  const emphasised = [...document.querySelectorAll("section[data-emphasis='true']")].map((item) => item.id);
-  expect(emphasised).toEqual(["m-findings", "m-verdict", "m-pr"]);
-  expect(document.getElementById("m-claim")?.getAttribute("data-emphasis")).toBe("false");
+  const chapters = [...document.querySelectorAll("section.task-chapter")].map((item) => item.getAttribute("aria-label"));
+  expect(chapters).toEqual(["Brief", "Claim", "Build", "Review", "Build", "Review", "Merge"]);
+  expect(screen.getByRole("link", { name: "Link to Brief" }).getAttribute("href")).toBe("/tasks/T71#m-brief");
+  expect(document.getElementById("m-claim")?.tagName).toBe("SECTION");
+  expect(document.getElementById("m-fix")?.tagName).toBe("H4");
+  expect(document.querySelector("section[aria-label='Brief']")?.getAttribute("data-dim")).toBe("true");
+});
+
+it("folds older events of a chapter into N earlier events", async () => {
+  await open();
+  const fold = screen.getByText("1 earlier event").closest("details") as HTMLDetailsElement;
+  expect(fold.open).toBe(false);
+  expect(within(fold).getByRole("article", { name: "Findings from security-claude-1" })).toBeTruthy();
+});
+
+it("opens the fold that holds a deep-linked milestone", async () => {
+  const events: BoardEvent[] = [
+    { id: "e-1", type: "created", at: "2026-12-04T00:01:00Z", author: "observer", text: "Brief." },
+    { id: "e-2", type: "claim", at: "2026-12-04T00:02:00Z", author: "codex-a", text: "Claimed the task." },
+    { id: "e-3", type: "ask", at: "2026-12-04T00:03:00Z", author: "codex-a", ref: "Q-1", text: "Which file?" },
+    { id: "e-4", type: "review_verdict", at: "2026-12-04T00:05:00Z", author: "rev", verdict: "findings", sha: "aaaaaaa", text: "P1." },
+    ...[6, 7, 8].map((n): BoardEvent => ({ id: `e-${n}`, type: "post", at: `2026-12-04T00:0${n}:00Z`, author: "codex-a", text: `Post ${n}` })),
+  ];
+  await open({ events, detail: { ...snapshot.detail, state: "fixing" } }, "m-qa");
+  const target = document.getElementById("m-qa") as HTMLElement;
+  expect((target.closest("details") as HTMLDetailsElement).open).toBe(true);
+  await waitFor(() => expect(document.activeElement).toBe(target));
+});
+
+it("shows board-generated events as one line and keeps agent-written text as a message", async () => {
+  const events = eventsFromApi([
+    { board: "web", task_id: "T71", id: "e-1", created_at: "2026-12-06T00:01:00Z", type: "task.create", author: "lead", cause_id: null, payload: { text: "Brief." } },
+    { board: "web", task_id: "T71", id: "e-2", created_at: "2026-12-06T00:02:00Z", type: "claim", author: "builder", cause_id: null, payload: {} },
+    { board: "web", task_id: "T71", id: "e-3", created_at: "2026-12-06T00:03:00Z", type: "review.request", author: "builder", cause_id: null, payload: { commit: "d73092f9" } },
+  ] as PublicEvent[]);
+  await open({ events, detail: { ...snapshot.detail, state: "in_review" } });
+  expect(document.querySelector("[data-event=e-2]")?.textContent).toBe("BUbuilder claimed it00:02");
+  expect(document.querySelector("[data-event=e-3]")?.textContent).toBe("BUbuilder asked for review on d73092f00:03");
+  expect(document.querySelector("[data-event=e-3]")?.classList.contains("task-sys")).toBe(true);
+  expect(document.querySelector("[data-event=e-1] .task-body")?.textContent).toBe("Brief.");
+});
+
+it("folds a long brief after eight lines and opens it from the m-brief deep link", async () => {
+  const user = userEvent.setup();
+  const brief = Array.from({ length: 14 }, (_, i) => `Line ${i + 1}`).join("\n");
+  const events: BoardEvent[] = [{ id: "e-1", type: "created", at: "2026-12-04T00:01:00Z", author: "observer", text: brief }];
+  await open({ events, detail: { ...snapshot.detail, state: "ready" } });
+  const toggle = screen.getByRole("button", { name: /Show full brief/ });
+  expect(toggle.textContent).toBe("Show full brief14 lines");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")?.getAttribute("data-open")).toBe("false");
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  cleanup();
+  await open({ events, detail: { ...snapshot.detail, state: "ready" } }, "m-brief");
+  expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+});
+
+it("lists only served facts in the properties rail", async () => {
+  const withFile: BoardEvent = {
+    id: "e-2160", type: "post", at: "2026-12-04T00:40:00Z", author: "codex-a", text: "Notes.",
+    attachments: [{ id: "a-7", filename: "fold-notes.md", media_type: "text/markdown", byte_size: 2100, availability: "available" } as never],
+  };
+  await open({ events: [...snapshot.events, withFile] });
+  const rail = screen.getByRole("complementary", { name: "Properties" });
+  expect(within(rail).getByLabelText("Lead: observer")).toBeTruthy();
+  expect(within(rail).getByLabelText("Builder: codex-a")).toBeTruthy();
+  expect(within(rail).getByLabelText("Reviewer: reviewer-claude-1")).toBeTruthy();
+  expect(within(rail).getByRole("region", { name: "Review" }).textContent).toContain("410715bpassed");
+  expect(within(rail).getByRole("region", { name: "Pull request" }).textContent).toContain("54bddf8");
+  expect(within(rail).getByRole("link", { name: "fold-notes.md" }).getAttribute("href")).toBe("/tasks/T71#m-pr");
+  expect(rail.textContent).not.toMatch(/branch|\+\d+ −\d+/i);
+});
+
+it("renders every body through the body slot, so a Markdown renderer plugs in", async () => {
+  const source = createFixtureSource(snapshot);
+  render(
+    <BodyRenderer.Provider value={(text) => <p data-testid="md">{text.slice(0, 12)}</p>}>
+      <TaskView source={source} taskId="T71" anchor={null} nowMs={NOW} timeZone="UTC" />
+    </BodyRenderer.Provider>,
+  );
+  await screen.findByRole("heading", { level: 2, name: /Bind the window/ });
+  const bodies = screen.getAllByTestId("md");
+  expect(bodies.length).toBe(document.querySelectorAll(".task-body").length);
+  expect(bodies[0].textContent).toBe("Bind the win");
 });
 
 it("folds status chatter into a single collapsed line per run", async () => {
@@ -196,11 +297,13 @@ it("shows a clear message for a task that does not exist", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain("T999");
 });
 
-describe("the Next banner follows the task detail, not the events", () => {
+describe("the next step follows the task detail, not the events", () => {
   const base = { board: "web", task_id: "T71" };
   const ev = (n: number, rest: Omit<PublicEvent, "id" | "created_at" | "board" | "task_id">): PublicEvent =>
     ({ ...base, ...rest, id: `e-${n}`, created_at: `2026-12-06T00:${String(n % 60).padStart(2, "0")}:00Z` }) as PublicEvent;
   const detail = (patch: Partial<TaskDetail>): TaskDetail => ({ ...(snapshot.detail as TaskDetail), ...patch });
+  const next = () => screen.getByRole("note", { name: "What happens next" });
+  const current = () => [...screen.getByRole("list", { name: "Story" }).querySelectorAll("[aria-current='step']")].map((item) => item.textContent);
 
   it("names the replacement reviewer and the requested commit after a reviewer reassignment during review", async () => {
     const events = eventsFromApi([
@@ -213,89 +316,42 @@ describe("the Next banner follows the task detail, not the events", () => {
       ev(7, { type: "task.assign", author: "lead", cause_id: null, payload: { builder: "builder", reviewer: "rev-new" } }),
     ]);
     await open({ events, detail: detail({ state: "in_review", reviewer: "rev-new", next_to_act: "rev-new", review_request_id: "e-6", current_verdict: null, open_findings: [], open_decisions: [] }) });
-    const banner = screen.getByRole("region", { name: "What happens next" });
-    expect(banner.textContent).toContain("Next: rev-new reviews d8646bc.");
-
-    expect(document.querySelector("[data-event=e-7] .task-body .agent-name:last-child")?.textContent).toBe("rev-new");
-
-    expect(within(banner).getByText("No action from you")).toBeTruthy();
+    expect(next().textContent).toBe("Next: rev-new reviews d8646bc.");
+    expect(document.querySelector("[data-event=e-7] .task-sys-text .agent-name:last-child")?.textContent).toBe("rev-new");
+    expect(screen.queryByRole("region", { name: "Your decision" })).toBeNull();
   });
 
-  it("says cancelled on a history page that holds only the cancellation", async () => {
-    const events = eventsFromApi([ev(9, { type: "task.cancel", author: "lead", cause_id: null, payload: { reason: "Not needed." } })]);
-    await open({ events, detail: detail({ state: "cancelled", next_to_act: null, review_request_id: null, current_verdict: null, open_findings: [], open_decisions: [] }) });
-    const banner = screen.getByRole("region", { name: "What happens next" });
-    expect(within(banner).getByText("Cancelled: nothing left to do.")).toBeTruthy();
-    expect(within(banner).queryByText("Needs you")).toBeNull();
-  });
-});
-
-describe("the header and banner follow the fresh task detail", () => {
-  const base = { board: "web", task_id: "T71" };
-  const ev = (n: number, rest: Omit<PublicEvent, "id" | "created_at" | "board" | "task_id">): PublicEvent =>
-    ({ ...base, ...rest, id: `e-${n}`, created_at: `2026-12-06T00:${String(n % 60).padStart(2, "0")}:00Z` }) as PublicEvent;
-  const detail = (patch: Partial<TaskDetail>): TaskDetail => ({ ...(snapshot.detail as TaskDetail), ...patch });
-  const currentChip = () => {
-    const flow = screen.getByRole("list", { name: "Task flow" });
-    return [...flow.querySelectorAll("[aria-current='step']")].map((item) => item.textContent);
-  };
-
-  it("marks no current step on a cancellation-only page and shows the reason in the banner", async () => {
+  it("says cancelled, with a muted line, on a history page that holds only the cancellation", async () => {
     const events = eventsFromApi([ev(9, { type: "task.cancel", author: "lead", cause_id: null, payload: { reason: "Superseded by T95." } })]);
-    await open({ events, detail: detail({ state: "cancelled", next_to_act: null, review_request_id: null, current_verdict: null }) });
-    expect(currentChip()).toEqual([]);
-    const banner = screen.getByRole("region", { name: "What happens next" });
-    expect(banner.textContent).toContain("Superseded by T95.");
+    await open({ events, detail: detail({ state: "cancelled", next_to_act: null, review_request_id: null, current_verdict: null, open_findings: [], open_decisions: [] }) });
+    expect(next().textContent).toBe("Cancelled: nothing left to do.");
+    expect(current()).toEqual([]);
+    expect(document.querySelector(".task-line")?.getAttribute("data-tone")).toBe("muted");
+    expect(screen.getByRole("list", { name: "Story" }).textContent).toContain("Cancelled");
   });
 
-  it("takes the current step from the state on a page holding only the review request", async () => {
+  it("takes the current beat from the state on a page holding only the review request", async () => {
     const events = eventsFromApi([ev(30, { type: "review.request", author: "codex-a", cause_id: null, payload: { commit: "d8646bc" } })]);
     await open({ events, detail: detail({ state: "in_review", next_to_act: "reviewer-claude-1", review_request_id: "e-30", current_verdict: null }) });
-    expect(currentChip()).toEqual(["Verdict"]);
+    expect(current()).toEqual(["Reviewreviewer-claude-1"]);
+    expect(within(screen.getByRole("list", { name: "Story" })).getByRole("link", { name: /^Review/ }).getAttribute("href")).toBe("/tasks/T71#m-review");
   });
 
   it("names the people from the detail and refreshes them on a live reassignment", async () => {
     const source = await open();
-    expect(screen.getByLabelText("Build: codex-a")).toBeTruthy();
-    expect(screen.getByLabelText("Review: reviewer-claude-1")).toBeTruthy();
-    expect(screen.getByLabelText("Lead: observer")).toBeTruthy();
+    const rail = screen.getByRole("complementary", { name: "Properties" });
+    expect(within(rail).getByLabelText("Reviewer: reviewer-claude-1")).toBeTruthy();
     act(() => source.push("T71", { detail: detail({ state: "in_review", reviewer: "rev-new", next_to_act: "rev-new", current_verdict: null }) }));
-    expect(screen.getByLabelText("Review: rev-new")).toBeTruthy();
-    expect(screen.queryByLabelText("Review: reviewer-claude-1")).toBeNull();
+    expect(within(rail).getByLabelText("Reviewer: rev-new")).toBeTruthy();
+    expect(within(rail).queryByLabelText("Reviewer: reviewer-claude-1")).toBeNull();
+    expect(current()).toEqual(["ReviewPassed"]);
   });
 
-  it("states the known review result and the lead's handoff, without asking the owner yet", async () => {
-    await open();
-    const banner = screen.getByRole("region", { name: "What happens next" });
-    expect(banner.textContent).toContain("Review passed at 410715b. Next: observer. Your merge comes after.");
-    expect(banner.textContent).toContain("Join succeeds after the server accepts it");
-    expect(within(banner).queryByText("Needs you")).toBeNull();
-    expect(screen.queryByText("Your merge")).toBeNull();
-    expect(currentChip()).toEqual(["PR"]);
-  });
-
-  it("keeps the current chip's milestone link and marks it as the current step", async () => {
-    await open();
-    const flow = screen.getByRole("list", { name: "Task flow" });
-    const pr = within(flow).getByRole("link", { name: "PR" });
-    expect(pr.getAttribute("href")).toBe("#m-pr");
-    expect(pr.getAttribute("aria-current")).toBe("step");
-    expect(pr.getAttribute("data-state")).toBe("current");
-  });
-
-  it("shows a current chip with no milestone yet as plain text", async () => {
+  it("shows a beat with no milestone yet as plain text", async () => {
     const events = eventsFromApi([ev(30, { type: "review.request", author: "codex-a", cause_id: null, payload: { commit: "d8646bc" } })]);
     await open({ events, detail: detail({ state: "in_review", next_to_act: "reviewer-claude-1", review_request_id: "e-30", current_verdict: null }) });
-    const flow = screen.getByRole("list", { name: "Task flow" });
-    expect(within(flow).queryByRole("link", { name: "Verdict" })).toBeNull();
-    expect(within(flow).getByText("Verdict").getAttribute("aria-current")).toBe("step");
-  });
-
-  it("asks the owner for the merge only when the server names the owner next", async () => {
-    await open({ detail: detail({ next_to_act: "owner" }) });
-    const banner = screen.getByRole("region", { name: "What happens next" });
-    expect(banner.textContent).toContain("Review passed at 410715b. Next: your merge.");
-    expect(within(banner).getByText("Needs you")).toBeTruthy();
-    expect(screen.getByText("Your merge")).toBeTruthy();
+    const line = screen.getByRole("list", { name: "Story" });
+    expect(within(line).queryByRole("link", { name: /^Build/ })).toBeNull();
+    expect(within(line).queryByRole("link", { name: /^Brief/ })).toBeNull();
   });
 });
