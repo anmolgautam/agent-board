@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore, type AnchorHTMLAttributes, type ReactElement, type ReactNode } from "react";
+import { useMemo, useSyncExternalStore, type AnchorHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
 import type { ViewRoute, ViewTarget } from "./view-route";
 
 export type View = "workspace" | "activity" | "all" | "dashboard" | "agents" | "docs";
@@ -226,6 +226,7 @@ export function viewRouteOf(route: Route): ViewRoute {
 type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & {
   to: Partial<Route> & { view: View };
   children?: ReactNode;
+  ref?: Ref<HTMLAnchorElement>;
 };
 
 /** A real anchor. A plain left click navigates in the page; any modified click is the browser's. */

@@ -99,7 +99,9 @@
 .ab-where > .ab-detail { color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ab-ctx-right { margin-left: auto; display: flex; align-items: center; gap: 4px; color: var(--t3); }
 .ab-hint { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; color: var(--t3); font-size: var(--fs-12, 12px); }
-.ab-back { display: none; }
+.ab-back, .ab-phone { display: none; }
+.ab-arrows { display: flex; gap: 2px; }
+.ln-iconbtn:disabled { color: var(--hair-2); cursor: default; background: none; }
 
 /* ---------- Shell states ---------- */
 .ab-page { padding: 72px 48px 120px; max-width: 760px; }
@@ -130,6 +132,9 @@
 .ab-day-lab > span:first-child { color: var(--t2); }
 .ab-day-lab[data-end] { transform: translateX(-100%); justify-items: end; }
 .ab-day-lab:hover { background: var(--s3); }
+.ab-day-labs { list-style: none; margin: 0; padding: 0; }
+.ab-day-lab[data-quiet] { opacity: 0; }
+.ab-day-lab[data-quiet]:focus-visible, .ab-day-lab[data-quiet]:hover { opacity: 1; z-index: 1; background: var(--s3); }
 @keyframes ab-grow { from { transform: scaleX(0); } }
 @keyframes ab-in { from { opacity: 0; } }
 
@@ -145,7 +150,7 @@
   .ab-ctx { padding: 0 8px 0 4px; }
   .ab-ctx[data-centred] .ab-where { position: absolute; left: 50%; transform: translateX(-50%); }
   .ab-ctx:not([data-centred]) .ab-where { padding-left: 12px; }
-  .ab-back { display: inline-flex; color: var(--t2); }
+  .ab-back, .ab-phone { display: inline-flex; color: var(--t2); }
   .ab-hint, .ab-desk { display: none; }
   .ab-page { padding: 40px 20px 0; }
   .ab-skeleton { padding: 40px 20px; }

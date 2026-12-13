@@ -10,6 +10,7 @@ import {
   readStored,
   storeChoice,
 } from "../shell-size";
+import "../features/lane/lane.css";
 
 export type Pane = "tasks" | "workspace" | "board";
 
@@ -24,6 +25,9 @@ type Props = {
 };
 
 /**
+ * The three-column shell of the first owner page (rail, task list, selected view). Kept while the app and the
+ * component gallery still mount it; owner page v2 mounts `LaneShell` below instead.
+ *
  * Three columns: the rail, the task list and the selected view.
  * The centre width is a pixel value held in the CSS variable `--centre-w` and written through
  * the CSSOM, which the strict content security policy allows. A style attribute it would not.
@@ -160,6 +164,35 @@ export function AppShell({ left, centre, right, pane }: Props): ReactElement {
       <main data-pane="workspace" data-active={pane === "workspace"} aria-label="Selected view" className="panel scroll min-w-0">
         {right}
       </main>
+    </div>
+  );
+}
+type LaneShellProps = {
+  /** The lane slot: the only navigation on a desktop. Hidden on a phone, where the tab bar takes over. */
+  lane: ReactNode;
+  /** The contextual header, sticky at the top of the content. */
+  header: ReactNode;
+  /** The content slot: the open task, the all-clear page, Activity, All tasks, Agents or Dashboard. */
+  content: ReactNode;
+  /** The phone tab bar. Hidden on a desktop. */
+  tabBar: ReactNode;
+};
+
+/**
+ * Owner page v2: two columns, the lane and the content. The content column scrolls on its own and keeps the
+ * tab bar's height plus 32 px clear at the bottom on a phone. The layout lives in `features/lane/lane.css`.
+ */
+export function LaneShell({ lane, header, content, tabBar }: LaneShellProps): ReactElement {
+  return (
+    <div className="ab-shell">
+      <aside className="ab-lane" aria-label="Navigation" data-column="lane">
+        {lane}
+      </aside>
+      <main className="ab-main" data-column="content">
+        {header}
+        {content}
+      </main>
+      {tabBar}
     </div>
   );
 }

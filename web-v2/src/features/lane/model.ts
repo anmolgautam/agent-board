@@ -103,3 +103,10 @@ export function age(at: string | null, now: Date): string {
   if (gone < DAY) return `${Math.floor(gone / HOUR)}h`;
   return `${Math.floor(gone / DAY)}d`;
 }
+const FILTERS: ReadonlySet<string> = new Set<TaskFilter>(["needs_you", "ready", "in_motion", "stuck", "discussions", "done", "cancelled"]);
+
+/** The All tasks `group` in a view query (`Route.viewQuery`), when it is one the view knows. */
+export function filterFrom(viewQuery: string | null): TaskFilter | null {
+  const group = new URLSearchParams(viewQuery ?? "").get("group");
+  return group !== null && FILTERS.has(group) ? (group as TaskFilter) : null;
+}

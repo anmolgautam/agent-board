@@ -1,0 +1,166 @@
+// @vitest-environment happy-dom
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseRoute } from "../../app/router";
+import { LaneShell } from "../../components/app-shell";
+import { AllClear, mergeMarks } from "./all-clear";
+import { ContextHeader } from "./context-header";
+import { NOW } from "./fixtures";
+import { TabBar } from "./tab-bar";
+
+beforeEach(() => {
+  localStorage.clear();
+  window.history.replaceState(null, "", "/");
+});
+afterEach(cleanup);
+
+describe("LaneShell", () => {
+  it("puts the lane in a navigation column and the header above the content in main", () => {
+    render(<LaneShell lane={<p>lane</p>} header={<p>head</p>} content={<p>body</p>} tabBar={<p>tabs</p>} />);
+    expect(within(screen.getByRole("complementary", { name: "Navigation" })).getByText("lane")).toBeTruthy();
+    const main = screen.getByRole("main");
+    expect(main.textContent).toBe("headbody");
+    expect(within(main).queryByText("tabs")).toBeNull();
+    expect(screen.getByText("tabs")).toBeTruthy();
+  });
+});
+
+describe("ContextHeader", () => {
+  it("names a view and its detail", () => {
+    render(<ContextHeader title="Activity" detail="All tasks, newest first" />);
+    expect(screen.getByText("Activity").tagName).toBe("B");
+    expect(screen.getByText("All tasks, newest first")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Back to Workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Previous task/ })).toBeNull();
+  });
+
+  it("on a task: the T-number, previous and next, and a back link to Workspace for the phone", async () => {
+    const onPrev = vi.fn();
+    const onNext = vi.fn();
+    render(<ContextHeader title="T251" mono back onPrev={onPrev} onNext={onNext} />);
+    expect(screen.getByRole("link", { name: "Back to Workspace" }).getAttribute("href")).toBe("/");
+    await userEvent.click(screen.getByRole("button", { name: "Previous task, K" }));
+    await userEvent.click(screen.getByRole("button", { name: "Next task, J" }));
+    expect(onPrev).toHaveBeenCalledTimes(1);
+    expect(onNext).toHaveBeenCalledTimes(1);
+  });
+
+  it("an arrow with nowhere to go is disabled", () => {
+    render(<ContextHeader title="T251" mono onPrev={null} onNext={() => undefined} />);
+    expect((screen.getByRole("button", { name: "Previous task, K" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("TabBar", () => {
+  const bar = (path: string, search = "", needs: number | null = 2) =>
+    render(<TabBar route={parseRoute(path, search)} needsCount={needs} theme={<span>theme slot</span>} />);
+
+  it("has the five tabs, each a URL", () => {
+    bar("/");
+    const nav = screen.getByRole("navigation", { name: "Tabs" });
+    const links = within(nav).getAllByRole("link");
+    expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+      ["Workspace", "/"],
+      ["Needs you2", "/all?group=needs_you"],
+      ["Activity", "/activity"],
+      ["Tasks", "/all"],
+    ]);
+    expect(within(nav).getByRole("button", { name: "More" })).toBeTruthy();
+  });
+
+  it("marks the current tab: a task is Workspace, the needs-you filter is Needs you, any other filter is Tasks", () => {
+    const current = () => screen.getAllByRole("link").filter((link) => link.getAttribute("aria-current") === "page").map((link) => link.textContent);
+    const { unmount } = bar("/tasks/T251");
+    expect(current()).toEqual(["Workspace"]);
+    unmount();
+    const second = bar("/all", "?group=needs_you");
+    expect(current()).toEqual(["Needs you2"]);
+    second.unmount();
+    bar("/all", "?group=stuck");
+    expect(current()).toEqual(["Tasks"]);
+  });
+
+  it("shows the needs-you badge only for a known count above zero", () => {
+    const { unmount } = bar("/", "", 0);
+    expect(screen.getByRole("link", { name: "Needs you" }).textContent).toBe("Needs you");
+    unmount();
+    bar("/", "", null);
+    expect(screen.getByRole("link", { name: "Needs you" }).textContent).toBe("Needs you");
+  });
+
+  it("More opens Agents, Dashboard and the theme, and Escape closes it back onto the button", async () => {
+    const user = userEvent.setup();
+    bar("/agents");
+    const more = screen.getByRole("button", { name: "More" });
+    expect(more.getAttribute("aria-current")).toBe("page");
+    await user.click(more);
+    const menu = screen.getByRole("menu", { name: "More" });
+    expect(within(menu).getByRole("menuitem", { name: "Agents" }).getAttribute("href")).toBe("/agents");
+    expect(within(menu).getByRole("menuitem", { name: "Dashboard" }).getAttribute("href")).toBe("/dashboard");
+    expect(within(menu).getByText("theme slot")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(more);
+  });
+});
+
+describe("AllClear", () => {
+  const merges = [
+    { id: "T247", title: "Owner API for attachments", sha: "066ff91", at: new Date(2026, 11, 13, 9, 47).toISOString() },
+    { id: "T249", title: "Image lightbox with focus return", sha: "c47a2d1", at: new Date(2026, 11, 13, 10, 31).toISOString() },
+    { id: "T251", title: "Fold long briefs on the task page", sha: null, at: new Date(2026, 11, 13, 12, 58).toISOString() },
+  ];
+
+  it("says the owner is caught up and counts today's merges in words", () => {
+    render(<AllClear merges={merges} now={NOW} />);
+    expect(screen.getByRole("heading", { level: 1, name: "You're caught up." })).toBeTruthy();
+    expect(screen.getByText("Nothing needs you. Three merges today.")).toBeTruthy();
+  });
+
+  it("draws each merge on the day line as a link to its task, with time and SHA", () => {
+    render(<AllClear merges={merges} now={NOW} />);
+    const line = screen.getByRole("list", { name: "Today's merges, 09:00 to 13:00" });
+    const links = within(line).getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/tasks/T247", "/tasks/T249", "/tasks/T251"]);
+    expect(links[0]!.textContent).toBe("09:47066ff91");
+    expect(links[2]!.textContent).toBe("12:58T251");
+    expect(links[0]!.getAttribute("aria-label")).toBe("T247 Owner API for attachments, merged 09:47");
+  });
+
+  it("with no merges yet says so and draws no line", () => {
+    render(<AllClear merges={[]} now={NOW} />);
+    expect(screen.getByText("Nothing needs you. No merges yet today.")).toBeTruthy();
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  it("places merges along the day from the hour of the first one to now, latest last", () => {
+    const marks = mergeMarks(merges, NOW);
+    expect(marks.start).toBe("09:00");
+    expect(marks.items.map((mark) => Math.round(mark.x))).toEqual([20, 38, 99]);
+    expect(marks.items.map((mark) => mark.latest)).toEqual([false, false, true]);
+  });
+
+  it("keeps labels apart: a label too close to the next one hides, the latest always shows", () => {
+    const close = [
+      { id: "T1", title: "a", sha: "aaaaaaa", at: new Date(2026, 11, 13, 9, 0).toISOString() },
+      { id: "T2", title: "b", sha: "bbbbbbb", at: new Date(2026, 11, 13, 12, 50).toISOString() },
+      { id: "T3", title: "c", sha: "ccccccc", at: new Date(2026, 11, 13, 12, 55).toISOString() },
+    ];
+    expect(mergeMarks(close, NOW).items.map((mark) => mark.label)).toEqual([true, false, true]);
+  });
+
+  it("writes positions through the CSSOM, never a style attribute", () => {
+    const { container } = render(<AllClear merges={merges} now={NOW} />);
+    const dot = container.querySelector(".ab-day-dot") as HTMLElement;
+    expect(dot.style.getPropertyValue("--x")).toMatch(/%$/);
+  });
+});
+
+describe("TabBar keeps the board", () => {
+  it("every tab keeps the board in the URL", () => {
+    window.history.replaceState(null, "", "/?board=web");
+    render(<TabBar route={parseRoute("/", "?board=web")} needsCount={1} theme={null} />);
+    expect(screen.getByRole("link", { name: /Activity/ }).getAttribute("href")).toBe("/activity?board=web");
+  });
+});

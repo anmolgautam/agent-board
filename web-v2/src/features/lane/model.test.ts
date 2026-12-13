@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BUSY, LANE, NOW, task } from "./fixtures";
-import { age, laneSections, rowFacts, type LaneGroup } from "./model";
+import { age, filterFrom, laneSections, rowFacts, type LaneGroup } from "./model";
 
 const ctx = { lead: "claude-lead", now: NOW };
 
@@ -85,5 +85,15 @@ describe("age", () => {
     expect(age(null, NOW)).toBe("");
     expect(age("not a date", NOW)).toBe("");
     expect(age(new Date(NOW.getTime() + 60_000).toISOString(), NOW)).toBe("now");
+  });
+});
+
+describe("filterFrom", () => {
+  it("reads only a known All tasks group from the view query", () => {
+    expect(filterFrom("group=stuck&q=x")).toBe("stuck");
+    expect(filterFrom("q=x&group=needs_you")).toBe("needs_you");
+    expect(filterFrom("group=merged_today")).toBeNull();
+    expect(filterFrom("group=")).toBeNull();
+    expect(filterFrom(null)).toBeNull();
   });
 });

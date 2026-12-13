@@ -122,3 +122,61 @@ export function FoldedIssues({ issues }: { issues: Listed[] }): ReactElement | n
     </div>
   );
 }
+/* Owner page v2 states. Styles: features/lane/lane.css (loaded by the shell). */
+
+function Retry({ onRetry, retrying }: { onRetry: () => void; retrying: boolean }): ReactElement {
+  return (
+    <button type="button" className="ab-retry" onClick={retrying ? undefined : onRetry} aria-disabled={retrying || undefined}>
+      {retrying ? "Retrying…" : "Retry"}
+    </button>
+  );
+}
+
+/** The content area while its read loads: skeleton rows in the page's shape. No spinner, no sentence. */
+export function ContentSkeleton(): ReactElement {
+  return (
+    <div role="status" aria-label="Loading" className="ab-skeleton">
+      {Array.from({ length: 6 }, (_, index) => (
+        <span key={index} data-skeleton="" className="ln-bone" />
+      ))}
+    </div>
+  );
+}
+
+const clock = (date: Date) => date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+/**
+ * The feed is stale or the board is offline: what is shown is kept, with the time of the last successful read
+ * (never the time of the latest work event) and a Retry.
+ */
+export function StaleNotice({ offline, updatedAt, onRetry, retrying }: { offline: boolean; updatedAt: Date | null; onRetry: () => void; retrying: boolean }): ReactElement {
+  return (
+    <div role="status" className="ab-stale">
+      <span>{offline ? "Board offline." : "Could not refresh."}</span>
+      {updatedAt !== null ? <span className="ln-mono">Updated {clock(updatedAt)}</span> : null}
+      <Retry onRetry={onRetry} retrying={retrying} />
+    </div>
+  );
+}
+
+/** A board with no tasks: one line and the command that opens the first one. */
+export function EmptyBoard({ board }: { board: string }): ReactElement {
+  return (
+    <section className="ab-page" aria-labelledby="ab-empty-h">
+      <h1 id="ab-empty-h">Open your first task</h1>
+      <p className="ab-lede">The lead opens tasks from the command line. Agents pick them up here.</p>
+      <code className="ab-cmd">{`board task create ${board} --brief "…"`}</code>
+    </section>
+  );
+}
+
+/** A read the page needs has failed: what happened, what to do, and Retry. */
+export function ErrorPage({ title, detail, onRetry, retrying }: { title: string; detail: string; onRetry: () => void; retrying: boolean }): ReactElement {
+  return (
+    <section role="alert" className="ab-page">
+      <h1>{title}</h1>
+      <p className="ab-lede">{detail}</p>
+      <Retry onRetry={onRetry} retrying={retrying} />
+    </section>
+  );
+}
