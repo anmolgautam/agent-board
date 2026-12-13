@@ -1,8 +1,5 @@
 /* Preview only: a stand-in frame (lane and header belong to U3) and a stand-in five-dot glyph (U4). */
-body {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-}
+body { -webkit-font-smoothing: antialiased; }
 .pv-app { display: grid; grid-template-columns: 288px minmax(0, 1fr); min-height: 100dvh; }
 .pv-lane { background: var(--s1); border-right: 1px solid var(--hair); }
 .pv-lane-head { height: 52px; border-bottom: 1px solid var(--hair); display: flex; align-items: center; padding: 0 20px; color: var(--t3); font-size: var(--fs-12); }

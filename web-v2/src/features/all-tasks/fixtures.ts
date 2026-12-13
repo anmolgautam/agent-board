@@ -46,9 +46,6 @@ export const MOCK_ROWS: TaskSummary[] = (
 /** Group counts of the mock's #tasks state. */
 export const MOCK_COUNTS = { all: 98, needs_you: 2, in_motion: 6, stuck: 1, discussions: 1, ready: 9, done: 54, cancelled: 28 };
 
-/** Group counts of the mock's #busy state (73 open, 167 total). */
-export const BUSY_COUNTS = { all: 167, needs_you: 7, in_motion: 48, stuck: 4, discussions: 3, ready: 21, done: 66, cancelled: 28 };
-
 const TITLES = [
   "Trim the event payload on the wire",
   "Sticky chapter headings in Activity",
