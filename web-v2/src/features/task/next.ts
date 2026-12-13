@@ -109,7 +109,8 @@ function stateStep(detail: TaskDetail, facts: HistoryFacts): { lead: string; det
     }
     case "done":
       if (facts.closedWithoutMerge !== undefined) return { lead: "Closed without merge.", detail: facts.closedWithoutMerge };
-      return { lead: facts.merged === true ? "Done: merged." : "Done." };
+      // Merged says nothing here: the complete story line says it, as in the mock.
+      return { lead: facts.merged === true ? "" : "Done." };
     case "cancelled":
       return { lead: "Cancelled: nothing left to do.", detail: facts.cancelReason };
   }

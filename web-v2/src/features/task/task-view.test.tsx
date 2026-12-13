@@ -230,7 +230,14 @@ it("folds a long brief after eight lines and opens it from the m-brief deep link
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
   cleanup();
   await open({ events, detail: { ...snapshot.detail, state: "ready" } }, "m-brief");
-  expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("button", { name: /Fold brief/ }).getAttribute("aria-expanded")).toBe("true");
+});
+
+it("names the open brief's toggle Fold brief and keeps its line count, as the mock does", async () => {
+  const brief = Array.from({ length: 14 }, (_, i) => `Line ${i + 1}`).join("\n");
+  await open({ events: [{ id: "e-1", type: "created", at: "2026-12-04T00:01:00Z", author: "observer", text: brief }], detail: { ...snapshot.detail, state: "ready" } });
+  await userEvent.setup().click(screen.getByRole("button", { name: /Show full brief/ }));
+  expect(screen.getByRole("button", { name: /Fold brief/ }).textContent).toBe("Fold brief14 lines");
 });
 
 describe("the brief folds by the lines it renders to", () => {
@@ -557,7 +564,7 @@ describe("a long history stays cheap and steady", () => {
     const body = section.querySelector("[data-event=e-1] .task-body") as HTMLElement;
     expect(body.closest("details")).toBeNull();
     expect(body.textContent).toContain("Line 14");
-    expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: /Fold brief/ }).getAttribute("aria-expanded")).toBe("true");
   });
 });
 
@@ -955,6 +962,28 @@ describe("the next step follows the task detail, not the events", () => {
     expect(next().textContent).toBe("Next: rev-new reviews d8646bc.");
     expect(document.querySelector("[data-event=e-7] .task-sys-text .agent-name:last-child")?.textContent).toBe("rev-new");
     expect(screen.queryByRole("region", { name: "Your decision" })).toBeNull();
+  });
+
+  it("shows a verdict's commit as seven characters, the full SHA on hover", async () => {
+    const sha = "0000000000000000000000000000000000000004";
+    const events = eventsFromApi([
+      ev(1, { type: "task.create", author: "lead", cause_id: null, payload: { text: "Brief." } }),
+      ev(4, { type: "verdict", author: "rev", cause_id: null, payload: { commit: sha, result: "pass", text: "Checked." } }),
+    ]);
+    await open({ events, detail: detail({ state: "passed_review", next_to_act: "lead", review_request_id: null, current_verdict: null, open_findings: [], open_decisions: [] }) });
+    const tag = document.querySelector("[data-event=e-4] .task-sha") as HTMLElement;
+    expect(tag.textContent).toBe("0000000");
+    expect(tag.getAttribute("title")).toBe(sha);
+  });
+
+  it("says nothing in the byline once a task is merged: the complete story line says it, as in the mock", async () => {
+    const events = eventsFromApi([
+      ev(1, { type: "task.create", author: "lead", cause_id: null, payload: { text: "Brief." } }),
+      ev(8, { type: "task.done", author: "lead", cause_id: null, payload: { merged_commit: "abc1234ffff" } } as never),
+    ]);
+    await open({ events, detail: detail({ state: "done", next_to_act: null, review_request_id: null, current_verdict: null, open_findings: [], open_decisions: [] }) });
+    expect(document.querySelector(".task-line")?.getAttribute("data-tone")).toBe("complete");
+    expect(screen.queryByRole("note", { name: "What happens next" })).toBeNull();
   });
 
   it("says cancelled, with a muted line, on a history page that holds only the cancellation", async () => {

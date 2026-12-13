@@ -164,7 +164,7 @@ function Verdict({ entry, ctx }: { entry: Extract<Entry, { type: "finding" | "ve
         {pass ? "Passed" : "Findings"}
       </span>
       {event.counts !== undefined && <CountsLine counts={event.counts} />}
-      {event.sha !== undefined && <span className="task-sha">{event.sha}</span>}
+      {event.sha !== undefined && <span className="task-sha" title={event.sha}>{event.sha.slice(0, 7)}</span>}
     </>
   );
   return (
@@ -421,8 +421,8 @@ function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
       </div>
       {fold && (
         <button type="button" className="task-unfold" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-          <span>{open ? "Show less" : "Show full brief"}</span>
-          {!open && <span className="task-mono">{lines === 1 ? "1 line" : `${lines} lines`}</span>}
+          <span>{open ? "Fold brief" : "Show full brief"}</span>
+          <span className="task-mono">{lines === 1 ? "1 line" : `${lines} lines`}</span>
         </button>
       )}
     </div>

@@ -125,7 +125,7 @@ const cases: Case[] = [
     want: { lead: "Closed without merge.", detail: "Already resolved", needsOwner: false },
   },
   { name: "done, close event not loaded yet", detail: detail({ state: "done", current_verdict: pass }), want: { lead: "Done.", detail: "", needsOwner: false } },
-  { name: "done, merge event loaded", detail: detail({ state: "done", current_verdict: pass }), facts: { merged: true }, want: { lead: "Done: merged.", detail: "", needsOwner: false } },
+  { name: "done, merge event loaded", detail: detail({ state: "done", current_verdict: pass }), facts: { merged: true }, want: { lead: "", detail: "", needsOwner: false } },
   {
     name: "cancelled, even with a decision still listed",
     detail: detail({ state: "cancelled", open_decisions: [decision], next_to_act: "owner" }),

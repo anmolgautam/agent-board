@@ -97,6 +97,9 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-line[data-tone="closed"] .task-beat-node::before, .task-line[data-tone="muted"] .task-beat-node::before { background: var(--t3); }
 .task-line[data-tone="muted"] .task-beat[data-state="upcoming"] .task-beat-node::before { background: var(--task-bg); }
 .task-beat[data-ripple="true"] .task-beat-node { animation: task-ripple 600ms var(--task-ease) 1 both; }
+/* A merged line ends on a large filled node, its Merge label at full contrast. */
+.task-line[data-tone="complete"] .task-beat[data-pos="4"] .task-beat-node::before { width: 14px; height: 14px; background: var(--t1); }
+.task-line[data-tone="complete"] .task-beat[data-pos="4"] .task-beat-label { color: var(--t1); }
 .task-beat-label { display: block; margin-top: 8px; font-weight: 500; color: var(--t2); overflow: hidden; text-overflow: ellipsis; }
 .task-beat[data-state="current"] .task-beat-label { color: var(--t1); }
 .task-beat[data-owner="true"] .task-beat-label, .task-beat[data-owner="true"] .task-beat-fact { color: var(--owner); }
@@ -109,7 +112,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 @keyframes task-ripple { 0% { box-shadow: var(--task-ripple-from); } 100% { box-shadow: var(--task-ripple-to); } }
 
 /* The decision card: the only card on the page. */
-.task-decision { margin-top: 28px; border: 1px solid var(--owner-line); border-radius: var(--radius-panel); background: var(--s2); }
+.task-decision { margin-top: 28px; border: 1px solid var(--owner-line); border-radius: var(--radius-panel); background: var(--s2); box-shadow: var(--card-shadow); }
 .task-dec-top { display: flex; align-items: baseline; gap: 12px; padding: 16px 20px 0; }
 .task-dec-title { margin: 0; font-size: var(--fs-18); line-height: 1.25; font-weight: 600; letter-spacing: -0.012em; }
 .task-dec-id { margin-left: auto; color: var(--t3); }
@@ -250,6 +253,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-prop ul { display: grid; margin: 0; padding: 0; list-style: none; }
 .task-prop-row { display: flex; align-items: center; gap: 10px; min-height: 28px; min-width: 0; color: var(--t1); }
 .task-prop-icon { color: var(--t3); }
+.task-prop .agent-name { font-weight: 400; }
 .task-prop-note { margin-left: auto; padding-left: 8px; color: var(--t3); font-size: var(--fs-12); white-space: nowrap; }
 .task-prop-note[data-tone="pass"] { color: var(--pass); }
 .task-prop-link { text-decoration: none; border-radius: var(--radius-row); }

@@ -107,7 +107,7 @@ function holds(story: Story, type: BoardEvent["type"]): boolean {
 function nextLine(detail: TaskDetail, next: Next, story: Story, ownerNext: boolean): string | null {
   if (ownerNext) return null;
   if (detail.state === "cancelled" && next.detail !== "" && !holds(story, "cancel")) return `Cancelled: ${next.detail}`;
-  return next.lead;
+  return next.lead === "" ? null : next.lead;
 }
 
 function Loading({ taskId }: { taskId: string }): ReactElement {

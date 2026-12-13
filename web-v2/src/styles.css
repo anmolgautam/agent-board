@@ -30,6 +30,8 @@
   --owner-line: rgb(47 79 196 / 0.34);
   --panel-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
   --pop-shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 8px 24px -8px rgb(0 0 0 / 0.14);
+  /* The lift of the page's one card (the decision card), as in the mock. */
+  --card-shadow: 0 1px 0 rgb(40 36 28 / .04), 0 12px 32px -16px rgb(40 36 28 / .22);
   --scrim: rgb(0 0 0 / 0.4);
   --radius-panel: 14px;
   --radius-card: 10px;
@@ -80,6 +82,7 @@
   --owner-line: rgb(143 167 255 / 0.36);
   --panel-shadow: none;
   --pop-shadow: 0 0 0 1px rgb(255 255 255 / 0.08), 0 12px 32px -8px rgb(0 0 0 / 0.6);
+  --card-shadow: inset 0 1px 0 rgb(255 255 255 / .05), 0 16px 40px -20px rgb(0 0 0 / .7);
   --scrim: rgb(0 0 0 / 0.55);
   --av-tint: 12%;
   --dot-sat: 55%;

@@ -82,3 +82,29 @@ it("on phones the brief's Show full brief control sits under the author, as in t
   const toggle = rules(css).find(([selector]) => selector === ".task-brief > .task-unfold")?.[1] ?? "";
   expect(/margin-left:\s*(-\d+)px/.exec(toggle)?.[1]).toBe(`-${indent}`);
 });
+
+it("lifts the decision card, the page's one card, with the shared card shadow", () => {
+  expect(rules(css).find(([selector]) => selector === ".task-decision")?.[1]).toMatch(/box-shadow:\s*var\(--card-shadow\)/);
+});
+
+it("ends a merged story line on a large filled node with a full-contrast Merge label", () => {
+  const node = rules(css).find(([selector]) => selector === '.task-line[data-tone="complete"] .task-beat[data-pos="4"] .task-beat-node::before')?.[1] ?? "";
+  expect(node).toMatch(/width:\s*14px/);
+  expect(node).toMatch(/height:\s*14px/);
+  expect(node).toMatch(/background:\s*var\(--t1\)/);
+  const label = rules(css).find(([selector]) => selector === '.task-line[data-tone="complete"] .task-beat[data-pos="4"] .task-beat-label')?.[1] ?? "";
+  expect(label).toMatch(/color:\s*var\(--t1\)/);
+});
+
+it("sets rail people names at regular weight", () => {
+  expect(rules(css).find(([selector]) => selector === ".task-prop .agent-name")?.[1]).toMatch(/font-weight:\s*400/);
+});
+
+it("defines the mock's card shadow token for both themes", () => {
+  const tokens = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+  const shadows = [...tokens.matchAll(/--card-shadow:\s*([^;]+);/g)].map((match) => match[1].trim());
+  expect(shadows).toEqual([
+    "0 1px 0 rgb(40 36 28 / .04), 0 12px 32px -16px rgb(40 36 28 / .22)",
+    "inset 0 1px 0 rgb(255 255 255 / .05), 0 16px 40px -20px rgb(0 0 0 / .7)",
+  ]);
+});
