@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import type { TaskDetail, TaskState } from "./api-types";
+import { BEATS, BEAT_OF_STAGE, pageBeats, rowProgress } from "./beats";
+import fixture from "./fixture/t71.json";
+import { buildStory } from "./story-model";
+import { STAGES, type BoardEvent, type TaskSnapshot } from "./types";
+
+const snapshot = fixture as TaskSnapshot;
+const detail = (patch: Partial<TaskDetail>): TaskDetail => ({ ...(snapshot.detail as TaskDetail), ...patch });
+
+describe("five beats group the nine stages for display", () => {
+  it("maps every stage to the spec's beat", () => {
+    expect(BEATS).toEqual(["brief", "claim", "build", "review", "merge"]);
+    expect(STAGES.map((stage) => `${stage}:${BEAT_OF_STAGE[stage]}`)).toEqual([
+      "brief:brief",
+      "claim:claim",
+      "qa:build",
+      "review:review",
+      "findings:build",
+      "fix:build",
+      "verdict:review",
+      "pr:merge",
+      "merge:merge",
+    ]);
+  });
+});
+
+describe("row progress comes from the state alone", () => {
+  const states = (state: TaskState, ownerNext = false) => rowProgress(state, ownerNext).beats.join(" ");
+
+  it("maps each state to its current beat", () => {
+    expect(states("ready")).toBe("current upcoming upcoming upcoming upcoming");
+    expect(states("building")).toBe("done done current upcoming upcoming");
+    expect(states("fixing")).toBe("done done current upcoming upcoming");
+    expect(states("blocked_owner")).toBe("done done current upcoming upcoming");
+    expect(states("stale")).toBe("done current upcoming upcoming upcoming");
+    expect(states("in_review")).toBe("done done done current upcoming");
+    expect(states("passed_review")).toBe("done done done current upcoming");
+    expect(states("done")).toBe("done done done done done");
+  });
+
+  it("marks owner next, a finished line and a cancelled line", () => {
+    expect(rowProgress("blocked_owner", true).tone).toBe("owner");
+    expect(rowProgress("building").tone).toBe("normal");
+    expect(rowProgress("done").tone).toBe("complete");
+    expect(rowProgress("cancelled").tone).toBe("muted");
+    expect(rowProgress("done", true).tone).toBe("complete");
+  });
+});
+
+describe("page beats", () => {
+  const story = buildStory(snapshot.events);
+
+  it("fills to the state's beat, links each beat to its first milestone and states real facts", () => {
+    const beats = pageBeats({ detail: detail({}), story, events: snapshot.events, timeZone: "UTC" });
+    expect(beats.tone).toBe("normal");
+    expect(beats.nodes.map((node) => `${node.beat}:${node.state}`)).toEqual([
+      "brief:done",
+      "claim:done",
+      "build:done",
+      "review:current",
+      "merge:upcoming",
+    ]);
+    expect(beats.nodes.map((node) => node.anchor)).toEqual(["m-brief", "m-claim", "m-qa", "m-review", "m-pr"]);
+    expect(beats.nodes[0].fact).toEqual({ text: "23:11", mono: true });
+    expect(beats.nodes[2].fact).toEqual({ text: "2 commits" });
+    expect(beats.nodes[3].fact).toEqual({ text: "Passed" });
+    expect(beats.nodes[4].fact).toEqual({ text: "observer" });
+  });
+
+  it("reads You on the current node when an owner decision is open", () => {
+    const open = detail({
+      state: "blocked_owner",
+      open_decisions: [{ decision_id: "D-12", event_id: "e-9", options: [], question: "Ship it?", recommendation: "" }],
+    });
+    const beats = pageBeats({ detail: open, story, events: snapshot.events });
+    expect(beats.tone).toBe("owner");
+    const current = beats.nodes.find((node) => node.state === "current");
+    expect(current?.beat).toBe("build");
+    expect(current?.fact).toEqual({ text: "Your decision", short: "You", owner: true });
+  });
+
+  it("shows a complete line with the merge SHA for a merged task", () => {
+    const merged: BoardEvent = { id: "e-2150", type: "merge", at: "2026-12-04T01:00:00Z", author: "observer", sha: "54bddf8", text: "Merged." };
+    const events = [...snapshot.events, merged];
+    const beats = pageBeats({ detail: detail({ state: "done", next_to_act: null }), story: buildStory(events), events });
+    expect(beats.tone).toBe("complete");
+    expect(beats.nodes.every((node) => node.state === "done")).toBe(true);
+    expect(beats.nodes[4].fact).toEqual({ text: "54bddf8", mono: true });
+  });
+
+  it("shows a complete but muted line that says Closed for a close without merge", () => {
+    const closed: BoardEvent = { id: "e-2150", type: "merge", at: "2026-12-04T01:00:00Z", author: "observer", reason: "", text: "Closed without merge" };
+    const events = [...snapshot.events, closed];
+    const beats = pageBeats({ detail: detail({ state: "done", next_to_act: null }), story: buildStory(events), events });
+    expect(beats.tone).toBe("closed");
+    expect(beats.nodes.every((node) => node.state === "done")).toBe(true);
+    expect(beats.nodes[4].fact).toEqual({ text: "Closed" });
+  });
+
+  it("shows a muted line that says Cancelled for a cancelled task", () => {
+    const events = snapshot.events.slice(0, 4);
+    const beats = pageBeats({ detail: detail({ state: "cancelled", next_to_act: null }), story: buildStory(events), events });
+    expect(beats.tone).toBe("muted");
+    expect(beats.nodes.map((node) => node.state)).toEqual(["done", "done", "upcoming", "upcoming", "upcoming"]);
+    expect(beats.nodes[4].fact).toEqual({ text: "Cancelled" });
+  });
+
+  it("names who acts on the current beat when history has no fact for it", () => {
+    const events = snapshot.events.slice(0, 3);
+    const beats = pageBeats({ detail: detail({ state: "building", next_to_act: "codex-a" }), story: buildStory(events), events });
+    expect(beats.nodes[2]).toMatchObject({ beat: "build", state: "current", fact: { text: "codex-a" } });
+    expect(beats.nodes[2].anchor).toBeUndefined();
+  });
+});

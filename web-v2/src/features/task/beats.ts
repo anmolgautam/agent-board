@@ -1,0 +1,178 @@
+import type { TaskDetail, TaskState } from "./api-types";
+import { formatClock } from "./format";
+import { isCloseWithoutMerge, type Story } from "./story-model";
+import type { BoardEvent, Stage } from "./types";
+
+/**
+ * The five beats every task's story is told in. A display grouping only: the nine stages, their
+ * milestone anchors and the API stay as they are.
+ */
+export type Beat = "brief" | "claim" | "build" | "review" | "merge";
+
+export const BEATS: readonly Beat[] = ["brief", "claim", "build", "review", "merge"];
+
+export const BEAT_LABEL: Record<Beat, string> = { brief: "Brief", claim: "Claim", build: "Build", review: "Review", merge: "Merge" };
+
+export const BEAT_OF_STAGE: Record<Stage, Beat> = {
+  brief: "brief",
+  claim: "claim",
+  qa: "build",
+  findings: "build",
+  fix: "build",
+  review: "review",
+  verdict: "review",
+  pr: "merge",
+  merge: "merge",
+};
+
+export type BeatState = "done" | "current" | "upcoming";
+
+/**
+ * `owner`: an owner decision is open. `complete`: merged. `closed`: done without a merge, a complete
+ * but muted line. `muted`: cancelled.
+ */
+export type LineTone = "normal" | "owner" | "complete" | "closed" | "muted";
+
+export interface RowProgress {
+  beats: BeatState[];
+  tone: LineTone;
+}
+
+/**
+ * The current beat for a state, from the state alone (the spec's row rule: a summary exposes no
+ * history). Null for a finished task. Stale is a claim that expired, so it sits at Claim.
+ */
+function beatOfState(state: TaskState): number | null {
+  switch (state) {
+    case "ready":
+      return 0;
+    case "stale":
+      return 1;
+    case "building":
+    case "fixing":
+    case "blocked_owner":
+      return 2;
+    case "in_review":
+    case "passed_review":
+      return 3;
+    case "done":
+    case "cancelled":
+      return null;
+  }
+}
+
+function statesUpTo(current: number): BeatState[] {
+  return BEATS.map((_, index) => (index < current ? "done" : index === current ? "current" : "upcoming"));
+}
+
+/** The five-dot row glyph's progress. `ownerNext` is true only for an open owner decision. */
+export function rowProgress(state: TaskState, ownerNext = false): RowProgress {
+  if (state === "done") return { beats: statesUpTo(BEATS.length), tone: "complete" };
+  if (state === "cancelled") return { beats: statesUpTo(-1).map(() => "upcoming"), tone: "muted" };
+  const current = beatOfState(state) ?? 0;
+  return { beats: statesUpTo(current), tone: ownerNext ? "owner" : "normal" };
+}
+
+export interface BeatFact {
+  text: string;
+  /** A shorter form for narrow screens. */
+  short?: string;
+  /** SHAs and times are set in mono. */
+  mono?: boolean;
+  /** The owner's turn: drawn in the owner colour. */
+  owner?: boolean;
+}
+
+export interface BeatNode {
+  beat: Beat;
+  state: BeatState;
+  /** The first milestone of this beat, when history has one. */
+  anchor?: string;
+  fact?: BeatFact;
+}
+
+export interface PageBeats {
+  nodes: BeatNode[];
+  tone: LineTone;
+}
+
+export interface PageBeatsInput {
+  detail: TaskDetail;
+  story: Story;
+  events: readonly BoardEvent[];
+  timeZone?: string;
+}
+
+function commitCount(events: readonly BoardEvent[]): number {
+  const shas = new Set<string>();
+  for (const event of events) {
+    if ((event.type === "review_request" || event.type === "fix_ready") && event.sha !== undefined) shas.add(event.sha);
+  }
+  return shas.size;
+}
+
+/** What history can say about each beat. Only real facts: a time, a commit count, a verdict, a SHA. */
+function historyFact(beat: Beat, input: PageBeatsInput, startAt: string | undefined): BeatFact | undefined {
+  const { events, timeZone } = input;
+  switch (beat) {
+    case "brief":
+    case "claim":
+      return startAt === undefined ? undefined : { text: formatClock(startAt, timeZone), mono: true };
+    case "build": {
+      const count = commitCount(events);
+      return count === 0 ? undefined : { text: count === 1 ? "1 commit" : `${count} commits` };
+    }
+    case "review": {
+      const verdict = [...events].reverse().find((event) => event.type === "review_verdict");
+      if (verdict === undefined) return undefined;
+      return { text: verdict.verdict === "pass" ? "Passed" : "Findings" };
+    }
+    case "merge": {
+      const merge = [...events].reverse().find((event) => event.type === "merge" && !isCloseWithoutMerge(event));
+      return merge?.sha === undefined ? undefined : { text: merge.sha.slice(0, 7), mono: true };
+    }
+  }
+}
+
+/** Fixed facts for a finished line, and the lead on Merge once the review passed. */
+function finishFact(beat: Beat, detail: TaskDetail, tone: LineTone): BeatFact | undefined {
+  if (beat !== "merge") return undefined;
+  if (tone === "closed") return { text: "Closed" };
+  if (tone === "muted") return { text: "Cancelled" };
+  if (detail.state === "passed_review" && detail.coordinator !== null) return { text: detail.coordinator };
+  return undefined;
+}
+
+function toneOf(detail: TaskDetail, events: readonly BoardEvent[]): LineTone {
+  if (detail.state === "cancelled") return "muted";
+  if (detail.state === "done") return events.some(isCloseWithoutMerge) ? "closed" : "complete";
+  return detail.open_decisions.length > 0 ? "owner" : "normal";
+}
+
+/**
+ * The task page's story line. The server's state picks the current beat (the same rule as the row
+ * glyph); history only supplies anchors and facts. A cancelled task keeps the beats it reached.
+ */
+export function pageBeats(input: PageBeatsInput): PageBeats {
+  const { detail, story } = input;
+  const tone = toneOf(detail, input.events);
+  const first = new Map<Beat, { anchor: string; startAt: string }>();
+  for (const group of story.groups) {
+    const beat = BEAT_OF_STAGE[group.stage];
+    if (!first.has(beat)) first.set(beat, { anchor: group.anchor, startAt: group.startAt });
+  }
+  const current = beatOfState(detail.state);
+  const nodes = BEATS.map((beat, index): BeatNode => {
+    const reached = first.get(beat);
+    let state: BeatState;
+    if (tone === "complete" || tone === "closed") state = "done";
+    else if (tone === "muted") state = reached === undefined ? "upcoming" : "done";
+    else state = index < (current ?? 0) ? "done" : index === current ? "current" : "upcoming";
+
+    let fact = finishFact(beat, detail, tone) ?? (state === "upcoming" ? undefined : historyFact(beat, input, reached?.startAt));
+    if (state === "current" && tone === "owner") fact = { text: "Your decision", short: "You", owner: true };
+    else if (state === "current" && fact === undefined && detail.next_to_act !== null) fact = { text: detail.next_to_act };
+    return { beat, state, ...(reached === undefined ? {} : { anchor: reached.anchor }), ...(fact === undefined ? {} : { fact }) };
+  });
+  return { nodes, tone };
+}
