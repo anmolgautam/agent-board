@@ -27,8 +27,8 @@ const seed = ([id, title, state, minutes, builder, reviewer, extra = {}]: Seed):
 export const MOCK_ROWS: TaskRow[] = (
   [
     ["T256", "Compact rows on the agent roster", "building", 2, "gemini-designer", null],
-    ["T251", "Fold long briefs on the task page", "blocked_owner", 4, "grok-builder", "codex-coordinator"],
-    ["T254", "Remember fold state per task", "blocked_owner", 8, "claude-lead", null],
+    ["T251", "Fold long briefs on the task page", "blocked_owner", 4, "grok-builder", "codex-coordinator", { owner_next: true }],
+    ["T254", "Remember fold state per task", "blocked_owner", 8, "claude-lead", null, { owner_next: true }],
     ["T253", "Render Markdown in the file preview", "in_review", 9, "claude-builder", "claude-lead"],
     ["T232", "Product discussion: shared project memory", "building", 10, "claude-lead", "codex-coordinator", { task_group: "discussion" }],
     ["T252", "Group results in the search palette", "building", 21, "claude-builder", null],

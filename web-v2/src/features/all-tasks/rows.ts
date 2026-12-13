@@ -1,8 +1,11 @@
 // What one All tasks row says: the state word, people, merge commit and age. Pure, so it is tested alone.
 import type { TaskSummary } from "../../data";
 
-/** A task summary with the two fields the task-list read adds for this view (optional until every board serves them). */
-export type TaskRow = TaskSummary & { task_group?: string | null; merged_commit?: string | null };
+/**
+ * A task summary with the fields the task-list read adds for this view (optional until every board serves them).
+ * `owner_next` is the read's Needs you predicate (an open owner decision); it is the only source of "Asks you".
+ */
+export type TaskRow = TaskSummary & { task_group?: string | null; merged_commit?: string | null; owner_next?: boolean };
 
 /** `owner` and `stuck` are the only coloured words; `muted` is for finished rows. */
 export type Tone = "plain" | "owner" | "stuck" | "muted";
@@ -13,31 +16,41 @@ const WORDS: Record<TaskSummary["state"], string> = {
   fixing: "Fixing",
   in_review: "Review",
   passed_review: "Ready to merge",
-  blocked_owner: "Asks you",
-  stale: "Stuck",
+  blocked_owner: "Blocked",
+  stale: "Claim expired",
   done: "Closed",
   cancelled: "Cancelled",
 };
 
 export const isDiscussion = (task: TaskRow): boolean => task.task_group === "discussion";
 
-/** One word for where the task is. Owner-next and Stuck win over Discussion; a finished task says how it ended. */
+/**
+ * One word for where the task is. "Asks you" and the owner colour come only from `owner_next`, never from the
+ * state: a blocked task may be waiting on an agent. Owner-next and a stale claim win over Discussion; a finished
+ * task says how it ended.
+ */
 export function stateWord(task: TaskRow): { word: string; tone: Tone } {
+  if (task.owner_next === true && task.state !== "done" && task.state !== "cancelled") return { word: "Asks you", tone: "owner" };
   switch (task.state) {
-    case "blocked_owner":
-      return { word: WORDS.blocked_owner, tone: "owner" };
     case "stale":
       return { word: WORDS.stale, tone: "stuck" };
     case "done":
       return { word: task.merged_commit ? "Merged" : WORDS.done, tone: "muted" };
     case "cancelled":
       return { word: WORDS.cancelled, tone: "muted" };
+    case "blocked_owner":
+      return { word: WORDS.blocked_owner, tone: "plain" };
     default:
       return { word: isDiscussion(task) ? "Discussion" : WORDS[task.state], tone: "plain" };
   }
 }
 
 export type RowKind = "open" | "done" | "cancelled";
+
+/** The title, or the task ID when the title is blank (the phone row hides the T-number). */
+export function rowTitle(task: TaskRow): string {
+  return task.title.trim() === "" ? task.id : task.title;
+}
 
 export function rowKind(task: TaskRow): RowKind {
   return task.state === "done" || task.state === "cancelled" ? task.state : "open";

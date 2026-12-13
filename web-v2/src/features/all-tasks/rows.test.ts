@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ageLabel, people, rowKind, shortSha, stateWord, type TaskRow } from "./rows";
+import { ageLabel, people, rowKind, rowTitle, shortSha, stateWord, type TaskRow } from "./rows";
 
 const base: TaskRow = {
   board: "web", builder: null, id: "T1", latest_event_at: null, latest_event_id: null, reviewer: null, state: "ready", title: "x",
@@ -13,8 +13,8 @@ describe("stateWord", () => {
     ["fixing", "Fixing", "plain"],
     ["in_review", "Review", "plain"],
     ["passed_review", "Ready to merge", "plain"],
-    ["blocked_owner", "Asks you", "owner"],
-    ["stale", "Stuck", "stuck"],
+    ["blocked_owner", "Blocked", "plain"],
+    ["stale", "Claim expired", "stuck"],
     ["cancelled", "Cancelled", "muted"],
   ] as const)("%s reads %s", (state, word, tone) => {
     expect(stateWord(t({ state }))).toEqual({ word, tone });
@@ -26,10 +26,18 @@ describe("stateWord", () => {
     expect(stateWord(t({ state: "done" }))).toEqual({ word: "Closed", tone: "muted" });
   });
 
+  it("says Asks you in the owner colour only when the read says the owner is next", () => {
+    expect(stateWord(t({ state: "blocked_owner", owner_next: true }))).toEqual({ word: "Asks you", tone: "owner" });
+    expect(stateWord(t({ state: "blocked_owner", owner_next: false }))).toEqual({ word: "Blocked", tone: "plain" });
+    expect(stateWord(t({ state: "blocked_owner" }))).toEqual({ word: "Blocked", tone: "plain" });
+    expect(stateWord(t({ state: "in_review", owner_next: true }))).toEqual({ word: "Asks you", tone: "owner" });
+  });
+
   it("says Discussion for an open discussion, but owner and stuck states still win", () => {
     expect(stateWord(t({ state: "building", task_group: "discussion" }))).toEqual({ word: "Discussion", tone: "plain" });
-    expect(stateWord(t({ state: "blocked_owner", task_group: "discussion" })).tone).toBe("owner");
-    expect(stateWord(t({ state: "stale", task_group: "discussion" })).word).toBe("Stuck");
+    expect(stateWord(t({ state: "building", task_group: "discussion", owner_next: true })).tone).toBe("owner");
+    expect(stateWord(t({ state: "blocked_owner", task_group: "discussion" })).word).toBe("Blocked");
+    expect(stateWord(t({ state: "stale", task_group: "discussion" })).word).toBe("Claim expired");
     expect(stateWord(t({ state: "done", task_group: "discussion" })).word).toBe("Closed");
   });
 });
@@ -39,6 +47,14 @@ describe("rowKind", () => {
     expect(rowKind(t({ state: "done" }))).toBe("done");
     expect(rowKind(t({ state: "cancelled" }))).toBe("cancelled");
     expect(rowKind(t({ state: "stale" }))).toBe("open");
+  });
+});
+
+describe("rowTitle", () => {
+  it("falls back to the task ID when the title is blank", () => {
+    expect(rowTitle(t({ title: "Fold briefs" }))).toBe("Fold briefs");
+    expect(rowTitle(t({ id: "T7", title: "   " }))).toBe("T7");
+    expect(rowTitle(t({ id: "T7", title: "" }))).toBe("T7");
   });
 });
 
