@@ -1,0 +1,7 @@
+/* PREVIEW ONLY: stand-ins for the views other tasks own. Loaded by preview.tsx, never by the app. */
+.pv-mini { display: inline-flex; align-items: center; gap: 2px; width: 16px; height: 16px; }
+.pv-mini i { width: 2px; height: 2px; border-radius: 1px; background: var(--hair-2); }
+.pv-mini i[data-d] { background: var(--t3); }
+.pv-mini i[data-c] { height: 8px; background: var(--t1); }
+.pv-mini[data-done] i { background: var(--t2); }
+.pv-slot { margin: 40px 48px; padding: 24px; border-radius: var(--radius-panel); border: 1px dashed var(--hair-2); color: var(--t3); font: 400 var(--fs-12)/1.5 var(--font-mono); }

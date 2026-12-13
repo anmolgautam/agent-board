@@ -1,4 +1,4 @@
-// PREVIEW ONLY: screenshots of the shell preview in every state, light and dark, desktop and phone.
+// PREVIEW ONLY: screenshots of the shell preview (the real App on a sample board) in every state, light and dark, desktop and phone.
 // Run from web-v2 with the preview served: node src/features/lane/shots.mjs <base-url> <out-dir>
 import { chromium } from "@playwright/test";
 
@@ -11,8 +11,9 @@ for (const [size, width, height] of sizes) {
     const page = await browser.newPage({ viewport: { width, height } });
     for (const state of states) {
       if (size === "desktop" && state === "phonelane") continue;
+      // The preview moves the URL to the app route it shows, so each state starts from a blank page.
+      await page.goto("about:blank");
       await page.goto(`${base}/src/features/lane/preview.html#${state},${theme}`);
-      await page.reload();
       await page.waitForTimeout(2200);
       await page.screenshot({ path: `${out}/${state}-${size}-${theme}.png` });
     }

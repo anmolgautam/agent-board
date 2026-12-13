@@ -1,31 +1,23 @@
-// PREVIEW ONLY: the shell and lane with fixtures, for screenshots next to the mock. Not production.
-// States by hash: #busy #clear #activity #tasks #loading #stale #empty #error. Add #light or #dark to force a theme.
-import { StrictMode, type ReactElement } from "react";
+// PREVIEW ONLY: the real App on a sample board, for screenshots next to the mock. Not production.
+// States by hash: #task #busy #clear #activity #tasks #loading #stale #empty #error #phonelane. Add #light or #dark.
+// The task, Activity and All tasks content and the row glyph are stand-ins for the views other tasks own.
+import { StrictMode, useEffect, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { parseRoute } from "../../app/router";
-import { useNarrow } from "../../app/use-narrow";
-import { ContentSkeleton, EmptyBoard, ErrorPage, StaleNotice } from "../../app/states";
-import { LaneShell } from "../../components/app-shell";
-import { CommandMenu } from "../../components/command-menu";
-import { ThemeToggle } from "../../components/theme-toggle";
-import type { TaskSummary } from "../../data";
-import { BoardSwitcher } from "../nav/board-switcher";
-import { useRowKeys } from "../nav/use-row-keys";
+import { App } from "../../app/app";
+import { ApiError, createFixtureAdapter, DataProvider, useLane, type LaneView, type PresenceItem, type ReadAdapter, type TaskSummary } from "../../data";
 import "../../styles.css";
-import { AllClear } from "./all-clear";
-import { ContextHeader } from "./context-header";
 import { BUSY, CLEAR, LANE, NOW } from "./fixtures";
-import { Lane, LaneGroups } from "./lane";
-import type { LaneGroup } from "./model";
-import { TabBar } from "./tab-bar";
+import "./preview.css";
 
 const flags = new Set(window.location.hash.slice(1).split(/[,&]/));
 if (flags.has("dark") || flags.has("light")) document.documentElement.classList.toggle("dark", flags.has("dark"));
 const state = ["busy", "clear", "activity", "tasks", "loading", "stale", "empty", "error", "phonelane"].find((name) => flags.has(name)) ?? "task";
+const PATH: Record<string, string> = { task: "/tasks/T251", busy: "/tasks/T251", stale: "/tasks/T251", activity: "/activity", tasks: "/all" };
+window.history.replaceState(null, "", `${PATH[state] ?? "/"}${window.location.hash}`);
 
 const BEAT = { ready: 0, building: 2, fixing: 2, in_review: 3, passed_review: 3, stale: 2, blocked_owner: 2, done: 5, cancelled: 5 } as const;
 
-/** A stand-in for the five-dot story glyph (U4 owns the real one). */
+/** A stand-in for the five-dot story glyph (the task page owns the real one). */
 function Mini(task: TaskSummary, done: boolean): ReactElement {
   const at = BEAT[task.state];
   return (
@@ -37,71 +29,66 @@ function Mini(task: TaskSummary, done: boolean): ReactElement {
   );
 }
 
-const BOARDS = [{ id: "agent-board", label: "agent-board", lead: "claude-lead" }, { id: "web", label: "web", lead: "claude-lead" }];
-const MERGES = [
-  { id: "T247", title: "Owner API for attachments", sha: "066ff91", at: new Date(2026, 11, 13, 9, 47).toISOString() },
-  { id: "T249", title: "Image lightbox with focus return", sha: "c47a2d1", at: new Date(2026, 11, 13, 10, 31).toISOString() },
-  { id: "T248", title: "Attachments on the owner page", sha: "5d0e3b8", at: new Date(2026, 11, 13, 11, 22).toISOString() },
-  { id: "T250", title: "Keyboard shortcuts in the search palette", sha: "9b31e06", at: new Date(2026, 11, 13, 12, 8).toISOString() },
-  { id: "T251", title: "Fold long briefs on the task page", sha: "a1c94e7", at: new Date(2026, 11, 13, 12, 58).toISOString() },
-];
+/** The fixture times, moved so that the fixture's 13:00 is now: ages and the day line read as in the mock. */
+const shift = Date.now() - NOW.getTime();
+const moved = (groups: LaneView["groups"]): LaneView["groups"] =>
+  groups.map((group) => ({ ...group, preview: group.preview.map((task) => ({ ...task, latest_event_at: task.latest_event_at && new Date(Date.parse(task.latest_event_at) + shift).toISOString() })) }));
+const zero = CLEAR.map((group) => ({ ...group, count: 0, preview: [] }));
+const groups = moved(state === "busy" ? BUSY : state === "clear" ? CLEAR : state === "empty" ? zero : LANE);
+const total = state === "busy" ? 167 : state === "empty" ? 0 : 98;
+const agent = (name: string, status: PresenceItem["status"]): PresenceItem => ({
+  name, kind: "claude", team: null, roles: [], status, status_since: null, last_seen_at: null, claims: [], claims_more: false,
+  reviews_owed: [], reviews_more: false, unread: { count: 0, capped: false }, pickup: { count: 0, capped: false },
+});
 
-function Preview(): ReactElement {
-  const narrow = useNarrow();
-  useRowKeys({ onSearch: () => document.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")?.click() });
-  const groups: LaneGroup[] | null = state === "loading" ? null : state === "busy" ? BUSY : state === "clear" || state === "empty" ? CLEAR : LANE;
-  const empty = state === "empty" ? CLEAR.map((group) => ({ ...group, count: 0, preview: [] })) : groups;
-  const view = state === "activity" ? "activity" : state === "tasks" ? "all" : "workspace";
-  const route = parseRoute(view === "activity" ? "/activity" : view === "all" ? "/all" : state === "task" || state === "busy" ? "/tasks/T251" : "/", "");
-  const theme = <ThemeToggle />;
-  const items = LANE.flatMap((group) => group.preview).map((task) => ({ id: task.id, title: task.title, kind: "task" as const }));
-  const search = <CommandMenu items={items} label="Search tasks and agents" triggerText="Search" />;
-  const needsCount = empty === null ? null : (empty.find((group) => group.key === "needs_you")?.count ?? 0);
-  const merged = CLEAR.find((group) => group.key === "merged_today")?.count ?? 0;
-  const lane = (
-    <Lane
-      groups={empty}
-      view={view}
-      folded={view !== "workspace"}
-      selectedTaskId={state === "task" || state === "busy" ? "T251" : null}
-      activeFilter={null}
-      lead="claude-lead"
-      now={NOW}
-      allCount={empty === null ? null : state === "busy" ? 167 : state === "empty" ? 0 : 98}
-      switcher={<BoardSwitcher boards={BOARDS} current={BOARDS[0]!} onBoard={() => undefined} />}
-      search={narrow ? null : search}
-      working={state === "empty" ? [] : ["claude-lead", "codex-builder", "grok-designer"]}
-      theme={theme}
-      glyph={Mini}
-    />
-  );
-  const date = NOW.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
-  const header =
-    state === "activity" ? <ContextHeader title="Activity" detail="All tasks, newest first" actions={narrow ? search : null} />
-    : state === "tasks" ? <ContextHeader title="All tasks" detail={<span className="ln-mono">98</span>} actions={narrow ? search : null} />
-    : state === "task" || state === "busy" || state === "stale" ? <ContextHeader title="T251" mono back onPrev={() => undefined} onNext={() => undefined} actions={narrow ? search : null} />
-    : <ContextHeader title="Workspace" detail={date} actions={narrow ? search : null} />;
-  const content =
-    state === "clear" ? <AllClear merges={MERGES} total={merged} now={NOW} />
-    : state === "empty" ? <EmptyBoard board="agent-board" />
-    : state === "loading" ? <ContentSkeleton />
-    : state === "error" ? <ErrorPage title="Board unreachable" detail="The board did not answer. Check that it is running, then retry." onRetry={() => undefined} retrying={false} />
-    : state === "phonelane" ? <div className="ab-phone-lane"><LaneGroups groups={LANE} selectedTaskId={null} lead="claude-lead" now={NOW} glyph={Mini} /></div>
-    : state === "activity" ? <p className="pv-slot">ActivityView board="agent-board" (U5)</p>
-    : state === "tasks" ? <p className="pv-slot">AllTasksView board="agent-board" (U6)</p>
-    : (
-      <>
-        {state === "stale" ? <StaleNotice offline updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={() => undefined} retrying={false} /> : null}
-        <p className="pv-slot">TaskView taskId="T251" (U4)</p>
-      </>
-    );
-  return <LaneShell lane={lane} header={header} content={content} tabBar={<TabBar route={route} needsCount={needsCount} theme={theme} />} />;
+const base = createFixtureAdapter();
+/** #stale: set once the lane has loaded, so the next read fails. */
+let broken = false;
+const adapter: ReadAdapter = {
+  ...base,
+  boards: async () => ({ items: [{ id: "agent-board", label: "agent-board", lead: "claude-lead" }, { id: "web", label: "web", lead: "claude-lead" }], next_cursor: null }),
+  overview: async () => {
+    const seed = await base.overview("board");
+    const counts = Object.fromEntries(Object.keys(seed.counts).map((key) => [key, { count: key === "done" ? total : 0, capped: false }])) as typeof seed.counts;
+    return { ...seed, board: "agent-board", counts };
+  },
+  presence: async () => ({ items: state === "empty" ? [] : [agent("claude-lead", "active"), agent("codex-builder", "active"), agent("grok-designer", "active")], next_cursor: null }),
+  // Any task id opens the sample task, so the task slot renders for the mock's T251.
+  taskDetail: async (id, signal) => ({ ...(await base.taskDetail("T71", signal)), id }),
+  thread: async (_id, query, signal) => base.thread("T71", query, signal),
+  lane: async () => {
+    if (state === "loading") return new Promise<LaneView>(() => undefined);
+    if (state === "error" || broken) throw new ApiError(0, "connection_error", "The server could not be reached.");
+    return { groups: structuredClone(groups) };
+  },
+};
+
+/** #stale: refresh the lane once after it loads, so the refresh fails and the page shows what it kept. */
+function Stale(): null {
+  const { refresh, data } = useLane("agent-board");
+  useEffect(() => {
+    if (state !== "stale" || data === undefined || broken) return;
+    broken = true;
+    refresh();
+  }, [data, refresh]);
+  return null;
 }
+
+const slot = (text: string) => (): ReactElement => <p className="pv-slot">{text}</p>;
+const views = {
+  TaskView: ({ taskId }: { taskId: string }) => <p className="pv-slot">TaskView taskId="{taskId}" (task page)</p>,
+  ActivityView: slot('ActivityView board="agent-board" (Activity)'),
+  AllTasksView: slot('AllTasksView board="agent-board" (All tasks)'),
+  glyph: Mini,
+};
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("missing root");
 createRoot(root).render(
   <StrictMode>
-    <Preview />
+    <DataProvider adapter={adapter}>
+      <App views={views} />
+      <Stale />
+    </DataProvider>
   </StrictMode>,
 );
