@@ -30,6 +30,8 @@ export type AllTasksProps = {
   refreshing?: boolean;
   /** A refresh of a page already on screen failed: its rows stay, the footer says so and offers Retry (`onRetry`). */
   refreshFailed?: boolean;
+  /** The newest pages are visible while a live repair completes. */
+  updating?: boolean;
   /** The page cap is reached while the group has more rows. */
   capped?: boolean;
   onShowMore?: () => void;
@@ -145,7 +147,7 @@ function SearchBox({ q, scope, onCommit, delay, handle }: { q: string; scope: st
 }
 
 export function AllTasks(props: AllTasksProps): ReactElement {
-  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, refreshFailed = false, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
+  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, refreshFailed = false, updating = false, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
   const latest = useRef({ query, onQueryChange });
   latest.current = { query, onQueryChange };
   const search = useRef<SearchHandle>(null);
@@ -182,10 +184,11 @@ export function AllTasks(props: AllTasksProps): ReactElement {
   }, [rows.length]);
 
   const total = counts?.[query.group] ?? null;
+  const displayedTotal = updating && total !== null && rows.length > total ? null : total;
   const filtered = query.group !== "all" || query.q !== "";
   // Skeletons for a first load, and for a refresh with nothing on screen yet: never "No tasks match" before the answer.
   const skeleton = status === "loading" || (status === "ready" && refreshing && rows.length === 0);
-  const settled = status === "ready" && !refreshing;
+  const settled = status === "ready" && !refreshing && !updating;
   // A failed refresh with nothing on screen is a failed load.
   const failed = status === "error" || (settled && refreshFailed && rows.length === 0);
 
@@ -213,7 +216,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
           <span aria-hidden="true">Commit</span>
           <SortControl value={query.sort} onChange={(sort) => onQueryChange({ ...query, sort, q: search.current?.take() ?? query.q }, "push")} />
         </div>
-        <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={skeleton || refreshing || undefined}>
+        <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={skeleton || refreshing || updating || undefined}>
           {skeleton ? <Skeleton /> : status === "ready" ? <RowList rows={rows} now={now} glyph={glyph} /> : null}
         </ul>
         {status === "loading" ? <p className="sr-only" role="status">Loading tasks</p> : null}
@@ -233,10 +236,11 @@ export function AllTasks(props: AllTasksProps): ReactElement {
         ) : null}
       </div>
 
-      {status === "ready" && rows.length > 0 ? (
+      {status === "ready" && (rows.length > 0 || updating) ? (
         <div className="at-foot">
           <span className="at-count" role="status">
-            {refreshing ? "Loading…" : footerLabel(rows.length, total)}
+            {refreshing ? "Loading…" : footerLabel(rows.length, displayedTotal)}
+            {updating ? " · Updating…" : null}
             {!refreshing && more === "error" ? (
               <>
                 <span aria-hidden="true" className="at-sep"> · </span>

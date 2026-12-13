@@ -213,8 +213,9 @@ describe("judgeChain", () => {
     expect(judgeChain(head, [page(3), page(7)], 100, 101, true)).toEqual({ show: false, askHead: true, refollow: true });
   });
 
-  it("never judges a head page alone or a list with no total", () => {
-    expect(judgeChain(head, [], 3, 4, true).show).toBe(true);
+  it("checks an exhausted head, leaving partial and unknown totals alone", () => {
+    expect(judgeChain(head, [], 3, 4, true)).toEqual({ show: false, askHead: true, refollow: false });
+    expect(judgeChain(head, [], 3, 4, false).show).toBe(true);
     expect(judgeChain(head, [page(7)], 100, null, true).show).toBe(true);
   });
 });

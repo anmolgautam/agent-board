@@ -320,6 +320,12 @@ describe("paging", () => {
 });
 
 describe("states", () => {
+  it("reports a temporarily empty prefix while a live repair finishes", () => {
+    setup({ updating: true, rows: [], hasMore: false, counts: { all: 0 } });
+    expect(screen.queryByText("No tasks yet.")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("0 of 0 · Updating…");
+  });
+
   it("keeps the rows when a refresh fails, says so in the footer, and Retry asks again", () => {
     const { onRetry } = setup({ refreshFailed: true });
     expect(rowLinks()).toHaveLength(14);

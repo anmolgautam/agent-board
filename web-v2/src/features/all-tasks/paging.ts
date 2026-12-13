@@ -77,8 +77,8 @@ export type Verdict = { show: boolean; askHead: boolean; refollow: boolean };
  */
 export function judgeChain(headSeq: number, pages: readonly PageAnswer[], rows: number, total: number | null, readToEnd: boolean): Verdict {
   const newer = pages.filter((page) => page.seq > headSeq);
-  const mismatch = readToEnd && pages.length > 0 && total !== null && rows !== total;
-  const askHead = newer.some((page) => page.dropped) || (mismatch && newer.length > 0);
+  const mismatch = readToEnd && total !== null && rows !== total;
+  const askHead = newer.some((page) => page.dropped) || (mismatch && (pages.length === 0 || newer.length > 0));
   return { show: !askHead && !mismatch, askHead, refollow: newer.length < pages.length };
 }
 
