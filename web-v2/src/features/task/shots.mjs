@@ -1,5 +1,6 @@
 // Serves dist-task-preview under the production CSP and takes the task page screenshots.
-// Run from web-v2: npx vite build -c src/features/task/vite.preview.config.ts && node src/features/task/shots.mjs <outDir>
+// Run from web-v2: npx vite build -c src/features/task/vite.preview.config.ts && node src/features/task/shots.mjs <outDir> [port] [set]
+// The set is "story" (default, the U4 shots) or "trail" (the review trail fixtures, RT- prefix).
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
@@ -29,10 +30,19 @@ const cases = [
   ["desktop", 1440, 900],
   ["phone", 390, 844],
 ];
-const tasks = [
-  ["T251", /Fold long briefs/],
-  ["T71", /Bind the window/],
-];
+const set = process.argv[4] ?? "story";
+const prefix = set === "trail" ? "RT" : "U4";
+const tasks =
+  set === "trail"
+    ? [
+        ["T300", /review trail/],
+        ["T301", /review trail/],
+        ["T302", /review trail/],
+      ]
+    : [
+        ["T251", /Fold long briefs/],
+        ["T71", /Bind the window/],
+      ];
 const violations = [];
 for (const [name, width, height] of cases) {
   for (const theme of ["light", "dark"]) {
@@ -46,13 +56,13 @@ for (const [name, width, height] of cases) {
     for (const [id, title] of tasks) {
       await page.goto(`http://127.0.0.1:${port}/tasks/${id}`);
       await page.getByRole("heading", { level: 2, name: title }).waitFor();
-      await page.screenshot({ path: `${out}/U4-${id}-${name}-${theme}-top.png` });
-      await page.screenshot({ path: `${out}/U4-${id}-${name}-${theme}-full.png`, fullPage: true });
+      await page.screenshot({ path: `${out}/${prefix}-${id}-${name}-${theme}-top.png` });
+      await page.screenshot({ path: `${out}/${prefix}-${id}-${name}-${theme}-full.png`, fullPage: true });
       violations.push(...(await page.evaluate(() => window.__csp)));
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
       if (overflow) violations.push(`${id}-${name}-${theme}: horizontal page scroll`);
     }
-    if (name === "desktop" && theme === "dark") {
+    if (set === "story" && name === "desktop" && theme === "dark") {
       await page.goto(`http://127.0.0.1:${port}/tasks/T71#m-findings`);
       await page.getByRole("heading", { level: 2, name: /Bind the window/ }).waitFor();
       await page.screenshot({ path: `${out}/U4-T71-desktop-dark-deeplink.png` });

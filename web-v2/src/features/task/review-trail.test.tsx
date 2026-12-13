@@ -3,6 +3,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReviewTrail, ReviewTrailLanding, ReviewTrailRound } from "./api-types";
 import fixture from "./fixture/t71.json";
+import { exactTrail, noMergeTrail, unknownTrail } from "./fixture/review-trail";
 import { createFixtureSource } from "./source";
 import { TaskStoryView as TaskView } from "./task-view";
 import type { BoardEvent, TaskSnapshot } from "./types";
@@ -140,4 +141,17 @@ it("renders a hostile excerpt as text", async () => {
   await open(trail({ rounds: [{ ...findings, findings_excerpt: "<img src=x onerror=alert(1)> **bold**" }] }));
   expect(rows()[0].textContent).toContain("<img src=x onerror=alert(1)> **bold**");
   expect(block().querySelector("img, strong")).toBeNull();
+});
+
+it.each([
+  [exactTrail, "Reviewed commit in recorded merge history."],
+  [unknownTrail, "Landing not verified."],
+  [noMergeTrail, "No merge recorded."],
+])("renders the preview fixture $task.id with its rounds linked", async (fixtureSnapshot, words) => {
+  render(<TaskView source={createFixtureSource(fixtureSnapshot)} taskId={fixtureSnapshot.task.id} anchor={null} nowMs={NOW} timeZone="UTC" />);
+  await screen.findByRole("heading", { level: 2, name: /review trail/ });
+  expect(rows().map((row) => within(row).getByRole("link", { name: /request/ }).getAttribute("href"))).toEqual(
+    ["m-review", "m-fix", "m-fix-2"].map((anchor) => `/tasks/${fixtureSnapshot.task.id}#${anchor}`),
+  );
+  expect(within(block()).getByRole("note", { name: "Landing" }).textContent).toContain(words);
 });
