@@ -7,6 +7,9 @@ from agent_board.errors import BoardError
 from agent_board.store import LEASE_SECONDS, Store
 
 
+REVIEW_COMMIT = "a" * 40
+
+
 @pytest.fixture
 def collab(tmp_path):
     with closing(Store(tmp_path / "board.sqlite", clock=FakeClock(100))) as store:
@@ -109,10 +112,10 @@ def test_assign_kinds_and_review_without_reviewer(collab, tmp_path):
     collab.task_assign("captain", task, builder="worker")
     assert collab.handoff("worker", task).worktree is None
     claim = collab.claim("worker", task, worktree=tmp_path)
-    refused("no_reviewer", collab.review_request, "worker", task, claim.id, "a1b2c30")
+    refused("no_reviewer", collab.review_request, "worker", task, claim.id, REVIEW_COMMIT)
     refused("not_allowed", collab.task_assign, "captain", task, reviewer="backup")
     collab.task_assign("captain", task, reviewer="reviewer")
-    assert collab.review_request("worker", task, claim.id, "a1b2c30").recipients == ("captain", "reviewer")
+    assert collab.review_request("worker", task, claim.id, REVIEW_COMMIT).recipients == ("captain", "reviewer")
 
 
 def test_null_recipients_and_takeover_before_reviewer(collab, tmp_path):
@@ -135,7 +138,7 @@ def test_worktree_is_exclusive_for_claim_and_takeover(collab, tmp_path, paused):
     link.symlink_to(root, target_is_directory=True)
     task, claim = building(collab, root, reviewer="reviewer")
     if paused:
-        collab.review_request("worker", task.task_id, claim.id, "a1b2c30")
+        collab.review_request("worker", task.task_id, claim.id, REVIEW_COMMIT)
         collab._clock.advance(2 * LEASE_SECONDS)
     second = create(collab)
     refused("worktree_in_use", collab.claim, "backup", second.task_id, worktree=link)
@@ -157,10 +160,10 @@ def test_relay_free_text_delivered_once_and_restores_state(collab, tmp_path, ori
     cause = task.id
     request = None
     if origin != "building":
-        request = collab.review_request("worker", task.task_id, claim.id, "a1b2c30")
+        request = collab.review_request("worker", task.task_id, claim.id, REVIEW_COMMIT)
         cause = request.id
         if origin == "fixing":
-            cause = collab.verdict("reviewer", task.task_id, "a1b2c30", "findings", "Fix", cause=cause).id
+            cause = collab.verdict("reviewer", task.task_id, REVIEW_COMMIT, "findings", "Fix", cause=cause).id
         else:
             question = collab.ask("reviewer", task.task_id, "@coordinator", "Which scope?", cause=cause)
             assert question.state == "in_review"
@@ -223,13 +226,14 @@ def test_done_tied_to_current_pass(collab, tmp_path):
         request = collab.review_request("worker", task.task_id, claim.id, sha)
         return collab.verdict("reviewer", task.task_id, sha, "pass", "OK", cause=request.id)
 
-    first = passed("a1b2c30")
-    latest = passed("a1b2c31")
-    refused("stale_pass", collab.mark_done, "captain", task.task_id, merged="a1b2c32", cause=first.id)
-    result = collab.mark_done("captain", task.task_id, merged="a1b2c32", cause=latest.id)
-    assert collab.mark_done("captain", task.task_id, merged="a1b2c32", cause=latest.id) == result
+    latest_commit, merged_commit = "b" * 40, "c" * 40
+    first = passed(REVIEW_COMMIT)
+    latest = passed(latest_commit)
+    refused("stale_pass", collab.mark_done, "captain", task.task_id, merged=merged_commit, cause=first.id)
+    result = collab.mark_done("captain", task.task_id, merged=merged_commit, cause=latest.id)
+    assert collab.mark_done("captain", task.task_id, merged=merged_commit, cause=latest.id) == result
     handoff = collab.handoff("worker", task.task_id)
-    assert (handoff.state, handoff.review_commit, handoff.merged_commit) == ("done", "a1b2c31", "a1b2c32")
+    assert (handoff.state, handoff.review_commit, handoff.merged_commit) == ("done", latest_commit, merged_commit)
     refused("claim_lost", collab.claim_check, "worker", task.task_id, claim.id)
 
 

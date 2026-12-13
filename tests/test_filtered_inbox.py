@@ -16,7 +16,7 @@ def test_filters_before_limit_and_preserves_unacked_events(board):
     ]
     observer = store.ask(COORDINATOR, task, f"@{OBSERVER}", "Observer question")
     reviewer = store.ask(COORDINATOR, task, f"@{REVIEWER}", "Reviewer question")
-    request = store.review_request(BUILDER, task, claim.id, "1234567")
+    request = store.review_request(BUILDER, task, claim.id, "1234567" + "0" * 33)
     types = ["review.request", "question.ask"]
 
     assert request.id not in {event.id for event in store.inbox(REVIEWER)}

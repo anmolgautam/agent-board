@@ -41,6 +41,14 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "bad_commit": (
             "The commit is not a 7 to 64 character hex SHA.", "Pass the commit SHA from git rev-parse HEAD.",
         ),
+        "commit_full_id_required": (
+            "A full 40 or 64 character hexadecimal commit ID is required.",
+            "Use the full ID from git rev-parse HEAD.",
+        ),
+        "commit_unavailable": (
+            "Git could not resolve that ID to a commit in the linked repository.",
+            "Make that commit available in the linked repository and retry.",
+        ),
         "same_commit": (
             "The new review request uses the commit already under review.",
             "Commit your fix, then request review of the new commit.",

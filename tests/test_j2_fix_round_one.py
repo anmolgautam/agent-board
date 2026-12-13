@@ -10,10 +10,11 @@ from agent_board import cli, web
 from agent_board.clock import FakeClock
 from agent_board.errors import BoardError
 from agent_board.store import LEASE_SECONDS, Store
+from agent_board.store_repo import head
 from conftest import add_worktree, init_git
 from helpers_server import http_board
 from test_j2_cli import command, create_task
-from test_j2_store import building, collab, create, decision, refused
+from test_j2_store import REVIEW_COMMIT, building, collab, create, decision, refused
 from test_join_cli import invoke, join, join_as
 
 
@@ -57,20 +58,20 @@ def test_cause_rejects_different_payload(collab, tmp_path, action):
         case "review.request":
             def submit(sha):
                 return collab.review_request("worker", tid, claim.id, sha, cause=cid)
-            first, changed = "abcdef0", "abcdef1"
+            first, changed = REVIEW_COMMIT, "b" * 40
         case "verdict":
-            request = collab.review_request("worker", tid, claim.id, "abcdef0")
+            request = collab.review_request("worker", tid, claim.id, REVIEW_COMMIT)
 
             def submit(text):
-                return collab.verdict("reviewer", tid, "abcdef0", "pass", text, cause=request.id)
+                return collab.verdict("reviewer", tid, REVIEW_COMMIT, "pass", text, cause=request.id)
             first, changed = "Reviewed", "Different verdict"
         case "task.done":
-            request = collab.review_request("worker", tid, claim.id, "abcdef0")
-            passed = collab.verdict("reviewer", tid, "abcdef0", "pass", "", cause=request.id)
+            request = collab.review_request("worker", tid, claim.id, REVIEW_COMMIT)
+            passed = collab.verdict("reviewer", tid, REVIEW_COMMIT, "pass", "", cause=request.id)
 
             def submit(sha):
                 return collab.mark_done("captain", tid, merged=sha, cause=passed.id)
-            first, changed = "abcdef1", "abcdef2"
+            first, changed = "b" * 40, "c" * 40
         case _:
             pytest.fail(f"Unknown action {action}")
 
@@ -172,8 +173,9 @@ def test_passed_builder_resumes_and_reads_without_checkout(http_board, tmp_path)
     place = tmp_path / "build"
     add_worktree(http_board.repo, place)
     command(worker, place, "task", "claim", task, "--worktree", ".")
-    review = command(worker, place, "review", "request", task, "--commit", "abcdef0")
-    command(lead, tmp_path, "review", "verdict", task, "--commit", "abcdef0",
+    commit = head(place)
+    review = command(worker, place, "review", "request", task, "--commit", commit)
+    command(lead, tmp_path, "review", "verdict", task, "--commit", commit,
             "--cause", review["id"], "pass", "")
     shutil.rmtree(place)
     resumed = join("join", "codex-builder", "--kind", "codex", "--resume", worker.split("@")[1], cwd=tmp_path)
@@ -199,7 +201,7 @@ def test_nested_active_checkouts_conflict(collab, tmp_path, paused, direction, o
     held, pending = (parent, child) if direction == "child" else (child, parent)
     task, claim = building(collab, held, reviewer="reviewer")
     if paused:
-        collab.review_request("worker", task.task_id, claim.id, "abcdef0")
+        collab.review_request("worker", task.task_id, claim.id, REVIEW_COMMIT)
     if operation == "takeover":
         refused("worktree_in_use", collab.takeover, "backup", target.task_id, pending, from_claim=old.id)
     else:

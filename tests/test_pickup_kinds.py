@@ -90,7 +90,7 @@ def test_owner_answer_arms_and_only_matching_evidence_satisfies_it(board, eviden
     elif evidence == "pickup":
         receipt = store.pickup(BUILDER, answer.id)
     else:
-        receipt = store.review_request(BUILDER, task, claim.id, "abc1234")
+        receipt = store.review_request(BUILDER, task, claim.id, "a" * 40)
     assert _rows(store, "decision")[0]["pickup_event_id"] == _id(receipt)
 
 
@@ -193,9 +193,9 @@ def test_route_stale_unassigned_team_without_arming_assignment(board):
 def test_task_done_closes_decision_and_leftover_assignment(board):
     store = board.store
     task, claim = board.start()
-    request = store.review_request(BUILDER, task, claim.id, "abcdef0")
+    request = store.review_request(BUILDER, task, claim.id, "c" * 40)
     answer = _answer(board, task, claim)
-    passed = store.verdict(REVIEWER, task, "abcdef0", "pass", "Ready", cause=request.id)
+    passed = store.verdict(REVIEWER, task, "c" * 40, "pass", "Ready", cause=request.id)
     # Model a residual assignment from earlier state alongside the otherwise ordinary decision.
     with store._write():
         store._db.execute(
@@ -204,7 +204,7 @@ def test_task_done_closes_decision_and_leftover_assignment(board):
     decision, = _rows(store, "decision")
     assert decision["request_id"] == _id(answer) and decision["closed_at"] is None
 
-    store.mark_done(COORDINATOR, task, merged="abcdef1", cause=passed.id)
+    store.mark_done(COORDINATOR, task, merged="d" * 40, cause=passed.id)
 
     for kind in ("assignment", "decision"):
         row, = _rows(store, kind)

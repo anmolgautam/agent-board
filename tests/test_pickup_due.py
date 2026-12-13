@@ -154,7 +154,7 @@ def test_superseding_review_keeps_retry_deadline_and_original_attempt(board):
     store = board.store
     task = store.create_task(COORDINATOR, CHANNEL, "Synthetic review", builder=OBSERVER, reviewer=BUILDER, team="claude").task_id
     claim = store.claim(OBSERVER, task, worktree=board.worktree)
-    original = store.review_request(OBSERVER, task, claim.id, "abcdef0")
+    original = store.review_request(OBSERVER, task, claim.id, "abcdef0" + "0" * 33)
 
     def reserve(db, pickup_id, stage, agent, now):
         db.execute(
@@ -166,7 +166,7 @@ def test_superseding_review_keeps_retry_deadline_and_original_attempt(board):
     _advance(board, 120)
     assert _tick(store, reserve=reserve).jobs == ("W",)
     _advance(board, 1)
-    successor = store.review_request(OBSERVER, task, claim.id, "fedcba0")
+    successor = store.review_request(OBSERVER, task, claim.id, "fedcba0" + "0" * 33)
     _advance(board, 478)
     assert _tick(store, reserve=reserve).processed == 0
     _advance(board, 1)

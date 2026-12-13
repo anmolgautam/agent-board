@@ -40,7 +40,9 @@ def test_store_writes_preserve_every_typed_event_payload(http_board):
     decision_id = requested_decision["data"]["decision_id"]
     resolved_decision = post(f"/decisions/{decision_id}/answer", COORDINATOR, relayed=recommendation)
 
-    initial_sha, review_sha, merged_sha = "abc1230", "abc1231", "abc1232"
+    initial_sha = http_board.make_commit("Initial change")
+    review_sha = http_board.make_commit("Address findings", parent=initial_sha)
+    merged_sha = http_board.make_commit("Merge the change", parent=review_sha)
     review = post(f"{path}/review/request", BUILDER, commit=initial_sha, claim_id=claim["id"])
     finding_text = "Cover both fixture values."
     findings = post(
@@ -119,7 +121,7 @@ def _pool_accept_grant_and_team_events(http_board, post):
                             body={"path": "docs/extra.md", "cause": created["id"]})
     claim = post("/claim", REPLACEMENT, **http_board.claim_body(task))
     pool = post(f"{path}/reviewer-pool", COORDINATOR, members=[REVIEWER, OBSERVER])
-    commit = "abc1233"
+    commit = http_board.make_commit("Change for pooled review")
     post(f"{path}/review/request", REPLACEMENT, commit=commit, claim_id=claim["id"])
     post(f"{path}/post", OBSERVER, text=f"Delta at {commit} reviewed: no findings")
     reason = "One-line delta, reviewed in the thread"

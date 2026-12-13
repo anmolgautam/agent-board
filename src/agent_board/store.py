@@ -9,26 +9,26 @@ from threading import RLock
 from time import monotonic
 from typing import cast
 
-from . import store_pr, store_reclaim, store_repo, store_transfer
+from . import store_pr, store_reclaim, store_repo, store_review, store_transfer
 from .store_repo import Repository
 from . import store_actions, store_attachments
 from .attachment_files import BlobFiles
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
 from .errors import (
-    AlreadyClaimed, BoardError, CauseReused, ClaimLost, InvalidInput, InvalidTransition,
-    NoClaim, NoReviewer, NotAllowed, NotFound, NotInTeam, StaleVerdict, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
+    AlreadyClaimed, BoardError, CauseReused, ClaimLost, InvalidInput,
+    NoClaim, NotAllowed, NotFound, NotInTeam, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
 )
 from .store_common import (
     MAX_BRIEF_BYTES as MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES as MAX_MESSAGE_BYTES,
     MAX_PAGE_SIZE as MAX_PAGE_SIZE, _canonical, _check_message, _check_sequence, _check_text,
-    REVIEW_COMMIT_SHA, thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
+    thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
 )
 from .store_identity import Agent as Agent, IdentityStore, Session
 from .store_records import (
     Claim as Claim, Decision as Decision, Event as Event, EventValue as EventValue,
     Handoff as Handoff, MoveSnapshot, Question as Question, Startup, TaskOverview, TaskSummary as TaskSummary,
-    read_events, same_commit, stored_event_type,
+    read_events, stored_event_type,
 )
 from .store_migrate import initialize
 from .store_presence import PresenceActivity
@@ -232,6 +232,8 @@ class Store(IdentityStore):
                 ).fetchone()[0]
             else:
                 raise CauseReused(why="cause_payload_differs")
+            if key in {"commit", "merged_commit"} and isinstance(previous, str):
+                previous = previous.lower()
             if previous != value:
                 raise CauseReused(why="cause_payload_differs")
 
@@ -865,72 +867,14 @@ class Store(IdentityStore):
         self, actor: str, task_id: str, claim_id: str, commit: str, *, cause: str | None = None,
     ) -> Event:
         """Request review for a commit with the current builder claim."""
-        with self._thread_write(actor, task_id) as (task, now):
-            if task["state"] == "cancelled":
-                raise InvalidTransition("Review is closed for this task")
-            self._require_claim(task, actor=actor, claim_id=claim_id)
-            if REVIEW_COMMIT_SHA.fullmatch(commit) is None:
-                raise InvalidInput("Expected a 7–64 character hexadecimal commit SHA", why="bad_commit")
-            commit = commit.lower()
-            payload: dict[str, EventValue] = {"commit": commit}
-            cause_number, saved = self._cause(task, actor, "review.request", cause, payload)
-            if saved is not None:
-                return saved
-            if task["reviewer"] is None:
-                raise NoReviewer()
-            state = transition(task["state"], "review_request")
-            if task["state"] in {"in_review", "fixing"} and same_commit(task["review_commit"], commit):
-                raise InvalidInput("The new review request needs a different commit", why="same_commit")
-            task = self._set_state(task, state)
-            self._set_lease(task, now)
-            event = self._append(task, "review.request", actor, now, payload, cause=cause_number)
-            self._db.execute(
-                "UPDATE tasks SET review_commit = ?, review_request_id = ? WHERE id = ?",
-                (commit, _id_number(event.id, "e-"), task["id"]),
-            )
-            return self._record_result(actor, event, cause_number)
+        return store_review.review_request(self, actor, task_id, claim_id, commit, cause=cause)
 
     def verdict(
         self, actor: str, task_id: str, commit: str, result: str, text: str, *, cause: str | None = None,
         attachments: Sequence[store_attachments.Prepared] = (),
     ) -> Event:
-        """Record a verdict from the assigned reviewer or an eligible pool member for the named request and SHA."""
-        with self._thread_write(actor, task_id) as (task, now):
-            store_eligibility.require_reviewer(self._db, actor, task)
-            if cause is None or REVIEW_COMMIT_SHA.fullmatch(commit) is None:
-                raise StaleVerdict()
-            commit = commit.lower()
-            try:
-                request_id = _id_number(cause, "e-")
-            except InvalidInput as error:
-                raise StaleVerdict() from error
-            payload: dict[str, EventValue] = {"commit": commit, "result": result, "text": text}
-            saved = self._saved_result(actor, "verdict", request_id)
-            if saved is not None and saved.task_id == task_id and same_commit(saved.data["commit"], commit):
-                self._check_replay(saved, payload)
-                return store_attachments.replay(self, saved, attachments)
-            if task["state"] == "cancelled":
-                raise InvalidTransition("Review is closed for this task")
-            if (
-                task["state"] != "in_review" or task["review_request_id"] != request_id
-                or not same_commit(task["review_commit"], commit)
-            ):
-                raise StaleVerdict()
-            if result not in {"pass", "findings"}:
-                raise InvalidInput("Verdict must be pass or findings", why="bad_verdict")
-            _check_text(text)
-            task = self._set_state(task, transition(task["state"], result))
-            self._set_lease(task, now, seconds=FINDINGS_GRACE_SECONDS if result == "findings" else LEASE_SECONDS)
-            event = self._append(
-                task, "verdict", actor, now, payload,
-                cause=request_id, text=(text,),
-            )
-            self._db.execute(
-                "INSERT INTO verdicts(request_id, event_id, commit_sha, result) VALUES (?, ?, ?, ?)",
-                (request_id, _id_number(event.id, "e-"), commit, result),
-            )
-            store_attachments.attach(self, task, event, attachments)
-            return self._record_result(actor, event, request_id)
+        """Record a verdict from the assigned reviewer or an eligible pool member."""
+        return store_review.verdict(self, actor, task_id, commit, result, text, cause=cause, attachments=attachments)
 
     open_pickups = store_pickup_action.open_pickups
     pickup_due = store_pickup_action.pickup_due
@@ -983,7 +927,7 @@ class Store(IdentityStore):
         self, actor: str, task_id: str, *, merged: str, cause: str, proof: Session | None = None,
         presence: Callable[[], PresenceActivity] | None = None,
     ) -> Event:
-        """Record the lead's merge confirmation, resolving its SHA locally when available."""
+        """Record the lead's merge confirmation using a full commit ID."""
         return store_pr.mark_done(self, actor, task_id, merged=merged, cause=cause, proof=proof, presence=presence)
 
     def handoff(self, actor: str, task_id: str, *, claim_id: str | None = None, snapshot: bool = False) -> Handoff:

@@ -134,8 +134,9 @@ def park(board, clock, session, monkeypatch, *, on_wake=None, timeout=720):
 def test_open_wait_keeps_editing_claim_until_wait_ends(active, monkeypatch, phase):
     board, s, clock, session, claim = active
     if phase == "fixing":
-        review = s.review_request(session.name, claim.task_id, claim.id, "abcdef1")
-        s.verdict("lead-agent", claim.task_id, "abcdef1", "findings", "Fix", cause=review.id)
+        commit = head(claim.worktree)
+        review = s.review_request(session.name, claim.task_id, claim.id, commit)
+        s.verdict("lead-agent", claim.task_id, commit, "findings", "Fix", cause=review.id)
         clock.advance(1200)  # The longer findings grace now has 600 seconds left.
     assert park(board, clock, session, monkeypatch) == {"timeout": True}
     actual = deadline(s, claim)
@@ -174,9 +175,10 @@ def test_replaced_window_stops_open_wait_heartbeat(active, monkeypatch):
 @pytest.mark.parametrize("phase", ["in_review", "passed_review"])
 def test_open_wait_only_renews_editable_claims(active, tmp_path, monkeypatch, phase):
     board, s, clock, session, paused = active
-    review = s.review_request(session.name, paused.task_id, paused.id, "abcdef1")
+    commit = head(paused.worktree)
+    review = s.review_request(session.name, paused.task_id, paused.id, commit)
     if phase == "passed_review":
-        s.verdict("lead-agent", paused.task_id, "abcdef1", "pass", "OK", cause=review.id)
+        s.verdict("lead-agent", paused.task_id, commit, "pass", "OK", cause=review.id)
     task = s.create_task("lead-agent", "general", "Edit again", builder=session.name, reviewer="lead-agent", team="codex").task_id
     checkout = tmp_path / "second"
     init_committed_git(checkout)
@@ -301,12 +303,13 @@ def test_late_suite_pulse_renews_ticket_and_leaves_expired_claim_for_sweep(recov
 
 def test_pause_and_findings_grace_survive_presence(recovery):
     r = recovery
-    req = r.store.review_request(BUILDER, r.task, r.claim.id, "abcdef1")
+    commit = head(r.checkout)
+    req = r.store.review_request(BUILDER, r.task, r.claim.id, commit)
     r.clock.advance(999)
     before = r.store._db.total_changes
     renew_due(r.store, r.proof)
     assert deadline(r.store, r.claim) is None and r.store._db.total_changes == before
-    r.store.verdict(REVIEWER, r.task, "abcdef1", "findings", "Revise", cause=req.id)
+    r.store.verdict(REVIEWER, r.task, commit, "findings", "Revise", cause=req.id)
     grace = r.clock.now() + 1800
     before = r.store._db.total_changes
     for _ in range(2):
@@ -468,9 +471,10 @@ def test_recheck_after_probe(recovery, change, monkeypatch):
             renew_due(other, r.proof)
             r.clock.advance(1)
         else:
-            req = other.review_request(BUILDER, r.task, r.claim.id, "abcdef1")
+            commit = head(r.checkout)
+            req = other.review_request(BUILDER, r.task, r.claim.id, commit)
             if change == "findings":
-                other.verdict(REVIEWER, r.task, "abcdef1", "findings", "Revise", cause=req.id)
+                other.verdict(REVIEWER, r.task, commit, "findings", "Revise", cause=req.id)
         expected = deadline(other, r.claim)
 
     before = r.store._db.total_changes

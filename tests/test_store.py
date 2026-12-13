@@ -12,6 +12,12 @@ from agent_board.store import Store
 from conftest import BUILDER, COORDINATOR, OBSERVER, OWNER, REPLACEMENT, REVIEWER
 
 
+FIRST_COMMIT = "a1b2c30" + "0" * 33
+SECOND_COMMIT = "d4e5f60" + "0" * 33
+THIRD_COMMIT = "f" * 40
+MERGED_COMMIT = "de" * 20
+
+
 def _events(store, task):
     return store.read_thread(OWNER, task, limit=50)
 
@@ -103,7 +109,7 @@ def test_expired_claim_refuses_writes_without_losing_stale_event(board):
     cause = store.post(BUILDER, task, "@coordinator question")
     board.clock.advance(600)
     with pytest.raises(ClaimLost) as error:
-        _review(store, task, claim, "a1b2c30")
+        _review(store, task, claim, FIRST_COMMIT)
     assert error.value.code == "claim_lost"
     assert store.handoff(OWNER, task).state == "stale"
     assert _types(store, task) == ["task.create", "claim", "post", "state.stale"]
@@ -150,7 +156,7 @@ def test_lease_pauses_and_restarts_after_late_answers_and_findings(board):
     assert answer.state == "building"
     board.clock.advance(599)
     assert store.handoff(OWNER, task).state == "building"
-    request = _review(store, task, claim, "a1b2c30", answer.id)
+    request = _review(store, task, claim, FIRST_COMMIT, answer.id)
     board.clock.advance(1000)
     assert store.handoff(OWNER, task).state == "in_review"
     assert store.renew(BUILDER, task, claim.id).lease_until is None
@@ -170,7 +176,7 @@ def test_lease_pauses_and_restarts_after_late_answers_and_findings(board):
 def test_takeover_requires_a_new_agent_and_canonical_worktree(board):
     store = board.store
     task, old = board.start()
-    finding = _verdict(store, task, _review(store, task, old, "a1b2c30"))
+    finding = _verdict(store, task, _review(store, task, old, FIRST_COMMIT))
     alias = board.path.parent / "symlink"
     alias.symlink_to(board.worktree, target_is_directory=True)
     board.clock.advance(1800)
@@ -194,7 +200,7 @@ def test_takeover_requires_a_new_agent_and_canonical_worktree(board):
         store.claim_check(BUILDER, task, old.id)
     assert lost.value.details == {"agent": REPLACEMENT, "worktree": str(board.replacement)}
     with pytest.raises(ClaimLost):
-        _review(store, task, old, "d4e5f60")
+        _review(store, task, old, SECOND_COMMIT)
     with pytest.raises(ClaimLost):
         store.decision_ask(COORDINATOR, task, "?", "A", ["A", "B"], cause=finding.id, claim_id=old.id)
     after = _events(store, task)
@@ -217,15 +223,15 @@ def test_atomic_event_fault_rolls_back_state_event_inbox_and_result(board):
     store._event_fault = fail
     try:
         with pytest.raises(RuntimeError, match="between event and inbox"):
-            _review(store, task, claim, "a1b2c30", cause.id)
+            _review(store, task, claim, FIRST_COMMIT, cause.id)
     finally:
         store.close()
     assert _events(board.store, task) == before
     assert board.store.handoff(OWNER, task).state == "building"
     assert {name: _inbox_ids(board.store, name) for name in inbox} == inbox
-    result = _review(board.store, task, claim, "a1b2c30", cause.id)
+    result = _review(board.store, task, claim, FIRST_COMMIT, cause.id)
     assert result.state == "in_review"
-    assert _review(board.store, task, claim, "a1b2c30", cause.id) == result
+    assert _review(board.store, task, claim, FIRST_COMMIT, cause.id) == result
 
 
 def test_reply_before_inbox_read_and_coordinator_only_answer(board):
@@ -251,17 +257,17 @@ def test_crash_before_ack_replays_delivery_and_caused_actions(board):
 
     store = board.store
     task, claim = board.start()
-    finding = _verdict(store, task, _review(store, task, claim, "a1b2c30"))
+    finding = _verdict(store, task, _review(store, task, claim, FIRST_COMMIT))
     reader = Store(board.path, clock=board.clock)
     try:
         assert finding.id in _inbox_ids(reader, BUILDER)
         posted = reader.post(BUILDER, task, "fixed", cause=finding.id, claim_id=claim.id)
-        requested = _review(reader, task, claim, "d4e5f60", finding.id)
+        requested = _review(reader, task, claim, SECOND_COMMIT, finding.id)
     finally:
         reader.close()
     assert finding.id in _inbox_ids(store, BUILDER)
     assert store.post(BUILDER, task, "fixed", cause=finding.id, claim_id=claim.id) == posted
-    assert _review(store, task, claim, "d4e5f60", finding.id) == requested
+    assert _review(store, task, claim, SECOND_COMMIT, finding.id) == requested
     assert store.ack(BUILDER, [finding.id]) == 1
     assert store.ack(BUILDER, [finding.id]) == 0
     assert finding.id not in _inbox_ids(store, BUILDER)
@@ -291,7 +297,7 @@ def test_routing_mentions_posters_roles_and_system_events(board):
     assert set(asked.recipients) == {OWNER, BUILDER, REVIEWER, OBSERVER}
     answered = store.decision_answer(COORDINATOR, asked.data["decision_id"], "A")
     assert set(answered.recipients) == {BUILDER, REVIEWER, OBSERVER}
-    requested = _review(store, task, claim, "abc1230", answered.id)
+    requested = _review(store, task, claim, FIRST_COMMIT, answered.id)
     assert set(requested.recipients) == {REVIEWER, COORDINATOR, OBSERVER}
     found = _verdict(store, task, requested, body="mention @owner")
     assert set(found.recipients) == {BUILDER, COORDINATOR, OWNER, OBSERVER}
@@ -306,12 +312,12 @@ def test_routing_mentions_posters_roles_and_system_events(board):
     assert set(lost.recipients) == {BUILDER, REVIEWER, COORDINATOR, OBSERVER}
     assert takeover.type == "takeover"
     assert set(takeover.recipients) == {REVIEWER, COORDINATOR, OBSERVER}
-    request = store.review_request(REPLACEMENT, task, replacement.id, "def4560")
+    request = store.review_request(REPLACEMENT, task, replacement.id, SECOND_COMMIT)
     passed = _verdict(store, task, request, "pass")
     assert set(passed.recipients) == {REPLACEMENT, COORDINATOR, OBSERVER}
     with pytest.raises(NotAllowed):
-        store.mark_done(OWNER, task, merged="def4561", cause=passed.id)
-    done = store.mark_done(COORDINATOR, task, merged="def4561", cause=passed.id)
+        store.mark_done(OWNER, task, merged=MERGED_COMMIT, cause=passed.id)
+    done = store.mark_done(COORDINATOR, task, merged=MERGED_COMMIT, cause=passed.id)
     assert set(done.recipients) == {REPLACEMENT, REVIEWER, OBSERVER}
     assert len({event.id for event in _events(store, task)}) == len(_events(store, task))
 
@@ -319,35 +325,35 @@ def test_routing_mentions_posters_roles_and_system_events(board):
 def test_verdict_binds_sha_and_current_event_in_a_b_a(board):
     store = board.store
     task, claim = board.start()
-    first_a = _review(store, task, claim, "a1b2c30")
+    first_a = _review(store, task, claim, FIRST_COMMIT)
     with pytest.raises(StaleVerdict):
-        store.verdict(REVIEWER, task, "a1b2c30", "pass", "missing cause")
+        store.verdict(REVIEWER, task, FIRST_COMMIT, "pass", "missing cause")
     with pytest.raises(StaleVerdict):
-        store.verdict(REVIEWER, task, "a1b2c30", "pass", "bogus cause", cause="e-bogus")
+        store.verdict(REVIEWER, task, FIRST_COMMIT, "pass", "bogus cause", cause="e-bogus")
     with pytest.raises(InvalidInput):
-        _review(store, task, claim, "a1b2c30")
-    b = _review(store, task, claim, "d4e5f60")
+        _review(store, task, claim, FIRST_COMMIT)
+    b = _review(store, task, claim, SECOND_COMMIT)
     with pytest.raises(StaleVerdict):
         _verdict(store, task, first_a)
-    second_a = _review(store, task, claim, "a1b2c30")
+    second_a = _review(store, task, claim, FIRST_COMMIT)
     with pytest.raises(StaleVerdict):
         _verdict(store, task, first_a)
     with pytest.raises(StaleVerdict):
-        store.verdict(REVIEWER, task, "d4e5f60", "pass", "wrong SHA", cause=second_a.id)
+        store.verdict(REVIEWER, task, SECOND_COMMIT, "pass", "wrong SHA", cause=second_a.id)
     with pytest.raises(StaleVerdict):
         _verdict(store, task, b)
     with pytest.raises(NotAllowed):
-        store.verdict(OWNER, task, "a1b2c30", "pass", "wrong reviewer", cause=second_a.id)
+        store.verdict(OWNER, task, FIRST_COMMIT, "pass", "wrong reviewer", cause=second_a.id)
     passed = _verdict(store, task, second_a, "pass")
     assert _verdict(store, task, second_a, "pass") == passed
     assert store.handoff(OWNER, task).current_verdict == passed
-    latest = _review(store, task, claim, "fff1110")
+    latest = _review(store, task, claim, THIRD_COMMIT)
     assert _verdict(store, task, second_a, "pass") == passed
     with pytest.raises(StaleVerdict):
-        store.verdict(REVIEWER, task, "d4e5f60", "pass", "wrong SHA", cause=second_a.id)
+        store.verdict(REVIEWER, task, SECOND_COMMIT, "pass", "wrong SHA", cause=second_a.id)
     summary = store.handoff(OWNER, task)
     assert (summary.state, summary.review_commit, summary.review_request_id, summary.current_verdict) == (
-        "in_review", "fff1110", latest.id, None,
+        "in_review", THIRD_COMMIT, latest.id, None,
     )
     assert summary.next_to_act == REVIEWER
     assert store.read_thread(OWNER, task)[-2:] == [passed, latest]
@@ -380,7 +386,7 @@ def test_ack_after_action_when_answer_delivery_is_replayed(board):
     answer = store.decision_answer(COORDINATOR, decision.data["decision_id"], "overall")
     assert answer.id in _inbox_ids(store, BUILDER)
     assert answer.id in _inbox_ids(store, BUILDER)
-    request = _review(store, task, claim, "abc1230", answer.id)
+    request = _review(store, task, claim, FIRST_COMMIT, answer.id)
     assert request.id in _inbox_ids(store, REVIEWER)
     assert store.ack(BUILDER, [answer.id]) == 1
     assert answer.id not in _inbox_ids(store, BUILDER)
@@ -414,7 +420,7 @@ def test_duplicate_action_scoped_by_actor_cause_and_action(board):
     cause = store.post(COORDINATOR, task, "please review")
     first = store.post(BUILDER, task, "started", cause=cause.id)
     second = store.post(OWNER, task, "watching", cause=cause.id)
-    request = _review(store, task, claim, "a1b2c30", cause.id)
+    request = _review(store, task, claim, FIRST_COMMIT, cause.id)
     assert len({first.id, second.id, request.id}) == 3
     assert store.post(BUILDER, task, "started", cause=cause.id) == first
     with pytest.raises(NotFound):
@@ -428,9 +434,9 @@ def test_same_claim_cannot_close_task_or_claim_stale_task(board):
     store = board.store
     task, claim = board.start()
     with pytest.raises(NotAllowed):
-        store.mark_done(BUILDER, task, merged="a1b2c30", cause="e-1")
+        store.mark_done(BUILDER, task, merged=FIRST_COMMIT, cause="e-1")
     with pytest.raises(StalePass):
-        store.mark_done(COORDINATOR, task, merged="a1b2c30", cause="e-1")
+        store.mark_done(COORDINATOR, task, merged=FIRST_COMMIT, cause="e-1")
     board.clock.advance(600)
     with pytest.raises(InvalidTransition):
         store.claim(BUILDER, task, worktree=board.worktree)
@@ -477,26 +483,26 @@ def test_sample_log_end_to_end(board):
     answer = store.decision_answer(COORDINATOR, asked.data["decision_id"], "overall")
     check(answer, "decision.answer", COORDINATOR, "building", [BUILDER, REVIEWER])
     assert store.claim_check(BUILDER, task, claim.id).lease_until == board.clock.now() + 600
-    first_request = _review(store, task, claim, "a1b2c30", answer.id)
+    first_request = _review(store, task, claim, FIRST_COMMIT, answer.id)
     check(first_request, "review.request", BUILDER, "in_review", [COORDINATOR, REVIEWER])
     assert store.claim_check(BUILDER, task, claim.id).lease_until is None
     assert store.ack(BUILDER, [answer.id]) == 1
     finding = _verdict(store, task, first_request, body="P1 clear.py:88 cancel mid-clear leaves half a note")
     check(finding, "verdict", REVIEWER, "fixing", [COORDINATOR, BUILDER])
-    assert finding.data["commit"] == "a1b2c30"
+    assert finding.data["commit"] == FIRST_COMMIT
     assert store.claim_check(BUILDER, task, claim.id).lease_until == board.clock.now() + 600
     assert finding.id in _inbox_ids(store, BUILDER)
-    request = _review(store, task, claim, "d4e5f60", finding.id)
+    request = _review(store, task, claim, SECOND_COMMIT, finding.id)
     check(request, "review.request", BUILDER, "in_review", [COORDINATOR, REVIEWER])
     assert store.handoff(BUILDER, task).current_verdict is None
     assert not store.handoff(BUILDER, task).open_findings
-    assert _review(store, task, claim, "d4e5f60", finding.id) == request
+    assert _review(store, task, claim, SECOND_COMMIT, finding.id) == request
     assert store.ack(BUILDER, [finding.id]) == 1
     passed = _verdict(store, task, request, "pass", "")
     check(passed, "verdict", REVIEWER, "passed_review", [COORDINATOR, BUILDER])
-    check(store.post(COORDINATOR, task, "Passed review at d4e5f60. Merge gate (CI, diff) is mine; @owner PR #NNN when ready."),
+    check(store.post(COORDINATOR, task, f"Passed review at {SECOND_COMMIT[:7]}. Merge gate (CI, diff) is mine; @owner PR #NNN when ready."),
           "post", COORDINATOR, "passed_review", [OWNER, BUILDER, REVIEWER])
-    check(store.mark_done(COORDINATOR, task, merged="d4e5f61", cause=passed.id),
+    check(store.mark_done(COORDINATOR, task, merged=MERGED_COMMIT, cause=passed.id),
           "task.done", COORDINATOR, "done", [BUILDER, REVIEWER])
     assert _events(store, task) == expected
     assert [event.cause for event in expected] == [
@@ -522,12 +528,12 @@ def test_expire_due_sweeps_bounded_batches_and_skips_paused_claims(board):
     store = board.store
     due = [board.start()[0] for _ in range(101)]
     fixing, fixing_claim = board.start()
-    _verdict(store, fixing, _review(store, fixing, fixing_claim, "abcdef0"))
+    _verdict(store, fixing, _review(store, fixing, fixing_claim, FIRST_COMMIT))
     store.renew(BUILDER, fixing, fixing_claim.id)
     blocked, blocked_claim = board.start()
     board.question(blocked, blocked_claim)
     reviewing, review_claim = board.start()
-    _review(store, reviewing, review_claim, "abcdef0")
+    _review(store, reviewing, review_claim, FIRST_COMMIT)
     board.clock.advance(1)
     later, _ = board.start()
     board.clock.advance(599)
@@ -628,11 +634,11 @@ def test_review_request_rejects_six_digit_sha(board):
 def test_review_request_normalizes_sha_and_rejects_case_only_supersession(board):
     store = board.store
     task, claim = board.start()
-    review = _review(store, task, claim, "ABCDef0")
-    assert review.data["commit"] == "abcdef0"
-    assert store.handoff(OWNER, task).review_commit == "abcdef0"
+    review = _review(store, task, claim, FIRST_COMMIT.upper())
+    assert review.data["commit"] == FIRST_COMMIT
+    assert store.handoff(OWNER, task).review_commit == FIRST_COMMIT
     with pytest.raises(InvalidInput):
-        _review(store, task, claim, "AbCdEf0")
+        _review(store, task, claim, FIRST_COMMIT)
     assert _types(store, task).count("review.request") == 1
 
 
@@ -649,12 +655,12 @@ def test_verdict_normalizes_sha_for_new_verdicts_and_retries(board):
 def test_verdict_matches_preexisting_uppercase_review_sha(board):
     store = board.store
     task, claim = board.start()
-    review = _review(store, task, claim, "abcdef0")
+    review = _review(store, task, claim, FIRST_COMMIT)
     with sqlite3.connect(board.path) as db:
         # The previous store could persist an uppercase value for a request.
         db.execute("UPDATE tasks SET review_commit = upper(review_commit)")
-    passed = store.verdict(REVIEWER, task, "abcdef0", "pass", "", cause=review.id)
-    assert passed.data["commit"] == "abcdef0"
+    passed = store.verdict(REVIEWER, task, FIRST_COMMIT, "pass", "", cause=review.id)
+    assert passed.data["commit"] == FIRST_COMMIT
 
 
 def test_claim_lost_event_names_replacement_explicitly(board):
@@ -713,7 +719,7 @@ def test_mention_lookup_uses_indexable_name_queries_and_honors_variable_limit(bo
 def test_findings_grace_expires_at_thirty_minutes_and_replay_does_not_extend_it(board):
     store = board.store
     task, claim = board.start()
-    request = _review(store, task, claim, "a1b2c30")
+    request = _review(store, task, claim, FIRST_COMMIT)
     board.clock.advance(1000)
     finding = _verdict(store, task, request)
     board.clock.advance(660)
@@ -730,7 +736,7 @@ def test_findings_grace_expires_at_thirty_minutes_and_replay_does_not_extend_it(
 def test_builder_activity_during_findings_grace_restores_ten_minute_lease(board, activity):
     store = board.store
     task, claim = board.start()
-    _verdict(store, task, _review(store, task, claim, "a1b2c30"))
+    _verdict(store, task, _review(store, task, claim, FIRST_COMMIT))
     board.clock.advance(660)
     if activity == "renew":
         assert store.renew(BUILDER, task, claim.id).lease_until == board.clock.now() + 600
@@ -747,7 +753,7 @@ def test_builder_activity_during_findings_grace_restores_ten_minute_lease(board,
 def test_pass_keeps_lease_paused_beyond_findings_grace(board):
     store = board.store
     task, claim = board.start()
-    _verdict(store, task, _review(store, task, claim, "a1b2c30"), result="pass")
+    _verdict(store, task, _review(store, task, claim, FIRST_COMMIT), result="pass")
     board.clock.advance(1801)
     assert store.handoff(OWNER, task).state == "passed_review"
     assert store.claim_status(BUILDER, task, claim.id).lease_until is None

@@ -37,7 +37,7 @@ def test_close_without_merge_works_from_a_ready_task_and_is_idempotent(board):
 def test_close_without_merge_refuses_when_a_commit_is_under_review(board):
     store = board.store
     task, claim = board.start()
-    store.review_request(BUILDER, task, claim.id, "abcdef0")
+    store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
     before = store.read_thread(COORDINATOR, task)
     with pytest.raises(InvalidTransition) as refusal:
         store.close_unmerged(COORDINATOR, task, REASON)
@@ -49,8 +49,8 @@ def test_close_without_merge_refuses_when_a_commit_is_under_review(board):
 def test_close_without_merge_refuses_a_passed_review(board):
     store = board.store
     task, claim = board.start()
-    request = store.review_request(BUILDER, task, claim.id, "abcdef0")
-    store.verdict(REVIEWER, task, "abcdef0", "pass", "ok", cause=request.id)
+    request = store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
+    store.verdict(REVIEWER, task, "abcdef0" + "0" * 33, "pass", "ok", cause=request.id)
     with pytest.raises(InvalidTransition) as refusal:
         store.close_unmerged(COORDINATOR, task, REASON)
     assert refusal.value.details["why"] == "has_reviewed_commit"

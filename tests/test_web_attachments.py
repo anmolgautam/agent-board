@@ -245,7 +245,7 @@ def test_verdict_attachment_appears_in_task_detail(http_board):
     from conftest import REVIEWER
 
     task, claim = http_board.start()
-    commit = "a1b2c30"
+    commit = http_board.make_commit("Change with attached findings")
     review = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER,
                            body={"claim_id": claim, "commit": commit})
     with closing(Store(http_board.database, clock=http_board.clock)) as store:
