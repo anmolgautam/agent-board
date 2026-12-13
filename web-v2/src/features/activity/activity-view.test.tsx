@@ -213,6 +213,20 @@ describe("marks and slots", () => {
     expect([...document.querySelectorAll("[data-mark]")].map((node) => node.getAttribute("data-mark"))).toEqual(["glyph", "glyph", "glyph"]);
   });
 
+  it("keeps discussion wording when owner-next or Stuck takes the icon", () => {
+    const talk = (id: string, title: string, state: "stale" | "building", owner: boolean) => [
+      withFacts(ev("post", id, at(12, 50), { text: "a reply" }), { id, title, state, owner_next: owner, task_group: "discussion" }),
+      withFacts(ev("task.create", id, at(12, 40), { text: "the question" }), { id, title, state, owner_next: owner, task_group: "discussion" }),
+    ];
+    view({ events: [...talk("T1", "Asks you", "building", true), ...talk("T2", "Gone quiet", "stale", false)] });
+    for (const title of ["Asks you", "Gone quiet"]) {
+      const article = group(title);
+      expect(within(article).getByText(/replied/)).toBeTruthy();
+    }
+    expect(group("Asks you").querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("owner");
+    expect(group("Gone quiet").querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("stuck");
+  });
+
   it("says replied in a discussion, as the mock does", () => {
     view();
     expect(within(group("Product discussion: shared project memory")).getByText(/replied/)).toBeTruthy();
@@ -319,6 +333,22 @@ describe("older pages", () => {
     rerender(<ActivityTimeline {...props} events={[live, ...run]} />);
     expect(document.querySelector('[data-anchor="run-49"]')).not.toBeNull();
     expect(screen.getByRole("button", { name: "Show 1 more" })).toBeTruthy();
+  });
+
+  it("keeps the revealed rows and focus when a refresh drops the oldest revealed event off the end", async () => {
+    const run = Array.from({ length: 100 }, (_, i) =>
+      ev("post", "T5", new Date(NOW - 60_000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));
+    const { props, rerender } = view({ events: run, hasMore: false });
+    await userEvent.click(screen.getByRole("button", { name: /100 updates/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Show 50 more" }));
+    const row = document.querySelector<HTMLElement>('[data-anchor="run-70"]');
+    row?.focus();
+    const live = ev("post", "T5", new Date(NOW - 1000), { text: "live" }, "codex-builder", "run-live");
+    rerender(<ActivityTimeline {...props} events={[live, ...run.slice(0, 99)]} />);
+    const t5 = screen.getByRole("link", { name: "T5" }).closest("article") as HTMLElement;
+    expect(within(t5).getAllByRole("listitem")).toHaveLength(100);
+    expect(document.querySelector('[data-anchor="run-98"]')).not.toBeNull();
+    expect(document.activeElement).toBe(row);
   });
 
   it("moves focus to the first newly shown row when the last batch is revealed", async () => {
@@ -433,7 +463,7 @@ describe("older pages", () => {
     scroll();
     intersect();
     expect(onLoadOlder).not.toHaveBeenCalled();
-    expect(screen.getByText("Showing the newest 1,000 events.")).toBeTruthy();
+    expect(screen.getByText(`Showing the newest ${mockStory().length} events.`)).toBeTruthy();
     expect(screen.queryByText("No older activity.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Load older activity" })).toBeNull();
   });

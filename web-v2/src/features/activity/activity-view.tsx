@@ -18,7 +18,7 @@ export interface ActivityTimelineProps {
   now: number;
   /** The server has an older page (a next cursor). */
   hasMore: boolean;
-  /** The feed stopped at its page cap: older events exist but are not read here. */
+  /** The feed stopped at its cap: older events exist but are not read here. The end note says how many are shown. */
   capped?: boolean;
   loadingOlder?: boolean;
   olderFailed?: boolean;
@@ -42,9 +42,8 @@ const MARK_LABEL: Partial<Record<Mark, string>> = {
   talk: "Discussion", stuck: "Stuck", owner: "Needs you", cancelled: "Cancelled",
 };
 
-/** The most events the feed reads (20 pages of 50), as the end note says it. */
+/** The most events the feed shows; the end note then says how many it shows. */
 export const FEED_CAP = 1000;
-const CAP_LABEL = FEED_CAP.toLocaleString("en-GB");
 
 /** Rows an opened run shows at first, and adds per "Show more". */
 const OPEN_STEP = 50;
@@ -110,18 +109,29 @@ function Group({ group, task, open, onToggle, now, leading }: GroupProps): React
   const icon = MARK_ICON[mark];
   const label = MARK_LABEL[mark];
   const count = group.events.length;
-  const pinned = revealed === null ? -1 : group.events.findIndex((event) => event.id === revealed);
+  // The rows the last render showed: when a refresh drops the oldest revealed event off the loaded window, every
+  // row that was shown and is still loaded stays shown (and keeps any focus inside it).
+  const lastShown = useRef<ReadonlySet<string>>(new Set());
+  let pinned = revealed === null ? -1 : group.events.findIndex((event) => event.id === revealed);
+  if (pinned < 0 && open && revealed !== null) {
+    for (let i = count - 1; i >= 0 && pinned < 0; i -= 1) if (lastShown.current.has(group.events[i]?.id ?? "")) pinned = i;
+  }
   const end = pinned >= 0 ? pinned + 1 : Math.min(OPEN_STEP, count);
   const shown = open ? group.events.slice(0, end) : group.events.slice(0, 1);
   const rest = open ? Math.min(OPEN_STEP, count - shown.length) : 0;
+
+  useLayoutEffect(() => {
+    lastShown.current = new Set(open ? shown.map((event) => event.id) : []);
+  });
 
   useLayoutEffect(() => {
     if (!open) {
       if (revealed !== null) setRevealed(null);
       return;
     }
-    if (pinned < 0) setRevealed(group.events[end - 1]?.id ?? null);
-  }, [open, revealed, pinned, end, group.events]);
+    const boundary = group.events[end - 1]?.id ?? null;
+    if (boundary !== revealed) setRevealed(boundary);
+  }, [open, revealed, end, group.events]);
 
   useLayoutEffect(() => {
     const id = focusRow.current;
@@ -158,7 +168,7 @@ function Group({ group, task, open, onToggle, now, leading }: GroupProps): React
         ) : null}
       </header>
       <ol className="a-evs" id={listId}>
-        {shown.map((event) => <EventRow key={event.id} event={event} now={now} discussion={mark === "talk"} />)}
+        {shown.map((event) => <EventRow key={event.id} event={event} now={now} discussion={task?.task_group === "discussion"} />)}
       </ol>
       {rest > 0 ? (
         <button type="button" className="a-link a-show" onClick={showMore}>
@@ -302,7 +312,7 @@ function End({ events, hasMore, capped, loadingOlder, olderFailed, onLoadOlder }
           </button>
         </p>
       ) : (
-        <p ref={note} tabIndex={-1} className="a-end-note">{capped ? `Showing the newest ${CAP_LABEL} events.` : "No older activity."}</p>
+        <p ref={note} tabIndex={-1} className="a-end-note">{capped ? `Showing the newest ${events.length.toLocaleString("en-GB")} events.` : "No older activity."}</p>
       )}
       <p role="status" className="sr-only">{status}</p>
       <div ref={sentinel} className="a-sentinel" aria-hidden="true" />
