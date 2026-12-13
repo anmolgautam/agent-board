@@ -107,7 +107,7 @@ describe("task groups", () => {
 describe("review round 1", () => {
   it("never marks owner-next from an old ask when the task's facts are missing", () => {
     const events = [
-      ev("decision.answer", "T9", at(10, 0, 12), { decision_id: "D-1", answer: "Yes" }, "anmol"),
+      ev("decision.answer", "T9", at(10, 0, 12), { decision_id: "D-1", answer: "Yes" }, "claude-lead"),
       ev("decision.ask", "T9", at(10, 0, 11), { decision_id: "D-1", question: "Ship?", options: [], recommendation: "" }, "claude-lead"),
     ];
     view({ events, tasks: new Map() });
@@ -279,6 +279,29 @@ describe("older pages", () => {
     expect(onLoadOlder).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the revealed rows when a live post joins an opened run", async () => {
+    const run = Array.from({ length: 51 }, (_, i) =>
+      ev("post", "T5", new Date(NOW - 60_000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));
+    const { props, rerender } = view({ events: run, hasMore: false });
+    await userEvent.click(screen.getByRole("button", { name: /51 updates/ }));
+    expect(document.querySelector('[data-anchor="run-49"]')).not.toBeNull();
+    const live = ev("post", "T5", new Date(NOW - 1000), { text: "live" }, "codex-builder", "run-live");
+    rerender(<ActivityTimeline {...props} events={[live, ...run]} />);
+    expect(document.querySelector('[data-anchor="run-49"]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Show 1 more" })).toBeTruthy();
+  });
+
+  it("moves focus to the first newly shown row when the last batch is revealed", async () => {
+    const run = Array.from({ length: 51 }, (_, i) =>
+      ev("post", "T5", new Date(NOW - 60_000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));
+    view({ events: run, hasMore: false });
+    await userEvent.click(screen.getByRole("button", { name: /51 updates/ }));
+    screen.getByRole("button", { name: "Show 1 more" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('[data-anchor="run-50"]'));
+  });
+
   it("opens a long run 50 rows at a time", async () => {
     const run = Array.from({ length: 2000 }, (_, i) =>
       ev("post", "T5", new Date(NOW - 1000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));
@@ -311,6 +334,46 @@ describe("older pages", () => {
     rerender(<ActivityTimeline {...props} events={more} olderFailed />);
     expect(screen.getByRole("status").textContent).toBe("Could not load older activity.");
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry" }));
+  });
+
+  it("announces every load and every retry afresh, even when the outcome repeats", () => {
+    const { props, rerender } = view();
+    const heard: string[] = [];
+    const step = (extra: Partial<ActivityTimelineProps>) => {
+      rerender(<ActivityTimeline {...props} {...extra} />);
+      heard.push(screen.getByRole("status").textContent ?? "");
+    };
+    for (const outcome of [{}, {}, { olderFailed: true }, { olderFailed: true }]) {
+      step({ loadingOlder: true });
+      step(outcome);
+    }
+    // The region changes at the start of every request, so a repeated outcome is a fresh announcement.
+    expect(heard).toEqual([
+      "Loading older activity.", "Older activity loaded.",
+      "Loading older activity.", "Older activity loaded.",
+      "Loading older activity.", "Could not load older activity.",
+      "Loading older activity.", "Could not load older activity.",
+    ]);
+  });
+
+  it("sends one request when a click and a scroll ask for the same page", async () => {
+    const onLoadOlder = vi.fn();
+    view({ onLoadOlder });
+    intersect(true);
+    await userEvent.click(screen.getByRole("button", { name: "Load older activity" }));
+    scroll();
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets Retry ask again for the same page after each failure", async () => {
+    const onLoadOlder = vi.fn();
+    const { props, rerender } = view({ onLoadOlder, olderFailed: true });
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    rerender(<ActivityTimeline {...props} olderFailed={false} loadingOlder />);
+    rerender(<ActivityTimeline {...props} olderFailed />);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onLoadOlder).toHaveBeenCalledTimes(2);
   });
 
   it("moves focus to the end note when the last page removes the button", async () => {

@@ -70,7 +70,7 @@ function EventRow({ event, now, discussion, snippet }: EventRowProps): ReactElem
   const line = eventLine(event, { discussion });
   const verb = event.author === null ? line.verb.charAt(0).toUpperCase() + line.verb.slice(1) : line.verb;
   return (
-    <li className="a-ev" data-anchor={event.id}>
+    <li className="a-ev" data-anchor={event.id} tabIndex={-1}>
       {event.author === null ? (
         <span className="av a-av a-av-sys" aria-hidden="true"><ActivityIcon name="board" /></span>
       ) : (
@@ -99,19 +99,46 @@ interface GroupProps {
 
 function Group({ group, task, open, onToggle, now, leading, snippet }: GroupProps): ReactElement {
   const listId = useId();
-  const [limit, setLimit] = useState(OPEN_STEP);
+  const article = useRef<HTMLElement>(null);
+  const focusRow = useRef<string | null>(null);
+  // The oldest revealed event, by id: a live post joining the run on top does not push a revealed row out.
+  const [revealed, setRevealed] = useState<string | null>(null);
   const mark = markOf(group, task);
   const icon = MARK_ICON[mark];
   const label = MARK_LABEL[mark];
-  const shown = open ? group.events.slice(0, limit) : group.events.slice(0, 1);
   const count = group.events.length;
+  const pinned = revealed === null ? -1 : group.events.findIndex((event) => event.id === revealed);
+  const end = pinned >= 0 ? pinned + 1 : Math.min(OPEN_STEP, count);
+  const shown = open ? group.events.slice(0, end) : group.events.slice(0, 1);
   const rest = open ? Math.min(OPEN_STEP, count - shown.length) : 0;
+
+  useLayoutEffect(() => {
+    if (!open) {
+      if (revealed !== null) setRevealed(null);
+      return;
+    }
+    if (pinned < 0) setRevealed(group.events[end - 1]?.id ?? null);
+  }, [open, revealed, pinned, end, group.events]);
+
+  useLayoutEffect(() => {
+    const id = focusRow.current;
+    if (id === null || article.current === null) return;
+    focusRow.current = null;
+    [...article.current.querySelectorAll<HTMLElement>("[data-anchor]")].find((row) => row.dataset.anchor === id)?.focus();
+  });
+
+  const showMore = () => {
+    const next = Math.min(end + OPEN_STEP, count);
+    // The control goes away with the last batch; focus moves to the first row it revealed.
+    if (next === count) focusRow.current = group.events[end]?.id ?? null;
+    setRevealed(group.events[next - 1]?.id ?? null);
+  };
   const title = task !== undefined && task.title.trim() !== "" ? task.title : (group.taskId ?? "Board");
   let lead: ReactNode = <span className="a-blank" />;
   if (icon !== undefined) lead = <ActivityIcon name={icon} />;
   else if (task !== undefined && leading !== undefined) lead = leading(task);
   return (
-    <article className={`a-group a-${mark}`} data-anchor-group={group.key}>
+    <article ref={article} className={`a-group a-${mark}`} data-anchor-group={group.key}>
       <header className="a-head">
         <span className="a-lead" data-mark={mark}>{lead}{label === undefined ? null : <span className="sr-only">{label}</span>}</span>
         {group.taskId === null ? (
@@ -131,7 +158,7 @@ function Group({ group, task, open, onToggle, now, leading, snippet }: GroupProp
         {shown.map((event) => <EventRow key={event.id} event={event} now={now} discussion={mark === "talk"} snippet={snippet} />)}
       </ol>
       {rest > 0 ? (
-        <button type="button" className="a-link a-show" onClick={() => setLimit((current) => current + OPEN_STEP)}>
+        <button type="button" className="a-link a-show" onClick={showMore}>
           Show {rest} more
         </button>
       ) : null}
@@ -189,17 +216,20 @@ function End({ events, hasMore, loadingOlder, olderFailed, onLoadOlder }: EndPro
   const wasLoading = useRef(loadingOlder);
   const [status, setStatus] = useState("");
   const ready = hasMore && !loadingOlder && !olderFailed;
-  const latest = useRef({ events, ready, onLoadOlder });
+  const canAsk = !loadingOlder && (hasMore || olderFailed);
+  const latest = useRef({ events, ready, canAsk, onLoadOlder });
 
   useLayoutEffect(() => {
-    latest.current = { events, ready, onLoadOlder };
+    latest.current = { events, ready, canAsk, onLoadOlder };
   });
 
-  const request = useCallback(() => {
+  /** The one way a page is asked for, from a scroll or the button: once per page, however it is triggered. */
+  const request = useCallback((manual: boolean) => {
     const state = latest.current;
-    if (!state.ready || askedFor.current === state.events) return;
+    if (!(manual ? state.canAsk : state.ready) || askedFor.current === state.events) return;
     askedFor.current = state.events;
     scrolled.current = false;
+    setStatus("Loading older activity.");
     state.onLoadOlder();
   }, []);
 
@@ -210,7 +240,7 @@ function End({ events, hasMore, loadingOlder, olderFailed, onLoadOlder }: EndPro
       const now = entries.some((entry) => entry.isIntersecting);
       const entered = now && !visible.current;
       visible.current = now;
-      if (entered && scrolled.current) request();
+      if (entered && scrolled.current) request(false);
     }, { rootMargin: "0px 0px 600px 0px" });
     observer.observe(target);
     return () => observer.disconnect();
@@ -222,16 +252,23 @@ function End({ events, hasMore, loadingOlder, olderFailed, onLoadOlder }: EndPro
     const scroller = scrollerOf(target).target;
     const onScroll = () => {
       scrolled.current = true;
-      if (visible.current) request();
+      if (visible.current) request(false);
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
     return () => scroller.removeEventListener("scroll", onScroll);
   }, [request]);
 
+  // Every request changes the region before its outcome lands, so a repeated outcome is announced again.
   useEffect(() => {
+    if (loadingOlder && !wasLoading.current) setStatus("Loading older activity.");
     if (wasLoading.current && !loadingOlder) setStatus(olderFailed ? "Could not load older activity." : "Older activity loaded.");
     wasLoading.current = loadingOlder;
   }, [loadingOlder, olderFailed]);
+
+  // A failed page may be asked for again, by Retry.
+  useEffect(() => {
+    if (olderFailed && !loadingOlder) askedFor.current = null;
+  }, [olderFailed, loadingOlder]);
 
   const showButton = hasMore || loadingOlder || olderFailed;
   useLayoutEffect(() => {
@@ -255,7 +292,7 @@ function End({ events, hasMore, loadingOlder, olderFailed, onLoadOlder }: EndPro
             aria-disabled={loadingOlder || undefined}
             onFocus={() => { focused.current = true; }}
             onBlur={() => { focused.current = false; }}
-            onClick={() => { if (!loadingOlder) onLoadOlder(); }}
+            onClick={() => request(true)}
           >
             {label}
           </button>
