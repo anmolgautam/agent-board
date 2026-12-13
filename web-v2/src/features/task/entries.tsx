@@ -47,30 +47,43 @@ function prefersReducedMotion(): boolean {
   return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+/** Collapses whitespace, so words compare the same however they wrap. */
+const wordsOf = (text: string) => text.split(/\s+/).filter((word) => word.length > 0).join(" ");
+
 /**
- * Text that reads the same as plain words and as Markdown: no escapes, code, links, raw HTML,
- * entities, addresses, paragraph breaks, indented code or block markers. Only such text is revealed
- * word by word; anything else would show its raw syntax during the reveal.
+ * True when the body renderer showed `text` as one plain paragraph of exactly its own words: no link,
+ * code, heading, quote, list or break, and no decoded entity. Only then does a word-by-word reveal
+ * of the raw text look the same as the rendered body it hands over to.
  */
-const MARKDOWN_SYNTAX = /[\\`[\]<&]|https?:\/\/|\n[^\S\n]*\n|^[^\S\n]{4}|^[^\S\n]*(?:#{1,6}(?:\s|$)|[-+*>](?:\s|$)|\d+[.)](?:\s|$)|~{3}|[-_*=]{3,}[^\S\n]*$)/m;
+function readsAsWords(rendered: HTMLElement, text: string): boolean {
+  const elements = [...rendered.querySelectorAll("*")];
+  const plain = elements.every((element) => (element.tagName === "P" || element.tagName === "DIV") && !element.matches("p[class]"));
+  return plain && elements.filter((element) => element.tagName === "P").length <= 1 && wordsOf(rendered.textContent ?? "") === wordsOf(text);
+}
 
 /**
  * A live post reveals word by word, then hands its text to the body renderer: when the reveal ends,
- * when the reader skips it, or at once under reduced motion. A post with Markdown renders at once.
+ * when the reader skips it, or at once under reduced motion. Before the first paint, the body renders
+ * once, hidden: a post the renderer would format (`readsAsWords` is false) shows formatted at once.
  */
 function LiveBody({ event }: { event: BoardEvent }): ReactNode {
   const render = useBody();
-  const [done, setDone] = useState(() => prefersReducedMotion() || MARKDOWN_SYNTAX.test(event.text));
+  const [mode, setMode] = useState<"check" | "reveal" | "done">(() => (prefersReducedMotion() ? "done" : "check"));
+  const done = mode === "done";
   const ref = useRef<HTMLDivElement>(null);
+  const check = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
+  useLayoutEffect(() => {
+    if (mode === "check" && check.current) setMode(readsAsWords(check.current, event.text) ? "reveal" : "done");
+  }, [mode, event.text]);
   useEffect(() => {
-    if (done) return;
+    if (mode !== "reveal") return;
     const timer = window.setTimeout(() => {
       focused.current = ref.current?.contains(document.activeElement) ?? false;
-      setDone(true);
+      setMode("done");
     }, revealMs(event.text));
     return () => window.clearTimeout(timer);
-  }, [done, event.text]);
+  }, [mode, event.text]);
   useEffect(() => {
     if (done && focused.current) ref.current?.focus();
   }, [done]);
@@ -81,9 +94,18 @@ function LiveBody({ event }: { event: BoardEvent }): ReactNode {
       </div>
     );
   }
+  if (mode === "check") {
+    return (
+      <div ref={ref} className="task-live">
+        <div ref={check} hidden>
+          {render(event.text)}
+        </div>
+      </div>
+    );
+  }
   const skip = () => {
     focused.current = ref.current?.contains(document.activeElement) ?? false;
-    setDone(true);
+    setMode("done");
   };
   return (
     <div ref={ref} className="task-live" onClick={skip} onKeyDown={(key) => key.key !== "Tab" && skip()}>

@@ -737,6 +737,31 @@ it("shows a live post with Markdown formatted at once, never its raw syntax", as
   expect(screen.queryByTestId("live-reveal")).toBeNull();
 });
 
+it("formats a live post at once whenever the shared Markdown would format it", async () => {
+  const cases: [string, string][] = [
+    ["HTTPS://docs.test/book has the steps", "a[href]"],
+    [">quoted words from the brief", "blockquote"],
+    ["Release title\n=", ".markdown-heading, h1, h2"],
+    ["Build &amp; test completed earlier this afternoon.", "p"],
+  ];
+  for (const [text, selector] of cases) {
+    const source = await open();
+    act(() => source.push("T71", { events: [{ id: "e-2302", type: "post", at: "2026-12-04T04:59:00Z", author: "codex-a", text }] }));
+    const body = document.querySelector("[data-event=e-2302] .task-body") as HTMLElement;
+    expect(screen.queryByTestId("live-reveal"), text).toBeNull();
+    expect(body.querySelector(selector), text).not.toBeNull();
+    expect(body.textContent, text).not.toMatch(/^>|\n=|&amp;/);
+    cleanup();
+  }
+});
+
+it("still reveals plain prose word by word, ampersands included", async () => {
+  const source = await open();
+  const text = "Build & test completed earlier this afternoon, nothing else to do.";
+  act(() => source.push("T71", { events: [{ id: "e-2303", type: "post", at: "2026-12-04T04:59:00Z", author: "codex-a", text }] }));
+  expect(await screen.findByTestId("live-reveal")).toBeTruthy();
+});
+
 it("reveals a new live message word by word and skips on click", async () => {
   const user = userEvent.setup();
   const source = await open();
@@ -769,7 +794,8 @@ it("keeps focus in a live post when its reveal ends on its own", async () => {
 });
 
 it("hands a live message to the body renderer once its reveal ends, is skipped, or under reduced motion", async () => {
-  const marker = (text: string) => <p data-testid="md">{text.slice(0, 9)}</p>;
+  // A stand-in renderer that shows the whole text as one paragraph, as the real one does for prose.
+  const marker = (text: string) => <p data-testid="md">{text}</p>;
   const mount = async () => {
     const source = createFixtureSource(snapshot);
     render(
@@ -783,16 +809,16 @@ it("hands a live message to the body renderer once its reveal ends, is skipped, 
   const body = () => document.querySelector("[data-event=e-2300] .task-body [data-testid=md]");
   await mount();
   expect(screen.getByTestId("live-reveal")).toBeTruthy();
-  await waitFor(() => expect(body()?.textContent).toBe(live.text.slice(0, 9)), { timeout: 2500 });
+  await waitFor(() => expect(body()?.textContent).toBe(live.text), { timeout: 2500 });
   cleanup();
   await mount();
   await userEvent.setup().click(screen.getByTestId("live-reveal"));
-  expect(body()?.textContent).toBe(live.text.slice(0, 9));
+  expect(body()?.textContent).toBe(live.text);
   cleanup();
   mockMotion(true);
   await mount();
   expect(screen.queryByTestId("live-reveal")).toBeNull();
-  expect(body()?.textContent).toBe(live.text.slice(0, 9));
+  expect(body()?.textContent).toBe(live.text);
 });
 
 it("renders history at once with no reveal", async () => {
