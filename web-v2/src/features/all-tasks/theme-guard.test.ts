@@ -52,3 +52,12 @@ it("never injects HTML", () => {
 it("never uses the legacy --accent tokens, which are outside the frozen names", () => {
   expect(offenders(/var\(--accent/, /\.(css|tsx)$/).filter((line) => !line.startsWith("./preview"))).toEqual([]);
 });
+
+it("uses --ring only as an outline, as the global focus style does", () => {
+  expect(offenders(/box-shadow\s*:[^;]*var\(--ring\)/)).toEqual([]);
+  expect(files["./all-tasks.css"]).toMatch(/\.at-search:focus-within\s*\{[^}]*outline:\s*var\(--ring\)/);
+});
+
+it("relies on the frozen tokens without fallbacks now that they ship", () => {
+  expect(offenders(/var\(--(stuck|fs-1[23]),/, /\.css$/)).toEqual([]);
+});

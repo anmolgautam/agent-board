@@ -1,8 +1,8 @@
-/* All tasks: the mock's #tasks state. Tokens only, by their frozen names; fallbacks hold until every token lands. */
+/* All tasks: the mock's #tasks state. Tokens only, by their frozen names. Focus uses the global --ring outline. */
 
 .at-page {
   padding: 24px 48px 120px;
-  font-size: var(--fs-13, 13px);
+  font-size: var(--fs-13);
   line-height: 1.45;
   color: var(--t1);
 }
@@ -20,17 +20,17 @@
   background: var(--s2); color: var(--t3);
   cursor: text;
 }
-.at-search:focus-within { border-color: var(--t3); box-shadow: var(--ring); }
+.at-search:focus-within { outline: var(--ring); outline-offset: 2px; }
 .at-search input {
   flex: 1; min-width: 0; height: 100%; padding: 0;
   border: 0; outline: 0; background: transparent;
-  color: var(--t1); font: inherit; font-size: var(--fs-13, 13px);
+  color: var(--t1); font: inherit; font-size: var(--fs-13);
 }
 .at-search:focus-within kbd { visibility: hidden; }
 .at-search input::placeholder { color: var(--t3); opacity: 1; }
 .at-search input::-webkit-search-cancel-button { display: none; }
 .at-search kbd {
-  font: 500 var(--fs-12, 12px)/1 var(--font-mono); color: var(--t3);
+  font: 500 var(--fs-12)/1 var(--font-mono); color: var(--t3);
   padding: 2px 5px; border: 1px solid var(--hair-2); border-radius: var(--radius-row);
 }
 
@@ -44,8 +44,8 @@
 .at-chip:hover { background: var(--s3); color: var(--t1); }
 .at-chip[aria-pressed="true"] { background: var(--s4); color: var(--t1); }
 .at-chip:focus-visible { outline-offset: -2px; }
-.at-n { font: 400 var(--fs-12, 12px)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); }
-.at-stuck-ico { color: var(--stuck, var(--risk)); }
+.at-n { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); }
+.at-stuck-ico { color: var(--stuck); }
 
 /* ---------- Table ---------- */
 .at-table { margin-top: 20px; border-top: 1px solid var(--hair); }
@@ -62,29 +62,29 @@
 a.at-row:hover { background: var(--s3); border-radius: var(--radius-row); }
 a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-radius: var(--radius-row); }
 
-.at-head { height: 32px; color: var(--t3); font-size: var(--fs-12, 12px); font-weight: 500; }
+.at-head { height: 32px; color: var(--t3); font-size: var(--fs-12); font-weight: 500; }
 .at-head-task { grid-column: 2 / 4; }
 
 .at-mark { display: grid; place-items: center; width: 16px; height: 16px; color: var(--t3); }
 .at-mark > [data-mark] { display: grid; place-items: center; }
-.at-id { font: 400 var(--fs-12, 12px)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); }
+.at-id { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); }
 .at-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .at-state { min-width: 0; overflow: hidden; white-space: nowrap; color: var(--t2); }
 .at-word { display: inline-flex; align-items: center; gap: 6px; }
 .at-word[data-tone="owner"] { color: var(--owner); font-weight: 500; }
-.at-word[data-tone="stuck"] { color: var(--stuck, var(--risk)); font-weight: 500; }
+.at-word[data-tone="stuck"] { color: var(--stuck); font-weight: 500; }
 
 .at-people { min-width: 0; overflow: hidden; }
 .at-stack { display: flex; gap: 3px; }
 .at-stack .at-av {
   width: 20px; height: 20px; border-radius: var(--radius-row);
-  font: 600 var(--fs-12, 12px)/1 system-ui, sans-serif; letter-spacing: -0.04em;
+  font: 600 var(--fs-12)/1 var(--font-sans); letter-spacing: -0.04em;
   box-shadow: none;
 }
 
-.at-sha { font: 400 var(--fs-12, 12px)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t2); }
-.at-age { justify-self: end; font: 400 var(--fs-12, 12px)/16px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); white-space: nowrap; }
+.at-sha { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t2); }
+.at-age { justify-self: end; font: 400 var(--fs-12)/16px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); white-space: nowrap; }
 
 /* Finished rows step back: done reads quieter, cancelled is struck through. */
 .at-row[data-kind="done"] .at-title { color: var(--t2); font-weight: 400; }
@@ -100,18 +100,18 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
   appearance: none; -webkit-appearance: none;
   height: 24px; padding: 0 18px 0 6px; margin-right: -6px;
   border: 0; border-radius: var(--radius-row); background: transparent;
-  color: inherit; font: inherit; font-size: var(--fs-12, 12px); font-weight: 500; text-align: right;
+  color: inherit; font: inherit; font-size: var(--fs-12); font-weight: 500; text-align: right;
   cursor: pointer;
 }
 .at-sort select:hover { background: var(--s3); color: var(--t1); }
 .at-sort .at-ico { position: absolute; right: -4px; pointer-events: none; }
 
 /* ---------- Footer, notes, skeleton ---------- */
-.at-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 28px; margin-top: 16px; font-size: var(--fs-12, 12px); color: var(--t3); }
+.at-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 28px; margin-top: 16px; font-size: var(--fs-12); color: var(--t3); }
 .at-more {
   display: inline-flex; align-items: center; height: 28px; padding: 0 10px;
   border: 1px solid var(--hair-2); border-radius: var(--radius-row);
-  background: transparent; color: var(--t2); font: inherit; font-size: var(--fs-12, 12px); font-weight: 500; cursor: pointer;
+  background: transparent; color: var(--t2); font: inherit; font-size: var(--fs-12); font-weight: 500; cursor: pointer;
 }
 .at-more:hover { background: var(--s3); color: var(--t1); }
 .at-more[aria-disabled="true"] { cursor: default; color: var(--t3); background: transparent; }
