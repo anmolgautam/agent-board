@@ -45,9 +45,9 @@ export function eventAnchors(story: Story): ReadonlyMap<string, string> {
   return anchors;
 }
 
-/** Where older rounds start: the first review milestone, else the first milestone. */
+/** Where older rounds start: the first loaded review milestone, if any. */
 function timelineStart(story: Story): string | undefined {
-  return (story.groups.find((group) => REVIEW_STAGES.has(group.stage)) ?? story.groups[0])?.anchor;
+  return story.groups.find((group) => REVIEW_STAGES.has(group.stage))?.anchor;
 }
 
 /** A commit shown short in mono, with the full value as its title. Legacy short ids stay as served. */
@@ -165,10 +165,11 @@ export function ReviewTrailBlock({ taskId, trail, story }: ReviewTrailProps): Re
       {trail.truncated && (
         <p className="task-trail-more">
           Latest {trail.rounds.length} rounds.{" "}
-          {start === undefined ? "Older rounds are in the timeline." : <a className="task-trail-link" href={href(taskId, start)}>Older rounds in the timeline</a>}
+          {start === undefined ? "Older review rounds are not loaded." : <a className="task-trail-link" href={href(taskId, start)}>Older rounds in the timeline</a>}
         </p>
       )}
-      <ol className="task-trail-rounds" aria-label="Review rounds">
+      {/* The markers are removed in CSS; Safari then drops the list role unless it is explicit. */}
+      <ol className="task-trail-rounds" role="list" aria-label="Review rounds">
         {trail.rounds.map((round, index) => (
           <Round key={`${index}-${round.request_event_id}`} round={round} number={trail.truncated ? null : index + 1} link={link} />
         ))}

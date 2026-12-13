@@ -4,6 +4,7 @@
 .task-trail { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--hair); }
 .task-trail-h { margin: 0 0 4px; font-size: var(--fs-12); line-height: 20px; font-weight: 600; color: var(--t2); }
 .task-trail-more { margin: 0 0 4px; color: var(--t3); font-size: var(--fs-12); }
+/* No markers: the <ol> carries role="list" so Safari keeps its list semantics. */
 .task-trail-rounds { display: grid; margin: 0; padding: 0; list-style: none; }
 .task-trail-round { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 0 8px; padding: 6px 0; border-top: 1px solid var(--hair); }
 .task-trail-round:first-child { border-top: 0; }

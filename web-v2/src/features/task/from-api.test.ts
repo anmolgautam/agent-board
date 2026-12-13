@@ -124,4 +124,12 @@ describe("reviewTrailFromApi", () => {
     expect(trail?.rounds[0].findings_excerpt?.length).toBe(240);
     expect(trail?.truncated).toBe(true);
   });
+
+  it("caps the excerpt at 240 code points without splitting an emoji", () => {
+    const excerpt = `${"x".repeat(239)}😀 and more`;
+    const trail = reviewTrailFromApi({ rounds: [{ ...trailRound, findings_excerpt: excerpt }], truncated: false, landing: trailLanding });
+    const kept = trail?.rounds[0].findings_excerpt ?? "";
+    expect([...kept].length).toBe(240);
+    expect(kept.endsWith("😀")).toBe(true);
+  });
 });

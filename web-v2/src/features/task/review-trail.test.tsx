@@ -51,6 +51,8 @@ it("tells a closed task's story: what was caught, the fix, the pass on the exact
   await open(trail({}), [merge]);
   const list = within(block()).getByRole("list", { name: "Review rounds" });
   expect(list.tagName).toBe("OL");
+  // The list markers are removed in CSS, which makes Safari drop the list role unless it is explicit.
+  expect(list.getAttribute("role")).toBe("list");
   const [first, second] = rows();
   expect(first.textContent).toContain("Round 1");
   expect(first.textContent).toContain("c086eba");
@@ -154,4 +156,13 @@ it.each([
     ["m-review", "m-fix", "m-fix-2"].map((anchor) => `/tasks/${fixtureSnapshot.task.id}#${anchor}`),
   );
   expect(within(block()).getByRole("note", { name: "Landing" }).textContent).toContain(words);
+});
+
+it("says older rounds are not loaded when no review milestone is in the loaded history", async () => {
+  const early = snapshot.events.filter((event) => ["e-2101", "e-2102", "e-2103"].includes(event.id));
+  const detail = { ...snapshot.detail, review_trail: trail({ truncated: true }) };
+  render(<TaskView source={createFixtureSource({ ...snapshot, detail, events: early })} taskId="T71" anchor={null} nowMs={NOW} timeZone="UTC" />);
+  await screen.findByRole("heading", { level: 2, name: /Bind the window/ });
+  expect(block().textContent).toContain("Older review rounds are not loaded");
+  expect(within(block()).queryByRole("link", { name: /older/i })).toBeNull();
 });

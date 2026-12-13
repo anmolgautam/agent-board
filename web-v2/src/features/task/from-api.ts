@@ -106,6 +106,11 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
+/** At most 240 code points, so a clipped excerpt never ends in half an emoji. */
+function clip(excerpt: string | null): string | null {
+  return excerpt === null ? null : [...excerpt].slice(0, MAX_EXCERPT).join("");
+}
+
 function roundFromApi(value: unknown): ReviewTrailRound | null {
   const raw = record(value);
   const request = text(raw?.request_event_id);
@@ -117,7 +122,7 @@ function roundFromApi(value: unknown): ReviewTrailRound | null {
     reviewer: text(raw.reviewer),
     outcome: isOutcome(raw.outcome) ? raw.outcome : "pending",
     outcome_event_id: text(raw.outcome_event_id),
-    findings_excerpt: text(raw.findings_excerpt)?.slice(0, MAX_EXCERPT) ?? null,
+    findings_excerpt: clip(text(raw.findings_excerpt)),
     fix_request_event_id: text(raw.fix_request_event_id),
     fix_commit: text(raw.fix_commit),
   };
