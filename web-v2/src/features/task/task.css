@@ -53,7 +53,7 @@
 .task-byline-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .task-byline .agent-name { color: inherit; font-weight: inherit; }
 .task-kind { display: inline-flex; align-items: center; gap: 6px; margin-right: 8px; padding-right: 16px; border-right: 1px solid var(--hair-2); line-height: 16px; color: var(--t2); }
-.task-next { margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--hair-2); line-height: 16px; color: var(--t2); }
+.task-next { margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--hair); line-height: 16px; color: var(--t2); }
 
 /* The story line: the one signature element. Nodes sit on the track at 0, 25, 50, 75 and 100 per cent. */
 .task-line { --fill: 0; --from: 0; --to: 0; position: relative; height: 54px; margin-top: 32px; }
@@ -204,10 +204,10 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-tests { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0 32px; color: var(--t2); font-size: var(--fs-12); }
 .task-status { display: inline-flex; align-items: center; gap: 6px; }
 .task-msg .task-attachment-list { margin-left: 32px; margin-top: 12px; }
-.task-replies, .task-answer { display: grid; gap: 16px; margin: 16px 0 0 32px; padding-left: 16px; border-left: 1px solid var(--hair-2); }
+.task-replies, .task-answer { display: grid; gap: 16px; margin: 16px 0 0 32px; padding-left: 16px; border-left: 1px solid var(--hair); }
 .task-replies .task-body, .task-answer .task-body { padding-left: 32px; }
 /* A reply whose parent is folded: the parent's first line, then the reply, on the reply rail. */
-.task-lone { display: grid; gap: 8px; margin-left: 32px; padding-left: 16px; border-left: 1px solid var(--hair-2); }
+.task-lone { display: grid; gap: 8px; margin-left: 32px; padding-left: 16px; border-left: 1px solid var(--hair); }
 .task-lone .task-body { padding-left: 32px; }
 /* A reply that shares the context line above continues the same rail. */
 .task-block > .task-lone[data-continued] { margin-top: 0; padding-top: 16px; }

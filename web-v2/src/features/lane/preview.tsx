@@ -4,6 +4,7 @@
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "../../app/app";
+import { navigate } from "../../app/router";
 import { ApiError, createFixtureAdapter, DataProvider, useLane, type LaneView, type PresenceItem, type ReadAdapter } from "../../data";
 import "../../styles.css";
 import { mockStory, NOW as STORY_NOW } from "../activity/fixtures";
@@ -14,8 +15,9 @@ import "./preview.css";
 const flags = new Set(window.location.hash.slice(1).split(/[,&]/));
 if (flags.has("dark") || flags.has("light")) document.documentElement.classList.toggle("dark", flags.has("dark"));
 const state = ["busy", "clear", "activity", "tasks", "loading", "stale", "empty", "error", "phonelane", "noboards"].find((name) => flags.has(name)) ?? "task";
-const PATH: Record<string, string> = { task: "/tasks/T251", busy: "/tasks/T251", stale: "/tasks/T251", activity: "/activity", tasks: "/all" };
-window.history.replaceState(null, "", `${PATH[state] ?? "/"}${window.location.hash}`);
+const view = state === "activity" ? "activity" : state === "tasks" ? "all" : "workspace";
+const taskId = state === "task" || state === "busy" || state === "stale" ? "T251" : null;
+navigate({ view, taskId, hash: window.location.hash.slice(1) }, { replace: true });
 
 /** The fixture times, moved so that the fixture's 13:00 is now: ages and the day line read as in the mock. */
 const shift = Date.now() - NOW.getTime();

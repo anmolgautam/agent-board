@@ -1,11 +1,12 @@
 // Preview only (never imported by the app): the mounted All tasks view over a stand-in task-list read, for
 // screenshots until the shell mounts it at `/all`. URL options: theme=light|dark and
 // state=live|loading|error|empty|more-error|refresh-error (the head fails after its first answer), plus the view's own group, q and sort.
-import { StrictMode, useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { StrictMode, useCallback, useMemo, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import "../../styles.css";
 import "./preview.css";
 import type { ViewRoute, ViewTarget } from "../../app/view-route";
+import { navigateView, useRoute } from "../../app/router";
 import { ApiError, DataProvider, type TaskSummary } from "../../data";
 import { busyBoard, taskServer } from "./fixtures";
 import { AllTasksView } from "./view";
@@ -51,24 +52,16 @@ function makeAdapter() {
   return adapter;
 }
 
-/** A view route over the preview page's own URL, keeping the preview's options. */
+/** Use the app's navigation while carrying the preview's options in the view query. */
 function usePreviewRoute(): ViewRoute {
-  const [search, setSearch] = useState(location.search);
-  useEffect(() => {
-    const back = () => setSearch(location.search);
-    window.addEventListener("popstate", back);
-    return () => window.removeEventListener("popstate", back);
-  }, []);
+  const search = useRoute().viewQuery;
   const navigate = useCallback((to: ViewTarget, options: { replace?: boolean } = {}) => {
     const own = new URLSearchParams(to.search?.toString() ?? "");
     for (const key of OWN) if (params.has(key)) own.set(key, params.get(key) ?? "");
-    const url = `${location.pathname}?${own.toString()}`;
-    if (options.replace) history.replaceState(null, "", url);
-    else history.pushState(null, "", url);
-    setSearch(location.search);
+    navigateView({ path: "/all", search: own }, options);
   }, []);
   return useMemo(() => {
-    const view = new URLSearchParams(search);
+    const view = new URLSearchParams(search ?? "");
     for (const key of OWN) view.delete(key);
     return { params: {}, search: view, hash: "", navigate };
   }, [search, navigate]);
