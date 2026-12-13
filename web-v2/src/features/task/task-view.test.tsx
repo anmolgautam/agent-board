@@ -43,7 +43,7 @@ it("shows the title, who builds it for whom, and what happens next", async () =>
   await open();
   const head = screen.getByRole("banner");
   expect(head.textContent).toContain("codex-a for observer");
-  expect(screen.getByRole("note", { name: "What happens next" }).textContent).toBe("Review passed at 410715b. Next: observer. Your merge comes after.");
+  expect(screen.getByRole("note", { name: "What happens next" }).textContent).toBe("Review passed at 410715b. Ready to merge · observer");
   expect(screen.queryByText("High risk")).toBeNull();
 });
 
@@ -60,7 +60,10 @@ it("tells the story in five beats, filled to the state's beat, each linked to it
 it("shows no decision card when no owner decision is open, even when the server names the owner next", async () => {
   await open({ detail: { ...snapshot.detail, next_to_act: "owner" } });
   expect(screen.queryByRole("region", { name: "Your decision" })).toBeNull();
-  expect(screen.getByRole("note", { name: "What happens next" }).getAttribute("data-owner")).toBe("false");
+  const next = screen.getByRole("note", { name: "What happens next" });
+  // A passed review alone never asks the owner to merge: the line hands off to the lead.
+  expect(next.textContent).toBe("Review passed at 410715b. Ready to merge · observer");
+  expect(document.body.textContent).not.toMatch(/your merge/i);
 });
 
 it("shows the one decision card for an open owner decision and reads You on the current beat", async () => {
@@ -74,7 +77,9 @@ it("shows the one decision card for an open owner decision and reads You on the 
   const current = screen.getByRole("list", { name: "Story" }).querySelector("[aria-current='step']");
   expect(current?.textContent).toContain("Merge");
   expect(current?.textContent).toContain("Your decision");
-  expect(screen.getByRole("note", { name: "What happens next" }).getAttribute("data-owner")).toBe("true");
+  // The card says it; the byline does not repeat it.
+  expect(screen.queryByRole("note", { name: "What happens next" })).toBeNull();
+  expect(screen.getByRole("banner").textContent).not.toMatch(/Next: your/);
   expect(document.querySelector(".task-chapter:last-child")?.getAttribute("data-owner")).toBe("true");
 });
 
@@ -324,10 +329,23 @@ describe("the next step follows the task detail, not the events", () => {
   it("says cancelled, with a muted line, on a history page that holds only the cancellation", async () => {
     const events = eventsFromApi([ev(9, { type: "task.cancel", author: "lead", cause_id: null, payload: { reason: "Superseded by T95." } })]);
     await open({ events, detail: detail({ state: "cancelled", next_to_act: null, review_request_id: null, current_verdict: null, open_findings: [], open_decisions: [] }) });
-    expect(next().textContent).toBe("Cancelled: nothing left to do.");
+    expect(next().textContent).toBe("Cancelled: Superseded by T95.");
+    expect(within(next()).getByRole("link", { name: "Open task T95" }).getAttribute("href")).toBe("/tasks/T95");
+    expect(document.body.textContent?.match(/Superseded by/g)).toHaveLength(1);
     expect(current()).toEqual([]);
     expect(document.querySelector(".task-line")?.getAttribute("data-tone")).toBe("muted");
     expect(screen.getByRole("list", { name: "Story" }).textContent).toContain("Cancelled");
+  });
+
+  it("says a cancellation reason once, in the thread, when the thread holds the cancellation", async () => {
+    const events = eventsFromApi([
+      ev(1, { type: "task.create", author: "lead", cause_id: null, payload: { text: "Brief." } }),
+      ev(9, { type: "task.cancel", author: "lead", cause_id: null, payload: { reason: "Superseded by T95." } }),
+    ]);
+    await open({ events, detail: detail({ state: "cancelled", next_to_act: null, review_request_id: null, current_verdict: null, open_findings: [], open_decisions: [] }) });
+    expect(next().textContent).toBe("Cancelled: nothing left to do.");
+    expect(document.body.textContent?.match(/Superseded by/g)).toHaveLength(1);
+    expect(document.querySelector("[data-event=e-9]")?.textContent).toContain("Superseded by T95.");
   });
 
   it("takes the current beat from the state on a page holding only the review request", async () => {
@@ -344,7 +362,7 @@ describe("the next step follows the task detail, not the events", () => {
     act(() => source.push("T71", { detail: detail({ state: "in_review", reviewer: "rev-new", next_to_act: "rev-new", current_verdict: null }) }));
     expect(within(rail).getByLabelText("Reviewer: rev-new")).toBeTruthy();
     expect(within(rail).queryByLabelText("Reviewer: reviewer-claude-1")).toBeNull();
-    expect(current()).toEqual(["ReviewPassed"]);
+    expect(current()).toEqual(["Reviewrev-new"]);
   });
 
   it("shows a beat with no milestone yet as plain text", async () => {

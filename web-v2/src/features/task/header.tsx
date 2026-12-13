@@ -3,13 +3,10 @@ import { BoardText } from "../../components/ui/board-text";
 import type { ReactElement } from "react";
 import type { TaskDetail } from "./api-types";
 import { Person } from "./message";
-import type { Next } from "./next";
-
 export interface TaskHeaderProps {
   detail: TaskDetail;
-  next: Next;
-  /** An owner decision is open: the next step is drawn in the owner colour. */
-  ownerNext: boolean;
+  /** What happens next, in one line. Null while the decision card says it. */
+  next: string | null;
 }
 
 /** Who builds it for whom, from the latest task detail. */
@@ -32,7 +29,7 @@ function Byline({ detail }: { detail: TaskDetail }): ReactElement {
 }
 
 /** The title, who it is for, and in one line what happens next. */
-export function TaskHeader({ detail, next, ownerNext }: TaskHeaderProps): ReactElement {
+export function TaskHeader({ detail, next }: TaskHeaderProps): ReactElement {
   return (
     <header className="task-head">
       <h2 id="task-title-heading" className="task-title">
@@ -40,9 +37,11 @@ export function TaskHeader({ detail, next, ownerNext }: TaskHeaderProps): ReactE
       </h2>
       <div className="task-byline">
         <Byline detail={detail} />
-        <span className="task-next" data-owner={ownerNext} aria-label="What happens next" role="note">
-          <BoardText text={next.lead} names={[detail.next_to_act, detail.coordinator]} />
-        </span>
+        {next !== null && (
+          <span className="task-next" aria-label="What happens next" role="note">
+            <BoardText text={next} names={[detail.next_to_act, detail.coordinator]} />
+          </span>
+        )}
       </div>
     </header>
   );

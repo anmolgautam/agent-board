@@ -60,7 +60,6 @@
 .task-byline-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .task-byline .agent-name { color: inherit; font-weight: inherit; }
 .task-next { margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--hair-2); line-height: 16px; color: var(--t2); }
-.task-next[data-owner="true"] { color: var(--owner); font-weight: 500; }
 
 /* The story line: the one signature element. Nodes sit on the track at 0, 25, 50, 75 and 100 per cent. */
 .task-line { --fill: 0; --from: 0; --to: 0; position: relative; height: 54px; margin-top: 32px; }

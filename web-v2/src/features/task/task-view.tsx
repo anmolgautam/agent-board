@@ -7,10 +7,10 @@ import { useBody } from "./body";
 import { buildChapters } from "./chapters";
 import { DecisionCard } from "./decision-card";
 import { TaskHeader } from "./header";
-import { deriveNext, historyFacts } from "./next";
+import { deriveNext, historyFacts, type Next } from "./next";
 import { filesOf, Properties } from "./properties";
 import type { TaskSource } from "./source";
-import { buildStory, workingNow } from "./story-model";
+import { buildStory, workingNow, type Story } from "./story-model";
 import { StoryLine } from "./story-line";
 import { Thread } from "./thread";
 import type { BoardEvent } from "./types";
@@ -67,6 +67,20 @@ function Decision({ detail, events, timeZone }: { detail: TaskDetail; events: re
   );
 }
 
+function holds(story: Story, type: BoardEvent["type"]): boolean {
+  return story.groups.some((group) => group.entries.some((entry) => entry.type === "message" && entry.event.type === type));
+}
+
+/**
+ * The byline's next step. None while the decision card is up: the card says it. A cancellation
+ * reason the thread cannot show (its row is not loaded in a milestone) is said here, once.
+ */
+function nextLine(detail: TaskDetail, next: Next, story: Story, ownerNext: boolean): string | null {
+  if (ownerNext) return null;
+  if (detail.state === "cancelled" && next.detail !== "" && !holds(story, "cancel")) return `Cancelled: ${next.detail}`;
+  return next.lead;
+}
+
 function Loading({ taskId }: { taskId: string }): ReactElement {
   return (
     <div className="task-view" aria-busy="true">
@@ -113,7 +127,7 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
     <main className="task-view" aria-labelledby="task-title-heading">
       <div className="task-page">
         <article className="task-thread">
-          <TaskHeader detail={detail} next={next} ownerNext={ownerNext} />
+          <TaskHeader detail={detail} next={nextLine(detail, next, story, ownerNext)} />
           <StoryLine beats={beats} taskId={taskId} />
           <Decision detail={detail} events={events} timeZone={timeZone} />
           <Thread chapters={chapters} ctx={ctx} ownerNext={ownerNext} />

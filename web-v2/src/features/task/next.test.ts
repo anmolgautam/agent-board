@@ -47,13 +47,13 @@ const pass = verdict("pass", "All checks pass.");
 const longPass = verdict("pass", "All checks pass.", "410715b2aa734cd969e7ea14106160952bc4446d");
 
 const cases: Case[] = [
-  { name: "ready, no builder", detail: detail({ builder: null }), want: { lead: "Next: a builder is assigned.", needsOwner: false, awaitsMerge: false } },
+  { name: "ready, no builder", detail: detail({ builder: null }), want: { lead: "Next: a builder is assigned.", needsOwner: false } },
   { name: "ready, builder assigned", detail: detail({ next_to_act: "builder-a" }), want: { lead: "Next: builder-a claims it and starts building.", needsOwner: false } },
   { name: "building", detail: detail({ state: "building", next_to_act: "builder-a" }), want: { lead: "Next: builder-a builds it and sends it to review.", needsOwner: false } },
   {
     name: "blocked_owner with an open decision",
     detail: detail({ state: "blocked_owner", next_to_act: "lead-a", open_decisions: [decision] }),
-    want: { lead: "Next: your answer to D-4.", detail: "Ship the banner copy? Recommended: a", needsOwner: true, awaitsMerge: false },
+    want: { lead: "Next: your answer to D-4.", detail: "Ship the banner copy? Recommended: a", needsOwner: true },
   },
   {
     name: "blocked_owner with several open decisions",
@@ -101,35 +101,35 @@ const cases: Case[] = [
   {
     name: "passed_review with the lead next: the result and the handoff, no owner ask",
     detail: detail({ state: "passed_review", next_to_act: "lead-a", review_request_id: "e-30", current_verdict: longPass }),
-    want: { lead: "Review passed at 410715b. Next: lead-a. Your merge comes after.", detail: "All checks pass.", needsOwner: false, awaitsMerge: false },
+    want: { lead: "Review passed at 410715b. Ready to merge · lead-a", detail: "All checks pass.", needsOwner: false },
   },
   {
-    name: "passed_review with the owner next asks for the merge (copy pinned by lead ruling e-2771)",
+    name: "passed_review with the owner named next still hands off to the lead: a pass alone never asks the owner",
     detail: detail({ state: "passed_review", next_to_act: "owner", review_request_id: "e-30", current_verdict: pass }),
-    want: { lead: "Review passed at d8646bc. Next: your merge.", needsOwner: true, awaitsMerge: true },
+    want: { lead: "Review passed at d8646bc. Ready to merge · lead-a", needsOwner: false },
   },
   {
     name: "passed_review with no verdict or request loaded",
     detail: detail({ state: "passed_review", next_to_act: "lead-a" }),
-    want: { lead: "Review passed. Next: lead-a. Your merge comes after.", needsOwner: false },
+    want: { lead: "Review passed. Ready to merge · lead-a", needsOwner: false },
   },
   {
-    name: "the owner named next in another state still needs them",
+    name: "the owner named next without an open decision is not owner next",
     detail: detail({ state: "building", next_to_act: "owner" }),
-    want: { needsOwner: true, awaitsMerge: false },
+    want: { needsOwner: false },
   },
   {
     name: "done, closed without a merge",
     detail: detail({ state: "done" }),
     facts: { closedWithoutMerge: "Already resolved" },
-    want: { lead: "Closed without merge.", detail: "Already resolved", needsOwner: false, awaitsMerge: false },
+    want: { lead: "Closed without merge.", detail: "Already resolved", needsOwner: false },
   },
-  { name: "done, close event not loaded yet", detail: detail({ state: "done", current_verdict: pass }), want: { lead: "Done.", detail: "", needsOwner: false, awaitsMerge: false } },
-  { name: "done, merge event loaded", detail: detail({ state: "done", current_verdict: pass }), facts: { merged: true }, want: { lead: "Done: merged.", detail: "", needsOwner: false, awaitsMerge: false } },
+  { name: "done, close event not loaded yet", detail: detail({ state: "done", current_verdict: pass }), want: { lead: "Done.", detail: "", needsOwner: false } },
+  { name: "done, merge event loaded", detail: detail({ state: "done", current_verdict: pass }), facts: { merged: true }, want: { lead: "Done: merged.", detail: "", needsOwner: false } },
   {
     name: "cancelled, even with a decision still listed",
     detail: detail({ state: "cancelled", open_decisions: [decision], next_to_act: "owner" }),
-    want: { lead: "Cancelled: nothing left to do.", detail: "", needsOwner: false, awaitsMerge: false },
+    want: { lead: "Cancelled: nothing left to do.", detail: "", needsOwner: false },
   },
   {
     name: "cancelled shows the loaded reason",
