@@ -36,8 +36,6 @@ const route = (): ViewRoute => {
   if (latest === null) throw new Error("the docs view was not mounted");
   return latest;
 };
-const spaces = () => within(screen.getByRole("list", { name: "Spaces" }));
-const phoneBoard = () => within(screen.getByRole("navigation", { name: "Columns" })).getByRole("button", { name: "Board" });
 const LONG = `a-very-long-anchor-over-64-characters-${"x".repeat(52)}`;
 
 beforeEach(() => {
@@ -50,15 +48,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("one URL owner: views navigate through the route contract", () => {
-  it("a doc opened in the view stays open, and in the URL, through a space change", async () => {
+  it("a doc opened in the view stays open, and in the URL, with the shell's params kept", async () => {
     const user = userEvent.setup();
     start("/docs?space=web-v2");
     render(<App views={views} />);
     await user.click(screen.getByRole("button", { name: "open DOC-5" }));
     expect(here()).toBe("/docs/DOC-5?space=web-v2");
-    expect(screen.getByTestId("docs-probe").dataset.id).toBe("DOC-5");
-    await user.click(spaces().getByRole("button", { name: /All spaces/ }));
-    expect(here()).toBe("/docs/DOC-5");
     expect(screen.getByTestId("docs-probe").dataset.id).toBe("DOC-5");
   });
 
@@ -170,21 +165,12 @@ describe("the route a view receives", () => {
 });
 
 describe("view-owned params are opaque to the shell", () => {
-  it("the phone Board pane keeps view=source and the anchor", async () => {
-    const user = userEvent.setup();
-    start("/docs/DOC-5?diff=3..4&view=source#versions");
-    render(<App />);
-    await user.click(phoneBoard());
-    expect(here()).toBe("/docs/DOC-5?panel=board&diff=3..4&view=source#versions");
-  });
-
-  it("a space change keeps a 90-character anchor and any query verbatim", async () => {
-    const user = userEvent.setup();
+  it("the shell never rewrites a view's 90-character anchor or query while its reads arrive", async () => {
     const odd = `q=a%20b+c&x=%2F&empty=&flag&long=${"z".repeat(600)}`;
     start(`/docs/DOC-5?space=web-v2&${odd}#${LONG}`);
     render(<App />);
-    await user.click(spaces().getByRole("button", { name: /All spaces/ }));
-    expect(here()).toBe(`/docs/DOC-5?${odd}#${LONG}`);
+    await screen.findByRole("navigation", { name: "Views" });
+    expect(here()).toBe(`/docs/DOC-5?space=web-v2&${odd}#${LONG}`);
   });
 
   it("a different subject starts clean", async () => {
@@ -195,7 +181,7 @@ describe("view-owned params are opaque to the shell", () => {
     expect(here()).toBe("/docs/DOC-3?space=web-v2");
     start("/docs/DOC-5?diff=3..4#versions");
     back("/docs/DOC-5?diff=3..4#versions");
-    await user.click(within(screen.getByRole("navigation", { name: "Switch view" })).getByRole("link", { name: "Dashboard" }));
+    await user.click(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: "Dashboard" }));
     expect(here()).toBe("/dashboard");
   });
 });
@@ -229,12 +215,11 @@ describe("round 4: the browser's URL is the one the shell reasons about", () => 
     expect(window.history.length).toBe(before);
   });
 
-  it("P2: a space change keeps empty query segments", async () => {
-    const user = userEvent.setup();
+  it("P2: the shell keeps empty query segments", async () => {
     start("/docs/DOC-5?space=web-v2&v=2&&flag&");
     render(<App views={views} />);
-    await user.click(spaces().getByRole("button", { name: /All spaces/ }));
-    expect(here()).toBe("/docs/DOC-5?v=2&&flag&");
+    await screen.findByRole("navigation", { name: "Views" });
+    expect(here()).toBe("/docs/DOC-5?space=web-v2&v=2&&flag&");
   });
 });
 

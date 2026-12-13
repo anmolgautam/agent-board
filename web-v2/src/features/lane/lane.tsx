@@ -28,7 +28,7 @@ type LaneProps = RowContext & {
   /** Agent names working now, for the footer. */
   working: readonly string[];
   theme: ReactNode;
-  /** A notice for the lane read (stale or failed), shown above the groups. */
+  /** A notice for the lane read (stale or failed), shown above the groups. With no groups yet it replaces the skeleton. */
   notice?: ReactNode;
 };
 
@@ -215,7 +215,7 @@ export function Lane(props: LaneProps): ReactElement {
       </nav>
       {notice}
       {groups === null ? (
-        <LaneSkeleton />
+        notice ? null : <LaneSkeleton />
       ) : folded ? (
         <FoldedGroups groups={groups} activeFilter={activeFilter} view={view} />
       ) : (

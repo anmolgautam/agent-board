@@ -1,6 +1,7 @@
-// STUB (T90, S4). The other three screens are mounted for real in `../app.tsx` (S4). What remains:
-//   ActivityStub  -> ActivityView from features/activity  (owner page v2, U5). Mounted at /activity.
-//   AllTasksStub  -> AllTasksView from features/all-tasks (owner page v2, U6). Mounted at /all.
+// STUBS. The other screens are mounted for real in `../app.tsx`. What remains:
+//   ActivityStub  -> ActivityView from features/activity  (owner page v2, U5). Mounted at /activity: swap the
+//                    `ActivityView: ActivityStub` default in ../app.tsx for the import, then delete this stub.
+//   AllTasksStub  -> AllTasksView from features/all-tasks (owner page v2, U6). Mounted at /all: same swap.
 //   DocsStub      -> DocsTab      from features/docs/docs-page   (T93, e-2620). It must take `{ route }`
 //                    (../view-route.ts) and stop writing history itself; that adapter lands in S4 part 2
 //                    inside features/docs/, after T90 and T93 merge.
