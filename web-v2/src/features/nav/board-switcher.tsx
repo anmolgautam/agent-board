@@ -6,6 +6,21 @@ import { nextIndex } from "../../next-index";
 
 type Props = { boards: Board[]; current: Board; onBoard: (id: string) => void };
 
+/** The boards as plain buttons (no nested menu), for the phone's More panel. Choosing one closes More. */
+export function BoardChoices({ boards, current, onBoard }: { boards: Board[]; current: string; onBoard: (id: string) => void }): ReactElement {
+  return (
+    <div role="group" aria-label="Boards" className="ab-boards">
+      <span className="ab-boards-h">Board</span>
+      {boards.map((board) => (
+        <button key={board.id} type="button" data-closes="" aria-pressed={board.id === current} onClick={() => onBoard(board.id)}>
+          <span className="ln-name">{board.label}</span>
+          <span className="ln-lead-name">{board.lead}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** A menu button: arrows move, Enter chooses, Escape closes and returns focus to the button. */
 export function BoardSwitcher({ boards, current, onBoard }: Props): ReactElement {
   const [open, setOpen] = useState(false);
