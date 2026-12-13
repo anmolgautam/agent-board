@@ -184,6 +184,51 @@ it("folds a long brief after eight lines and opens it from the m-brief deep link
   expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
 });
 
+describe("the brief folds by the lines it renders to", () => {
+  const paragraph = `${"A long brief paragraph that wraps on a narrow screen. ".repeat(11)}See T95.`;
+  const events: BoardEvent[] = [{ id: "e-1", type: "created", at: "2026-12-04T00:01:00Z", author: "observer", text: paragraph }];
+  afterEach(() => vi.restoreAllMocks());
+
+  it("folds a paragraph that wraps past eight lines at the reading width, and counts those lines", async () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("task-fold") ? 20 * 24 : 0;
+    });
+    const real = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+      const style = real(element, pseudo);
+      return (element as HTMLElement).classList.contains("task-fold") ? ({ ...style, lineHeight: "24px" } as CSSStyleDeclaration) : style;
+    });
+    await open({ events, detail: { ...snapshot.detail, state: "ready" } });
+    expect(screen.getByRole("button", { name: /Show full brief/ }).textContent).toBe("Show full brief20 lines");
+  });
+
+  it("does not fold a paragraph that fits in eight lines at the reading width", async () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("task-fold") ? 6 * 24 : 0;
+    });
+    const real = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+      const style = real(element, pseudo);
+      return (element as HTMLElement).classList.contains("task-fold") ? ({ ...style, lineHeight: "24px" } as CSSStyleDeclaration) : style;
+    });
+    const long = [{ ...events[0], text: "word ".repeat(200) }];
+    await open({ events: long, detail: { ...snapshot.detail, state: "ready" } });
+    expect(screen.queryByRole("button", { name: /Show full brief/ })).toBeNull();
+  });
+
+  it("keeps the clipped part of a collapsed brief out of the tab order until it is shown", async () => {
+    const user = userEvent.setup();
+    const brief = [...Array.from({ length: 11 }, (_, i) => `Line ${i + 1}`), "Follow-up in T95."].join("\n");
+    await open({ events: [{ ...events[0], text: brief }], detail: { ...snapshot.detail, state: "ready" } });
+    const toggle = screen.getByRole("button", { name: /Show full brief/ });
+    const fold = document.getElementById(toggle.getAttribute("aria-controls") ?? "") as HTMLElement;
+    expect(fold.hasAttribute("inert")).toBe(true);
+    await user.click(toggle);
+    expect(fold.hasAttribute("inert")).toBe(false);
+    expect(within(fold).getByRole("link", { name: "Open task T95" })).toBeTruthy();
+  });
+});
+
 it("lists only served facts in the properties rail", async () => {
   const withFile: BoardEvent = {
     id: "e-2160", type: "post", at: "2026-12-04T00:40:00Z", author: "codex-a", text: "Notes.",

@@ -164,6 +164,6 @@ describe("brief length", () => {
   });
 
   it("folds one very long paragraph that would wrap past eight lines", () => {
-    expect(briefLines("word ".repeat(200)).fold).toBe(true);
+    expect(briefLines("word ".repeat(200))).toEqual({ lines: 13, fold: true });
   });
 });

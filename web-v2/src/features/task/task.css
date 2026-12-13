@@ -216,6 +216,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-live:focus { outline: none; }
 
 /* The brief folds after eight lines, with a fade. */
+/* The brief's measure: a line is 24px (15px at 1.6), so eight lines are 192px. */
+.task-fold { font-size: var(--task-fs-15); line-height: 1.6; }
 .task-fold[data-open="false"] { max-height: 192px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, var(--t1) 55%, transparent); mask-image: linear-gradient(to bottom, var(--t1) 55%, transparent); }
 .task-unfold { display: inline-flex; align-items: center; gap: 8px; height: 28px; margin-top: 8px; padding: 0 10px; border: 0; border-radius: var(--radius-ctl); background: transparent; box-shadow: var(--task-hair-ring); color: var(--t2); font: inherit; cursor: pointer; }
 .task-unfold:hover { background: var(--s3); color: var(--t1); }

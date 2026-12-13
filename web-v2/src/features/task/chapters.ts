@@ -244,16 +244,16 @@ export function foldChapter(chapter: Chapter, keep = 3): Fold {
   };
 }
 
-const FOLD_LINES = 8;
+/** A brief folds past this many lines. */
+export const FOLD_LINES = 8;
 /** A rough wrap width for a source line at the reading measure. */
 const WRAP = 80;
 
 /**
- * The brief's length in source lines, and whether it folds. It folds past eight lines, counting a
- * long paragraph by how many lines it wraps to.
+ * The brief's length in lines, estimated before it is laid out: each source line counts by how many
+ * lines it wraps to at the reading measure. The page measures the real count once rendered.
  */
 export function briefLines(text: string): { lines: number; fold: boolean } {
-  const source = text.split("\n");
-  const wrapped = source.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / WRAP)), 0);
-  return { lines: source.length, fold: wrapped > FOLD_LINES };
+  const lines = text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / WRAP)), 0);
+  return { lines, fold: lines > FOLD_LINES };
 }

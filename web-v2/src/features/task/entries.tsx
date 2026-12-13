@@ -1,9 +1,9 @@
 import { AgentName } from "../../components/ui/agent-name";
 import { BoardText } from "../../components/ui/board-text";
-import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import { WordReveal } from "../../components/word-reveal";
 import { useBody } from "./body";
-import { briefLines } from "./chapters";
+import { briefLines, FOLD_LINES } from "./chapters";
 import { formatClock } from "./format";
 import { Chevron, Tick } from "./icons";
 import { Message, Person } from "./message";
@@ -321,26 +321,58 @@ function StatusRow({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   );
 }
 
-/** The brief folds past eight lines, with a fade; the `#m-brief` deep link opens it unfolded. */
+/**
+ * The brief's rendered length at the reading width, measured once laid out and again on resize.
+ * Before layout (and where there is none) it is estimated from the text.
+ */
+function useBriefLines(ref: RefObject<HTMLDivElement | null>, text: string): { lines: number; fold: boolean } {
+  const [measured, setMeasured] = useState<{ text: string; lines: number } | null>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element === null) return;
+    const measure = () => {
+      const line = Number.parseFloat(getComputedStyle(element).lineHeight);
+      const height = element.scrollHeight;
+      if (!(line > 0) || !(height > 0)) return;
+      const lines = Math.round(height / line);
+      setMeasured((last) => (last?.text === text && last.lines === lines ? last : { text, lines }));
+    };
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, text]);
+  if (measured === null || measured.text !== text) return briefLines(text);
+  return { lines: measured.lines, fold: measured.lines > FOLD_LINES };
+}
+
+/**
+ * The brief folds past eight rendered lines, with a fade; the `#m-brief` deep link opens it unfolded.
+ * While folded, the clipped text is inert, so no hidden link takes a tab stop; showing it restores them.
+ */
 function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): ReactElement {
   const body = useEventBody(event, ctx);
-  const { lines, fold } = briefLines(event.text);
+  const ref = useRef<HTMLDivElement>(null);
+  const { lines, fold } = useBriefLines(ref, event.text);
   const deepLinked = ctx.target === "m-brief";
   const [open, setOpen] = useState(deepLinked);
   useEffect(() => {
     if (deepLinked) setOpen(true);
   }, [deepLinked]);
-  if (!fold) return <>{body}</>;
   const id = `brief-${event.id}`;
+  const shown = open || !fold;
   return (
     <>
-      <div id={id} className="task-fold" data-open={open}>
+      <div ref={ref} id={id} className="task-fold" data-open={shown} inert={!shown}>
         {body}
       </div>
-      <button type="button" className="task-unfold" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-        <span>{open ? "Show less" : "Show full brief"}</span>
-        {!open && <span className="task-mono">{lines === 1 ? "1 line" : `${lines} lines`}</span>}
-      </button>
+      {fold && (
+        <button type="button" className="task-unfold" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+          <span>{open ? "Show less" : "Show full brief"}</span>
+          {!open && <span className="task-mono">{lines === 1 ? "1 line" : `${lines} lines`}</span>}
+        </button>
+      )}
     </>
   );
 }
