@@ -17,14 +17,16 @@ function Byline({ detail }: { detail: TaskDetail }): ReactElement {
   const { builder, coordinator } = detail;
   return (
     <span className="task-byline-who">
-      {builder === null ? <span className="task-muted">No builder yet</span> : <Person name={builder} size="sm" />}
-      {builder !== null && <AgentName name={builder} />}
-      {coordinator !== null && (
-        <span>
-          {" "}
-          for <AgentName name={coordinator} />
-        </span>
-      )}
+      {builder !== null && <Person name={builder} size="sm" />}
+      <span>
+        {builder === null ? "No builder yet" : <AgentName name={builder} />}
+        {coordinator !== null && (
+          <>
+            {builder === null ? " · " : " for "}
+            <AgentName name={coordinator} />
+          </>
+        )}
+      </span>
     </span>
   );
 }

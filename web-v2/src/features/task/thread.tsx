@@ -14,21 +14,30 @@ function Permalink({ taskId, anchor, label }: { taskId: string; anchor: string; 
   );
 }
 
-/** A milestone's slice of a chapter. Its sub-heading, when shown, carries the milestone's anchor. */
+/**
+ * A milestone's slice of a chapter. The slice that carries the milestone's anchor puts it on a
+ * sub-heading, or on a quiet wrapper when a heading would only repeat the entries.
+ */
 function BlockView({ block, ctx }: { block: Block; ctx: EntryContext }): ReactElement {
   const { group } = block;
+  const entries = block.entries.map((entry, index) => <EntryView key={`${group.anchor}-${index}`} entry={entry} ctx={ctx} />);
+  if (block.mark === "wrap") {
+    return (
+      <div id={group.anchor} tabIndex={-1} className="task-mark" data-target={ctx.target === group.anchor}>
+        {entries}
+      </div>
+    );
+  }
   return (
     <>
-      {block.heading && (
+      {block.mark === "heading" && (
         <h4 id={group.anchor} tabIndex={-1} className="task-sub" data-target={ctx.target === group.anchor}>
           <span>{group.title}</span>
           {group.sha !== undefined && <span className="task-sha">{group.sha}</span>}
           <Permalink taskId={ctx.taskId} anchor={group.anchor} label={group.title} />
         </h4>
       )}
-      {block.entries.map((entry, index) => (
-        <EntryView key={`${group.anchor}-${index}`} entry={entry} ctx={ctx} />
-      ))}
+      {entries}
     </>
   );
 }

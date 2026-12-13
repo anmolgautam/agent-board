@@ -2,13 +2,26 @@ import { BEAT_OF_STAGE, type Beat } from "./beats";
 import type { Entry, StoryGroup } from "./story-model";
 import type { Stage } from "./types";
 
-/** Milestones inside a beat that name themselves: a question, findings, a fix round, a verdict, the PR. */
-const INNER: ReadonlySet<Stage> = new Set(["qa", "findings", "fix", "verdict", "pr"]);
+/** Milestones inside a beat that need a name of their own: a fix round, the PR. */
+const NAMED: ReadonlySet<Stage> = new Set(["fix", "pr"]);
+/** Milestones whose entries already say what they are (a question, findings, a verdict): no sub-heading. */
+const SELF_EVIDENT: ReadonlySet<Stage> = new Set(["qa", "findings", "verdict"]);
+
+/**
+ * Where a milestone's anchor lives: on the chapter itself, on a sub-heading, or on a quiet wrapper
+ * around its entries when a heading would only repeat them.
+ */
+export type Mark = "chapter" | "heading" | "wrap";
 
 export interface ChapterGroup {
   group: StoryGroup;
-  /** The milestone shows its own sub-heading, which carries its anchor. */
-  heading: boolean;
+  mark: Mark;
+}
+
+function markOf(stage: Stage, first: boolean): Mark {
+  if (SELF_EVIDENT.has(stage)) return "wrap";
+  if (NAMED.has(stage) || !first) return "heading";
+  return "chapter";
 }
 
 /** A run of consecutive milestones in one beat. Time order is kept, so a beat can appear twice (Build after Review). */
@@ -29,27 +42,27 @@ export function buildChapters(groups: StoryGroup[]): Chapter[] {
     const beat = BEAT_OF_STAGE[group.stage];
     const last = chapters.at(-1);
     if (last !== undefined && last.beat === beat && group.stage !== "brief") {
-      last.groups.push({ group, heading: true });
+      last.groups.push({ group, mark: markOf(group.stage, false) });
       if (Date.parse(group.endAt) > Date.parse(last.endAt)) last.endAt = group.endAt;
       continue;
     }
-    const heading = INNER.has(group.stage);
+    const mark = markOf(group.stage, true);
     chapters.push({
       beat,
       anchor: group.anchor,
-      ...(heading ? {} : { id: group.anchor }),
+      ...(mark === "chapter" ? { id: group.anchor } : {}),
       startAt: group.startAt,
       endAt: group.endAt,
-      groups: [{ group, heading }],
+      groups: [{ group, mark }],
     });
   }
   return chapters;
 }
 
-/** A milestone's slice of entries, rendered with or without its sub-heading. */
+/** A milestone's slice of entries. `mark` says whether this slice carries the milestone's anchor, and how. */
 export interface Block {
   group: StoryGroup;
-  heading: boolean;
+  mark: "heading" | "wrap" | "none";
   entries: Entry[];
 }
 
@@ -81,19 +94,20 @@ export function foldChapter(chapter: Chapter, keep = 3): Fold {
       break;
     }
   }
-  const whole = (item: ChapterGroup): Block => ({ group: item.group, heading: item.heading, entries: item.group.entries });
+  const whole = (item: ChapterGroup): Block => ({ group: item.group, mark: item.mark === "chapter" ? "none" : item.mark, entries: item.group.entries });
   if (seen < keep || boundary === 0) return { before: [], hidden: [], after: chapter.groups.map(whole), hiddenCount: 0, hiddenAnchors: [] };
 
   const { groupIndex, entryIndex } = flat[boundary];
   if (entryIndex > 0 && groupIndex === 0) {
-    const first = chapter.groups[0];
-    const entries = first.group.entries;
+    const { group, mark } = chapter.groups[0];
+    const entries = group.entries;
+    const hidden: Block = { group, mark: mark === "wrap" ? "wrap" : "none", entries: entries.slice(0, entryIndex) };
     return {
-      before: first.heading ? [{ group: first.group, heading: true, entries: [] }] : [],
-      hidden: [{ group: first.group, heading: false, entries: entries.slice(0, entryIndex) }],
-      after: [{ group: first.group, heading: false, entries: entries.slice(entryIndex) }, ...chapter.groups.slice(1).map(whole)],
+      before: mark === "heading" ? [{ group, mark: "heading", entries: [] }] : [],
+      hidden: [hidden],
+      after: [{ group, mark: "none", entries: entries.slice(entryIndex) }, ...chapter.groups.slice(1).map(whole)],
       hiddenCount: entryIndex,
-      hiddenAnchors: [],
+      hiddenAnchors: hidden.mark === "wrap" ? [group.anchor] : [],
     };
   }
   const hidden = chapter.groups.slice(0, groupIndex).map(whole);
@@ -102,7 +116,7 @@ export function foldChapter(chapter: Chapter, keep = 3): Fold {
     hidden,
     after: chapter.groups.slice(groupIndex).map(whole),
     hiddenCount: hidden.reduce((sum, block) => sum + block.entries.length, 0),
-    hiddenAnchors: hidden.filter((block) => block.heading).map((block) => block.group.anchor),
+    hiddenAnchors: hidden.filter((block) => block.mark !== "none").map((block) => block.group.anchor),
   };
 }
 

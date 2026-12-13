@@ -31,6 +31,7 @@
 }
 .task-view .agent-name { color: var(--t1); font-family: inherit; }
 .task-view .agent-name-header { font-weight: 500; }
+.task-view .agent-name.mention-pill { background: var(--task-code-bg); }
 .task-note { padding: 1.25rem; color: var(--t2); }
 .task-mono { font-family: var(--font-mono); font-size: var(--task-fs-12); font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .task-muted { color: var(--t3); }
@@ -39,7 +40,7 @@
 .task-dot { display: inline-block; width: 6px; height: 6px; border-radius: var(--task-r-pill); background: var(--t3); flex: none; }
 .task-dot-find { background: var(--risk); }
 .task-dot-pass { background: var(--pass); }
-.task-view .task-av { width: 22px; height: 22px; border-radius: var(--radius-row); font: 600 10px/1 var(--font-mono); letter-spacing: -0.02em; }
+.task-view .task-av { width: 22px; height: 22px; border-radius: var(--radius-row); font-family: inherit; font-size: 10px; font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
 
 /* Page: a 680 px reading column, and the properties rail beside it when there is room. */
 .task-page { display: grid; grid-template-columns: minmax(0, 680px); column-gap: 64px; padding: 40px 48px 120px; }
@@ -57,6 +58,7 @@
 .task-title { margin: 0; font-size: var(--task-fs-28); line-height: 1.15; font-weight: 600; letter-spacing: -0.022em; text-wrap: balance; overflow-wrap: anywhere; }
 .task-byline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 12px; color: var(--t2); }
 .task-byline-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.task-byline .agent-name { color: inherit; font-weight: inherit; }
 .task-next { margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--hair-2); line-height: 16px; color: var(--t2); }
 .task-next[data-owner="true"] { color: var(--owner); font-weight: 500; }
 
@@ -160,6 +162,10 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-chapter-body > .task-sub { margin-top: 24px; }
 .task-chapter-body > .task-sub:first-child { margin-top: 0; }
 .task-chapter[data-dim="true"] .task-body, .task-chapter[data-dim="true"] .task-who .agent-name { color: var(--t2); }
+.task-mark { display: grid; gap: 16px; min-width: 0; border-radius: var(--radius-row); scroll-margin-top: 72px; }
+.task-mark:focus { outline: none; }
+.task-mark[data-target="true"] { background: var(--s3); box-shadow: var(--task-target); }
+.task-chapter[data-beat="brief"] .task-who time { display: none; }
 .task-sub { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 22px; font-size: var(--task-fs-12); font-weight: 600; color: var(--t2); scroll-margin-top: 72px; }
 .task-anchor { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-row); color: var(--t3); opacity: 0; }
 .task-anchor .task-icon { width: 13px; height: 13px; }

@@ -72,7 +72,7 @@ it("shows the one decision card for an open owner decision and reads You on the 
   expect(within(card).getByRole("button", { name: "Copy answer for observer" })).toBeTruthy();
   expect(within(card).getByText("Details")).toBeTruthy();
   const current = screen.getByRole("list", { name: "Story" }).querySelector("[aria-current='step']");
-  expect(current?.textContent).toContain("Build");
+  expect(current?.textContent).toContain("Merge");
   expect(current?.textContent).toContain("Your decision");
   expect(screen.getByRole("note", { name: "What happens next" }).getAttribute("data-owner")).toBe("true");
   expect(document.querySelector(".task-chapter:last-child")?.getAttribute("data-owner")).toBe("true");

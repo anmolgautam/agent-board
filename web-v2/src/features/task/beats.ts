@@ -150,6 +150,17 @@ function toneOf(detail: TaskDetail, events: readonly BoardEvent[]): LineTone {
 }
 
 /**
+ * The page's current beat. Same as a row's, except that an owner decision pauses the task where it
+ * is: blocked on the owner keeps the furthest beat its history reached (the ask itself is a Q&A
+ * milestone, so it does not count), and never sits before Build.
+ */
+function pageCurrent(detail: TaskDetail, story: Story): number | null {
+  if (detail.state !== "blocked_owner") return beatOfState(detail.state);
+  const reached = story.groups.filter((group) => group.stage !== "qa").map((group) => BEATS.indexOf(BEAT_OF_STAGE[group.stage]));
+  return Math.max(2, ...reached);
+}
+
+/**
  * The task page's story line. The server's state picks the current beat (the same rule as the row
  * glyph); history only supplies anchors and facts. A cancelled task keeps the beats it reached.
  */
@@ -161,7 +172,7 @@ export function pageBeats(input: PageBeatsInput): PageBeats {
     const beat = BEAT_OF_STAGE[group.stage];
     if (!first.has(beat)) first.set(beat, { anchor: group.anchor, startAt: group.startAt });
   }
-  const current = beatOfState(detail.state);
+  const current = pageCurrent(detail, story);
   const nodes = BEATS.map((beat, index): BeatNode => {
     const reached = first.get(beat);
     let state: BeatState;

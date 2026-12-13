@@ -76,8 +76,20 @@ describe("page beats", () => {
     const beats = pageBeats({ detail: open, story, events: snapshot.events });
     expect(beats.tone).toBe("owner");
     const current = beats.nodes.find((node) => node.state === "current");
-    expect(current?.beat).toBe("build");
+    expect(current?.beat).toBe("merge");
     expect(current?.fact).toEqual({ text: "Your decision", short: "You", owner: true });
+  });
+
+  it("keeps the furthest beat reached when an owner decision pauses the task after review", () => {
+    const ask: BoardEvent = { id: "e-2145", type: "ask", at: "2026-12-04T00:30:00Z", author: "observer", ref: "D-12", toOwner: true, text: "Ship it?" };
+    const events = [...snapshot.events.filter((event) => event.id < "e-2140"), ask];
+    const open = detail({
+      state: "blocked_owner",
+      open_decisions: [{ decision_id: "D-12", event_id: "e-2145", options: [], question: "Ship it?", recommendation: "" }],
+    });
+    const beats = pageBeats({ detail: open, story: buildStory(events), events });
+    expect(beats.nodes.map((node) => node.state)).toEqual(["done", "done", "done", "current", "upcoming"]);
+    expect(beats.nodes[3].fact).toEqual({ text: "Your decision", short: "You", owner: true });
   });
 
   it("shows a complete line with the merge SHA for a merged task", () => {

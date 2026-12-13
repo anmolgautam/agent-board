@@ -6,7 +6,8 @@ import type { BoardEvent, TaskSnapshot } from "./types";
 
 const snapshot = fixture as TaskSnapshot;
 const chapters = buildChapters(buildStory(snapshot.events).groups);
-const ids = (blocks: Block[]) => blocks.map((block) => `${block.group.anchor}${block.heading ? "+h" : ""}:${block.entries.length}`);
+const MARK = { heading: "+h", wrap: "+w", none: "" } as const;
+const ids = (blocks: Block[]) => blocks.map((block) => `${block.group.anchor}${MARK[block.mark]}:${block.entries.length}`);
 
 describe("chapters follow the beats", () => {
   it("joins consecutive milestones of one beat and keeps time order", () => {
@@ -21,10 +22,11 @@ describe("chapters follow the beats", () => {
     ]);
   });
 
-  it("gives every milestone exactly one anchor: the chapter itself, or a sub-heading", () => {
+  it("gives every milestone exactly one anchor: the chapter, a sub-heading, or a wrapper when a heading would repeat its entries", () => {
     expect(chapters.map((chapter) => chapter.id ?? "-")).toEqual(["m-brief", "m-claim", "-", "m-review", "-", "-", "-"]);
-    const headed = chapters.flatMap((chapter) => chapter.groups.filter((item) => item.heading).map((item) => item.group.anchor));
-    expect(headed).toEqual(["m-qa", "m-findings", "m-fix", "m-verdict", "m-pr"]);
+    const marked = (mark: string) => chapters.flatMap((chapter) => chapter.groups.filter((item) => item.mark === mark).map((item) => item.group.anchor));
+    expect(marked("heading")).toEqual(["m-fix", "m-pr"]);
+    expect(marked("wrap")).toEqual(["m-qa", "m-findings", "m-verdict"]);
     expect(chapters.map((chapter) => chapter.anchor)).toEqual(["m-brief", "m-claim", "m-qa", "m-review", "m-findings", "m-verdict", "m-pr"]);
   });
 });
@@ -55,12 +57,26 @@ describe("each chapter shows its newest three events", () => {
     expect(ids(fold.after)).toEqual(["m-claim:3"]);
   });
 
-  it("folds the first milestone's older events under its heading", () => {
+  it("folds the first milestone's older events, its anchor going with them", () => {
     const fold = foldChapter(chapters[4]);
     expect(fold.hiddenCount).toBe(1);
-    expect(ids(fold.before)).toEqual(["m-findings+h:0"]);
-    expect(ids(fold.hidden)).toEqual(["m-findings:1"]);
+    expect(ids(fold.before)).toEqual([]);
+    expect(ids(fold.hidden)).toEqual(["m-findings+w:1"]);
     expect(ids(fold.after)).toEqual(["m-findings:1", "m-fix+h:3"]);
+    expect(fold.hiddenAnchors).toEqual(["m-findings"]);
+  });
+
+  it("keeps a first milestone's sub-heading above the fold", () => {
+    const events = [
+      ev(1, { type: "created", text: "Brief." }),
+      ev(2, { type: "claim", text: "Claimed the task." }),
+      ev(3, { type: "pr", sha: "aaaaaaa", text: "Lead gate passed." }),
+      ...[6, 7, 8].map((n) => ev(n)),
+    ];
+    const [, , merge] = buildChapters(buildStory(events).groups);
+    const fold = foldChapter(merge);
+    expect(ids(fold.before)).toEqual(["m-pr+h:0"]);
+    expect(ids(fold.hidden)).toEqual(["m-pr:1"]);
     expect(fold.hiddenAnchors).toEqual([]);
   });
 
@@ -77,8 +93,8 @@ describe("each chapter shows its newest three events", () => {
     ];
     const build = buildChapters(buildStory(events).groups)[2];
     const fold = foldChapter(build);
-    expect(ids(fold.hidden)).toEqual(["m-qa+h:1"]);
-    expect(ids(fold.after)).toEqual(["m-findings+h:4"]);
+    expect(ids(fold.hidden)).toEqual(["m-qa+w:1"]);
+    expect(ids(fold.after)).toEqual(["m-findings+w:4"]);
     expect(fold.hiddenCount).toBe(1);
     expect(fold.hiddenAnchors).toEqual(["m-qa"]);
   });
