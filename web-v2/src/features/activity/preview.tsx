@@ -4,7 +4,7 @@ import "../../styles.css";
 import "./preview.css";
 import type { PublicEvent } from "../../data";
 import { ActivityTimeline } from "./activity-view";
-import { at, ev, mockStory, NOW, TASKS } from "./fixtures";
+import { at, ev, mockStory, NOW } from "./fixtures";
 import { mergePages, type ActivityTask } from "./timeline";
 
 /** Stand-in for U4's five-dot glyph, from the task state. Preview only. */
@@ -45,7 +45,6 @@ function Preview(): ReactElement {
     <div className="pv-scroll">
       <ActivityTimeline
         events={events}
-        tasks={TASKS}
         now={NOW}
         hasMore={pages.length === 1}
         loadingOlder={loading}

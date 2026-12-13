@@ -6,6 +6,8 @@ export interface ActivityTask {
   title: string;
   state: TaskState;
   task_group?: string | null;
+  /** An open owner decision waits on this task: the only source of the owner mark. */
+  owner_next: boolean;
 }
 
 export type ChapterKind = "now" | "today" | "yesterday" | "date";
@@ -116,6 +118,27 @@ export function buildTimeline(events: readonly PublicEvent[], now: number): Acti
   return chapters.map(({ events: inChapter, base: _base, ...chapter }) => ({ ...chapter, detail: detailOf(chapter.kind, inChapter, now) }));
 }
 
+/**
+ * Task facts from the events themselves: the activity read joins each task's current title, state, group and
+ * owner-next onto its events. The newest event with facts speaks for its task, so a refreshed head page wins over an
+ * older page read earlier. Room events and events without facts add nothing.
+ */
+export function factsOf(events: readonly PublicEvent[]): Map<string, ActivityTask> {
+  const facts = new Map<string, ActivityTask>();
+  for (const event of events) {
+    const id = event.task_id;
+    if (id === null || facts.has(id) || event.task_state === null || event.task_state === undefined) continue;
+    facts.set(id, {
+      id,
+      title: event.task_title ?? "",
+      state: event.task_state,
+      task_group: event.task_group ?? null,
+      owner_next: event.owner_next === true,
+    });
+  }
+  return facts;
+}
+
 /** Join loaded pages (newest page first) into one list. An event repeated by an overlapping page appears once. */
 export function mergePages(pages: readonly (readonly PublicEvent[])[]): PublicEvent[] {
   const seen = new Set<string>();
@@ -223,15 +246,6 @@ export function eventLine(event: PublicEvent, { discussion = false }: { discussi
     default:
       return { verb: SYSTEM_VERBS[type] ?? "updated it", sha: null, text: null };
   }
-}
-
-/** Plain-text snippet: heading marks dropped and lines joined. The rendered Markdown snippet replaces it later. */
-export function plainSnippet(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => line.replace(/^\s{0,3}#{1,6}\s+/, "").trim())
-    .filter((line) => line.length > 0)
-    .join(" ");
 }
 
 /**

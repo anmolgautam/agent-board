@@ -3,7 +3,34 @@ import type { ActivityTask } from "./timeline";
 
 let seq = 1000;
 
-/** One event at a local wall-clock time on 13 December 2026, newest-first lists are built by the caller. */
+/** The current task facts the activity read joins onto each event, by task. */
+export const TASKS: ReadonlyMap<string, ActivityTask> = new Map<string, ActivityTask>([
+  ["T256", { id: "T256", title: "Compact rows on the agent roster", state: "building", owner_next: false }],
+  ["T251", { id: "T251", title: "Fold long briefs on the task page", state: "passed_review", owner_next: false }],
+  ["T254", { id: "T254", title: "Remember fold state per task", state: "blocked_owner", owner_next: true }],
+  ["T232", { id: "T232", title: "Product discussion: shared project memory", state: "building", task_group: "discussion", owner_next: false }],
+  ["T253", { id: "T253", title: "Render Markdown in the file preview", state: "in_review", owner_next: false }],
+  ["T248", { id: "T248", title: "Attachments on the owner page", state: "done", owner_next: false }],
+  ["T151", { id: "T151", title: "Retry the wake hook after sleep", state: "stale", owner_next: false }],
+  ["T245", { id: "T245", title: "Agents join from the CLI", state: "done", owner_next: false }],
+  ["T244", { id: "T244", title: "Webhook relay for remote agents", state: "cancelled", owner_next: false }],
+]);
+
+/** Stamp an event with a task's facts, as the activity read does; `null` clears them. */
+export function withFacts(event: PublicEvent, task: ActivityTask | null): PublicEvent {
+  return {
+    ...event,
+    task_title: task?.title ?? null,
+    task_state: task?.state ?? null,
+    task_group: task?.task_group ?? null,
+    owner_next: task === null ? null : task.owner_next,
+  };
+}
+
+/**
+ * One event at a local wall-clock time on 13 December 2026, newest-first lists are built by the caller. Events of a
+ * task in `TASKS` carry its facts; other tasks and room events carry none.
+ */
 export function ev(
   type: PublicEvent["type"],
   task: string | null,
@@ -13,7 +40,7 @@ export function ev(
   id?: string,
 ): PublicEvent {
   seq += 1;
-  return {
+  const event = {
     id: id ?? `e-${seq}`,
     type,
     task_id: task,
@@ -23,6 +50,8 @@ export function ev(
     created_at: at.toISOString(),
     payload,
   } as unknown as PublicEvent;
+  const facts = task === null ? undefined : TASKS.get(task);
+  return facts === undefined ? event : withFacts(event, facts);
 }
 
 /** Local time on a fixed day, so tests do not depend on the machine's time zone. */
@@ -30,17 +59,6 @@ export const at = (hour: number, minute: number, day = 13): Date => new Date(202
 
 export const NOW = at(13, 0).getTime();
 
-export const TASKS: ReadonlyMap<string, ActivityTask> = new Map<string, ActivityTask>([
-  ["T256", { id: "T256", title: "Compact rows on the agent roster", state: "building" }],
-  ["T251", { id: "T251", title: "Fold long briefs on the task page", state: "passed_review" }],
-  ["T254", { id: "T254", title: "Remember fold state per task", state: "blocked_owner" }],
-  ["T232", { id: "T232", title: "Product discussion: shared project memory", state: "building", task_group: "discussion" }],
-  ["T253", { id: "T253", title: "Render Markdown in the file preview", state: "in_review" }],
-  ["T248", { id: "T248", title: "Attachments on the owner page", state: "done" }],
-  ["T151", { id: "T151", title: "Retry the wake hook after sleep", state: "stale" }],
-  ["T245", { id: "T245", title: "Agents join from the CLI", state: "done" }],
-  ["T244", { id: "T244", title: "Webhook relay for remote agents", state: "cancelled" }],
-]);
 
 /** The mock's #activity story, newest first. */
 export function mockStory(): PublicEvent[] {

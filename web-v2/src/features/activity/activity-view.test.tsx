@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicEvent } from "../../data";
 import { ActivityTimeline, type ActivityTimelineProps } from "./activity-view";
-import { at, ev, mockStory, NOW, TASKS } from "./fixtures";
+import { at, ev, mockStory, NOW, withFacts } from "./fixtures";
 
 afterEach(() => {
   cleanup();
@@ -14,7 +14,6 @@ afterEach(() => {
 function view(extra: Partial<ActivityTimelineProps> = {}) {
   const props: ActivityTimelineProps = {
     events: mockStory(),
-    tasks: TASKS,
     now: NOW,
     hasMore: true,
     onLoadOlder: () => undefined,
@@ -110,14 +109,14 @@ describe("review round 1", () => {
       ev("decision.answer", "T9", at(10, 0, 12), { decision_id: "D-1", answer: "Yes" }, "claude-lead"),
       ev("decision.ask", "T9", at(10, 0, 11), { decision_id: "D-1", question: "Ship?", options: [], recommendation: "" }, "claude-lead"),
     ];
-    view({ events, tasks: new Map() });
+    view({ events });
     const marks = [...document.querySelectorAll("[data-mark]")].map((node) => node.getAttribute("data-mark"));
     expect(marks).toEqual(["glyph", "glyph"]);
     expect(screen.getByText(/asked you/)).toBeTruthy();
   });
 
   it("names the task link by its T-number when the title is blank", () => {
-    view({ events: [ev("claim", "T5", at(12, 50))], tasks: new Map([["T5", { id: "T5", title: "  ", state: "building" }]]) });
+    view({ events: [withFacts(ev("claim", "T5", at(12, 50)), { id: "T5", title: "  ", state: "building", owner_next: false })] });
     expect(screen.getByRole("link", { name: "T5" })).toBeTruthy();
   });
 
@@ -185,23 +184,54 @@ describe("marks and slots", () => {
     expect(mark("Compact rows on the agent roster")).toBe("glyph");
   });
 
+  it("marks owner-next from the task's owner_next fact, not from its state", () => {
+    const facts = (id: string, state: "blocked_owner" | "building", owner: boolean) =>
+      withFacts(ev("claim", id, at(12, 50)), { id, title: id === "T1" ? "Blocked, no open decision" : "Building, open decision", state, owner_next: owner });
+    view({ events: [facts("T1", "blocked_owner", false), facts("T2", "building", true)] });
+    const mark = (title: string) => group(title).querySelector("[data-mark]")?.getAttribute("data-mark");
+    expect(mark("Blocked, no open decision")).toBe("glyph");
+    expect(mark("Building, open decision")).toBe("owner");
+    expect(within(group("Building, open decision")).getByText("Needs you").className).toContain("sr-only");
+  });
+
+  it("puts owner-next before Stuck and Stuck before discussion, as the lane groups do", () => {
+    const facts = (id: string, title: string, state: "stale" | "building", owner: boolean, talk = false) =>
+      withFacts(ev("claim", id, at(12, 50)), { id, title, state, owner_next: owner, task_group: talk ? "discussion" : null });
+    view({ events: [facts("T1", "Stale with a decision", "stale", true), facts("T2", "Stale discussion", "stale", false, true)] });
+    const mark = (title: string) => group(title).querySelector("[data-mark]")?.getAttribute("data-mark");
+    expect(mark("Stale with a decision")).toBe("owner");
+    expect(mark("Stale discussion")).toBe("stuck");
+  });
+
+  it("takes a group's title and mark from the newest loaded facts for the task", () => {
+    const older = withFacts(ev("decision.ask", "T3", at(9, 0), { question: "Ship?" }, "claude-lead"), { id: "T3", title: "Old title", state: "blocked_owner", owner_next: true });
+    const newer = withFacts(ev("claim", "T4", at(12, 50)), { id: "T4", title: "Between", state: "building", owner_next: false });
+    const newest = withFacts(ev("decision.answer", "T3", at(12, 55), { answer: "Yes" }, "claude-lead"), { id: "T3", title: "New title", state: "building", owner_next: false });
+    view({ events: [newest, newer, older] });
+    expect(screen.getAllByRole("link", { name: "New title" })).toHaveLength(2);
+    expect(screen.queryByRole("link", { name: "Old title" })).toBeNull();
+    expect([...document.querySelectorAll("[data-mark]")].map((node) => node.getAttribute("data-mark"))).toEqual(["glyph", "glyph", "glyph"]);
+  });
+
   it("says replied in a discussion, as the mock does", () => {
     view();
     expect(within(group("Product discussion: shared project memory")).getByText(/replied/)).toBeTruthy();
   });
 
-  it("renders message snippets through the snippet slot", () => {
-    const snippet = vi.fn((text: string) => <em>{text.length}</em>);
-    view({ snippet });
-    expect(snippet).toHaveBeenCalledWith(expect.stringContaining("Folding resets on reload"));
-    expect(document.querySelectorAll(".a-snip em").length).toBeGreaterThan(0);
-  });
-
-  it("defaults to a plain snippet without heading marks, and never renders HTML", () => {
-    view({ events: [ev("post", "T1", at(12, 50), { text: "## Progress\n<b>bold</b>" })] });
+  it("renders a snippet as Markdown clamped to two lines: no heading marks, code as code, raw HTML as text", () => {
+    view({ events: [ev("post", "T1", at(12, 50), { text: "## Progress\nPushed `a1c94e7` <b>bold</b> see https://example.test/pr/1" })] });
     const snip = document.querySelector(".a-snip") as HTMLElement;
-    expect(snip.textContent).toBe("Progress <b>bold</b>");
+    const markdown = snip.querySelector(".markdown") as HTMLElement;
+    expect(markdown.dataset.clamped).toBe("true");
+    expect(markdown.style.getPropertyValue("--markdown-clamp")).toBe("2");
+    expect(snip.textContent).not.toContain("#");
+    expect(snip.textContent).toContain("Progress");
+    expect(snip.querySelector("code")?.textContent).toBe("a1c94e7");
     expect(snip.querySelector("b")).toBeNull();
+    expect(snip.textContent).toContain("<b>bold</b>");
+    const link = within(snip).getByRole("link");
+    expect(link.getAttribute("href")).toBe("https://example.test/pr/1");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
   it("shows no snippet for one-line system events", () => {
@@ -397,6 +427,17 @@ describe("older pages", () => {
     expect(screen.getByText("No older activity.")).toBeTruthy();
   });
 
+  it("says where the feed stops when the page cap is reached, and asks for nothing more", () => {
+    const onLoadOlder = vi.fn();
+    view({ onLoadOlder, hasMore: false, capped: true });
+    scroll();
+    intersect();
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    expect(screen.getByText("Showing the newest 1,000 events.")).toBeTruthy();
+    expect(screen.queryByText("No older activity.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load older activity" })).toBeNull();
+  });
+
   it("offers a button too, for keyboards and when scrolling cannot reach the end", async () => {
     const onLoadOlder = vi.fn();
     view({ onLoadOlder });
@@ -437,7 +478,7 @@ describe("scroll position", () => {
   let top = 0;
 
   function mount(events: PublicEvent[]) {
-    const props: ActivityTimelineProps = { events, tasks: TASKS, now: NOW, hasMore: false, onLoadOlder: () => undefined };
+    const props: ActivityTimelineProps = { events, now: NOW, hasMore: false, onLoadOlder: () => undefined };
     const result = render(
       <div data-testid="scroller" className="scroll-box">
         <ActivityTimeline {...props} />

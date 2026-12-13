@@ -38,3 +38,8 @@ it("takes every radius and shadow from a token", () => {
 it("never writes raw HTML", () => {
   expect(offenders(/dangerouslySetInnerHTML|innerHTML/)).toEqual([]);
 });
+
+it("leaves focus to the shared --ring outline: no focus rule or outline of its own", () => {
+  expect(offenders(/outline\s*:|:focus|--ring/, /\.css$/)).toEqual([]);
+  expect(offenders(/\b(outline|ring)(-[\w[\]]+)?(?=[\s"'`])|focus:/, /\.tsx$/)).toEqual([]);
+});

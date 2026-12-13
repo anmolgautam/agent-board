@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { at, ev, mockStory, NOW } from "./fixtures";
+import { at, ev, mockStory, NOW, withFacts } from "./fixtures";
 import {
-  ageLabel, buildTimeline, chapterOf, eventLine, isOpen, keepKeys, mergePages, plainSnippet, toggleGroup,
+  ageLabel, buildTimeline, chapterOf, eventLine, factsOf, isOpen, keepKeys, mergePages, toggleGroup,
 } from "./timeline";
 
 const iso = (date: Date) => date.toISOString();
@@ -251,9 +251,32 @@ describe("eventLine", () => {
   });
 });
 
-describe("plainSnippet", () => {
-  it("drops leading heading marks and joins lines", () => {
-    expect(plainSnippet("## Progress\nPushed 3 commits.")).toBe("Progress Pushed 3 commits.");
-    expect(plainSnippet("  plain  ")).toBe("plain");
+describe("factsOf", () => {
+  it("reads each task's title, state, group and owner-next from the events the activity read returns", () => {
+    const facts = factsOf(mockStory());
+    expect(facts.get("T254")).toEqual({
+      id: "T254", title: "Remember fold state per task", state: "blocked_owner", task_group: null, owner_next: true,
+    });
+    expect(facts.get("T232")).toMatchObject({ task_group: "discussion", owner_next: false });
+    expect(facts.has("T999")).toBe(false);
+  });
+
+  it("takes the newest event's facts, so a refreshed head page wins over an older page", () => {
+    const older = withFacts(ev("post", "T1", at(10, 0), { text: "a" }), { id: "T1", title: "Old", state: "blocked_owner", owner_next: true });
+    const newer = withFacts(ev("post", "T1", at(12, 0), { text: "b" }), { id: "T1", title: "New", state: "building", owner_next: false });
+    expect(factsOf([newer, older]).get("T1")).toMatchObject({ title: "New", state: "building", owner_next: false });
+  });
+
+  it("skips events without facts and room events", () => {
+    const bare = withFacts(ev("post", "T1", at(12, 0), { text: "b" }), null);
+    const known = withFacts(ev("post", "T1", at(10, 0), { text: "a" }), { id: "T1", title: "Known", state: "ready", owner_next: false });
+    const facts = factsOf([ev("post", null, at(12, 30), { text: "room" }), bare, known]);
+    expect([...facts.keys()]).toEqual(["T1"]);
+    expect(facts.get("T1")?.title).toBe("Known");
+  });
+
+  it("reads a missing owner-next as false and a missing title as blank", () => {
+    const event = { ...ev("claim", "T2", at(12, 0)), task_state: "building", task_title: null, owner_next: null } as never;
+    expect(factsOf([event]).get("T2")).toEqual({ id: "T2", title: "", state: "building", task_group: null, owner_next: false });
   });
 });

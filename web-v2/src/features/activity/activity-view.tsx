@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Link } from "../../app/router";
+import { Markdown } from "../../components/markdown";
 import { Avatar } from "../../components/ui/avatar";
 import type { PublicEvent } from "../../data";
 import { ActivityIcon, type ActivityIconName } from "./icons";
 import { KeepScroll, scrollerOf } from "./keep-scroll";
 import {
-  ageLabel, buildTimeline, eventLine, isOpen, keepKeys, plainSnippet, toggleGroup,
+  ageLabel, buildTimeline, eventLine, factsOf, isOpen, keepKeys, toggleGroup,
   type ActivityChapter, type ActivityGroup, type ActivityTask,
 } from "./timeline";
 import "./activity.css";
@@ -13,12 +14,12 @@ import "./activity.css";
 export interface ActivityTimelineProps {
   /** Every loaded page merged newest first (see `mergePages`); `null` while the first page loads. */
   events: readonly PublicEvent[] | null;
-  /** Title, state and group for the tasks the events name. A task missing here shows its T-number. */
-  tasks: ReadonlyMap<string, ActivityTask>;
   /** The clock for chapters and ages, in ms. The caller ticks it. */
   now: number;
   /** The server has an older page (a next cursor). */
   hasMore: boolean;
+  /** The feed stopped at its page cap: older events exist but are not read here. */
+  capped?: boolean;
   loadingOlder?: boolean;
   olderFailed?: boolean;
   /**
@@ -28,8 +29,6 @@ export interface ActivityTimelineProps {
   onLoadOlder: () => void;
   /** The row glyph (the five-dot story line) for an ordinary task. Discussions, Stuck, owner-next and cancelled tasks use their own icon. */
   leading?: (task: ActivityTask) => ReactNode;
-  /** Renders a message snippet; clamped to two lines by the view. Defaults to plain text. */
-  snippet?: (text: string) => ReactNode;
 }
 
 type Mark = "glyph" | "talk" | "stuck" | "owner" | "cancelled" | "board";
@@ -43,30 +42,35 @@ const MARK_LABEL: Partial<Record<Mark, string>> = {
   talk: "Discussion", stuck: "Stuck", owner: "Needs you", cancelled: "Cancelled",
 };
 
+/** The most events the feed reads (20 pages of 50), as the end note says it. */
+export const FEED_CAP = 1000;
+const CAP_LABEL = FEED_CAP.toLocaleString("en-GB");
+
 /** Rows an opened run shows at first, and adds per "Show more". */
 const OPEN_STEP = 50;
 
-/** The mark comes from the task's current facts only. Without them it stays neutral: an old ask may be answered. */
+/**
+ * The mark comes from the task's current facts only. Without them it stays neutral: an old ask may be answered.
+ * Owner-next is the open owner decision alone (never the task state), and wins over Stuck and discussion, in the
+ * lane's group order.
+ */
 function markOf(group: ActivityGroup, task: ActivityTask | undefined): Mark {
   if (group.taskId === null) return "board";
   if (task === undefined) return "glyph";
+  if (task.owner_next) return "owner";
+  if (task.state === "stale") return "stuck";
   if (task.task_group === "discussion") return "talk";
   if (task.state === "cancelled") return "cancelled";
-  if (task.state === "stale") return "stuck";
-  if (task.state === "blocked_owner") return "owner";
   return "glyph";
 }
-
-const plain = (text: string): ReactNode => plainSnippet(text);
 
 interface EventRowProps {
   event: PublicEvent;
   now: number;
   discussion: boolean;
-  snippet: (text: string) => ReactNode;
 }
 
-function EventRow({ event, now, discussion, snippet }: EventRowProps): ReactElement {
+function EventRow({ event, now, discussion }: EventRowProps): ReactElement {
   const line = eventLine(event, { discussion });
   const verb = event.author === null ? line.verb.charAt(0).toUpperCase() + line.verb.slice(1) : line.verb;
   return (
@@ -82,7 +86,7 @@ function EventRow({ event, now, discussion, snippet }: EventRowProps): ReactElem
         {line.sha === null ? null : <> <span className="a-sha mono">{line.sha}</span></>}
       </span>
       <time className="a-age mono" dateTime={event.created_at}>{ageLabel(event.created_at, now)}</time>
-      {line.text === null ? null : <div className="a-snip">{snippet(line.text)}</div>}
+      {line.text === null ? null : <div className="a-snip"><Markdown text={line.text} clamp={2} /></div>}
     </li>
   );
 }
@@ -94,10 +98,9 @@ interface GroupProps {
   onToggle: (group: ActivityGroup) => void;
   now: number;
   leading?: (task: ActivityTask) => ReactNode;
-  snippet: (text: string) => ReactNode;
 }
 
-function Group({ group, task, open, onToggle, now, leading, snippet }: GroupProps): ReactElement {
+function Group({ group, task, open, onToggle, now, leading }: GroupProps): ReactElement {
   const listId = useId();
   const article = useRef<HTMLElement>(null);
   const focusRow = useRef<string | null>(null);
@@ -155,7 +158,7 @@ function Group({ group, task, open, onToggle, now, leading, snippet }: GroupProp
         ) : null}
       </header>
       <ol className="a-evs" id={listId}>
-        {shown.map((event) => <EventRow key={event.id} event={event} now={now} discussion={mark === "talk"} snippet={snippet} />)}
+        {shown.map((event) => <EventRow key={event.id} event={event} now={now} discussion={mark === "talk"} />)}
       </ol>
       {rest > 0 ? (
         <button type="button" className="a-link a-show" onClick={showMore}>
@@ -196,6 +199,7 @@ function Skeleton(): ReactElement {
 interface EndProps {
   events: readonly PublicEvent[];
   hasMore: boolean;
+  capped: boolean;
   loadingOlder: boolean;
   olderFailed: boolean;
   onLoadOlder: () => void;
@@ -206,7 +210,7 @@ interface EndProps {
  * because a page arrived with the end still on screen; so one long collapsed run cannot pull the whole history.
  * The button stays one element through loading and failure, so keyboard focus stays on it; the outcome is announced.
  */
-function End({ events, hasMore, loadingOlder, olderFailed, onLoadOlder }: EndProps): ReactElement {
+function End({ events, hasMore, capped, loadingOlder, olderFailed, onLoadOlder }: EndProps): ReactElement {
   const sentinel = useRef<HTMLDivElement>(null);
   const note = useRef<HTMLParagraphElement>(null);
   const visible = useRef(false);
@@ -298,7 +302,7 @@ function End({ events, hasMore, loadingOlder, olderFailed, onLoadOlder }: EndPro
           </button>
         </p>
       ) : (
-        <p ref={note} tabIndex={-1} className="a-end-note">No older activity.</p>
+        <p ref={note} tabIndex={-1} className="a-end-note">{capped ? `Showing the newest ${CAP_LABEL} events.` : "No older activity."}</p>
       )}
       <p role="status" className="sr-only">{status}</p>
       <div ref={sentinel} className="a-sentinel" aria-hidden="true" />
@@ -308,11 +312,11 @@ function End({ events, hasMore, loadingOlder, olderFailed, onLoadOlder }: EndPro
 
 /**
  * The board's story, newest first: time chapters, then one group per run of a task's events. Presentational: the
- * caller loads pages and passes them merged. The row glyph and the Markdown snippet plug in through `leading` and
- * `snippet`.
+ * caller loads pages and passes them merged. Task titles and marks come from the facts on the events; message
+ * snippets render as Markdown, two lines. The row glyph plugs in through `leading`.
  */
 export function ActivityTimeline({
-  events, tasks, now, hasMore, loadingOlder = false, olderFailed = false, onLoadOlder, leading, snippet = plain,
+  events, now, hasMore, capped = false, loadingOlder = false, olderFailed = false, onLoadOlder, leading,
 }: ActivityTimelineProps): ReactElement {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   // Group keys carried across renders, so a run that grows at either end keeps its DOM (and the reader's focus).
@@ -323,6 +327,8 @@ export function ActivityTimeline({
     keys.current = kept.memory;
     return kept.chapters;
   }, [events, now]);
+  // Each event carries its task's current facts; the newest loaded event speaks for the task.
+  const tasks = useMemo(() => factsOf(events ?? []), [events]);
   const onToggle = (group: ActivityGroup) => setExpanded((current) => toggleGroup(group, current));
 
   let body: ReactNode;
@@ -343,13 +349,12 @@ export function ActivityTimeline({
                   onToggle={onToggle}
                   now={now}
                   leading={leading}
-                  snippet={snippet}
                 />
               ))}
             </Chapter>
           ))}
         </KeepScroll>
-        <End events={events} hasMore={hasMore} loadingOlder={loadingOlder} olderFailed={olderFailed} onLoadOlder={onLoadOlder} />
+        <End events={events} hasMore={hasMore} capped={capped} loadingOlder={loadingOlder} olderFailed={olderFailed} onLoadOlder={onLoadOlder} />
       </>
     );
   }
