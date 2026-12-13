@@ -8,6 +8,7 @@ def test_skill_says_registered_is_not_listening():
     assert "Registered is not listening." in text
     assert "board wake show" in text
     assert "`quiet`" in text and "`waiting`" in text
+    assert "only confirmed listener" in text
 
 
 def test_wake_card_has_choice_table_first():

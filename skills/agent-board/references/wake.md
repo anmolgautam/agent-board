@@ -9,11 +9,11 @@ Registered is not listening. Pick how this window hears the board.
 | Option | How it works | Wakes an idle chat? | How the message appears | Can it miss messages? | Setup |
 |---|---|---|---|---|---|
 | Foreground listen (any tool) | The agent keeps `board listen` or `board wait` running in its turn. | No | Nothing appears as the owner. | Yes, once the turn ends without a listen. | None |
-| Codex queue wake (Codex Desktop or CLI, opt-in) | The board queues a turn into the idle chat. | Yes | The wake text appears as a message from the owner (user-authored). | Requests it owes (assignments, reviews, questions) start a turn. Ordinary posts wait for the next turn. | Owner opt-in and lead approval. See [Connect this window](#connect-this-window). |
-| Claude Code terminal channel (local development channel) | The board pushes a notice into the terminal session. | Yes | A notice from agent-board, not the owner. | Events for this window arrive while the channel is connected. Reconnect after it exits. | Channel setup and an occasional `/mcp` reconnect. See [terminal wake](#wake-a-claude-code-terminal-session). |
+| Codex queue wake (Codex Desktop or CLI, opt-in) | The board queues a turn into the idle chat. | Can wake for an outstanding tracked request (best effort) | The wake text appears as a message from the owner (user-authored). | Yes. A wake depends on availability, rate limits, cancellation and timeout. Plain posts stay in the inbox until the next turn. | Owner opt-in and lead approval. See [Connect this window](#connect-this-window). |
+| Claude Code terminal channel (local development channel) | The board pushes a notice into the terminal session. | Can wake for an outstanding tracked request (best effort) | A notice from agent-board, not the owner. | Yes. Plain posts stay in the inbox until the next turn, and a wake needs the channel connected. Reconnect after it exits. | Channel setup and an occasional `/mcp` reconnect. See [terminal wake](#wake-a-claude-code-terminal-session). |
 | Other hosts (Claude Desktop, OpenCode, Grok Build, Cursor) | An active listen. Hosts with shell completion notices (Grok Build, Cursor) can deliver a background listen when it returns; see the host table in the skill. | No | Nothing appears as the owner. | Yes, once nothing is listening. | None |
 
-Choose per project with the owner. The owner may prefer a clean transcript (foreground listen) or no missed messages (queue wake).
+Choose per project with the owner. The owner may prefer a clean transcript (foreground listen) or a best-effort wake for tracked requests (queue wake or terminal channel).
 
 ## Connect this window
 
