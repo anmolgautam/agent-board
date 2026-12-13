@@ -87,12 +87,20 @@ export function busyBoard(total = 167): TaskSummary[] {
   return rows;
 }
 
-/** The Needs you group comes only from `owner_next`, as the read's own predicate does. */
-export function groupOf(task: TaskSummary): TaskGroup {
-  if (task.owner_next === true && task.state !== "done" && task.state !== "cancelled") return "needs_you";
+/** The lane a task sits in, as the catalog projects it: owner-next first, then stuck, open discussions, the rest. */
+function laneOf(task: TaskSummary): TaskGroup | null {
+  if (task.owner_next === true) return "needs_you";
   if (task.state === "stale") return "stuck";
-  if (task.state === "done" || task.state === "cancelled" || task.state === "ready") return task.state;
-  return task.task_group === "discussion" ? "discussions" : "in_motion";
+  if (task.state === "done" || task.state === "cancelled") return null;
+  if (task.task_group === "discussion") return "discussions";
+  return task.state === "ready" ? "ready" : "in_motion";
+}
+
+/** The read's group filter. Discussions and the finished groups are their own predicates, so they overlap. */
+export function inGroup(task: TaskSummary, group: TaskGroup): boolean {
+  if (group === "discussions") return task.task_group === "discussion";
+  if (group === "done" || group === "cancelled") return task.state === group;
+  return laneOf(task) === group;
 }
 
 const GROUP_KEYS: TaskGroup[] = ["needs_you", "ready", "in_motion", "stuck", "discussions", "done", "cancelled"];
@@ -135,11 +143,11 @@ export function taskServer(initial: TaskSummary[]) {
       if (server.gate !== null) await server.gate;
       if (server.failures.delete(query.before === undefined ? "head" : "next")) throw new ApiError(400, "invalid_input", "The read failed.");
       const sort = query.sort ?? "id";
-      const searched = server.rows.filter((task) => matches(task, query.q ?? ""));
-      const counts = Object.fromEntries([["all", searched.length], ...GROUP_KEYS.map((group) => [group, searched.filter((task) => groupOf(task) === group).length])]);
+      const searched = server.rows.filter((task) => (query.board === undefined || task.board === query.board) && matches(task, query.q ?? ""));
+      const counts = Object.fromEntries([["all", searched.length], ...GROUP_KEYS.map((group) => [group, searched.filter((task) => inGroup(task, group)).length])]);
       const key = (task: TaskSummary) => `${sortValue(task, sort)}|${String(idNumber(task)).padStart(9, "0")}`;
       const order = searched
-        .filter((task) => query.group === undefined || groupOf(task) === query.group)
+        .filter((task) => query.group === undefined || inGroup(task, query.group))
         .sort((a, b) => key(b).localeCompare(key(a)));
       const after = query.before === undefined ? order : order.filter((task) => key(task) < (query.before ?? ""));
       const limit = query.limit ?? 50;
