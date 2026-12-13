@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { allTasksHref, DEFAULT_QUERY } from "../all-tasks/query";
 import { BUSY, CLEAR, LANE, NOW, task } from "./fixtures";
@@ -297,4 +297,19 @@ it("a note in the lane (No boards) starts where the view labels start, past thei
   const labelX = px(/padding:\s*\S+\s+(\S+)/.exec(view)?.[1]) + px(/width:\s*(\S+)/.exec(icon)?.[1]) + px(/gap:\s*(\S+)/.exec(view)?.[1]);
   const note = /\.ln \.ab-note\[data-compact\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(px(/padding-left:\s*(\S+)/.exec(note)?.[1])).toBe(labelX);
+});
+
+it("the phone tab bar keeps the mock's frosted look but is nearly opaque, so body text never reads through it", () => {
+  const css = readFileSync("src/features/lane/lane.css", "utf8");
+  const bar = /\.ab-tabbar\s*\{([^}]*display:\s*grid[^}]*)\}/.exec(css)?.[1] ?? "";
+  const mix = /background:\s*color-mix\(in srgb,\s*var\(--s1\)\s*(\d+)%,\s*transparent\)/.exec(bar);
+  expect(Number(mix?.[1])).toBeGreaterThanOrEqual(97);
+  expect(bar).toMatch(/backdrop-filter:\s*blur\(12px\)/);
+});
+
+it("writes backdrop-filter unprefixed only, since the CSS minifier keeps just a hand-written -webkit- copy and Chromium ignores that", () => {
+  const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".css"));
+  const prefixed = files.filter((file) => /-webkit-backdrop-filter/.test(readFileSync(`src/${file}`, "utf8")));
+  expect(prefixed).toEqual([]);
+  expect(readFileSync("src/features/lane/lane.css", "utf8")).toMatch(/\.ab-tabbar\s*\{[^}]*backdrop-filter:\s*blur\(12px\)/);
 });
