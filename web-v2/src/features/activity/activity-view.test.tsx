@@ -351,6 +351,32 @@ describe("older pages", () => {
     expect(document.activeElement).toBe(row);
   });
 
+  it("hands focus to the group's disclosure when a refresh removes the focused Show more", async () => {
+    const run = Array.from({ length: 100 }, (_, i) =>
+      ev("post", "T5", new Date(NOW - 60_000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));
+    const { props, rerender } = view({ events: run, hasMore: false });
+    await userEvent.click(screen.getByRole("button", { name: /100 updates/ }));
+    const more = screen.getByRole("button", { name: "Show 50 more" });
+    more.focus();
+    rerender(<ActivityTimeline {...props} events={run.slice(0, 50)} />);
+    expect(more.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /50 updates/ }));
+  });
+
+  it("leaves focus alone when the reader has moved elsewhere before a refresh", async () => {
+    const run = Array.from({ length: 100 }, (_, i) =>
+      ev("post", "T5", new Date(NOW - 60_000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    const { props, rerender } = view({ events: run, hasMore: false });
+    await userEvent.click(screen.getByRole("button", { name: /100 updates/ }));
+    screen.getByRole("button", { name: "Show 50 more" }).focus();
+    outside.focus();
+    rerender(<ActivityTimeline {...props} events={run.slice(0, 50)} />);
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
   it("moves focus to the first newly shown row when the last batch is revealed", async () => {
     const run = Array.from({ length: 51 }, (_, i) =>
       ev("post", "T5", new Date(NOW - 60_000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));

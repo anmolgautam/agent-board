@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import {
+  useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactElement, type ReactNode,
+} from "react";
 import { Link } from "../../app/router";
 import { Markdown } from "../../components/markdown";
 import { Avatar } from "../../components/ui/avatar";
@@ -185,7 +187,7 @@ function Chapter({ chapter, children }: { chapter: ActivityChapter; children: Re
   const headingId = useId();
   return (
     <section className="a-chapter" aria-labelledby={headingId}>
-      <h2 className="a-h" id={headingId}>
+      <h2 className="a-h" id={headingId} tabIndex={-1}>
         {chapter.label}
         {chapter.detail === null ? null : <span className="a-h-detail mono">{chapter.detail}</span>}
       </h2>
@@ -323,6 +325,38 @@ function End({ events, hasMore, capped, loadingOlder, olderFailed, onLoadOlder }
 }
 
 /**
+ * Keep keyboard focus inside Activity when a render removes the focused control (a refresh that ends a "Show more",
+ * a stale line that clears, a group that leaves the window). Focus goes to the same group's disclosure, title or a
+ * row, else to the first chapter heading. Controls that hand focus on themselves (the last batch, the end note) do so
+ * first, in their own effects; focus that the reader moved elsewhere is left alone.
+ */
+function useKeepFocus() {
+  const section = useRef<HTMLElement>(null);
+  const last = useRef<{ element: HTMLElement; group: string | null } | null>(null);
+  const onFocus = (event: FocusEvent<HTMLElement>) => {
+    const element = event.target;
+    last.current = { element, group: element.closest<HTMLElement>("[data-anchor-group]")?.dataset.anchorGroup ?? null };
+  };
+  // Focus moving to a real target is the reader's move; a removal blurs to nothing and is handled below.
+  const onBlur = (event: FocusEvent<HTMLElement>) => {
+    if (event.relatedTarget !== null) last.current = null;
+  };
+  useLayoutEffect(() => {
+    const held = last.current;
+    const root = section.current;
+    if (held === null || held.element.isConnected || root === null) return;
+    last.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const group = held.group === null ? undefined : [...root.querySelectorAll<HTMLElement>("[data-anchor-group]")]
+      .find((node) => node.dataset.anchorGroup === held.group);
+    const target = group?.querySelector<HTMLElement>(".a-more") ?? group?.querySelector<HTMLElement>("a.a-title, [data-anchor]")
+      ?? root.querySelector<HTMLElement>(".a-h");
+    target?.focus();
+  });
+  return { section, onFocus, onBlur };
+}
+
+/**
  * The board's story, newest first: time chapters, then one group per run of a task's events. Presentational: the
  * caller loads pages and passes them merged. Task titles and marks come from the facts on the events; message
  * snippets render as Markdown, two lines. The row glyph plugs in through `leading`.
@@ -342,6 +376,7 @@ export function ActivityTimeline({
   // Each event carries its task's current facts; the newest loaded event speaks for the task.
   const tasks = useMemo(() => factsOf(events ?? []), [events]);
   const onToggle = (group: ActivityGroup) => setExpanded((current) => toggleGroup(group, current));
+  const { section, onFocus, onBlur } = useKeepFocus();
 
   let body: ReactNode;
   if (events === null) body = <Skeleton />;
@@ -372,7 +407,7 @@ export function ActivityTimeline({
   }
 
   return (
-    <section className="act" aria-label="Activity" aria-busy={events === null}>
+    <section ref={section} className="act" aria-label="Activity" aria-busy={events === null} onFocus={onFocus} onBlur={onBlur}>
       {notice}
       {body}
     </section>
