@@ -1,8 +1,12 @@
 import { Lexer, Tokenizer, type MarkedToken, type Token, type Tokens } from "marked";
 import { Fragment, useCallback, useMemo, type JSX, type ReactNode } from "react";
 
-const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
 const MAX_NESTING = 32;
+const SNIPPET_BYTES = 4 * 1024;
+const NAMED_REFERENCES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+const REFERENCE = /&(#(?:[xX][\da-fA-F]+|\d+)|amp|lt|gt|quot|apos|nbsp);/g;
+const BARE_WEB_URL = /(?<![\w@])https?:\/\/[^\s<>"'`]+/gi;
+const TRAILING_PUNCTUATION = /[.,:;!?]+$/;
 
 class SubsetTokenizer extends Tokenizer {
   private nesting = 0;
@@ -48,12 +52,60 @@ function lineBreaks(text: string): ReactNode {
   ));
 }
 
-function inline(tokens: Token[]): ReactNode {
+function decodeReferences(source: string): string {
+  return source.replace(REFERENCE, (_reference, name: string) => {
+    if (!name.startsWith("#")) return NAMED_REFERENCES[name];
+    const value = name.slice(1);
+    const codePoint = /^x/i.test(value) ? Number.parseInt(value.slice(1), 16) : Number.parseInt(value, 10);
+    if (codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return "\ufffd";
+    return String.fromCodePoint(codePoint);
+  });
+}
+
+function trimUrl(candidate: string): string {
+  const url = candidate.replace(TRAILING_PUNCTUATION, "");
+  if (!url.endsWith(")")) return url;
+  let excess = 0;
+  for (const character of url) {
+    if (character === ")") excess += 1;
+    if (character === "(") excess -= 1;
+  }
+  let end = url.length;
+  while (excess > 0 && url[end - 1] === ")") {
+    end -= 1;
+    excess -= 1;
+  }
+  return url.slice(0, end).replace(TRAILING_PUNCTUATION, "");
+}
+
+function textWithLinks(text: string): ReactNode {
+  const content: ReactNode[] = [];
+  let end = 0;
+  for (const match of text.matchAll(BARE_WEB_URL)) {
+    const href = trimUrl(match[0]);
+    content.push(
+      <Fragment key={match.index}>
+        {lineBreaks(text.slice(end, match.index))}<SafeLink href={href}>{href}</SafeLink>
+      </Fragment>,
+    );
+    end = match.index + href.length;
+  }
+  if (content.length === 0) return lineBreaks(text);
+  content.push(<Fragment key={end}>{lineBreaks(text.slice(end))}</Fragment>);
+  return content;
+}
+
+function inline(tokens: Token[], bareLinks = true): ReactNode {
   return tokens.map((entry, index) => {
     const token = entry as MarkedToken;
     let node: ReactNode;
     switch (token.type) {
-      case "text":
+      case "text": {
+        // Decode the raw token once. Code and text inside literal HTML keep their source.
+        const text = token.escaped ? token.raw : decodeReferences(token.raw);
+        node = bareLinks && !token.escaped ? textWithLinks(text) : lineBreaks(text);
+        break;
+      }
       case "escape":
         node = lineBreaks(token.text);
         break;
@@ -64,7 +116,7 @@ function inline(tokens: Token[]): ReactNode {
         node = <code>{token.text}</code>;
         break;
       case "link":
-        node = <SafeLink href={token.href}>{inline(token.tokens)}</SafeLink>;
+        node = <SafeLink href={token.href}>{inline(token.tokens, false)}</SafeLink>;
         break;
       default:
         node = lineBreaks(token.raw);
@@ -88,10 +140,8 @@ function block(token: MarkedToken): ReactNode {
     case "space":
     case "def":
       return null;
-    case "heading": {
-      const Heading = HEADINGS[token.depth - 1];
-      return <Heading>{inline(token.tokens)}</Heading>;
-    }
+    case "heading":
+      return <p className="markdown-heading">{inline(token.tokens)}</p>;
     case "paragraph":
       return <p>{inline(token.tokens)}</p>;
     case "text":
@@ -111,19 +161,27 @@ function block(token: MarkedToken): ReactNode {
 
 function renderMarkdown(text: string): ReactNode {
   const source = text.replace(/^\uFEFF/, "");
+  let tokens: Token[];
   try {
-    return blocks(Lexer.lex(source, { gfm: false, tokenizer: new SubsetTokenizer() }));
-  } catch (error) {
-    // Preserve the source as text when lexing reaches a nesting limit.
-    if (error instanceof RangeError) return literal(source);
-    throw error;
+    tokens = Lexer.lex(source, { gfm: false, tokenizer: new SubsetTokenizer() });
+  } catch {
+    return literal(source);
   }
+  return blocks(tokens);
+}
+
+function snippetSource(text: string): string {
+  if (text.length <= SNIPPET_BYTES / 3) return text;
+  const prefix = text.slice(0, SNIPPET_BYTES);
+  const { read } = new TextEncoder().encodeInto(prefix, new Uint8Array(SNIPPET_BYTES));
+  return prefix.slice(0, read);
 }
 
 /** Renders the owner's Markdown subset as React elements. */
 export function Markdown({ text, clamp }: { text: string; clamp?: number }): JSX.Element {
-  const content = useMemo(() => renderMarkdown(text), [text]);
   const lines = clamp !== undefined && Number.isInteger(clamp) && clamp > 0 ? clamp : undefined;
+  const source = lines === undefined ? text : snippetSource(text);
+  const content = useMemo(() => renderMarkdown(source), [source]);
   const setClamp = useCallback((node: HTMLDivElement | null) => {
     if (node === null) return;
     if (lines === undefined) node.style.removeProperty("--markdown-clamp");

@@ -129,7 +129,7 @@ it.each([0, 1])(
       const key = "ac-" + n;
       expect(values(css, key)[i]).toBe(values(legacy, key)[i]);
     }
-    for (const foreground of ["t2", "task-blue"]) {
+    for (const foreground of ["t2", "t1"]) {
       for (const key of ["canvas", "s1", "s2", "s3", "s4"]) {
         const fg = rgb(values(css, foreground)[i]),
           bg = rgb(values(css, key)[i]);
@@ -138,11 +138,11 @@ it.each([0, 1])(
     }
   },
 );
-it("keeps visited links blue and underlined with visible focus and hover", () => {
+it("keeps visited links in primary text with a permanent underline and visible focus", () => {
   expect(css).toMatch(
-    /\.task-link:visited[^}]*var\(--task-blue\)[^}]*underline/,
+    /\.task-link:visited[^}]*var\(--t1\)[^}]*underline/,
   );
-  expect(css).toContain(".task-link:focus-visible");
+  expect(css).toMatch(/:focus-visible\s*\{[^}]*outline:\s*var\(--ring\)/);
   expect(css).toContain(".task-link:hover");
 });
 

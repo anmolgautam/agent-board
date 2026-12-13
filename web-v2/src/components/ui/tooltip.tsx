@@ -9,7 +9,7 @@ export function Tooltip({ label, tip }: { label: ReactNode; tip: string }): Reac
       <span
         id={tipId}
         role="tooltip"
-        className="pointer-events-none absolute left-0 top-full z-10 mt-1 hidden rounded-[var(--radius-row)] bg-[var(--s4)] px-2 py-1 text-[var(--t2)] shadow-[var(--shadow)] group-focus-within:block group-hover:block"
+        className="pointer-events-none absolute left-0 top-full z-10 mt-1 hidden rounded-[var(--radius-row)] bg-s2 px-2 py-1 text-[var(--t2)] shadow-[var(--shadow)] group-focus-within:block group-hover:block"
       >
         {tip}
       </span>

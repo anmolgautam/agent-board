@@ -1,18 +1,23 @@
 // @vitest-environment happy-dom
 import { cleanup, render, screen, within } from "@testing-library/react";
+import { Lexer } from "marked";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { Markdown, SafeLink } from "./markdown";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
-it("renders all heading levels, paragraphs and visible line breaks", () => {
+it("styles every Markdown heading level without adding to the page outline", () => {
   const headings = Array.from({ length: 6 }, (_, index) => `${"#".repeat(index + 1)} Heading ${index + 1}`);
   const { container } = render(<Markdown text={[...headings, "", "First line\r\nSecond line", "", "Another paragraph"].join("\n")} />);
-  for (let level = 1; level <= 6; level += 1) {
-    expect(screen.getByRole("heading", { level }).textContent).toBe(`Heading ${level}`);
-  }
-  expect([...container.querySelectorAll("p")].map((paragraph) => paragraph.textContent)).toEqual([
+  expect(screen.queryAllByRole("heading")).toHaveLength(0);
+  expect([...container.querySelectorAll("p.markdown-heading")].map((heading) => heading.textContent)).toEqual(
+    headings.map((_, index) => `Heading ${index + 1}`),
+  );
+  expect([...container.querySelectorAll("p:not(.markdown-heading)")].map((paragraph) => paragraph.textContent)).toEqual([
     "First lineSecond line", "Another paragraph",
   ]);
   expect(container.querySelector("p br")).not.toBeNull();
@@ -66,6 +71,30 @@ it("uses the same URL policy for links outside Markdown", () => {
   expect(container.textContent).toContain("Incomplete URL");
 });
 
+it("autolinks bare web URLs outside code, link labels and literal markup", () => {
+  const text = [
+    "See (https://example.test/path_(a)?q=a&amp;b=2), HTTP://example.test/docs!",
+    "www.example.test and name@example.test stay plain.",
+    "[https://label.test](https://target.test), `https://code.test` and <img src='https://image.test'>",
+    "~~strike~~",
+  ].join("\n");
+  const { container } = render(<Markdown text={text} />);
+  const links = screen.getAllByRole("link");
+  expect(links.map((link) => link.getAttribute("href"))).toEqual([
+    "https://example.test/path_(a)?q=a&b=2", "HTTP://example.test/docs", "https://target.test",
+  ]);
+  expect(container.textContent).toContain("↗), HTTP://example.test/docs ↗!");
+  expect(container.textContent).toContain("~~strike~~");
+  for (const link of links) expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+});
+
+it("decodes basic named and numeric references once as text and preserves code literally", () => {
+  const source = "Q&amp;A &lt;img src=x&gt; &quot;x&quot; &#39; &#65; &#x1F600; &#38;amp; &amp;lt; `&lt; &#65;`";
+  const { container } = render(<Markdown text={source} />);
+  expect(container.textContent).toBe("Q&A <img src=x> \"x\" ' A 😀 &amp; &lt; &lt; &#65;");
+  expect(container.querySelector("img")).toBeNull();
+});
+
 it("keeps raw HTML inert and leaves images, tables and emphasis as text", () => {
   const text = [
     "<script>window.executed = true</script>", "",
@@ -92,7 +121,28 @@ it("sets and updates the CSS line limit only for a positive integer", () => {
   expect(root.style.getPropertyValue("--markdown-clamp")).toBe("3");
   rerender(<Markdown text={text} clamp={-1} />);
   expect(root.style.getPropertyValue("--markdown-clamp")).toBe("");
-  expect(screen.getByRole("heading", { name: "Heading" })).toBeTruthy();
+  expect(screen.getByText("Heading", { selector: "p.markdown-heading" })).toBeTruthy();
+});
+
+it.each(["a", "😀"])("passes at most 4 KiB of an input of %s to the lexer for a snippet", (character) => {
+  const lex = vi.spyOn(Lexer, "lex");
+  const source = character.repeat(5000);
+  const { rerender } = render(<Markdown text={source} clamp={2} />);
+  const bytes = new TextEncoder();
+  const prefix = lex.mock.calls[0][0];
+  expect(bytes.encode(prefix).byteLength).toBe(4096);
+  expect(source.startsWith(prefix)).toBe(true);
+  expect([...prefix].every((unit) => unit === character)).toBe(true);
+  rerender(<Markdown text={source} />);
+  expect(lex.mock.calls[1][0]).toBe(source);
+});
+
+it("renders the source as plain text after a non-range lexer error", () => {
+  vi.spyOn(Lexer, "lex").mockImplementationOnce(() => { throw new Error("Test lexer failure"); });
+  const source = "# Plain fallback\n<script>inert</script>";
+  const { container } = render(<Markdown text={source} />);
+  expect(container.querySelector("script, .markdown-heading")).toBeNull();
+  expect(container.textContent).toBe(source);
 });
 
 it.each(["> ".repeat(4096), "- ".repeat(40), `- ${"> ".repeat(4096)}`])("bounds hostile block nesting %#", (prefix) => {

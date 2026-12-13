@@ -101,11 +101,12 @@ it("renders Markdown safely, retries a busy server, and only fetches when opened
   expect(screen.getByText("Attachment unavailable.")).toBeTruthy();
   fireEvent.click(button);
   const dialog = screen.getByRole("dialog", { name: "notes.md" });
-  const heading = await within(dialog).findByRole("heading", { name: "Title" });
+  const heading = await within(dialog).findByText("Title", { selector: "p.markdown-heading" });
   const preview = screen.getByRole("region", { name: "Markdown preview" });
   const external = within(preview).getByRole("link", { name: "External link" });
   const download = within(dialog).getByRole("button", { name: "Download" });
   expect(preview.contains(heading)).toBe(true);
+  expect(within(preview).queryByRole("heading")).toBeNull();
   expect(preview.tabIndex).toBe(0);
   expect(preview.textContent).toContain("<script>example text</script>");
   expect(preview.querySelector("script, img, [onerror]")).toBeNull();
