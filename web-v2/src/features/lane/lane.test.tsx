@@ -251,3 +251,12 @@ it("a lane with no theme slot draws no theme control", () => {
   setup({ theme: null });
   expect(within(screen.getByRole("contentinfo")).queryByText("theme slot")).toBeNull();
 });
+
+it("a roster kept after a failed refresh says it may be out of date, with Retry", async () => {
+  const retry = vi.fn();
+  setup({ workingRetry: retry });
+  const foot = screen.getByRole("contentinfo");
+  expect(foot.textContent).toContain("3 working, not current");
+  await userEvent.click(within(foot).getByRole("button", { name: "Retry" }));
+  expect(retry).toHaveBeenCalledTimes(1);
+});

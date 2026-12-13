@@ -186,7 +186,7 @@
   .ab-tab[aria-current="page"], .ab-tab[aria-expanded="true"] { color: var(--t1); }
   .ab-tab .ln-ico { width: 20px; height: 20px; }
   .ab-badge { position: absolute; top: 8px; left: calc(50% + 6px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--owner); color: var(--canvas); font: 600 var(--fs-12)/16px var(--font-mono); text-align: center; }
-  .ab-more { position: fixed; right: 8px; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px); z-index: 11; display: grid; gap: 2px; min-width: 200px; padding: 4px; border-radius: var(--radius-card); background: var(--s2); border: 1px solid var(--hair-2); }
+  .ab-more { position: fixed; right: 8px; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px); z-index: 11; display: grid; gap: 2px; max-height: calc(100dvh - var(--tabbar-h) - env(safe-area-inset-bottom) - 16px); overflow-y: auto; overscroll-behavior: contain; min-width: 200px; padding: 4px; border-radius: var(--radius-card); background: var(--s2); border: 1px solid var(--hair-2); }
   .ab-more > a { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: var(--radius-row); color: var(--t1); }
   .ab-more > a:hover, .ab-more > a:focus-visible { background: var(--s3); }
   .ab-boards { display: grid; gap: 2px; padding: 6px 0 4px; border-top: 1px solid var(--hair); margin-top: 2px; }

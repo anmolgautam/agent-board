@@ -208,6 +208,15 @@ function Working({ names, more, retry }: { names: readonly string[] | null; more
         </span>
       ) : null}
       {names.length > 0 ? `${names.length}${more ? "+" : ""} working` : more ? "None working on this page" : "No one working"}
+      {/* A roster kept after a failed refresh: say it may be out of date, and offer the retry. */}
+      {retry ? (
+        <>
+          , not current
+          <button type="button" className="ab-retry ln-retry" onClick={retry}>
+            Retry
+          </button>
+        </>
+      ) : null}
     </span>
   );
 }
