@@ -15,6 +15,8 @@ export interface FileRef {
   file: EventAttachment;
   /** The milestone that holds the event the file came with. */
   anchor: string;
+  /** The event the file came with. */
+  eventId: string;
 }
 
 function eventsOf(entry: Entry): BoardEvent[] {
@@ -36,7 +38,7 @@ export function filesOf(story: Story): FileRef[] {
   for (const group of story.groups) {
     for (const entry of group.entries) {
       for (const event of eventsOf(entry)) {
-        for (const file of event.attachments ?? []) files.push({ file, anchor: group.anchor });
+        for (const file of event.attachments ?? []) files.push({ file, anchor: group.anchor, eventId: event.id });
       }
     }
   }
@@ -51,6 +53,8 @@ export interface PropertiesProps {
   /** The newest pull request event, when it is loaded. */
   pr?: BoardEvent;
   files: FileRef[];
+  /** Brings a file into view in the thread (opening its fold). A plain click uses it; other clicks follow the link. */
+  onOpenFile?: (file: FileRef) => void;
 }
 
 function PersonRow({ name, role }: { name: string; role: string }): ReactElement {
@@ -120,7 +124,7 @@ function PullRequest({ pr }: { pr?: BoardEvent }): ReactElement | null {
   );
 }
 
-function Files({ taskId, files }: { taskId: string; files: FileRef[] }): ReactElement | null {
+function Files({ taskId, files, onOpenFile }: Pick<PropertiesProps, "taskId" | "files" | "onOpenFile">): ReactElement | null {
   const href = useMilestoneHref();
   if (files.length === 0) return null;
   const shown = files.slice(0, MAX_FILES);
@@ -128,11 +132,20 @@ function Files({ taskId, files }: { taskId: string; files: FileRef[] }): ReactEl
     <section className="task-prop" aria-label="Files">
       <h4>Files</h4>
       <ul>
-        {shown.map(({ file, anchor }) => (
-          <li key={file.id}>
-            <a className="task-prop-row task-prop-link" href={href(taskId, anchor)} title={file.filename}>
-              {file.media_type.startsWith("image/") ? <ImageIcon className="task-icon task-prop-icon" /> : <FileIcon className="task-icon task-prop-icon" />}
-              <span className="task-prop-name">{file.filename}</span>
+        {shown.map((ref) => (
+          <li key={ref.file.id}>
+            <a
+              className="task-prop-row task-prop-link"
+              href={href(taskId, ref.anchor)}
+              title={ref.file.filename}
+              onClick={(event) => {
+                if (onOpenFile === undefined || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                onOpenFile(ref);
+              }}
+            >
+              {ref.file.media_type.startsWith("image/") ? <ImageIcon className="task-icon task-prop-icon" /> : <FileIcon className="task-icon task-prop-icon" />}
+              <span className="task-prop-name">{ref.file.filename}</span>
             </a>
           </li>
         ))}
@@ -147,13 +160,13 @@ function Files({ taskId, files }: { taskId: string; files: FileRef[] }): ReactEl
  * detail, the reviewed commit, the pull request and the files in the loaded history. Branch names and
  * diff counts are not served, so they are not shown.
  */
-export function Properties({ taskId, detail, requestedCommit, pr, files }: PropertiesProps): ReactElement {
+export function Properties({ taskId, detail, requestedCommit, pr, files, onOpenFile }: PropertiesProps): ReactElement {
   return (
     <aside className="task-rail" aria-label="Properties">
       <People detail={detail} />
       <Review detail={detail} requestedCommit={requestedCommit} />
       <PullRequest pr={pr} />
-      <Files taskId={taskId} files={files} />
+      <Files taskId={taskId} files={files} onOpenFile={onOpenFile} />
     </aside>
   );
 }

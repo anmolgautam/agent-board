@@ -173,13 +173,23 @@ function split(chapter: Chapter, pinned: Entry | undefined, cutoff: number) {
   return { hidden, shown, hiddenEvents };
 }
 
-/** Joins placed items into blocks, one per run of a milestone. */
+/**
+ * Joins placed items into blocks, one per run of a milestone. A block's key names its milestone and
+ * run, never its first item, so a block stays mounted as live events move the window.
+ */
 function blocksOf(placed: Placed[], chapter: Chapter, slice: string): { index: number; block: Block }[] {
   const out: { index: number; block: Block }[] = [];
+  const runs = new Map<number, number>();
   for (const { index, item } of placed) {
     const last = out.at(-1);
-    if (last?.index === index) last.block.items.push(item);
-    else out.push({ index, block: { key: `${slice}:${chapter.groups[index].group.anchor}:${item.key}`, group: chapter.groups[index].group, mark: "none", items: [item] } });
+    if (last?.index === index) {
+      last.block.items.push(item);
+      continue;
+    }
+    const run = (runs.get(index) ?? 0) + 1;
+    runs.set(index, run);
+    const group = chapter.groups[index].group;
+    out.push({ index, block: { key: `${slice}:${group.anchor}:${run}`, group, mark: "none", items: [item] } });
   }
   return out;
 }

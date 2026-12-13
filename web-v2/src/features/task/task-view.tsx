@@ -1,5 +1,5 @@
 import { TaskLink } from "../../components/ui/task-link";
-import { useEffect, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import "./task.css";
 import type { TaskDetail } from "./api-types";
 import { pageBeats } from "./beats";
@@ -8,9 +8,10 @@ import { buildChapters } from "./chapters";
 import { DecisionCard } from "./decision-card";
 import { TaskHeader } from "./header";
 import { deriveNext, historyFacts, type Next } from "./next";
-import { filesOf, Properties } from "./properties";
+import { filesOf, Properties, type FileRef } from "./properties";
 import type { TaskSource } from "./source";
 import { buildStory, workingNow, type Story } from "./story-model";
+import type { ActivitySignal } from "./types";
 import { StoryLine } from "./story-line";
 import { Thread } from "./thread";
 import type { BoardEvent } from "./types";
@@ -35,6 +36,28 @@ function useNow(fixed: number | undefined): number {
     return () => window.clearInterval(timer);
   }, [fixed]);
   return fixed ?? now;
+}
+
+/** Who is working now. It owns the clock, so a tick re-renders this line and nothing else. */
+function WorkingLive({ taskId, signals, nowMs }: { taskId: string; signals: ActivitySignal[]; nowMs?: number }): ReactElement | null {
+  const now = useNow(nowMs);
+  return <WorkingNow taskId={taskId} working={workingNow(signals, taskId, now)} />;
+}
+
+interface Reveal {
+  id: string;
+  file: string;
+}
+
+/** Brings a file picked in the rail into view: its fold is open by now; focus its first control. */
+function useReveal(reveal: Reveal | null): void {
+  useEffect(() => {
+    if (reveal === null) return;
+    const row = [...document.querySelectorAll<HTMLElement>(".task-thread [data-file]")].find((item) => item.dataset.file === reveal.file);
+    if (row === undefined) return;
+    row.scrollIntoView?.({ block: "center" });
+    (row.querySelector<HTMLElement>("button, a[href]") ?? row).focus({ preventScroll: true });
+  }, [reveal]);
 }
 
 function useDeepLink(anchor: string | null, ready: boolean): void {
@@ -101,11 +124,15 @@ function Loading({ taskId }: { taskId: string }): ReactElement {
 
 export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskStoryViewProps): ReactElement {
   const state = useTask(source, taskId);
-  const now = useNow(nowMs);
   const story = useMemo(() => buildStory(state.events), [state.events]);
   const chapters = useMemo(() => buildChapters(story.groups), [story]);
   const files = useMemo(() => filesOf(story), [story]);
+  const [reveal, setReveal] = useState<Reveal | null>(null);
+  const openFile = useCallback((ref: FileRef) => setReveal({ id: ref.eventId, file: ref.file.id }), []);
+  const liveIds = state.liveIds;
+  const ctx = useMemo(() => ({ taskId, liveIds, timeZone, target: anchor, reveal }), [taskId, liveIds, timeZone, anchor, reveal]);
   useDeepLink(anchor, state.status === "ready");
+  useReveal(reveal);
 
   if (state.status === "loading") return <Loading taskId={taskId} />;
   if (state.status === "missing") {
@@ -122,7 +149,6 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
   const ownerNext = !finished && detail.open_decisions.length > 0;
   const beats = pageBeats({ detail, story, events, timeZone });
   const pr = [...events].reverse().find((event) => event.type === "pr");
-  const ctx = { taskId, liveIds: state.liveIds, timeZone, target: anchor };
   return (
     <main className="task-view" aria-labelledby="task-title-heading">
       <div className="task-page">
@@ -131,9 +157,9 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
           <StoryLine beats={beats} taskId={taskId} />
           <Decision detail={detail} events={events} timeZone={timeZone} />
           <Thread chapters={chapters} ctx={ctx} ownerNext={ownerNext} />
-          <WorkingNow taskId={taskId} working={workingNow(state.signals, taskId, now)} />
+          <WorkingLive taskId={taskId} signals={state.signals} nowMs={nowMs} />
         </article>
-        <Properties taskId={taskId} detail={detail} requestedCommit={facts.commit} pr={pr} files={files} />
+        <Properties taskId={taskId} detail={detail} requestedCommit={facts.commit} pr={pr} files={files} onOpenFile={openFile} />
       </div>
     </main>
   );

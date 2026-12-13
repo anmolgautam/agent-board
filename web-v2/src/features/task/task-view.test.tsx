@@ -200,6 +200,69 @@ it("lists only served facts in the properties rail", async () => {
   expect(rail.textContent).not.toMatch(/branch|\+\d+ −\d+/i);
 });
 
+describe("a long history stays cheap and steady", () => {
+  const post = (n: number, extra: Partial<BoardEvent> = {}): BoardEvent => ({ id: `e-${n}`, type: "post", at: `2026-12-04T00:0${n}:00Z`, author: "codex-a", text: `Post ${n}`, ...extra });
+  const wide = { id: "a-9", filename: "wide.png", media_type: "image/png", byte_size: 600 * 1024, availability: "available" } as never;
+  const notes = { id: "a-7", filename: "notes.md", media_type: "text/markdown", byte_size: 2100, availability: "available" } as never;
+  const base: BoardEvent[] = [
+    { id: "e-1", type: "created", at: "2026-12-04T00:01:00Z", author: "observer", text: "Brief." },
+    { id: "e-2", type: "claim", at: "2026-12-04T00:02:00Z", author: "codex-a", text: "Claimed the task." },
+  ];
+
+  it("re-renders no message body on the clock tick", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const calls = vi.fn((text: string) => <p>{text}</p>);
+      render(
+        <BodyRenderer.Provider value={calls}>
+          <TaskView source={createFixtureSource(snapshot)} taskId="T71" anchor={null} timeZone="UTC" />
+        </BodyRenderer.Provider>,
+      );
+      await screen.findByRole("heading", { level: 2, name: /Bind the window/ });
+      const before = calls.mock.calls.length;
+      act(() => {
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(calls.mock.calls.length).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps an open image preview open when a live post moves the window of recent events", async () => {
+    const source = await open({ events: [...base, post(3), post(4, { attachments: [wide] }), post(5)], detail: { ...snapshot.detail, state: "building" } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open image wide.png" }));
+    const dialog = screen.getByRole("dialog", { name: "wide.png" });
+    act(() => source.push("T71", { events: [post(6)] }));
+    expect(screen.getByRole("dialog", { name: "wide.png" })).toBe(dialog);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it("opens the fold and focuses the file when its name is picked in the rail", async () => {
+    await open({ events: [...base, post(3, { attachments: [notes] }), post(4), post(5), post(6)], detail: { ...snapshot.detail, state: "building" } });
+    const fold = screen.getByText("2 earlier events").closest("details") as HTMLDetailsElement;
+    expect(fold.open).toBe(false);
+    const link = within(screen.getByRole("complementary", { name: "Properties" })).getByRole("link", { name: "notes.md" });
+    expect(link.getAttribute("href")).toBe("/tasks/T71#m-claim");
+    await userEvent.setup().click(link);
+    expect(fold.open).toBe(true);
+    await waitFor(() => expect(document.activeElement?.closest("[data-file='a-7']")).not.toBeNull());
+  });
+
+  it("keeps the brief in view and opens it from #m-brief even when later posts fold", async () => {
+    const brief = Array.from({ length: 14 }, (_, i) => `Line ${i + 1}`).join("\n");
+    const events: BoardEvent[] = [{ ...base[0], text: brief }, post(3), post(4), post(5), post(6)];
+    await open({ events, detail: { ...snapshot.detail, state: "ready" } }, "m-brief");
+    const section = document.getElementById("m-brief") as HTMLElement;
+    await waitFor(() => expect(document.activeElement).toBe(section));
+    const body = section.querySelector("[data-event=e-1] .task-body") as HTMLElement;
+    expect(body.closest("details")).toBeNull();
+    expect(body.textContent).toContain("Line 14");
+    expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
 it("renders every body through the body slot, so a Markdown renderer plugs in", async () => {
   const source = createFixtureSource(snapshot);
   render(

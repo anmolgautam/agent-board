@@ -43,7 +43,7 @@ function AttachmentRow({ file }: { file: EventAttachment }): ReactElement {
     : !image && !markdown ? "Preview unavailable" : null;
 
   return (
-    <li className="task-attachment" data-kind={image ? "image" : undefined} data-pruned={pruned} data-error={issue !== undefined}>
+    <li className="task-attachment" data-file={file.id} tabIndex={-1} data-kind={image ? "image" : undefined} data-pruned={pruned} data-error={issue !== undefined}>
       <div className="task-attachment-main">
         <Icon name={image ? "grid" : "book"} className="task-attachment-icon" />
         <div className="task-attachment-id">
