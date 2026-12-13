@@ -1,10 +1,11 @@
 import {
-  useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactElement, type ReactNode,
+  useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode,
 } from "react";
 import { Link } from "../../app/router";
 import { Markdown } from "../../components/markdown";
 import { Avatar } from "../../components/ui/avatar";
 import type { PublicEvent } from "../../data";
+import { ActivityRegion } from "./activity-region";
 import { ActivityIcon, type ActivityIconName } from "./icons";
 import { KeepScroll, scrollerOf } from "./keep-scroll";
 import {
@@ -16,6 +17,8 @@ import "./activity.css";
 export interface ActivityTimelineProps {
   /** Every loaded page merged newest first (see `mergePages`); `null` while the first page loads. */
   events: readonly PublicEvent[] | null;
+  /** Retry the failed read that prevented the first window from loading. */
+  onRetryInitial?: () => void;
   /** The clock for chapters and ages, in ms. The caller ticks it. */
   now: number;
   /** The server has an older page (a next cursor). */
@@ -244,7 +247,9 @@ function End({ events, hasMore, capped, loadingOlder, olderFailed, onLoadOlder }
   /** The one way a page is asked for, from a scroll or the button: once per page, however it is triggered. */
   const request = useCallback((manual: boolean) => {
     const state = latest.current;
-    if (!(manual ? state.canAsk : state.ready) || askedFor.current === state.events) return;
+    if (!(manual ? state.canAsk : state.ready)) return;
+    // A settled failure can always be retried explicitly. Scroll and normal clicks share one request per list.
+    if (state.ready && askedFor.current === state.events) return;
     askedFor.current = state.events;
     scrolled.current = false;
     setStatus("Loading older activity.");
@@ -279,14 +284,14 @@ function End({ events, hasMore, capped, loadingOlder, olderFailed, onLoadOlder }
   // Every request changes the region before its outcome lands, so a repeated outcome is announced again.
   useEffect(() => {
     if (loadingOlder && !wasLoading.current) setStatus("Loading older activity.");
-    if (wasLoading.current && !loadingOlder) setStatus(olderFailed ? "Could not load older activity." : "Older activity loaded.");
+    // Buffered events can satisfy a click without an intervening loading render.
+    const published = askedFor.current !== null && askedFor.current !== events;
+    if (!loadingOlder && (wasLoading.current || published)) {
+      setStatus(olderFailed ? "Could not load older activity." : "Older activity loaded.");
+      askedFor.current = null;
+    }
     wasLoading.current = loadingOlder;
-  }, [loadingOlder, olderFailed]);
-
-  // A failed page may be asked for again, by Retry.
-  useEffect(() => {
-    if (olderFailed && !loadingOlder) askedFor.current = null;
-  }, [olderFailed, loadingOlder]);
+  }, [events, loadingOlder, olderFailed]);
 
   const showButton = hasMore || loadingOlder || olderFailed;
   useLayoutEffect(() => {
@@ -325,44 +330,12 @@ function End({ events, hasMore, capped, loadingOlder, olderFailed, onLoadOlder }
 }
 
 /**
- * Keep keyboard focus inside Activity when a render removes the focused control (a refresh that ends a "Show more",
- * a stale line that clears, a group that leaves the window). Focus goes to the same group's disclosure, title or a
- * row, else to the first chapter heading. Controls that hand focus on themselves (the last batch, the end note) do so
- * first, in their own effects; focus that the reader moved elsewhere is left alone.
- */
-function useKeepFocus() {
-  const section = useRef<HTMLElement>(null);
-  const last = useRef<{ element: HTMLElement; group: string | null } | null>(null);
-  const onFocus = (event: FocusEvent<HTMLElement>) => {
-    const element = event.target;
-    last.current = { element, group: element.closest<HTMLElement>("[data-anchor-group]")?.dataset.anchorGroup ?? null };
-  };
-  // Focus moving to a real target is the reader's move; a removal blurs to nothing and is handled below.
-  const onBlur = (event: FocusEvent<HTMLElement>) => {
-    if (event.relatedTarget !== null) last.current = null;
-  };
-  useLayoutEffect(() => {
-    const held = last.current;
-    const root = section.current;
-    if (held === null || held.element.isConnected || root === null) return;
-    last.current = null;
-    if (document.activeElement !== null && document.activeElement !== document.body) return;
-    const group = held.group === null ? undefined : [...root.querySelectorAll<HTMLElement>("[data-anchor-group]")]
-      .find((node) => node.dataset.anchorGroup === held.group);
-    const target = group?.querySelector<HTMLElement>(".a-more") ?? group?.querySelector<HTMLElement>("a.a-title, [data-anchor]")
-      ?? root.querySelector<HTMLElement>(".a-h");
-    target?.focus();
-  });
-  return { section, onFocus, onBlur };
-}
-
-/**
  * The board's story, newest first: time chapters, then one group per run of a task's events. Presentational: the
  * caller loads pages and passes them merged. Task titles and marks come from the facts on the events; message
  * snippets render as Markdown, two lines. The row glyph plugs in through `leading`.
  */
 export function ActivityTimeline({
-  events, now, hasMore, capped = false, loadingOlder = false, olderFailed = false, onLoadOlder, notice, leading,
+  events, now, hasMore, capped = false, loadingOlder = false, olderFailed = false, onLoadOlder, onRetryInitial, notice, leading,
 }: ActivityTimelineProps): ReactElement {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   // Group keys carried across renders, so a run that grows at either end keeps its DOM (and the reader's focus).
@@ -376,10 +349,16 @@ export function ActivityTimeline({
   // Each event carries its task's current facts; the newest loaded event speaks for the task.
   const tasks = useMemo(() => factsOf(events ?? []), [events]);
   const onToggle = (group: ActivityGroup) => setExpanded((current) => toggleGroup(group, current));
-  const { section, onFocus, onBlur } = useKeepFocus();
 
   let body: ReactNode;
-  if (events === null) body = <Skeleton />;
+  if (onRetryInitial) {
+    body = (
+      <div role="alert" className="a-empty">
+        <p className="a-end-note">Activity did not load. Check that the board is running, then retry.</p>
+        <button type="button" className="a-link" onClick={onRetryInitial}>Retry</button>
+      </div>
+    );
+  } else if (events === null) body = <Skeleton />;
   else if (events.length === 0) body = <p className="a-empty">No activity yet.</p>;
   else {
     body = (
@@ -407,9 +386,9 @@ export function ActivityTimeline({
   }
 
   return (
-    <section ref={section} className="act" aria-label="Activity" aria-busy={events === null} onFocus={onFocus} onBlur={onBlur}>
+    <ActivityRegion busy={events === null && !onRetryInitial}>
       {notice}
       {body}
-    </section>
+    </ActivityRegion>
   );
 }

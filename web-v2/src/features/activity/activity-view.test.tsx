@@ -377,6 +377,28 @@ describe("older pages", () => {
     outside.remove();
   });
 
+  it("respects a click on nonfocusable text before Show more disappears", async () => {
+    const run = Array.from({ length: 100 }, (_, i) =>
+      ev("post", "T5", new Date(NOW - i * 1000), {}, "codex-builder", `run-${i}`));
+    const { container, props, rerender } = view({ events: run });
+    const outside = document.createElement("p");
+    outside.textContent = "Board overview";
+    container.after(outside);
+    try {
+      await userEvent.click(screen.getByRole("button", { name: /100 updates/ }));
+      const more = screen.getByRole("button", { name: "Show 50 more" });
+      more.focus();
+      await userEvent.click(outside);
+      expect(document.activeElement).toBe(document.body);
+      expect(more.isConnected).toBe(true);
+      rerender(<ActivityTimeline {...props} events={run.slice(0, 50)} />);
+      expect(more.isConnected).toBe(false);
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it("moves focus to the first newly shown row when the last batch is revealed", async () => {
     const run = Array.from({ length: 51 }, (_, i) =>
       ev("post", "T5", new Date(NOW - 60_000 - i * 1000), { text: `step ${i}` }, "codex-builder", `run-${i}`));

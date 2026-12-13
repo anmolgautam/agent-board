@@ -63,6 +63,12 @@ function server(count: number, { sameTask = false, pageSize = Infinity } = {}) {
   };
 }
 
+function heldPage() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { promise, release };
+}
+
 function mount(adapter: ReadAdapter, board = "agent-board") {
   const tree = (id: string) => <DataProvider adapter={adapter}><ActivityView board={id} /></DataProvider>;
   const view = render(tree(board));
@@ -132,6 +138,67 @@ describe("ActivityView over the activity read", () => {
     await waitFor(() => expect(shown()[0]).toBe(180), WAIT);
     expect(shown()).toEqual(range(180, 81));
   });
+
+  it.each([61, 100])("publishes the full window when a %i-event burst overtakes Load older", async (burst) => {
+    const api = server(220);
+    const { container } = mount(api.adapter);
+    await screen.findByRole("button", { name: "Load older activity" });
+    await loadOlder();
+    const original = range(220, 121);
+    await waitFor(() => expect(shown()).toEqual(original));
+
+    const oldPage = heldPage();
+    const newPage = heldPage();
+    const head = 220 + burst;
+    const lastCursor = `c:${head - 99}`;
+    api.gate(({ before }) => {
+      if (before === "c:121") return oldPage.promise;
+      if (before === lastCursor) return newPage.promise;
+      return undefined;
+    });
+    const snapshots: number[][] = [];
+    const observer = new MutationObserver(() => snapshots.push(shown()));
+    observer.observe(container, { childList: true, subtree: true });
+    try {
+      await loadOlder();
+      await waitFor(() => expect(api.calls.at(-1)?.before).toBe("c:121"));
+      api.add(burst);
+      refreshAll();
+      await waitFor(() => expect(api.calls.some(({ before }) => before === lastCursor)).toBe(true), WAIT);
+      expect(shown()).toEqual(original);
+      const replacement = range(head, head - 149);
+      await act(async () => newPage.release());
+      await waitFor(() => expect(shown()).toEqual(replacement));
+      await act(async () => oldPage.release());
+      expect(shown()).toEqual(replacement);
+      for (const snapshot of snapshots) expect(snapshot).toEqual(snapshot[0] === head ? replacement : original);
+    } finally {
+      observer.disconnect();
+      oldPage.release();
+      newPage.release();
+    }
+  }, 15_000);
+
+  it.each([61, 100])("honors Load older and Show more during a pending %i-event refresh", async (burst) => {
+    const api = server(220, { sameTask: true });
+    mount(api.adapter);
+    await screen.findByRole("button", { name: "Load older activity" });
+    await loadOlder();
+    await userEvent.click(await screen.findByRole("button", { name: "100 updates" }));
+    const head = 220 + burst;
+    const cursor = `c:${head - 49}`;
+    const page = heldPage();
+    api.gate(({ before }) => before === cursor ? page.promise : undefined);
+    api.add(burst);
+    refreshAll();
+    await waitFor(() => expect(api.calls.some(({ before }) => before === cursor)).toBe(true), WAIT);
+    await loadOlder();
+    await userEvent.click(screen.getByRole("button", { name: "Show 50 more" }));
+    expect(shown()).toEqual(range(220, 121));
+    await act(async () => page.release());
+    await waitFor(() => expect(shown()).toEqual(range(head, head - 149)));
+    expect(screen.getByRole("button", { name: "150 updates" }).getAttribute("aria-expanded")).toBe("true");
+  }, 15_000);
 
   it("keeps the shown events, with no loading line, until every page of the new chain is in", async () => {
     const api = server(120);
@@ -212,8 +279,8 @@ describe("ActivityView over the activity read", () => {
     await waitFor(() => expect(screen.getByText("No older activity.")).toBeTruthy());
     head = { items: [one("e-3")], next_cursor: null };
     refreshAll();
-    await waitFor(() => expect(screen.getByRole("button", { name: /updates/ }).textContent).toContain("1 updates"), WAIT).catch(() => undefined);
-    await waitFor(() => expect(document.querySelector('[data-anchor="e-3"]')).not.toBeNull(), WAIT);
+    await waitFor(() => expect(shown()).toEqual([3]), WAIT);
+    expect(screen.queryByRole("button", { name: /updates/ })).toBeNull();
     expect(screen.queryByText("Loading older activity…")).toBeNull();
     expect(screen.getByText("No older activity.")).toBeTruthy();
   }, 15_000);
@@ -286,11 +353,32 @@ describe("ActivityView over the activity read", () => {
     expect(screen.getByText("Showing the newest 1,000 events.")).toBeTruthy();
   }, 60_000);
 
-  it("reads only the pages the newest page needs: the first 50 come in one page, however short", async () => {
+  it("shows exactly the requested window across short pages and larger replacement pages", async () => {
     const api = server(200, { pageSize: 7 });
     mount(api.adapter);
-    // Eight pages of 7 cover the first 50; the list shows every event those pages hold.
-    await waitFor(() => expect(shown()).toEqual(range(200, 145)), WAIT);
+    await waitFor(() => expect(shown()).toEqual(range(200, 151)));
+    expect(api.calls).toHaveLength(8);
+    await loadOlder();
+    await waitFor(() => expect(shown()).toEqual(range(200, 101)));
+    expect(api.calls).toHaveLength(15);
+
+    api.pageSize(50);
+    api.add(120);
+    api.gate((query) => query.before === "c:221" ? new Promise(() => undefined) : undefined);
+    refreshAll();
+    await waitFor(() => expect(shown()[0]).toBe(320));
+    expect(shown()).toEqual(range(320, 221));
+    expect(api.calls.some((query) => query.before === "c:221")).toBe(false);
+  });
+
+  it("reveals the surplus on a final short page without another read", async () => {
+    const api = server(53, { pageSize: 7 });
+    mount(api.adapter);
+    await waitFor(() => expect(shown()).toEqual(range(53, 4)));
+    await loadOlder();
+    await waitFor(() => expect(shown()).toEqual(range(53, 1)));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Older activity loaded."), WAIT);
+    expect(screen.getByText("No older activity.")).toBeTruthy();
     expect(api.calls).toHaveLength(8);
   });
 
@@ -336,7 +424,7 @@ describe("ActivityView over the activity read", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Activity did not load."), WAIT);
     api.fail(() => false);
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(shown()).toEqual(range(200, 145)), WAIT);
+    await waitFor(() => expect(shown()).toEqual(range(200, 151)), WAIT);
   }, 15_000);
 
   it("keeps keyboard focus in Activity when a successful Retry clears the stale line", async () => {
@@ -388,6 +476,76 @@ describe("ActivityView over the activity read", () => {
     await waitFor(() => expect(screen.getByText("No older activity.")).toBeTruthy(), WAIT);
     expect(shown().length).toBeGreaterThan(0);
     expect(calls).toEqual([undefined, "c:a", "c:b"]);
+  });
+
+  it("settles a synchronous repeated failure and sends the third read on Retry", async () => {
+    const api = server(120);
+    const failure = new ApiError(400, "invalid_input", "The read request failed.");
+    let attempts = 0;
+    mount({
+      ...api.adapter,
+      activity: (query, signal) => {
+        if (query?.before === "c:71" && ++attempts <= 2) throw failure;
+        return api.adapter.activity(query, signal);
+      },
+    });
+    await screen.findByRole("button", { name: "Load older activity" });
+    await loadOlder();
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(attempts).toBe(2), WAIT);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Could not load older activity."), WAIT);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(attempts).toBe(3), WAIT);
+    await waitFor(() => expect(shown()).toEqual(range(120, 21)));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Older activity loaded."), WAIT);
+  }, 15_000);
+
+  it.each([false, true])("keeps keyboard focus through first-window Retry (reader moves away: %s)", async (moveAway) => {
+    const api = server(80, { pageSize: 25 });
+    api.fail((query) => query.before !== undefined);
+    const { container } = mount(api.adapter);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const page = heldPage();
+    api.fail(() => false);
+    api.gate(() => page.promise);
+    retry.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    const outside = document.createElement("p");
+    container.after(outside);
+    try {
+      if (moveAway) await userEvent.click(outside);
+      await act(async () => page.release());
+      await waitFor(() => expect(shown()).toEqual(range(80, 31)));
+      expect(document.activeElement).toBe(moveAway ? document.body : screen.getAllByRole("heading")[0]);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("ends a cursor cycle that reaches exactly the requested count", async () => {
+    const api = server(100, { pageSize: 25 });
+    mount({
+      ...api.adapter,
+      activity: async (query, signal) => {
+        const page = await api.adapter.activity(query, signal);
+        return query?.before ? { ...page, next_cursor: query.before } : page;
+      },
+    });
+    await waitFor(() => expect(shown()).toEqual(range(100, 51)));
+    expect(screen.queryByRole("button", { name: "Load older activity" })).toBeNull();
+    expect(screen.getByText("No older activity.")).toBeTruthy();
+    expect(api.calls.map((query) => query.before)).toEqual([undefined, "c:76"]);
+  });
+
+  it("ends at an empty head even when it has a cursor", async () => {
+    const activity = vi.fn<ReadAdapter["activity"]>((query) => query?.before
+      ? new Promise(() => undefined)
+      : Promise.resolve({ items: [], next_cursor: "older" }));
+    mount({ ...createFixtureAdapter(), activity });
+    await screen.findByText("No activity yet.");
+    expect(screen.getByRole("region", { name: "Activity" }).getAttribute("aria-busy")).toBe("false");
+    expect(activity).toHaveBeenCalledTimes(1);
   });
 
   it("moves ages on as the clock ticks, once a minute", async () => {
