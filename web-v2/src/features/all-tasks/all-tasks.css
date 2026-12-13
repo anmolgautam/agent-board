@@ -145,7 +145,6 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 
   .at-row { grid-template-columns: 16px minmax(0, 1fr) auto 40px; height: auto; min-height: 52px; padding: 8px; }
   .at-row > .at-id, .at-row > .at-people, .at-row > .at-sha { display: none; }
-  .at-title { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 
   /* The head keeps only the sort control. */
   .at-head { display: flex; justify-content: flex-end; min-height: 36px; height: 36px; padding: 0 8px; }

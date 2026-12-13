@@ -61,3 +61,13 @@ it("uses --ring only as an outline, as the global focus style does", () => {
 it("relies on the frozen tokens without fallbacks now that they ship", () => {
   expect(offenders(/var\(--(stuck|fs-1[23]),/, /\.css$/)).toEqual([]);
 });
+
+it("keeps a row title on one line with an ellipsis on phones too, as the mock does", () => {
+  const css = files["./all-tasks.css"].replace(/\/\*[\s\S]*?\*\//g, "");
+  const titles = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((match) => match[1].trim() === ".at-title").map((match) => match[2]);
+  expect(titles.length).toBeGreaterThan(0);
+  for (const body of titles) {
+    expect(body).not.toMatch(/white-space:\s*normal/);
+    expect(body).not.toMatch(/line-clamp/);
+  }
+});
