@@ -47,6 +47,8 @@ function WorkingLive({ taskId, signals, nowMs }: { taskId: string; signals: Acti
 interface Reveal {
   id: string;
   file: string;
+  /** The deep link when the file was picked. A new deep link supersedes the file request. */
+  anchor: string | null;
 }
 
 /** Brings a file picked in the rail into view: its fold is open by now; focus its first control. */
@@ -127,8 +129,10 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
   const story = useMemo(() => buildStory(state.events), [state.events]);
   const chapters = useMemo(() => buildChapters(story.groups), [story]);
   const files = useMemo(() => filesOf(story), [story]);
-  const [reveal, setReveal] = useState<Reveal | null>(null);
-  const openFile = useCallback((ref: FileRef) => setReveal({ id: ref.eventId, file: ref.file.id }), []);
+  const [picked, setPicked] = useState<Reveal | null>(null);
+  const openFile = useCallback((ref: FileRef) => setPicked({ id: ref.eventId, file: ref.file.id, anchor }), [anchor]);
+  // The latest navigation wins: a deep link that arrives after a file request replaces it at once.
+  const reveal = picked !== null && picked.anchor === anchor ? picked : null;
   const liveIds = state.liveIds;
   const ctx = useMemo(() => ({ taskId, liveIds, timeZone, target: anchor, reveal }), [taskId, liveIds, timeZone, anchor, reveal]);
   useDeepLink(anchor, state.status === "ready");

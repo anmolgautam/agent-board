@@ -48,7 +48,7 @@ export interface MessageProps {
 /** One person's post: a name line, then the body block, files and replies. */
 export function Message({ event, body, verb, tag, live = false, timeZone, children, reply = false }: MessageProps): ReactElement {
   return (
-    <div className="task-msg" data-reply={reply} data-event={event.id}>
+    <div className="task-msg" data-row="" data-reply={reply} data-event={event.id}>
       <p className="task-who">
         <Person name={event.author} />
         <AgentName name={event.author} header />

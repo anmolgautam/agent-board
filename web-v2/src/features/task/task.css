@@ -156,13 +156,15 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-chapter[data-target="true"] .task-chapter-h, .task-sub[data-target="true"] { width: fit-content; border-radius: var(--radius-row); background: var(--s3); box-shadow: var(--task-target); }
 .task-chapter-body { margin-top: 12px; }
 .task-chapter-body > * + * { margin-top: 16px; }
-.task-chapter-body > :is(.task-sys-wrap, .task-sys, .task-chatter) + :is(.task-sys-wrap, .task-sys, .task-chatter) { margin-top: 4px; }
-.task-chapter-body > .task-sub { margin-top: 24px; }
-.task-chapter-body > .task-sub:first-child { margin-top: 0; }
+.task-chapter-body > .task-block[data-mark="heading"] { margin-top: 24px; }
+.task-chapter-body > .task-block[data-mark="heading"]:first-child { margin-top: 0; }
+/* One milestone's slice: a sub-heading or anchor wrapper, then its rows. */
+.task-block { min-width: 0; border-radius: var(--radius-row); scroll-margin-top: 72px; }
+.task-block > * + * { margin-top: 16px; }
+.task-block > :is(.task-sys-wrap, .task-sys, .task-chatter) + :is(.task-sys-wrap, .task-sys, .task-chatter) { margin-top: 4px; }
 .task-chapter[data-dim="true"] .task-body, .task-chapter[data-dim="true"] .task-who .agent-name { color: var(--t2); }
-.task-mark { display: grid; gap: 16px; min-width: 0; border-radius: var(--radius-row); scroll-margin-top: 72px; }
-.task-mark:focus { outline: none; }
-.task-mark[data-target="true"] { background: var(--s3); box-shadow: var(--task-target); }
+.task-block:focus { outline: none; }
+.task-block[data-target="true"] { background: var(--s3); box-shadow: var(--task-target); }
 .task-chapter[data-beat="brief"] .task-who time { display: none; }
 .task-sub { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 22px; font-size: var(--task-fs-12); font-weight: 600; color: var(--t2); scroll-margin-top: 72px; }
 .task-anchor { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-row); color: var(--t3); opacity: 0; }
@@ -218,8 +220,11 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 
 /* The brief folds after eight lines, with a fade. */
 /* The brief's measure: a line is 24px (15px at 1.6), so eight lines are 192px. */
+.task-brief { position: relative; }
 .task-fold { font-size: var(--task-fs-15); line-height: 1.6; }
-.task-fold[data-open="false"] { max-height: 192px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, var(--t1) 55%, transparent); mask-image: linear-gradient(to bottom, var(--t1) 55%, transparent); }
+/* Folded: the full body stays laid out (for measuring) but is invisible; the preview shows instead. */
+.task-fold[data-open="false"] { position: absolute; inset: 0 0 auto; visibility: hidden; pointer-events: none; }
+.task-fold-preview { -webkit-mask-image: linear-gradient(to bottom, var(--t1) 70%, transparent); mask-image: linear-gradient(to bottom, var(--t1) 70%, transparent); }
 .task-unfold { display: inline-flex; align-items: center; gap: 8px; height: 28px; margin-top: 8px; padding: 0 10px; border: 0; border-radius: var(--radius-ctl); background: transparent; box-shadow: var(--task-hair-ring); color: var(--t2); font: inherit; cursor: pointer; }
 .task-unfold:hover { background: var(--s3); color: var(--t1); }
 .task-unfold .task-mono { color: var(--t3); }

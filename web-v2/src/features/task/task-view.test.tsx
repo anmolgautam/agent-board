@@ -6,6 +6,7 @@ import type { PublicEvent, TaskDetail } from "./api-types";
 import fixture from "./fixture/t71.json";
 import { eventsFromApi } from "./from-api";
 import { createFixtureSource } from "./source";
+import { randomEvents, seeded } from "./random-events";
 import { BodyRenderer } from "./body";
 import { TaskStoryView as TaskView } from "./task-view";
 import type { BoardEvent, TaskSnapshot } from "./types";
@@ -99,22 +100,27 @@ it("nests the answer inside its question card", async () => {
   expect(within(card).getByText("answered")).toBeTruthy();
 });
 
-it("shows a reply whose finding is folded on its own, under the finding's context line", async () => {
+it("shows a reply whose parent is folded on its own, under the parent's context line", async () => {
   const user = userEvent.setup();
-  await open();
-  const reply = document.querySelector("[data-event=e-2122]")?.closest(".task-lone") as HTMLElement;
-  expect(reply.querySelector(".task-context")?.textContent).toMatch(/^Reply to reviewer-claude-1Ineligible host still fails the join/);
-  expect(within(reply).getByText(/Once the server accepted the join/)).toBeTruthy();
-  await user.click(screen.getByText("2 earlier events"));
-  const card = screen.getByRole("article", { name: "Findings from reviewer-claude-1" });
-  expect(within(card).queryByText(/Once the server accepted the join/)).toBeNull();
-  expect(document.querySelectorAll("[data-event=e-2122]")).toHaveLength(1);
+  const post = (n: number, extra: Partial<BoardEvent> = {}): BoardEvent => ({ id: `e-${n}`, type: "post", at: `2026-12-04T00:0${n}:00Z`, author: "codex-a", text: `Post ${n}`, ...extra });
+  const events: BoardEvent[] = [
+    { id: "e-1", type: "created", at: "2026-12-04T00:01:00Z", author: "observer", text: "Brief." },
+    { id: "e-2", type: "claim", at: "2026-12-04T00:02:00Z", author: "codex-a", text: "Claimed the task." },
+    post(3, { text: "Which fixture do I extend?" }), post(4), post(5), post(6), post(7, { author: "observer", cause: "e-3", text: "The shared one." }),
+  ];
+  await open({ events, detail: { ...snapshot.detail, state: "building" } });
+  const reply = document.querySelector("[data-event=e-7]")?.closest(".task-lone") as HTMLElement;
+  expect(reply.querySelector(".task-context")?.textContent).toBe("Reply to codex-aWhich fixture do I extend?");
+  expect(within(reply).getByText("The shared one.")).toBeTruthy();
+  await user.click(screen.getByText("3 earlier events"));
+  expect(document.querySelectorAll("[data-event=e-7]")).toHaveLength(1);
+  expect(document.querySelector("[data-event=e-3]")?.textContent).not.toContain("The shared one.");
 });
 
 it("links each finding to its fix round and its verdict", async () => {
   const user = userEvent.setup();
   await open();
-  await user.click(screen.getByText("2 earlier events"));
+  await user.click(screen.getByText("3 earlier events"));
   const card = screen.getByRole("article", { name: "Findings from security-claude-1" });
   expect(within(card).getByRole("link", { name: /Fix round 1/ }).getAttribute("href")).toBe("/tasks/T71#m-fix");
   expect(within(card).getByRole("link", { name: /Passed on 410715b/ }).getAttribute("href")).toBe("/tasks/T71#m-verdict");
@@ -133,10 +139,10 @@ it("tells the thread in chapters that follow the beats, in time order", async ()
 it("folds older events of a chapter into N earlier events, mounted only once opened", async () => {
   const user = userEvent.setup();
   await open();
-  const fold = screen.getByText("2 earlier events").closest("details") as HTMLDetailsElement;
+  const fold = screen.getByText("3 earlier events").closest("details") as HTMLDetailsElement;
   expect(fold.open).toBe(false);
   expect(within(fold).queryByRole("article")).toBeNull();
-  await user.click(screen.getByText("2 earlier events"));
+  await user.click(screen.getByText("3 earlier events"));
   expect(fold.open).toBe(true);
   expect(within(fold).getByRole("article", { name: "Findings from security-claude-1" })).toBeTruthy();
 });
@@ -216,6 +222,22 @@ describe("the brief folds by the lines it renders to", () => {
     expect(screen.queryByRole("button", { name: /Show full brief/ })).toBeNull();
   });
 
+  it("keeps a link in the collapsed preview working, and a clipped one out of reach until shown", async () => {
+    const user = userEvent.setup();
+    const brief = ["See T95 first.", ...Array.from({ length: 10 }, (_, i) => `Line ${i + 2}`), "Follow-up in T96."].join("\n");
+    await open({ events: [{ ...events[0], text: brief }], detail: { ...snapshot.detail, state: "ready" } });
+    const preview = document.querySelector(".task-fold-preview") as HTMLElement;
+    const first = within(preview).getByRole("link", { name: "Open task T95" });
+    expect(first.closest("[inert], [hidden], [aria-hidden='true']")).toBeNull();
+    expect(within(preview).queryByRole("link", { name: "Open task T96" })).toBeNull();
+    const clipped = document.querySelector("a[href='/tasks/T96']") as HTMLElement;
+    expect(clipped.closest("[inert]")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: /Show full brief/ }));
+    expect(document.querySelector(".task-fold-preview")).toBeNull();
+    expect(screen.getByRole("link", { name: "Open task T96" }).closest("[inert]")).toBeNull();
+    expect(screen.getByRole("link", { name: "Open task T95" }).closest("[inert]")).toBeNull();
+  });
+
   it("keeps the clipped part of a collapsed brief out of the tab order until it is shown", async () => {
     const user = userEvent.setup();
     const brief = [...Array.from({ length: 11 }, (_, i) => `Line ${i + 1}`), "Follow-up in T95."].join("\n");
@@ -284,6 +306,44 @@ describe("a long history stays cheap and steady", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
+  it("keeps an open preview open on the first fold, in an ordinary and in a wrapped milestone", async () => {
+    const user = userEvent.setup();
+    const source = await open({ events: [...base, post(3, { attachments: [wide] }), post(4)], detail: { ...snapshot.detail, state: "building" } });
+    await user.click(screen.getByRole("button", { name: "Open image wide.png" }));
+    const dialog = screen.getByRole("dialog", { name: "wide.png" });
+    act(() => source.push("T71", { events: [post(5)] }));
+    expect(screen.getByText("1 earlier event")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "wide.png" })).toBe(dialog);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    cleanup();
+    const finding: BoardEvent = { id: "e-3", type: "review_verdict", at: "2026-12-04T00:03:00Z", author: "rev", verdict: "findings", sha: "aaaaaaa", text: "P1." };
+    const wrapped = await open({ events: [...base, finding, post(4, { attachments: [wide] }), post(5)], detail: { ...snapshot.detail, state: "fixing" } });
+    await user.click(screen.getByRole("button", { name: "Open image wide.png" }));
+    const second = screen.getByRole("dialog", { name: "wide.png" });
+    act(() => wrapped.push("T71", { events: [post(6)] }));
+    expect(screen.getByRole("dialog", { name: "wide.png" })).toBe(second);
+    expect(second.contains(document.activeElement)).toBe(true);
+  });
+
+  it("opens the fold for a deep link after a file link, even when the reader closed it in between", async () => {
+    const events = [...base, { ...post(3), type: "ask", ref: "Q-1", text: "Which?" } as BoardEvent, post(4, { attachments: [notes] }), post(5), post(6), post(7)];
+    const detail = { ...snapshot.detail, state: "building" as const };
+    const source = createFixtureSource({ ...snapshot, events, detail });
+    const view = render(<TaskView source={source} taskId="T71" anchor={null} nowMs={NOW} timeZone="UTC" />);
+    await screen.findByRole("heading", { level: 2, name: /Bind the window/ });
+    const user = userEvent.setup();
+    await user.click(within(screen.getByRole("complementary", { name: "Properties" })).getByRole("link", { name: "notes.md" }));
+    const fold = document.querySelector("section[aria-label='Build'] details.task-earlier") as HTMLDetailsElement;
+    expect(fold.open).toBe(true);
+    await user.click(within(fold).getByText(/earlier events?/));
+    expect(fold.open).toBe(false);
+    view.rerender(<TaskView source={source} taskId="T71" anchor="m-qa" nowMs={NOW} timeZone="UTC" />);
+    const target = document.getElementById("m-qa") as HTMLElement;
+    expect(target).not.toBeNull();
+    expect(target.closest("details")?.open).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(target));
+  });
+
   it("opens the fold and focuses the file when its name is picked in the rail", async () => {
     await open({ events: [...base, post(3, { attachments: [notes] }), post(4), post(5), post(6)], detail: { ...snapshot.detail, state: "building" } });
     const fold = screen.getByText("2 earlier events").closest("details") as HTMLDetailsElement;
@@ -305,6 +365,47 @@ describe("a long history stays cheap and steady", () => {
     expect(body.closest("details")).toBeNull();
     expect(body.textContent).toContain("Line 14");
     expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("every chapter renders at most three rows in view", () => {
+  /** Rendered rows outside the fold and outside an unopened status run, not counting the brief itself. */
+  const rowsInView = (section: Element) =>
+    [...section.querySelectorAll("[data-row]")].filter(
+      (row) => row.closest("details.task-earlier, .task-chatter-rows") === null && row.getAttribute("data-event") !== "e-1",
+    );
+
+  it("holds for random histories of up to 200 events", async () => {
+    const sizes = seeded(11);
+    for (let seed = 1; seed <= 24; seed++) {
+      const events = randomEvents(seed, Math.floor(sizes() * 201));
+      await open({ events, detail: { ...snapshot.detail, state: "building" } });
+      for (const section of document.querySelectorAll("section.task-chapter")) {
+        expect(rowsInView(section).length, `seed ${seed}, ${section.getAttribute("aria-label")}`).toBeLessThanOrEqual(3);
+      }
+      cleanup();
+    }
+  });
+
+  it("shows the brief with its three newest replies, and status lines between posts as rows", async () => {
+    const post = (n: number, extra: Partial<BoardEvent> = {}): BoardEvent => ({ id: `e-${n}`, type: "post", at: `2026-12-04T01:${String(n % 60).padStart(2, "0")}:00Z`, author: "codex-a", text: `Post ${n}`, ...extra });
+    const replies = Array.from({ length: 100 }, (_, i) => post(2 + i, { cause: "e-1" }));
+    await open({ events: [{ id: "e-1", type: "created", at: "2026-12-04T01:00:00Z", author: "observer", text: "Brief." }, ...replies], detail: { ...snapshot.detail, state: "ready" } });
+    const brief = document.querySelector("section[aria-label='Brief']") as HTMLElement;
+    expect(rowsInView(brief).map((row) => row.getAttribute("data-event"))).toEqual(["e-99", "e-100", "e-101"]);
+    expect(within(brief).getByText("97 earlier events")).toBeTruthy();
+    cleanup();
+    const events = eventsFromApi([
+      { board: "web", task_id: "T71", id: "e-1", created_at: "2026-12-06T00:01:00Z", type: "task.create", author: "lead", cause_id: null, payload: { text: "Brief." } },
+      { board: "web", task_id: "T71", id: "e-2", created_at: "2026-12-06T00:02:00Z", type: "claim", author: "builder", cause_id: null, payload: {} },
+      { board: "web", task_id: "T71", id: "e-3", created_at: "2026-12-06T00:03:00Z", type: "post", author: "builder", cause_id: null, payload: { text: "Starting." } },
+      { board: "web", task_id: "T71", id: "e-4", created_at: "2026-12-06T00:04:00Z", type: "pickup", author: "builder", cause_id: null, payload: {} },
+      { board: "web", task_id: "T71", id: "e-5", created_at: "2026-12-06T00:05:00Z", type: "post", author: "builder", cause_id: null, payload: { text: "Halfway." } },
+      { board: "web", task_id: "T71", id: "e-6", created_at: "2026-12-06T00:06:00Z", type: "state.stale", author: null, cause_id: null, payload: {} },
+    ] as PublicEvent[]);
+    await open({ events, detail: { ...snapshot.detail, state: "stale" } });
+    const claim = document.querySelector("section[aria-label='Claim']") as HTMLElement;
+    expect(rowsInView(claim).map((row) => row.getAttribute("data-event"))).toEqual(["e-4", "e-5", "e-6"]);
   });
 });
 
@@ -399,6 +500,14 @@ it("skips the reveal on a key press", async () => {
   await user.keyboard("{Enter}");
   expect(screen.queryByTestId("live-reveal")).toBeNull();
   expect(document.querySelector("[data-event=e-2300] .task-body")?.textContent).toContain("waits for nobody else");
+  expect(document.activeElement?.closest("[data-event=e-2300]")).not.toBeNull();
+});
+
+it("keeps focus in a live post when its reveal ends on its own", async () => {
+  const source = await open();
+  act(() => source.push("T71", { events: [live] }));
+  (await screen.findByTestId("live-reveal")).focus();
+  await waitFor(() => expect(screen.queryByTestId("live-reveal")).toBeNull(), { timeout: 2500 });
   expect(document.activeElement?.closest("[data-event=e-2300]")).not.toBeNull();
 });
 

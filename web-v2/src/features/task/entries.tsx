@@ -3,7 +3,7 @@ import { BoardText } from "../../components/ui/board-text";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import { WordReveal } from "../../components/word-reveal";
 import { useBody } from "./body";
-import { briefLines, FOLD_LINES } from "./chapters";
+import { briefLines, briefPreview, FOLD_LINES, WRAP } from "./brief";
 import { formatClock } from "./format";
 import { Chevron, Tick } from "./icons";
 import { Message, Person } from "./message";
@@ -56,7 +56,10 @@ function LiveBody({ event }: { event: BoardEvent }): ReactNode {
   const focused = useRef(false);
   useEffect(() => {
     if (done) return;
-    const timer = window.setTimeout(() => setDone(true), revealMs(event.text));
+    const timer = window.setTimeout(() => {
+      focused.current = ref.current?.contains(document.activeElement) ?? false;
+      setDone(true);
+    }, revealMs(event.text));
     return () => window.clearTimeout(timer);
   }, [done, event.text]);
   useEffect(() => {
@@ -292,7 +295,7 @@ function SystemText({ event }: { event: BoardEvent }): ReactElement {
 function SystemRow({ event, replies, ctx }: { event: BoardEvent; replies: BoardEvent[]; ctx: EntryContext }): ReactElement {
   return (
     <div className="task-sys-wrap">
-      <p className="task-sys" data-event={event.id}>
+      <p className="task-sys" data-row="" data-event={event.id}>
         <Person name={event.author} size="sm" />
         <span className="task-sys-text">
           <AgentName name={event.author} /> <SystemText event={event} />
@@ -309,7 +312,7 @@ function SystemRow({ event, replies, ctx }: { event: BoardEvent; replies: BoardE
 /** A status line (a pickup, a state change): who, what, when, on one line. */
 function StatusRow({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): ReactElement {
   return (
-    <p className="task-sys" data-event={event.id}>
+    <p className="task-sys" data-row="" data-event={event.id}>
       <Person name={event.author} size="sm" />
       <span className="task-sys-text">
         <AgentName name={event.author} /> <span className="task-muted">{statusLabel(event)}</span>
@@ -321,21 +324,31 @@ function StatusRow({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   );
 }
 
+interface BriefLayout {
+  text: string;
+  lines: number;
+  perLine: number;
+}
+
 /**
- * The brief's rendered length at the reading width, measured once laid out and again on resize.
- * Before layout (and where there is none) it is estimated from the text.
+ * The brief's rendered length and line width at the reading width, measured on the full body once
+ * laid out and again on resize. Before layout (and where there is none) both are estimated.
  */
-function useBriefLines(ref: RefObject<HTMLDivElement | null>, text: string): { lines: number; fold: boolean } {
-  const [measured, setMeasured] = useState<{ text: string; lines: number } | null>(null);
+function useBriefLayout(ref: RefObject<HTMLDivElement | null>, text: string): { lines: number; fold: boolean; perLine: number } {
+  const [measured, setMeasured] = useState<BriefLayout | null>(null);
   useLayoutEffect(() => {
     const element = ref.current;
     if (element === null) return;
     const measure = () => {
-      const line = Number.parseFloat(getComputedStyle(element).lineHeight);
+      const style = getComputedStyle(element);
+      const line = Number.parseFloat(style.lineHeight);
       const height = element.scrollHeight;
       if (!(line > 0) || !(height > 0)) return;
       const lines = Math.round(height / line);
-      setMeasured((last) => (last?.text === text && last.lines === lines ? last : { text, lines }));
+      const em = Number.parseFloat(style.fontSize);
+      // An average character is about half an em wide in the body face.
+      const perLine = element.clientWidth > 0 && em > 0 ? Math.max(20, Math.floor(element.clientWidth / (em * 0.5))) : WRAP;
+      setMeasured((last) => (last?.text === text && last.lines === lines && last.perLine === perLine ? last : { text, lines, perLine }));
     };
     measure();
     if (typeof ResizeObserver !== "function") return;
@@ -343,18 +356,20 @@ function useBriefLines(ref: RefObject<HTMLDivElement | null>, text: string): { l
     observer.observe(element);
     return () => observer.disconnect();
   }, [ref, text]);
-  if (measured === null || measured.text !== text) return briefLines(text);
-  return { lines: measured.lines, fold: measured.lines > FOLD_LINES };
+  if (measured === null || measured.text !== text) return { ...briefLines(text), perLine: WRAP };
+  return { lines: measured.lines, fold: measured.lines > FOLD_LINES, perLine: measured.perLine };
 }
 
 /**
- * The brief folds past eight rendered lines, with a fade; the `#m-brief` deep link opens it unfolded.
- * While folded, the clipped text is inert, so no hidden link takes a tab stop; showing it restores them.
+ * The brief folds past eight rendered lines; the `#m-brief` deep link opens it unfolded. Folded, it
+ * shows a preview of its leading lines, whole and operable (links work, a screen reader reads it).
+ * The full body stays laid out for measuring but hidden and inert, so nothing clipped takes a stop.
  */
 function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): ReactElement {
+  const render = useBody();
   const body = useEventBody(event, ctx);
   const ref = useRef<HTMLDivElement>(null);
-  const { lines, fold } = useBriefLines(ref, event.text);
+  const { lines, fold, perLine } = useBriefLayout(ref, event.text);
   const deepLinked = ctx.target === "m-brief";
   const [open, setOpen] = useState(deepLinked);
   useEffect(() => {
@@ -363,8 +378,9 @@ function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   const id = `brief-${event.id}`;
   const shown = open || !fold;
   return (
-    <>
-      <div ref={ref} id={id} className="task-fold" data-open={shown} inert={!shown}>
+    <div className="task-brief">
+      {!shown && <div className="task-fold-preview">{render(briefPreview(event.text, perLine), { names: event.namedAgents })}</div>}
+      <div ref={ref} id={id} className="task-fold" data-open={shown} inert={!shown} aria-hidden={shown ? undefined : true}>
         {body}
       </div>
       {fold && (
@@ -373,7 +389,7 @@ function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
           {!open && <span className="task-mono">{lines === 1 ? "1 line" : `${lines} lines`}</span>}
         </button>
       )}
-    </>
+    </div>
   );
 }
 
@@ -406,7 +422,7 @@ export function EntryView({ entry, ctx }: { entry: Entry; ctx: EntryContext }): 
     case "chatter":
       if (entry.events.length === 1) return <StatusRow event={entry.events[0]} ctx={ctx} />;
       return (
-        <details className="task-chatter">
+        <details className="task-chatter" data-row="">
           <summary>
             <Chevron className="task-icon task-chev" />
             <span>

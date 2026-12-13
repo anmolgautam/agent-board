@@ -1,6 +1,7 @@
 import { useState, type ReactElement } from "react";
 import { BEAT_LABEL } from "./beats";
-import { foldChapter, type Block, type Chapter, type Fold } from "./chapters";
+import type { Chapter } from "./chapters";
+import { foldChapter, type Block, type Fold } from "./fold";
 import { EntryView, LoneReply, useMilestoneHref, type EntryContext } from "./entries";
 import { formatRange } from "./format";
 import { ChevronDown, LinkIcon } from "./icons";
@@ -15,27 +16,21 @@ function Permalink({ taskId, anchor, label }: { taskId: string; anchor: string; 
 }
 
 /**
- * A milestone's slice of a chapter. The slice that carries the milestone's anchor puts it on a
- * sub-heading, or on a quiet wrapper when a heading would only repeat the entries.
+ * A milestone's slice of a chapter, always one wrapper element, so its rows stay mounted when the
+ * slice gains or loses the milestone's anchor. The slice that carries the anchor puts it on a
+ * sub-heading, or on the wrapper itself when a heading would only repeat the entries.
  */
 function BlockView({ block, ctx }: { block: Block; ctx: EntryContext }): ReactElement {
   const { group } = block;
-  const entries = block.items.map((item) =>
-    item.type === "entry" ? (
-      <EntryView key={item.key} entry={item.entry} ctx={ctx} />
-    ) : (
-      <LoneReply key={item.key} event={item.event} parent={item.parent} answer={item.answer} ctx={ctx} />
-    ),
-  );
-  if (block.mark === "wrap") {
-    return (
-      <div id={group.anchor} tabIndex={-1} className="task-mark" data-target={ctx.target === group.anchor}>
-        {entries}
-      </div>
-    );
-  }
+  const wrap = block.mark === "wrap";
   return (
-    <>
+    <div
+      className="task-block"
+      data-mark={block.mark}
+      id={wrap ? group.anchor : undefined}
+      tabIndex={wrap ? -1 : undefined}
+      data-target={wrap && ctx.target === group.anchor}
+    >
       {block.mark === "heading" && (
         <h4 id={group.anchor} tabIndex={-1} className="task-sub" data-target={ctx.target === group.anchor}>
           <span>{group.title}</span>
@@ -43,8 +38,14 @@ function BlockView({ block, ctx }: { block: Block; ctx: EntryContext }): ReactEl
           <Permalink taskId={ctx.taskId} anchor={group.anchor} label={group.title} />
         </h4>
       )}
-      {entries}
-    </>
+      {block.items.map((item) =>
+        item.type === "entry" ? (
+          <EntryView key={item.key} entry={item.entry} ctx={ctx} />
+        ) : (
+          <LoneReply key={item.key} event={item.event} parent={item.parent} answer={item.answer} ctx={ctx} />
+        ),
+      )}
+    </div>
   );
 }
 

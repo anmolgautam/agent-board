@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildChapters, briefLines, foldChapter, type Block } from "./chapters";
+import { briefLines } from "./brief";
+import { buildChapters } from "./chapters";
+import { foldChapter, type Block } from "./fold";
 import fixture from "./fixture/t71.json";
 import { buildStory } from "./story-model";
 import type { BoardEvent, TaskSnapshot } from "./types";
@@ -68,14 +70,15 @@ describe("each chapter shows its newest three events", () => {
     expect(fold.hiddenEvents).toEqual(["e-2", "e-3", "e-4"]);
   });
 
-  it("splits at the event boundary: a reply counts as its own event and keeps its parent's context", () => {
+  it("splits at the row boundary: a reply and a run of status lines are rows of their own", () => {
     const fold = foldChapter(chapters[4]);
-    expect(fold.hiddenCount).toBe(2);
+    expect(fold.hiddenCount).toBe(3);
     expect(shown(fold.hidden)).toEqual(["e-2120", "e-2121"]);
     expect(ids(fold.hidden)).toEqual(["m-findings+w:2"]);
-    expect(shown(fold.after)).toEqual(["r:e-2122<e-2121", "e-2123", "e-2124", "s:e-2125,e-2126,e-2127"]);
-    expect(ids(fold.after)).toEqual(["m-findings:1", "m-fix+h:3"]);
+    expect(shown(fold.after)).toEqual(["e-2123", "e-2124", "s:e-2125,e-2126,e-2127"]);
+    expect(ids(fold.after)).toEqual(["m-fix+h:3"]);
     expect(fold.hiddenAnchors).toEqual(["m-findings"]);
+    expect(fold.hiddenEvents).toEqual(["e-2120", "e-2121", "e-2122"]);
   });
 
   it("shows a late reply to a folded parent in time order, not its parent's place", () => {
