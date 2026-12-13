@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { Markdown } from "../../components/markdown";
 import { ApiError, attachmentUrl, readAttachmentDownload, readAttachmentPreview } from "../../data/adapters";
 import { useSignOut } from "../../data/hooks";
 import type { EventAttachment } from "../../data/types";
@@ -176,7 +177,11 @@ function AttachmentText({ file, onIssue }: { file: EventAttachment; onIssue: Rep
 
   if (state.type === "loading") return <Loading>Loading text…</Loading>;
   if (state.type === "error") return null;
-  return <pre className="task-attachment-text" aria-label="Markdown preview" tabIndex={0}>{state.text}</pre>;
+  return (
+    <div className="task-attachment-text markdown-preview" role="region" aria-label="Markdown preview" tabIndex={0}>
+      <Markdown text={state.text} />
+    </div>
+  );
 }
 
 function wrapTab(event: KeyboardEvent<HTMLDialogElement>): void {

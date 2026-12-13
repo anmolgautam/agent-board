@@ -121,25 +121,19 @@ function contrast(a: number[], b: number[]) {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 it.each([0, 1])(
-  "matches all legacy hues with readable text on both surfaces in theme %d",
+  "keeps the avatar hues and readable names and task links in theme %d",
   (i) => {
-    for (const k of [
-      ...Array.from({ length: 16 }, (_, n) => "ac-" + n),
-      "task-blue",
-    ]) {
-      const hue = values(css, k)[i];
-      if (k !== "task-blue") expect(hue).toBe(values(legacy, k)[i]);
+    expect(css).toMatch(/\.agent-name\s*\{[^}]*color: var\(--t2\)/);
+    expect(css).toMatch(/\.agent-name\.mention-pill\s*\{[^}]*background: var\(--s3\)/);
+    for (let n = 0; n < 16; n++) {
+      const key = "ac-" + n;
+      expect(values(css, key)[i]).toBe(values(legacy, key)[i]);
+    }
+    for (const foreground of ["t2", "task-blue"]) {
       for (const key of ["canvas", "s1", "s2", "s3", "s4"]) {
-        const fg = rgb(hue),
+        const fg = rgb(values(css, foreground)[i]),
           bg = rgb(values(css, key)[i]);
-        expect(contrast(fg, bg), k + " on " + key).toBeGreaterThanOrEqual(4.5);
-        if (k !== "task-blue")
-          expect(
-            contrast(
-              fg,
-              bg.map((b, j) => 0.86 * b + 0.14 * fg[j]),
-            ),
-          ).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(fg, bg), foreground + " on " + key).toBeGreaterThanOrEqual(4.5);
       }
     }
   },
@@ -179,10 +173,10 @@ it.each([0, 1])(
   (i) => {
     expect(css).toMatch(/\.av\[data-slot\][^}]*color: var\(--c\)/);
     expect(css).toContain(
-      "color-mix(in srgb, var(--c) var(--av-tint), var(--s3))",
+      "color-mix(in srgb, var(--c) var(--av-tint), var(--s2))",
     );
     const tint = Number([...css.matchAll(/--av-tint:\s*(\d+)%/g)][i][1]) / 100;
-    const base = rgb(values(css, "s3")[i]);
+    const base = rgb(values(css, "s2")[i]);
     for (let n = 0; n < 16; n++) {
       const hue = rgb(values(css, "ac-" + n)[i]);
       const fill = base.map((b, j) => b * (1 - tint) + tint * hue[j]);

@@ -87,20 +87,36 @@ it("offers an explicit viewer for large images without requesting a thumbnail", 
     .toBe("/api/v1/attachments/a-7?view=preview");
 });
 
-it("shows Markdown literally, retries a busy server, and only fetches when opened", async () => {
-  const literal = "# Title\n<script>example text</script>";
+it("renders Markdown safely, retries a busy server, and only fetches when opened", async () => {
+  const source = "# Title\n\n[External link](https://example.test)\n\n<script>example text</script>\n\n<img src=x onerror=example()>";
   const request = vi.fn().mockResolvedValueOnce(refused(503))
-    .mockResolvedValueOnce(new Response(literal, { headers: { "Content-Type": "text/plain" } }));
+    .mockResolvedValueOnce(new Response(source, { headers: { "Content-Type": "text/plain" } }));
   vi.stubGlobal("fetch", request);
   render(<AttachmentList files={[file(2, "notes.md", "text/markdown")]} />);
   expect(request).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Open preview notes.md" }));
+  const trigger = screen.getByRole("button", { name: "Open preview notes.md" });
+  fireEvent.click(trigger);
   expect(screen.getByText("Loading text…")).toBeTruthy();
   const button = await screen.findByRole("button", { name: "Retry" });
   expect(screen.getByText("Attachment unavailable.")).toBeTruthy();
   fireEvent.click(button);
-  await waitFor(() => expect(screen.getByLabelText("Markdown preview").textContent).toBe(literal));
-  expect(document.querySelector("dialog script")).toBeNull();
+  const dialog = screen.getByRole("dialog", { name: "notes.md" });
+  const heading = await within(dialog).findByRole("heading", { name: "Title" });
+  const preview = screen.getByRole("region", { name: "Markdown preview" });
+  const external = within(preview).getByRole("link", { name: "External link" });
+  const download = within(dialog).getByRole("button", { name: "Download" });
+  expect(preview.contains(heading)).toBe(true);
+  expect(preview.tabIndex).toBe(0);
+  expect(preview.textContent).toContain("<script>example text</script>");
+  expect(preview.querySelector("script, img, [onerror]")).toBeNull();
+  external.focus();
+  fireEvent.keyDown(external, { key: "Tab" });
+  expect(document.activeElement).toBe(download);
+  fireEvent.keyDown(download, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(external);
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
   expect(request.mock.calls.map(([path]) => path)).toEqual(Array(2).fill("/api/v1/attachments/a-2?view=preview"));
   expect(request.mock.calls[0][1]).toMatchObject({ credentials: "same-origin", redirect: "error" });
 });
