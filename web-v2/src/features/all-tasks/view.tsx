@@ -6,8 +6,8 @@
 // head can move every cursor behind it; the chain is therefore re-followed from the current head each time
 // (see `paging.ts`), and until it is whole again the last whole list stays on screen.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { useRoute, viewRouteOf } from "../../app/router";
-import type { ViewRoute } from "../../app/view-route";
+import { navigateView, useRoute, viewRouteOf } from "../../app/router";
+import type { ViewRoute, ViewTarget } from "../../app/view-route";
 import { useTasks, type ReadResult, type TaskPage, type TaskSummary } from "../../data";
 import { AllTasks, type QueryChange } from "./all-tasks";
 import { chainState, followChain, mergeRows, needsNewerHead, pagingFor, requestMore, settle, type Answer, type Paging } from "./paging";
@@ -16,7 +16,7 @@ import { allTasksSearch, parseAllTasksSearch, tasksRead, type AllTasksQuery } fr
 export type AllTasksViewProps = {
   /** The board the shell resolved. Another board starts the list again. */
   board: string;
-  /** The shell's view route (`/all` and its own `group`, `q` and `sort`). Without it the view reads the app URL. */
+  /** The shell's view route (`/all` and its own `group`, `q` and `sort`). Without it the view reads the app URL and writes to `/all`. */
   route?: ViewRoute;
   /** The five-dot story glyph for a row (U4's StoryGlyph). Keep it stable, so rows are not drawn again. */
   glyph?: (task: TaskSummary) => ReactNode;
@@ -50,12 +50,17 @@ function OlderPage({ readKey, board, query, cursor, report }: { readKey: string;
   return null;
 }
 
+function navigateAll(to: ViewTarget, options?: { replace?: boolean }): void {
+  navigateView({ ...to, path: "/all" }, options);
+}
+
 export function AllTasksView({ board, route, glyph }: AllTasksViewProps): ReactElement {
   const app = useRoute();
   const viewRoute = route ?? viewRouteOf(app);
+  // Without the shell's route, every write names `/all`, so a filter change can never land on another page.
+  const navigate = route?.navigate ?? navigateAll;
   const search = viewRoute.search.toString();
   const query = useMemo(() => parseAllTasksSearch(search), [search]);
-  const { navigate } = viewRoute;
   const onQueryChange = useCallback(
     (next: AllTasksQuery, how: QueryChange) => navigate({ search: allTasksSearch(next) }, { replace: how === "replace" }),
     [navigate],

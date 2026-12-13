@@ -84,6 +84,16 @@ describe("the read", () => {
     expect(server.calls[0]).toMatchObject({ group: "stuck", sort: "updated" });
   });
 
+  it("without a route, never writes a filter change to another page", async () => {
+    window.history.replaceState(null, "", "/all?board=web");
+    const { adapter } = taskServer([task(1, { state: "stale" }), task(2)]);
+    render(<DataProvider adapter={adapter}><AllTasksView board="web" /></DataProvider>);
+    await waitFor(() => expect(ids()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: /Stuck/ }));
+    expect(window.location.pathname).toBe("/all");
+    expect(new URLSearchParams(window.location.search).get("board")).toBe("web");
+  });
+
   it("passes rows to the glyph slot, except discussions, which keep the speech mark", async () => {
     const glyph = vi.fn((row: TaskSummary) => <i data-glyph={row.id} />);
     mount([task(2), task(1, { task_group: "discussion" })], "", { glyph });
