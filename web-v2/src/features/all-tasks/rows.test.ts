@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ageLabel, people, rowKind, rowTitle, shortSha, stateWord, type TaskRow } from "./rows";
+import type { TaskSummary } from "../../data";
+import { ageLabel, people, rowKind, rowTitle, shortSha, stateWord } from "./rows";
 
-const base: TaskRow = {
+const base: TaskSummary = {
   board: "web", builder: null, id: "T1", latest_event_at: null, latest_event_id: null, reviewer: null, state: "ready", title: "x",
 };
-const t = (extra: Partial<TaskRow>): TaskRow => ({ ...base, ...extra });
+const t = (extra: Partial<TaskSummary>): TaskSummary => ({ ...base, ...extra });
 
 describe("stateWord", () => {
   it.each([

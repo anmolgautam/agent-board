@@ -1,15 +1,14 @@
 // The All tasks view's URL state (`/all?group=&q=&sort=`) and the task-list read it asks for.
 // Pure functions: the view and the router share them, and they never throw on a hand-edited URL.
+import type { TaskGroup, TaskSort, TasksQuery } from "../../data";
 
 /** The group chips, in the order the page shows them. Keys match the task-list read's `group`. */
-export const GROUPS = ["needs_you", "in_motion", "stuck", "discussions", "ready", "done", "cancelled"] as const;
-export type TaskGroupKey = (typeof GROUPS)[number];
-export type GroupFilter = "all" | TaskGroupKey;
+export const GROUPS = ["needs_you", "in_motion", "stuck", "discussions", "ready", "done", "cancelled"] as const satisfies readonly TaskGroup[];
+export type GroupFilter = "all" | TaskGroup;
 
-export const SORTS = ["updated", "created", "id"] as const;
-export type SortKey = (typeof SORTS)[number];
+export const SORTS = ["updated", "created", "id"] as const satisfies readonly TaskSort[];
 
-export type AllTasksQuery = { group: GroupFilter; q: string; sort: SortKey };
+export type AllTasksQuery = { group: GroupFilter; q: string; sort: TaskSort };
 
 export const DEFAULT_QUERY: AllTasksQuery = { group: "all", q: "", sort: "updated" };
 
@@ -18,8 +17,8 @@ export const MAX_QUERY_LENGTH = 256;
 /** Rows per page: the read's cap. */
 export const PAGE_SIZE = 50;
 
-const isGroup = (value: string | null): value is TaskGroupKey => value !== null && (GROUPS as readonly string[]).includes(value);
-const isSort = (value: string | null): value is SortKey => value !== null && (SORTS as readonly string[]).includes(value);
+const isGroup = (value: string | null): value is TaskGroup => value !== null && (GROUPS as readonly string[]).includes(value);
+const isSort = (value: string | null): value is TaskSort => value !== null && (SORTS as readonly string[]).includes(value);
 
 /** Trim a search and cut it to the read's bound. */
 export function cleanQ(raw: string): string {
@@ -54,17 +53,8 @@ export function allTasksHref(query: AllTasksQuery): string {
   return search === "" ? "/all" : `/all?${search}`;
 }
 
-export type TasksRead = {
-  board: string;
-  group?: TaskGroupKey;
-  q?: string;
-  sort: SortKey;
-  before?: string;
-  limit: number;
-};
-
 /** The task-list read for one page. The sort is always explicit, so the read never falls back to legacy ID order. */
-export function tasksRead(board: string, query: AllTasksQuery, before?: string): TasksRead {
+export function tasksRead(board: string, query: AllTasksQuery, before?: string): TasksQuery & { board: string; sort: TaskSort; limit: number } {
   const q = cleanQ(query.q);
   return {
     board,

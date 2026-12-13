@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { DEFAULT_QUERY, MAX_QUERY_LENGTH, allTasksHref, allTasksSearch, cleanQ, parseAllTasksSearch, tasksRead } from "./query";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { TaskGroup, TaskSort, TasksQuery } from "../../data";
+import { DEFAULT_QUERY, GROUPS, SORTS, MAX_QUERY_LENGTH, allTasksHref, allTasksSearch, cleanQ, parseAllTasksSearch, tasksRead } from "./query";
 
 describe("parseAllTasksSearch", () => {
   it("reads group, q and sort from the URL", () => {
@@ -71,5 +72,14 @@ describe("tasksRead", () => {
     expect(tasksRead("web", { group: "stuck", q: "wake", sort: "id" }, "c2")).toEqual({
       board: "web", group: "stuck", q: "wake", sort: "id", before: "c2", limit: 50,
     });
+  });
+});
+
+describe("the data contract", () => {
+  it("uses the task-list read's own group, sort and query types", () => {
+    expectTypeOf<(typeof GROUPS)[number]>().toEqualTypeOf<TaskGroup>();
+    expectTypeOf<(typeof SORTS)[number]>().toEqualTypeOf<TaskSort>();
+    expectTypeOf(tasksRead).returns.toExtend<TasksQuery>();
+    expect([...GROUPS].sort()).toEqual(["cancelled", "discussions", "done", "in_motion", "needs_you", "ready", "stuck"]);
   });
 });

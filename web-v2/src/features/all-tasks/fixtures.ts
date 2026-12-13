@@ -1,15 +1,15 @@
 // The mock's All tasks rows (#tasks and #busy) as task-list read data. Tests and the preview page use them;
 // the app never imports this file.
-import type { TaskRow } from "./rows";
+import type { TaskSummary } from "../../data";
 
 /** The moment the fixture ages are measured from. */
 export const FIXTURE_NOW = new Date("2026-12-13T13:00:00Z");
 
 const ago = (minutes: number): string => new Date(FIXTURE_NOW.getTime() - minutes * 60_000).toISOString();
 
-type Seed = [id: string, title: string, state: TaskRow["state"], minutes: number, builder: string | null, reviewer: string | null, extra?: Partial<TaskRow>];
+type Seed = [id: string, title: string, state: TaskSummary["state"], minutes: number, builder: string | null, reviewer: string | null, extra?: Partial<TaskSummary>];
 
-const seed = ([id, title, state, minutes, builder, reviewer, extra = {}]: Seed): TaskRow => ({
+const seed = ([id, title, state, minutes, builder, reviewer, extra = {}]: Seed): TaskSummary => ({
   board: "agent-board",
   id,
   title,
@@ -24,7 +24,7 @@ const seed = ([id, title, state, minutes, builder, reviewer, extra = {}]: Seed):
 });
 
 /** The fourteen rows of the mock, newest first. */
-export const MOCK_ROWS: TaskRow[] = (
+export const MOCK_ROWS: TaskSummary[] = (
   [
     ["T256", "Compact rows on the agent roster", "building", 2, "gemini-designer", null],
     ["T251", "Fold long briefs on the task page", "blocked_owner", 4, "grok-builder", "codex-coordinator", { owner_next: true }],
@@ -64,10 +64,10 @@ const TITLES = [
   "Group counts in one query",
 ];
 const AGENTS = ["claude-builder", "grok-builder", "codex-coordinator", "gemini-designer", "claude-lead"];
-const STATES: TaskRow["state"][] = ["building", "in_review", "done", "ready", "fixing", "done", "passed_review", "done", "cancelled", "done"];
+const STATES: TaskSummary["state"][] = ["building", "in_review", "done", "ready", "fixing", "done", "passed_review", "done", "cancelled", "done"];
 
 /** A board of `total` tasks for paging: the mock's rows first, then older generated ones. */
-export function busyBoard(total = 167): TaskRow[] {
+export function busyBoard(total = 167): TaskSummary[] {
   const rows = [...MOCK_ROWS];
   const used = new Set(rows.map((row) => row.id));
   for (let i = 0, n = 243; rows.length < total; i++, n--) {

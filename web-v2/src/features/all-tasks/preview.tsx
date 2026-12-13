@@ -9,8 +9,8 @@ import "./preview.css";
 import { AllTasks, type AllTasksProps, type QueryChange } from "./all-tasks";
 import { BUSY_COUNTS, FIXTURE_NOW, MOCK_COUNTS, MOCK_ROWS, busyBoard } from "./fixtures";
 import { chainState, followChain, mergeRows, pagingFor, requestMore, settle, type Paging } from "./paging";
-import { GROUPS, PAGE_SIZE, allTasksSearch, cleanQ, parseAllTasksSearch, type AllTasksQuery, type TaskGroupKey } from "./query";
-import type { TaskRow } from "./rows";
+import { GROUPS, PAGE_SIZE, allTasksSearch, cleanQ, parseAllTasksSearch, type AllTasksQuery } from "./query";
+import type { TaskGroup, TaskSummary } from "../../data";
 
 const params = new URLSearchParams(location.search);
 const theme = params.get("theme") ?? "dark";
@@ -18,7 +18,7 @@ document.documentElement.classList.toggle("dark", theme === "dark");
 const state = params.get("state") ?? "tasks";
 
 /** The stand-in five-dot glyph (U4's StoryGlyph replaces it in Phase B). */
-function Glyph({ task }: { task: TaskRow }): ReactElement {
+function Glyph({ task }: { task: TaskSummary }): ReactElement {
   if (task.state === "done") return <span className="pv-mini full"><i /><i /><i /><i /><i /></span>;
   if (task.state === "cancelled") return <span className="pv-mini muted"><i /><i /><i /><i /><i /></span>;
   const at = { ready: 0, building: 2, fixing: 2, stale: 2, blocked_owner: 1, in_review: 3, passed_review: 3 }[task.state];
@@ -31,22 +31,22 @@ function Glyph({ task }: { task: TaskRow }): ReactElement {
     </span>
   );
 }
-const glyph = (task: TaskRow) => <Glyph task={task} />;
+const glyph = (task: TaskSummary) => <Glyph task={task} />;
 
-function groupOf(task: TaskRow): TaskGroupKey {
+function groupOf(task: TaskSummary): TaskGroup {
   if (task.owner_next === true) return "needs_you";
   if (task.state === "stale") return "stuck";
   if (task.state === "done" || task.state === "cancelled" || task.state === "ready") return task.state;
   return task.task_group === "discussion" ? "discussions" : "in_motion";
 }
 
-function matches(task: TaskRow, q: string): boolean {
+function matches(task: TaskSummary, q: string): boolean {
   const needle = q.toLowerCase();
   return [task.id, task.title, task.builder ?? "", task.reviewer ?? "", task.merged_commit ?? ""].some((field) => field.toLowerCase().includes(needle));
 }
 
 /** A stand-in for the task-list read: filter before limit, group counts scoped to the search, 50-row pages. */
-function serve(board: readonly TaskRow[], query: AllTasksQuery, before: string | undefined) {
+function serve(board: readonly TaskSummary[], query: AllTasksQuery, before: string | undefined) {
   const searched = board.filter((task) => matches(task, cleanQ(query.q)));
   const counts: Record<string, number> = { all: searched.length };
   for (const group of GROUPS) counts[group] = searched.filter((task) => groupOf(task) === group).length;
@@ -96,7 +96,7 @@ function Live({ query, onQueryChange }: { query: AllTasksQuery; onQueryChange: A
 
   const rows = useMemo(() => mergeRows(chain.pages), [chain]);
   // While a new search or filter loads, the last list stays on screen; while a page loads, the list grows after it.
-  const [shown, setShown] = useState<{ key: string; rows: TaskRow[]; counts: Record<string, number> } | null>(null);
+  const [shown, setShown] = useState<{ key: string; rows: TaskSummary[]; counts: Record<string, number> } | null>(null);
   useEffect(() => {
     if (!chain.complete || head === undefined) return;
     setPaging(settle(current, chain));

@@ -6,8 +6,9 @@ import { Link } from "../../app/router";
 import { Avatar } from "../../components/ui/avatar";
 import { AtIcon } from "./icons";
 import { footerLabel, formatCount } from "./paging";
-import { DEFAULT_QUERY, GROUPS, MAX_QUERY_LENGTH, SORTS, cleanQ, type AllTasksQuery, type GroupFilter, type SortKey } from "./query";
-import { ageLabel, isDiscussion, people, rowKind, rowTitle, shortSha, stateWord, type TaskRow } from "./rows";
+import { DEFAULT_QUERY, GROUPS, MAX_QUERY_LENGTH, SORTS, cleanQ, type AllTasksQuery, type GroupFilter } from "./query";
+import type { TaskSort, TaskSummary } from "../../data";
+import { ageLabel, isDiscussion, people, rowKind, rowTitle, shortSha, stateWord } from "./rows";
 import "./all-tasks.css";
 
 export type QueryChange = "push" | "replace";
@@ -16,7 +17,7 @@ export type AllTasksProps = {
   query: AllTasksQuery;
   onQueryChange: (next: AllTasksQuery, how: QueryChange) => void;
   /** The loaded rows, in server order. */
-  rows: readonly TaskRow[];
+  rows: readonly TaskSummary[];
   /** The read's `group_counts` (key `all` plus the group keys), or null until known. */
   counts: Readonly<Record<string, number>> | null;
   /** The first page: loading shows skeleton rows, error shows what failed and Retry. */
@@ -32,7 +33,7 @@ export type AllTasksProps = {
   onShowMore?: () => void;
   onRetry?: () => void;
   /** The five-dot story glyph for a row (U4's StoryGlyph). Discussions get the speech mark instead. Keep it stable (module-level or memoised) so rows are not drawn again. */
-  glyph?: (task: TaskRow) => ReactNode;
+  glyph?: (task: TaskSummary) => ReactNode;
   /** How long typing pauses before the search runs, in ms. */
   searchDelay?: number;
 };
@@ -48,7 +49,7 @@ const LABELS: Record<GroupFilter, string> = {
   cancelled: "Cancelled",
 };
 const CHIPS: readonly GroupFilter[] = ["all", ...GROUPS];
-const SORT_LABELS: Record<SortKey, string> = { updated: "Updated", created: "Created", id: "ID" };
+const SORT_LABELS: Record<TaskSort, string> = { updated: "Updated", created: "Created", id: "ID" };
 const SKELETON_ROWS = 8;
 
 
@@ -253,7 +254,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
   );
 }
 
-function SortControl({ value, onChange }: { value: SortKey; onChange: (sort: SortKey) => void }): ReactElement {
+function SortControl({ value, onChange }: { value: TaskSort; onChange: (sort: TaskSort) => void }): ReactElement {
   return (
     <label className="at-sort">
       <select
@@ -284,10 +285,10 @@ function fullTime(iso: string): string | undefined {
   return Number.isNaN(at.getTime()) ? undefined : at.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 }
 
-type RowProps = { task: TaskRow; now: Date; glyph?: (task: TaskRow) => ReactNode };
+type RowProps = { task: TaskSummary; now: Date; glyph?: (task: TaskSummary) => ReactNode };
 
 /** The rows, drawn again only when the rows, the clock or the glyph change. */
-const RowList = memo(function RowList({ rows, now, glyph }: { rows: readonly TaskRow[]; now: Date; glyph?: RowProps["glyph"] }): ReactElement {
+const RowList = memo(function RowList({ rows, now, glyph }: { rows: readonly TaskSummary[]; now: Date; glyph?: RowProps["glyph"] }): ReactElement {
   return <>{rows.map((task) => <Row key={task.id} task={task} now={now} glyph={glyph} />)}</>;
 });
 
