@@ -33,7 +33,7 @@
 .task-dot { display: inline-block; width: 6px; height: 6px; border-radius: var(--task-r-pill); background: var(--t3); flex: none; }
 .task-dot-find { background: var(--risk); }
 .task-dot-pass { background: var(--pass); }
-.task-view .task-av { width: 22px; height: 22px; border-radius: var(--radius-row); font-family: inherit; font-size: 10px; font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
+.task-view .task-av { width: 22px; height: 22px; border-radius: var(--radius-row); font-family: inherit; font-size: var(--fs-12); font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
 
 /* Page: a 680 px reading column, and the properties rail beside it when there is room. */
 .task-page { display: grid; grid-template-columns: minmax(0, 680px); column-gap: 64px; padding: 40px 48px 120px; }
@@ -343,7 +343,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 }
 .task-attachment-stem { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-attachment-name > :not(.task-attachment-stem) { flex: none; }
-.task-attachment-meta { font: 400 11.5px/20px var(--font-mono); color: var(--t3); overflow-wrap: anywhere; }
+.task-attachment-meta { font: 400 var(--fs-12)/20px var(--font-mono); color: var(--t3); overflow-wrap: anywhere; }
 .task-attachment-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .task-attachment-action {
   display: inline-flex;
@@ -356,7 +356,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   background: var(--s1);
   color: var(--t2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
@@ -367,7 +367,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   outline: var(--ring);
   outline-offset: 2px;
 }
-.task-attachment-note, .task-attachment-issue { margin: 0; color: var(--t2); font-size: 12.5px; }
+.task-attachment-note, .task-attachment-issue { margin: 0; color: var(--t2); font-size: var(--fs-13); }
 .task-attachment-issue {
   display: flex;
   flex-wrap: wrap;
@@ -407,7 +407,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   place-items: center;
   min-height: 44px;
   color: var(--t2);
-  font-size: 12.5px;
+  font-size: var(--fs-13);
 }
 .task-attachment-thumb .task-attachment-loading {
   width: 240px;
@@ -453,7 +453,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
 }
 .task-attachment-dialog-body { min-height: 0; overflow: auto; padding: 12px; }
@@ -473,7 +473,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   border-radius: var(--radius-ctl);
   background: var(--s1);
   color: var(--t1);
-  font: 400 12px/18px var(--font-mono);
+  font: 400 var(--fs-12)/18px var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow: auto;

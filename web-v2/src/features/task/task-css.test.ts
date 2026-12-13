@@ -36,6 +36,18 @@ it("uses the shared type and owner tokens without local stand-ins", () => {
   expect(css).toMatch(/\.task-decision\s*\{[^}]*border:\s*1px solid var\(--owner-line\)/);
 });
 
+it("sets every font size on the shared type scale", () => {
+  for (const [selector, body] of rules(css)) {
+    for (const [, value] of body.matchAll(/(?:^|;)\s*font-size\s*:\s*([^;]+)/g)) {
+      expect(value.trim(), selector).toMatch(/^(var\(--fs-(12|13|15|18|28)\)|inherit)$/);
+    }
+    for (const [, value] of body.matchAll(/(?:^|;)\s*font\s*:\s*([^;]+)/g)) {
+      if (value.trim() === "inherit") continue;
+      expect(value, selector).toMatch(/var\(--fs-(12|13|15|18|28)\)/);
+    }
+  }
+});
+
 it("clips a collapsed brief and the decision question by whole lines", () => {
   expect(css).toMatch(/\.task-fold\[data-open="false"\]\s*\{[^}]*-webkit-line-clamp:\s*8/);
   expect(css).toMatch(/\.task-dec-q\s*\{[^}]*-webkit-line-clamp:\s*3/);
