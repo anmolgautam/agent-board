@@ -1,6 +1,6 @@
 import { AgentName } from "../../components/ui/agent-name";
 import { BoardText } from "../../components/ui/board-text";
-import { createContext, useContext, useEffect, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { WordReveal } from "../../components/word-reveal";
 import { useBody } from "./body";
 import { briefLines } from "./chapters";
@@ -8,7 +8,7 @@ import { formatClock } from "./format";
 import { Chevron, Tick } from "./icons";
 import { Message, Person } from "./message";
 import { taskHref } from "./route";
-import { isCloseWithoutMerge, type Entry } from "./story-model";
+import { isCloseWithoutMerge, statusLabel, type Entry } from "./story-model";
 import type { BoardEvent, Counts, EventType } from "./types";
 
 /**
@@ -31,12 +31,59 @@ export interface EntryContext {
   timeZone?: string;
   /** The milestone anchor from the deep link, if any. */
   target?: string | null;
+  /** An event to bring into view, such as the source of a file picked in the rail. A new object each time. */
+  reveal?: { id: string } | null;
 }
 
-/** An event's body block: a live post reveals word by word, history renders at once through the body renderer. */
+/** How long a live reveal runs: 30 ms a word, 1.5 s at most (`revealCount`). */
+function revealMs(text: string): number {
+  const words = text.split(/\s+/).filter((word) => word.length > 0).length;
+  return Math.min(30 * words, 1500);
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/**
+ * A live post reveals word by word, then hands its text to the body renderer: when the reveal ends,
+ * when the reader skips it, or at once under reduced motion.
+ */
+function LiveBody({ event }: { event: BoardEvent }): ReactNode {
+  const render = useBody();
+  const [done, setDone] = useState(prefersReducedMotion);
+  const ref = useRef<HTMLDivElement>(null);
+  const focused = useRef(false);
+  useEffect(() => {
+    if (done) return;
+    const timer = window.setTimeout(() => setDone(true), revealMs(event.text));
+    return () => window.clearTimeout(timer);
+  }, [done, event.text]);
+  useEffect(() => {
+    if (done && focused.current) ref.current?.focus();
+  }, [done]);
+  if (done) {
+    return (
+      <div ref={ref} tabIndex={-1} className="task-live">
+        {render(event.text, { names: event.namedAgents })}
+      </div>
+    );
+  }
+  const skip = () => {
+    focused.current = ref.current?.contains(document.activeElement) ?? false;
+    setDone(true);
+  };
+  return (
+    <div ref={ref} className="task-live" onClick={skip} onKeyDown={(key) => key.key !== "Tab" && skip()}>
+      <WordReveal text={event.text} names={event.namedAgents} live />
+    </div>
+  );
+}
+
+/** An event's body block: a live post reveals first; everything renders through the body renderer. */
 function useEventBody(event: BoardEvent, ctx: EntryContext): ReactNode {
   const render = useBody();
-  if (ctx.liveIds.has(event.id)) return <WordReveal text={event.text} names={event.namedAgents} live />;
+  if (ctx.liveIds.has(event.id)) return <LiveBody key={event.id} event={event} />;
   return render(event.text, { names: event.namedAgents });
 }
 
@@ -127,6 +174,25 @@ function Question({ entry, ctx }: { entry: Extract<Entry, { type: "question" }>;
         <Replies events={entry.replies} ctx={ctx} />
       </Message>
     </article>
+  );
+}
+
+/** The first line of a parent's text, for a reply shown without it. */
+function contextOf(text: string): string {
+  const line = text.split("\n").find((part) => part.trim() !== "") ?? "";
+  return line.length > 140 ? `${line.slice(0, 139).trimEnd()}…` : line;
+}
+
+/** A reply or answer whose parent is folded: one context line naming the parent, then the reply. */
+export function LoneReply({ event, parent, answer, ctx }: { event: BoardEvent; parent: BoardEvent; answer: boolean; ctx: EntryContext }): ReactElement {
+  return (
+    <div className="task-lone">
+      <p className="task-context">
+        <span>{answer ? "Answer to" : "Reply to"}</span> <AgentName name={parent.author} />
+        <span className="task-context-text">{contextOf(parent.text)}</span>
+      </p>
+      <Message event={event} body={useEventBody(event, ctx)} verb={answer ? "answered" : "replied"} live={ctx.liveIds.has(event.id)} timeZone={ctx.timeZone} reply />
+    </div>
   );
 }
 
@@ -240,6 +306,21 @@ function SystemRow({ event, replies, ctx }: { event: BoardEvent; replies: BoardE
   );
 }
 
+/** A status line (a pickup, a state change): who, what, when, on one line. */
+function StatusRow({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): ReactElement {
+  return (
+    <p className="task-sys" data-event={event.id}>
+      <Person name={event.author} size="sm" />
+      <span className="task-sys-text">
+        <AgentName name={event.author} /> <span className="task-muted">{statusLabel(event)}</span>
+      </span>
+      <time className="task-mono" dateTime={event.at}>
+        {formatClock(event.at, ctx.timeZone)}
+      </time>
+    </p>
+  );
+}
+
 /** The brief folds past eight lines, with a fade; the `#m-brief` deep link opens it unfolded. */
 function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): ReactElement {
   const body = useEventBody(event, ctx);
@@ -291,14 +372,20 @@ export function EntryView({ entry, ctx }: { entry: Entry; ctx: EntryContext }): 
     case "verdict":
       return <Verdict entry={entry} ctx={ctx} />;
     case "chatter":
+      if (entry.events.length === 1) return <StatusRow event={entry.events[0]} ctx={ctx} />;
       return (
         <details className="task-chatter">
           <summary>
             <Chevron className="task-icon task-chev" />
             <span>
-              {entry.count} status {entry.count === 1 ? "line" : "lines"}: {entry.summary}
+              {entry.count} status lines: {entry.summary}
             </span>
           </summary>
+          <div className="task-chatter-rows">
+            {entry.events.map((event) => (
+              <StatusRow key={event.id} event={event} ctx={ctx} />
+            ))}
+          </div>
         </details>
       );
   }

@@ -7,7 +7,7 @@ import type { BoardEvent, TaskSnapshot } from "./types";
 const snapshot = fixture as TaskSnapshot;
 const chapters = buildChapters(buildStory(snapshot.events).groups);
 const MARK = { heading: "+h", wrap: "+w", none: "" } as const;
-const ids = (blocks: Block[]) => blocks.map((block) => `${block.group.anchor}${MARK[block.mark]}:${block.entries.length}`);
+const ids = (blocks: Block[]) => blocks.map((block) => `${block.group.anchor}${MARK[block.mark]}:${block.items.length}`);
 
 describe("chapters follow the beats", () => {
   it("joins consecutive milestones of one beat and keeps time order", () => {
@@ -35,11 +35,21 @@ describe("each chapter shows its newest three events", () => {
   const ev = (n: number, extra: Partial<BoardEvent> = {}): BoardEvent => ({
     id: `e-${n}`,
     type: "post",
-    at: `2026-12-04T00:${String(n).padStart(2, "0")}:00Z`,
+    at: `2026-12-04T00:${String(n % 60).padStart(2, "0")}:00Z`,
     author: "codex-a",
     text: `Post ${n}`,
     ...extra,
   });
+  /** What a slice shows: an entry by its head event, a reply on its own as r:<id>, status lines as s:<ids>. */
+  const shown = (blocks: Block[]) =>
+    blocks.flatMap((block) =>
+      block.items.map((item) => {
+        if (item.type === "reply") return `r:${item.event.id}<${item.parent.id}`;
+        const entry = item.entry;
+        if (entry.type === "chatter") return `s:${entry.events.map((event) => event.id).join(",")}`;
+        return entry.type === "question" ? entry.question.id : entry.event.id;
+      }),
+    );
 
   it("does not fold a chapter of three events or fewer", () => {
     const fold = foldChapter(chapters[3]);
@@ -48,22 +58,33 @@ describe("each chapter shows its newest three events", () => {
     expect(ids(fold.after)).toEqual(["m-review:3"]);
   });
 
-  it("folds older events of a single milestone under its heading", () => {
+  it("folds older events of a single milestone", () => {
     const events = [ev(1, { type: "created", text: "Brief." }), ev(2, { type: "claim", text: "Claimed the task." }), ...[3, 4, 5, 6, 7].map((n) => ev(n))];
     const [, claim] = buildChapters(buildStory(events).groups);
     const fold = foldChapter(claim);
     expect(fold.hiddenCount).toBe(3);
-    expect(ids(fold.hidden)).toEqual(["m-claim:3"]);
-    expect(ids(fold.after)).toEqual(["m-claim:3"]);
+    expect(shown(fold.hidden)).toEqual(["e-2", "e-3", "e-4"]);
+    expect(shown(fold.after)).toEqual(["e-5", "e-6", "e-7"]);
+    expect(fold.hiddenEvents).toEqual(["e-2", "e-3", "e-4"]);
   });
 
-  it("folds the first milestone's older events, its anchor going with them", () => {
+  it("splits at the event boundary: a reply counts as its own event and keeps its parent's context", () => {
     const fold = foldChapter(chapters[4]);
-    expect(fold.hiddenCount).toBe(1);
-    expect(ids(fold.before)).toEqual([]);
-    expect(ids(fold.hidden)).toEqual(["m-findings+w:1"]);
+    expect(fold.hiddenCount).toBe(2);
+    expect(shown(fold.hidden)).toEqual(["e-2120", "e-2121"]);
+    expect(ids(fold.hidden)).toEqual(["m-findings+w:2"]);
+    expect(shown(fold.after)).toEqual(["r:e-2122<e-2121", "e-2123", "e-2124", "s:e-2125,e-2126,e-2127"]);
     expect(ids(fold.after)).toEqual(["m-findings:1", "m-fix+h:3"]);
     expect(fold.hiddenAnchors).toEqual(["m-findings"]);
+  });
+
+  it("shows a late reply to a folded parent in time order, not its parent's place", () => {
+    const events = [ev(1, { type: "created", text: "Brief." }), ev(2, { type: "claim", text: "Claimed the task." }), ev(3), ev(4), ev(5), ev(6), ev(7, { cause: "e-3" })];
+    const [, claim] = buildChapters(buildStory(events).groups);
+    const fold = foldChapter(claim);
+    expect(shown(fold.hidden)).toEqual(["e-2", "e-3", "e-4"]);
+    expect(shown(fold.after)).toEqual(["e-5", "e-6", "r:e-7<e-3"]);
+    expect(fold.hiddenCount).toBe(3);
   });
 
   it("keeps a first milestone's sub-heading above the fold", () => {
@@ -80,7 +101,7 @@ describe("each chapter shows its newest three events", () => {
     expect(fold.hiddenAnchors).toEqual([]);
   });
 
-  it("folds whole earlier milestones, headings included", () => {
+  it("is a hard bound: a later milestone inside the fold stays folded", () => {
     const events = [
       ev(1, { type: "created", text: "Brief." }),
       ev(2, { type: "claim", text: "Claimed the task." }),
@@ -93,18 +114,45 @@ describe("each chapter shows its newest three events", () => {
     ];
     const build = buildChapters(buildStory(events).groups)[2];
     const fold = foldChapter(build);
-    expect(ids(fold.hidden)).toEqual(["m-qa+w:1"]);
-    expect(ids(fold.after)).toEqual(["m-findings+w:4"]);
-    expect(fold.hiddenCount).toBe(1);
-    expect(fold.hiddenAnchors).toEqual(["m-qa"]);
+    expect(ids(fold.hidden)).toEqual(["m-qa+w:1", "m-findings+w:1"]);
+    expect(shown(fold.after)).toEqual(["e-6", "e-7", "e-8"]);
+    expect(ids(fold.after)).toEqual(["m-findings:3"]);
+    expect(fold.hiddenCount).toBe(3);
+    expect(fold.hiddenAnchors).toEqual(["m-qa", "m-findings"]);
   });
 
-  it("counts status chatter as an event but keeps three real events in view", () => {
+  it("keeps three events in view however large the milestone", () => {
+    const posts = Array.from({ length: 100 }, (_, i) => ev(10 + i));
+    const events = [
+      ev(1, { type: "created", text: "Brief." }),
+      ev(2, { type: "claim", text: "Claimed the task." }),
+      ev(3, { type: "ask", ref: "Q-1", text: "Which file?" }),
+      ev(5, { type: "review_verdict", verdict: "findings", sha: "aaaaaaa", text: "P1." }),
+      ...posts,
+    ];
+    const build = buildChapters(buildStory(events).groups)[2];
+    const fold = foldChapter(build);
+    expect(shown(fold.after)).toEqual(["e-107", "e-108", "e-109"]);
+    expect(fold.hiddenCount).toBe(99);
+    expect(fold.hiddenAnchors).toEqual(["m-qa", "m-findings"]);
+  });
+
+  it("keeps the brief itself above the fold", () => {
+    const events = [ev(1, { type: "created", text: "Brief." }), ev(2), ev(3), ev(4), ev(5)];
+    const [brief] = buildChapters(buildStory(events).groups);
+    const fold = foldChapter(brief);
+    expect(shown(fold.before)).toEqual(["e-1"]);
+    expect(shown(fold.hidden)).toEqual(["e-2"]);
+    expect(shown(fold.after)).toEqual(["e-3", "e-4", "e-5"]);
+  });
+
+  it("does not count status lines, and folds the ones older than the events in view", () => {
     const events = [ev(1, { type: "created", text: "Brief." }), ev(2, { type: "claim", text: "Claimed the task." }), ev(3), ev(4, { type: "status", label: "suite slot", text: "suite slot" }), ev(5), ev(6), ev(7)];
     const [, claim] = buildChapters(buildStory(events).groups);
     const fold = foldChapter(claim);
     expect(fold.hiddenCount).toBe(3);
-    expect(fold.after[0].entries.map((entry) => entry.type)).toEqual(["message", "message", "message"]);
+    expect(shown(fold.hidden)).toEqual(["e-2", "e-3", "s:e-4"]);
+    expect(shown(fold.after)).toEqual(["e-5", "e-6", "e-7"]);
   });
 });
 

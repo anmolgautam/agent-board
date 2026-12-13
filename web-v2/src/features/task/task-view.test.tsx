@@ -99,16 +99,22 @@ it("nests the answer inside its question card", async () => {
   expect(within(card).getByText("answered")).toBeTruthy();
 });
 
-it("nests a reply inside the finding it answers", async () => {
+it("shows a reply whose finding is folded on its own, under the finding's context line", async () => {
+  const user = userEvent.setup();
   await open();
+  const reply = document.querySelector("[data-event=e-2122]")?.closest(".task-lone") as HTMLElement;
+  expect(reply.querySelector(".task-context")?.textContent).toMatch(/^Reply to reviewer-claude-1Ineligible host still fails the join/);
+  expect(within(reply).getByText(/Once the server accepted the join/)).toBeTruthy();
+  await user.click(screen.getByText("2 earlier events"));
   const card = screen.getByRole("article", { name: "Findings from reviewer-claude-1" });
-  expect(within(card).getByText(/Once the server accepted the join/)).toBeTruthy();
-  const other = screen.getByRole("article", { name: "Findings from security-claude-1" });
-  expect(within(other).queryByText(/Once the server accepted the join/)).toBeNull();
+  expect(within(card).queryByText(/Once the server accepted the join/)).toBeNull();
+  expect(document.querySelectorAll("[data-event=e-2122]")).toHaveLength(1);
 });
 
 it("links each finding to its fix round and its verdict", async () => {
+  const user = userEvent.setup();
   await open();
+  await user.click(screen.getByText("2 earlier events"));
   const card = screen.getByRole("article", { name: "Findings from security-claude-1" });
   expect(within(card).getByRole("link", { name: /Fix round 1/ }).getAttribute("href")).toBe("/tasks/T71#m-fix");
   expect(within(card).getByRole("link", { name: /Passed on 410715b/ }).getAttribute("href")).toBe("/tasks/T71#m-verdict");
@@ -124,10 +130,14 @@ it("tells the thread in chapters that follow the beats, in time order", async ()
   expect(document.querySelector("section[aria-label='Brief']")?.getAttribute("data-dim")).toBe("true");
 });
 
-it("folds older events of a chapter into N earlier events", async () => {
+it("folds older events of a chapter into N earlier events, mounted only once opened", async () => {
+  const user = userEvent.setup();
   await open();
-  const fold = screen.getByText("1 earlier event").closest("details") as HTMLDetailsElement;
+  const fold = screen.getByText("2 earlier events").closest("details") as HTMLDetailsElement;
   expect(fold.open).toBe(false);
+  expect(within(fold).queryByRole("article")).toBeNull();
+  await user.click(screen.getByText("2 earlier events"));
+  expect(fold.open).toBe(true);
   expect(within(fold).getByRole("article", { name: "Findings from security-claude-1" })).toBeTruthy();
 });
 
@@ -203,6 +213,26 @@ it("renders every body through the body slot, so a Markdown renderer plugs in", 
   expect(bodies[0].textContent).toBe("Bind the win");
 });
 
+it("shows a pickup or state change as a one-line row with who and when, and opens a run of them into rows", async () => {
+  const user = userEvent.setup();
+  const events = eventsFromApi([
+    { board: "web", task_id: "T71", id: "e-1", created_at: "2026-12-06T00:01:00Z", type: "task.create", author: "lead", cause_id: null, payload: { text: "Brief." } },
+    { board: "web", task_id: "T71", id: "e-2", created_at: "2026-12-06T00:02:00Z", type: "claim", author: "builder", cause_id: null, payload: {} },
+    { board: "web", task_id: "T71", id: "e-3", created_at: "2026-12-06T00:03:00Z", type: "pickup", author: "builder", cause_id: null, payload: {} },
+    { board: "web", task_id: "T71", id: "e-4", created_at: "2026-12-06T00:04:00Z", type: "post", author: "builder", cause_id: null, payload: { text: "On it." } },
+    { board: "web", task_id: "T71", id: "e-5", created_at: "2026-12-06T00:05:00Z", type: "state.stale", author: null, cause_id: null, payload: {} },
+    { board: "web", task_id: "T71", id: "e-6", created_at: "2026-12-06T00:06:00Z", type: "claim.reclaimed", author: "builder", cause_id: null, payload: {} },
+  ] as PublicEvent[]);
+  await open({ events, detail: { ...snapshot.detail, state: "building" } });
+  const pickup = document.querySelector("[data-event=e-3]") as HTMLElement;
+  expect(pickup.classList.contains("task-sys")).toBe(true);
+  expect(pickup.textContent).toBe("BUbuilder pickup00:03");
+  expect(pickup.closest("details")).toBeNull();
+  await user.click(screen.getByText("2 status lines: went stale, claim reclaimed"));
+  expect(document.querySelector("[data-event=e-5]")?.textContent).toBe("BOboard went stale00:05");
+  expect(document.querySelector("[data-event=e-6]")?.textContent).toBe("BUbuilder claim reclaimed00:06");
+});
+
 it("folds status chatter into a single collapsed line per run", async () => {
   await open();
   const lines = screen.getAllByText(/status lines?:/);
@@ -248,7 +278,8 @@ it("reveals a new live message word by word and skips on click", async () => {
   const reveal = await screen.findByTestId("live-reveal");
   expect(reveal.textContent).not.toContain("waits for nobody else");
   await user.click(reveal);
-  expect(screen.getByTestId("live-reveal").textContent).toContain("waits for nobody else");
+  expect(screen.queryByTestId("live-reveal")).toBeNull();
+  expect(document.querySelector("[data-event=e-2300] .task-body")?.textContent).toContain("waits for nobody else");
 });
 
 it("skips the reveal on a key press", async () => {
@@ -258,7 +289,36 @@ it("skips the reveal on a key press", async () => {
   const reveal = await screen.findByTestId("live-reveal");
   reveal.focus();
   await user.keyboard("{Enter}");
-  expect(screen.getByTestId("live-reveal").textContent).toContain("waits for nobody else");
+  expect(screen.queryByTestId("live-reveal")).toBeNull();
+  expect(document.querySelector("[data-event=e-2300] .task-body")?.textContent).toContain("waits for nobody else");
+  expect(document.activeElement?.closest("[data-event=e-2300]")).not.toBeNull();
+});
+
+it("hands a live message to the body renderer once its reveal ends, is skipped, or under reduced motion", async () => {
+  const marker = (text: string) => <p data-testid="md">{text.slice(0, 9)}</p>;
+  const mount = async () => {
+    const source = createFixtureSource(snapshot);
+    render(
+      <BodyRenderer.Provider value={marker}>
+        <TaskView source={source} taskId="T71" anchor={null} nowMs={NOW} timeZone="UTC" />
+      </BodyRenderer.Provider>,
+    );
+    await screen.findByRole("heading", { level: 2, name: /Bind the window/ });
+    act(() => source.push("T71", { events: [live] }));
+  };
+  const body = () => document.querySelector("[data-event=e-2300] .task-body [data-testid=md]");
+  await mount();
+  expect(screen.getByTestId("live-reveal")).toBeTruthy();
+  await waitFor(() => expect(body()?.textContent).toBe(live.text.slice(0, 9)), { timeout: 2500 });
+  cleanup();
+  await mount();
+  await userEvent.setup().click(screen.getByTestId("live-reveal"));
+  expect(body()?.textContent).toBe(live.text.slice(0, 9));
+  cleanup();
+  mockMotion(true);
+  await mount();
+  expect(screen.queryByTestId("live-reveal")).toBeNull();
+  expect(body()?.textContent).toBe(live.text.slice(0, 9));
 });
 
 it("renders history at once with no reveal", async () => {
@@ -271,7 +331,8 @@ it("shows a live message at once when reduced motion is on", async () => {
   mockMotion(true);
   const source = await open();
   act(() => source.push("T71", { events: [live] }));
-  await waitFor(() => expect(screen.getByTestId("live-reveal").textContent).toContain("waits for nobody else"));
+  expect(screen.queryByTestId("live-reveal")).toBeNull();
+  expect(document.querySelector("[data-event=e-2300] .task-body")?.textContent).toContain("waits for nobody else");
 });
 
 it("scrolls to and focuses the milestone named by the deep link", async () => {

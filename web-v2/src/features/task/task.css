@@ -17,7 +17,6 @@
   --task-node-you: inset 0 0 0 2px var(--owner), 0 0 0 3px var(--task-bg);
   --task-ripple-from: 0 0 0 0 color-mix(in srgb, var(--t1) 35%, transparent);
   --task-ripple-to: 0 0 0 22px transparent;
-  --task-dec-shadow: var(--panel-shadow), inset 0 0 0 1px var(--task-owner-line);
   --task-hair-ring: inset 0 0 0 1px var(--hair-2);
   --task-target: 0 0 0 4px var(--s3);
   --task-dot-you: inset 0 0 0 2px var(--owner);
@@ -115,7 +114,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 @keyframes task-ripple { 0% { box-shadow: var(--task-ripple-from); } 100% { box-shadow: var(--task-ripple-to); } }
 
 /* The decision card: the only card on the page. */
-.task-decision { margin-top: 28px; border-radius: var(--radius-panel); background: var(--s2); box-shadow: var(--task-dec-shadow); }
+.task-decision { margin-top: 28px; border: 1px solid var(--task-owner-line); border-radius: var(--radius-panel); background: var(--s2); }
 .task-dec-top { display: flex; align-items: baseline; gap: 12px; padding: 16px 20px 0; }
 .task-dec-title { margin: 0; font-size: var(--task-fs-18); line-height: 1.25; font-weight: 600; letter-spacing: -0.012em; }
 .task-dec-id { margin-left: auto; color: var(--t3); }
@@ -157,7 +156,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-chapter[data-target="true"] .task-chapter-h, .task-sub[data-target="true"] { width: fit-content; border-radius: var(--radius-row); background: var(--s3); box-shadow: var(--task-target); }
 .task-chapter-body { margin-top: 12px; }
 .task-chapter-body > * + * { margin-top: 16px; }
-.task-chapter-body > .task-sys-wrap + .task-sys-wrap, .task-chapter-body > .task-sys-wrap + .task-chatter, .task-chapter-body > .task-chatter + .task-sys-wrap, .task-chapter-body > .task-chatter + .task-chatter { margin-top: 4px; }
+.task-chapter-body > :is(.task-sys-wrap, .task-sys, .task-chatter) + :is(.task-sys-wrap, .task-sys, .task-chatter) { margin-top: 4px; }
 .task-chapter-body > .task-sub { margin-top: 24px; }
 .task-chapter-body > .task-sub:first-child { margin-top: 0; }
 .task-chapter[data-dim="true"] .task-body, .task-chapter[data-dim="true"] .task-who .agent-name { color: var(--t2); }
@@ -208,6 +207,13 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-msg .task-attachment-list { margin-left: 32px; margin-top: 12px; }
 .task-replies, .task-answer { display: grid; gap: 16px; margin: 16px 0 0 32px; padding-left: 16px; border-left: 1px solid var(--hair-2); }
 .task-replies .task-body, .task-answer .task-body { padding-left: 32px; }
+/* A reply whose parent is folded: the parent's first line, then the reply, on the reply rail. */
+.task-lone { display: grid; gap: 8px; margin-left: 32px; padding-left: 16px; border-left: 1px solid var(--hair-2); }
+.task-lone .task-body { padding-left: 32px; }
+.task-context { display: flex; align-items: baseline; gap: 6px; min-width: 0; margin: 0; color: var(--t3); font-size: var(--task-fs-12); }
+.task-context .agent-name { flex: none; color: var(--t2); }
+.task-context-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-live:focus { outline: none; }
 
 /* The brief folds after eight lines, with a fade. */
 .task-fold[data-open="false"] { max-height: 192px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, var(--t1) 55%, transparent); mask-image: linear-gradient(to bottom, var(--t1) 55%, transparent); }
@@ -223,6 +229,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-chatter { color: var(--t3); }
 .task-chatter summary { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; gap: 10px; min-height: 28px; list-style: none; cursor: pointer; border-radius: var(--radius-row); }
 .task-chatter summary::-webkit-details-marker { display: none; }
+.task-chatter-rows { display: grid; gap: 4px; margin-top: 4px; }
 .task-chatter summary:hover { color: var(--t2); }
 .task-chev { width: 14px; height: 14px; justify-self: center; }
 
@@ -243,10 +250,10 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-working { display: grid; gap: 8px; margin: 0; padding: 0 0 0 40px; list-style: none; color: var(--t2); }
 .task-typing { display: flex; align-items: center; gap: 10px; min-height: 28px; }
 .task-dots { display: inline-flex; align-items: center; }
-.task-dots i { display: inline-block; width: 4px; height: 4px; margin-right: 3px; border-radius: var(--task-r-pill); background: var(--t3); animation: task-blip 1.2s infinite ease-in-out; }
-.task-dots i:nth-child(2) { animation-delay: 0.15s; }
-.task-dots i:nth-child(3) { animation-delay: 0.3s; }
-@keyframes task-blip { 0%, 60%, 100% { opacity: 0.35; } 30% { opacity: 1; } }
+/* Static: nothing loops. The heartbeat's age says it is live. */
+.task-dots i { display: inline-block; width: 4px; height: 4px; margin-right: 3px; border-radius: var(--task-r-pill); background: var(--t3); opacity: 0.4; }
+.task-dots i:nth-child(2) { opacity: 0.7; }
+.task-dots i:nth-child(3) { opacity: 1; }
 
 /* Loading: skeleton rows, no spinner */
 .task-skeleton { display: grid; gap: 14px; }
@@ -274,7 +281,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   .task-chapter { column-gap: 12px; }
   .task-body, .task-replies .task-body, .task-answer .task-body { padding-left: 0; }
   .task-msg .task-attachment-list, .task-loc, .task-links, .task-tests { margin-left: 0; }
-  .task-replies, .task-answer { margin-left: 0; padding-left: 12px; }
+  .task-replies, .task-answer, .task-lone { margin-left: 0; padding-left: 12px; }
+  .task-lone .task-body { padding-left: 0; }
   .task-earlier > summary { margin-left: 0; }
   .task-anchor { width: 32px; height: 32px; }
 }

@@ -1,7 +1,7 @@
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { BEAT_LABEL } from "./beats";
-import { foldChapter, type Block, type Chapter } from "./chapters";
-import { EntryView, useMilestoneHref, type EntryContext } from "./entries";
+import { foldChapter, type Block, type Chapter, type Fold } from "./chapters";
+import { EntryView, LoneReply, useMilestoneHref, type EntryContext } from "./entries";
 import { formatRange } from "./format";
 import { ChevronDown, LinkIcon } from "./icons";
 
@@ -20,7 +20,13 @@ function Permalink({ taskId, anchor, label }: { taskId: string; anchor: string; 
  */
 function BlockView({ block, ctx }: { block: Block; ctx: EntryContext }): ReactElement {
   const { group } = block;
-  const entries = block.entries.map((entry, index) => <EntryView key={`${group.anchor}-${index}`} entry={entry} ctx={ctx} />);
+  const entries = block.items.map((item) =>
+    item.type === "entry" ? (
+      <EntryView key={item.key} entry={item.entry} ctx={ctx} />
+    ) : (
+      <LoneReply key={item.key} event={item.event} parent={item.parent} answer={item.answer} ctx={ctx} />
+    ),
+  );
   if (block.mark === "wrap") {
     return (
       <div id={group.anchor} tabIndex={-1} className="task-mark" data-target={ctx.target === group.anchor}>
@@ -42,11 +48,35 @@ function BlockView({ block, ctx }: { block: Block; ctx: EntryContext }): ReactEl
   );
 }
 
+const blocks = (list: Block[], ctx: EntryContext) => list.map((block) => <BlockView key={block.key} block={block} ctx={ctx} />);
+
+/**
+ * The "N earlier events" disclosure. Its events mount only while it is open, so a long history costs
+ * nothing until asked for. A deep link or a file link to something inside opens it.
+ */
+function Earlier({ fold, ctx }: { fold: Fold; ctx: EntryContext }): ReactElement {
+  const wanted = (ctx.target != null && fold.hiddenAnchors.includes(ctx.target)) || (ctx.reveal != null && fold.hiddenEvents.includes(ctx.reveal.id));
+  // The reader's own toggle wins until the next deep link or file link.
+  const [toggled, setToggled] = useState<{ cause: unknown; open: boolean } | null>(null);
+  const cause = ctx.reveal ?? ctx.target;
+  const open = toggled !== null && toggled.cause === cause ? toggled.open : wanted || (toggled?.open ?? false);
+  return (
+    <details className="task-earlier" open={open} onToggle={(event) => {
+      const now = event.currentTarget.open;
+      if (now !== open) setToggled({ cause, open: now });
+    }}>
+      <summary>
+        <ChevronDown className="task-icon task-earlier-chev" />
+        {fold.hiddenCount === 1 ? "1 earlier event" : `${fold.hiddenCount} earlier events`}
+      </summary>
+      {open && <div className="task-earlier-body">{blocks(fold.hidden, ctx)}</div>}
+    </details>
+  );
+}
+
 function ChapterView({ chapter, ctx, dim, owner }: { chapter: Chapter; ctx: EntryContext; dim: boolean; owner: boolean }): ReactElement {
   const fold = foldChapter(chapter);
   const label = BEAT_LABEL[chapter.beat];
-  const openFold = ctx.target != null && fold.hiddenAnchors.includes(ctx.target);
-  const blocks = (list: Block[], key: string) => list.map((block, index) => <BlockView key={`${key}-${index}`} block={block} ctx={ctx} />);
   return (
     <section
       className="task-chapter"
@@ -66,17 +96,9 @@ function ChapterView({ chapter, ctx, dim, owner }: { chapter: Chapter; ctx: Entr
           <Permalink taskId={ctx.taskId} anchor={chapter.anchor} label={label} />
         </h3>
         <div className="task-chapter-body">
-          {blocks(fold.before, "b")}
-          {fold.hiddenCount > 0 && (
-            <details className="task-earlier" open={openFold}>
-              <summary>
-                <ChevronDown className="task-icon task-earlier-chev" />
-                {fold.hiddenCount === 1 ? "1 earlier event" : `${fold.hiddenCount} earlier events`}
-              </summary>
-              <div className="task-earlier-body">{blocks(fold.hidden, "h")}</div>
-            </details>
-          )}
-          {blocks(fold.after, "a")}
+          {blocks(fold.before, ctx)}
+          {fold.hiddenCount > 0 && <Earlier fold={fold} ctx={ctx} />}
+          {blocks(fold.after, ctx)}
         </div>
       </div>
     </section>
