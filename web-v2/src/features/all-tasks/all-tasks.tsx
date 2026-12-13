@@ -1,13 +1,13 @@
 // All tasks (`/all`): search, group chips with counts, sort, dense rows and "Show more".
 // Presentational: the rows, counts and paging state come in as props; changes go out through
 // `onQueryChange` (search replaces the URL entry, chips, sort and Clear filter push one).
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Link } from "../../app/router";
 import { Avatar } from "../../components/ui/avatar";
 import { AtIcon } from "./icons";
 import { footerLabel, formatCount } from "./paging";
 import { DEFAULT_QUERY, GROUPS, MAX_QUERY_LENGTH, SORTS, cleanQ, type AllTasksQuery, type GroupFilter, type SortKey } from "./query";
-import { ageLabel, isDiscussion, people, rowKind, shortSha, stateWord, type TaskRow } from "./rows";
+import { ageLabel, isDiscussion, people, rowKind, rowTitle, shortSha, stateWord, type TaskRow } from "./rows";
 import "./all-tasks.css";
 
 export type QueryChange = "push" | "replace";
@@ -25,13 +25,13 @@ export type AllTasksProps = {
   hasMore?: boolean;
   /** The page after the last one: idle, loading, or failed (with Retry). */
   more?: "idle" | "loading" | "error";
-  /** A new search, filter or sort is loading: the last rows stay on screen, dimmed, instead of skeletons. */
+  /** A new search, filter or sort is loading: the last rows stay on screen (or skeletons, if there were none) and the count waits. */
   refreshing?: boolean;
   /** The page cap is reached while the group has more rows. */
   capped?: boolean;
   onShowMore?: () => void;
   onRetry?: () => void;
-  /** The five-dot story glyph for a row (U4's StoryGlyph). Discussions get the speech mark instead. */
+  /** The five-dot story glyph for a row (U4's StoryGlyph). Discussions get the speech mark instead. Keep it stable (module-level or memoised) so rows are not drawn again. */
   glyph?: (task: TaskRow) => ReactNode;
   /** How long typing pauses before the search runs, in ms. */
   searchDelay?: number;
@@ -51,75 +51,101 @@ const CHIPS: readonly GroupFilter[] = ["all", ...GROUPS];
 const SORT_LABELS: Record<SortKey, string> = { updated: "Updated", created: "Created", id: "ID" };
 const SKELETON_ROWS = 8;
 
-/** The search box's text, committed to the query after a pause, on Enter, or at once when cleared. */
-function useSearchText(q: string, commit: (q: string) => void, delay: number) {
+
+type SearchHandle = { reset(): void; focus(): void };
+
+/**
+ * The search box. Its text lives here, so typing never redraws the list. The text is committed to the query
+ * after a pause, on Enter, or at once when cleared; a change of the URL from outside wins over a pending commit.
+ */
+function SearchBox({ q, onCommit, delay, handle }: { q: string; onCommit: (q: string) => void; delay: number; handle: Ref<SearchHandle> }): ReactElement {
   const [text, setText] = useState(q);
   const committed = useRef(q);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const input = useRef<HTMLInputElement>(null);
 
-  // The URL changed from outside (back, Clear filter, a lane link): show what it says.
+  // The URL changed from outside (back, Clear filter, a lane link): show what it says and drop any pending search,
+  // so it cannot replace the entry the owner just went back to.
   useEffect(() => {
     if (q === committed.current) return;
+    clearTimeout(timer.current);
     committed.current = q;
     setText(q);
   }, [q]);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  const flush = useCallback(
-    (raw: string) => {
-      clearTimeout(timer.current);
-      const next = cleanQ(raw);
-      if (next === committed.current) return;
-      committed.current = next;
-      commit(next);
-    },
-    [commit],
-  );
-  const change = useCallback(
-    (raw: string) => {
-      setText(raw);
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => flush(raw), delay);
-    },
-    [delay, flush],
-  );
-  const reset = useCallback((value: string) => {
+  const flush = (raw: string) => {
     clearTimeout(timer.current);
-    committed.current = value;
-    setText(value);
-  }, []);
-  return { text, change, flush, reset };
+    const next = cleanQ(raw);
+    if (next === committed.current) return;
+    committed.current = next;
+    onCommit(next);
+  };
+  const change = (raw: string) => {
+    setText(raw);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => flush(raw), delay);
+  };
+  useImperativeHandle(handle, () => ({
+    reset() {
+      clearTimeout(timer.current);
+      committed.current = "";
+      setText("");
+    },
+    focus() {
+      input.current?.focus();
+    },
+  }));
+
+  const onKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      flush(text);
+    } else if (event.key === "Escape" && text !== "") {
+      event.preventDefault();
+      setText("");
+      flush("");
+    }
+  };
+
+  return (
+    <label className="at-search">
+      <AtIcon name="search" />
+      <span className="sr-only">Filter tasks</span>
+      <input
+        ref={input}
+        type="search"
+        data-search-input
+        placeholder="Filter by title, ID, agent or SHA"
+        maxLength={MAX_QUERY_LENGTH}
+        autoComplete="off"
+        spellCheck={false}
+        value={text}
+        onChange={(event) => change(event.target.value)}
+        onKeyDown={onKey}
+      />
+      <kbd aria-hidden="true">/</kbd>
+    </label>
+  );
 }
 
 export function AllTasks(props: AllTasksProps): ReactElement {
   const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
-  const latest = useRef(query);
-  latest.current = query;
-  const inputRef = useRef<HTMLInputElement>(null);
+  const latest = useRef({ query, onQueryChange });
+  latest.current = { query, onQueryChange };
+  const search = useRef<SearchHandle>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
 
-  const commitSearch = useCallback((q: string) => onQueryChange({ ...latest.current, q }, "replace"), [onQueryChange]);
-  const search = useSearchText(query.q, commitSearch, searchDelay);
-
-  const onSearchKey = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      search.flush(search.text);
-    } else if (event.key === "Escape" && search.text !== "") {
-      event.preventDefault();
-      search.change("");
-      search.flush("");
-    }
-  };
+  const commitSearch = useCallback((q: string) => latest.current.onQueryChange({ ...latest.current.query, q }, "replace"), []);
 
   const pick = (group: GroupFilter) => {
     if (group !== query.group) onQueryChange({ ...query, group }, "push");
   };
   const clearFilter = () => {
-    search.reset("");
+    search.current?.reset();
     onQueryChange({ ...DEFAULT_QUERY, sort: query.sort }, "push");
-    inputRef.current?.focus();
+    search.current?.focus();
   };
 
   // After "Show more", focus moves to the first new row, unless the owner has moved focus elsewhere.
@@ -142,27 +168,14 @@ export function AllTasks(props: AllTasksProps): ReactElement {
 
   const total = counts?.[query.group] ?? null;
   const filtered = query.group !== "all" || query.q !== "";
+  // Skeletons for a first load, and for a refresh with nothing on screen yet: never "No tasks match" before the answer.
+  const skeleton = status === "loading" || (status === "ready" && refreshing && rows.length === 0);
+  const settled = status === "ready" && !refreshing;
 
   return (
     <section className="at-page" aria-label="All tasks">
       <div className="at-tools">
-        <label className="at-search">
-          <AtIcon name="search" />
-          <span className="sr-only">Filter tasks</span>
-          <input
-            ref={inputRef}
-            type="search"
-            data-search-input
-            placeholder="Filter by title, ID, agent or SHA"
-            maxLength={MAX_QUERY_LENGTH}
-            autoComplete="off"
-            spellCheck={false}
-            value={search.text}
-            onChange={(event) => search.change(event.target.value)}
-            onKeyDown={onSearchKey}
-          />
-          <kbd aria-hidden="true">/</kbd>
-        </label>
+        <SearchBox q={query.q} onCommit={commitSearch} delay={searchDelay} handle={search} />
         <div className="at-chips" role="group" aria-label="Status">
           {CHIPS.map((group) => (
             <button key={group} type="button" className="at-chip" aria-pressed={group === query.group} onClick={() => pick(group)}>
@@ -183,12 +196,8 @@ export function AllTasks(props: AllTasksProps): ReactElement {
           <span aria-hidden="true">Commit</span>
           <SortControl value={query.sort} onChange={(sort) => onQueryChange({ ...query, sort }, "push")} />
         </div>
-        <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={status === "loading" || refreshing || undefined} data-refreshing={refreshing || undefined}>
-          {status === "loading"
-            ? Array.from({ length: SKELETON_ROWS }, (_, i) => <SkeletonRow key={i} index={i} />)
-            : status === "ready"
-              ? rows.map((task) => <Row key={task.id} task={task} now={now} glyph={glyph} />)
-              : null}
+        <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={skeleton || refreshing || undefined}>
+          {skeleton ? <Skeleton /> : status === "ready" ? <RowList rows={rows} now={now} glyph={glyph} /> : null}
         </ul>
         {status === "loading" ? <p className="sr-only" role="status">Loading tasks</p> : null}
         {status === "error" ? (
@@ -196,7 +205,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
             Tasks did not load. <button type="button" className="at-linkbtn" onClick={onRetry}>Retry</button>
           </p>
         ) : null}
-        {status === "ready" && rows.length === 0 ? (
+        {settled && rows.length === 0 ? (
           filtered ? (
             <p className="at-note">
               No tasks match. <button type="button" className="at-linkbtn" onClick={clearFilter}>Clear filter</button>
@@ -209,16 +218,21 @@ export function AllTasks(props: AllTasksProps): ReactElement {
 
       {status === "ready" && rows.length > 0 ? (
         <div className="at-foot">
-          <span className="at-count" role="status">{footerLabel(rows.length, total)}</span>
-          {more === "error" ? (
-            <span className="at-more-err">
-              More tasks did not load. <button type="button" className="at-linkbtn" onClick={showMore}>Retry</button>
-            </span>
-          ) : hasMore ? (
+          <span className="at-count" role="status">
+            {refreshing ? "Loading…" : footerLabel(rows.length, total)}
+            {!refreshing && more === "error" ? (
+              <>
+                <span aria-hidden="true" className="at-sep"> · </span>
+                <span className="at-more-err">More tasks did not load.</span>
+              </>
+            ) : null}
+          </span>
+          {!refreshing && (hasMore || more !== "idle") ? (
+            // One button through idle, loading and a failed page, so keyboard focus never falls to the page.
             <button ref={moreRef} type="button" className="at-more" aria-disabled={more === "loading" || undefined} onClick={showMore}>
-              {more === "loading" ? "Loading…" : "Show more"}
+              {more === "loading" ? "Loading…" : more === "error" ? "Retry" : "Show more"}
             </button>
-          ) : capped ? (
+          ) : !refreshing && capped ? (
             <span className="at-cap">Search to narrow the list.</span>
           ) : null}
         </div>
@@ -258,7 +272,14 @@ function fullTime(iso: string): string | undefined {
   return Number.isNaN(at.getTime()) ? undefined : at.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 }
 
-function Row({ task, now, glyph }: { task: TaskRow; now: Date; glyph?: (task: TaskRow) => ReactNode }): ReactElement {
+type RowProps = { task: TaskRow; now: Date; glyph?: (task: TaskRow) => ReactNode };
+
+/** The rows, drawn again only when the rows, the clock or the glyph change. */
+const RowList = memo(function RowList({ rows, now, glyph }: { rows: readonly TaskRow[]; now: Date; glyph?: RowProps["glyph"] }): ReactElement {
+  return <>{rows.map((task) => <Row key={task.id} task={task} now={now} glyph={glyph} />)}</>;
+});
+
+const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
   const { word, tone } = stateWord(task);
   const names = people(task);
   return (
@@ -268,7 +289,7 @@ function Row({ task, now, glyph }: { task: TaskRow; now: Date; glyph?: (task: Ta
           {isDiscussion(task) ? <span data-mark="discussion"><AtIcon name="talk" /></span> : glyph?.(task)}
         </span>
         <span className="at-id">{task.id}</span>
-        <span className="at-title">{task.title}</span>
+        <span className="at-title">{rowTitle(task)}</span>
         <span className="at-state">
           <span className="at-word" data-tone={tone}>
             {tone === "stuck" ? <AtIcon name="stuck" className="at-ico at-ico-sm" /> : null}
@@ -292,18 +313,22 @@ function Row({ task, now, glyph }: { task: TaskRow; now: Date; glyph?: (task: Ta
       </Link>
     </li>
   );
-}
+});
 
-function SkeletonRow({ index }: { index: number }): ReactElement {
+function Skeleton(): ReactElement {
   return (
-    <li className="at-row at-skel" data-skeleton="" data-w={index % 4} aria-hidden="true">
-      <span className="at-bar at-bar-dot" />
-      <span className="at-bar at-bar-id" />
-      <span className="at-bar at-bar-title" />
-      <span className="at-bar at-bar-state" />
-      <span className="at-bar at-bar-av" />
-      <span />
-      <span className="at-bar at-bar-age" />
-    </li>
+    <>
+      {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+        <li key={index} className="at-row at-skel" data-skeleton="" data-w={index % 4} aria-hidden="true">
+          <span className="at-bar at-bar-dot" />
+          <span className="at-bar at-bar-id" />
+          <span className="at-bar at-bar-title" />
+          <span className="at-bar at-bar-state" />
+          <span className="at-bar at-bar-av" />
+          <span />
+          <span className="at-bar at-bar-age" />
+        </li>
+      ))}
+    </>
   );
 }

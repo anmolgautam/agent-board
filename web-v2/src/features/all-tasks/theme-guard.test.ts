@@ -48,3 +48,7 @@ it("has no colour literal", () => {
 it("never injects HTML", () => {
   expect(offenders(/innerHTML|dangerouslySetInnerHTML|outerHTML|insertAdjacentHTML/)).toEqual([]);
 });
+
+it("never uses the legacy --accent tokens, which are outside the frozen names", () => {
+  expect(offenders(/var\(--accent/, /\.(css|tsx)$/).filter((line) => !line.startsWith("./preview"))).toEqual([]);
+});

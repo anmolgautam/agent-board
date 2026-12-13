@@ -91,6 +91,28 @@ describe("search", () => {
     rerender(<AllTasks {...props} query={DEFAULT_QUERY} />);
     expect(input.value).toBe("");
   });
+
+  it("drops a pending search when the URL changes from outside, so Back is not overwritten", () => {
+    vi.useFakeTimers();
+    const { rerender, props, onQueryChange } = setup();
+    const input = screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter tasks" });
+    fireEvent.change(input, { target: { value: "draft" } });
+    rerender(<AllTasks {...props} query={{ ...DEFAULT_QUERY, q: "restored" }} />);
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(input.value).toBe("restored");
+    expect(onQueryChange).not.toHaveBeenCalled();
+  });
+
+  it("does not render the rows again while the owner types", () => {
+    vi.useFakeTimers();
+    const glyph = vi.fn(() => <i />);
+    setup({ glyph });
+    const calls = glyph.mock.calls.length;
+    expect(calls).toBe(13);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter tasks" }), { target: { value: "fol" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter tasks" }), { target: { value: "fold" } });
+    expect(glyph.mock.calls.length).toBe(calls);
+  });
 });
 
 describe("group chips", () => {
@@ -169,8 +191,30 @@ describe("rows", () => {
     expect(links[13]?.dataset.kind).toBe("cancelled");
     expect(links[0]?.dataset.kind).toBe("open");
     expect(within(links[1]!).getByText("Asks you").dataset.tone).toBe("owner");
-    expect(within(links[10]!).getByText("Stuck").closest("[data-tone]")?.getAttribute("data-tone")).toBe("stuck");
+    expect(within(links[10]!).getByText("Claim expired").closest("[data-tone]")?.getAttribute("data-tone")).toBe("stuck");
     expect(within(links[0]!).getByText("Build").dataset.tone).toBe("plain");
+  });
+
+  it("shows Asks you only for owner-next, and a neutral Blocked for a task blocked on someone else", () => {
+    const blocked = { ...MOCK_ROWS[1]!, owner_next: false };
+    setup({ rows: [blocked, MOCK_ROWS[2]!] });
+    const [first, second] = rowLinks();
+    expect(within(first!).getByText("Blocked").dataset.tone).toBe("plain");
+    expect(within(first!).queryByText("Asks you")).toBeNull();
+    expect(within(second!).getByText("Asks you").dataset.tone).toBe("owner");
+  });
+
+  it("shows the task ID as the title when the title is blank", () => {
+    setup({ rows: [{ ...MOCK_ROWS[6]!, id: "T300", title: "  " }] });
+    expect(rowLinks()[0]?.querySelector(".at-title")?.textContent).toBe("T300");
+  });
+
+  it("does not render unchanged rows again when only the footer changes", () => {
+    const glyph = vi.fn(() => <i />);
+    const { rerender, props } = setup({ glyph });
+    const calls = glyph.mock.calls.length;
+    rerender(<AllTasks {...props} glyph={glyph} more="loading" />);
+    expect(glyph.mock.calls.length).toBe(calls);
   });
 
   it("draws the five-dot glyph through the slot, and the speech mark for a discussion", () => {
@@ -205,11 +249,22 @@ describe("paging", () => {
     expect(onShowMore).not.toHaveBeenCalled();
   });
 
-  it("says when a page did not load and retries it", () => {
+  it("says when a page did not load, in a status region, and retries it", () => {
     const { onShowMore } = setup({ more: "error" });
-    expect(screen.getByText("More tasks did not load.")).toBeTruthy();
+    expect(screen.getByText("More tasks did not load.").closest("[role='status']")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onShowMore).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps focus on the same button through loading and a failed page", () => {
+    const { rerender, props } = setup();
+    const more = screen.getByRole("button", { name: "Show more" });
+    more.focus();
+    fireEvent.click(more);
+    rerender(<AllTasks {...props} more="loading" />);
+    rerender(<AllTasks {...props} more="error" />);
+    expect(document.activeElement).toBe(more);
+    expect(more.textContent).toBe("Retry");
   });
 
   it("moves focus to the first new row when the page lands", () => {
@@ -233,13 +288,21 @@ describe("paging", () => {
 });
 
 describe("states", () => {
-  it("keeps the last rows on screen, dimmed, while a new search or filter loads", () => {
-    setup({ refreshing: true });
+  it("keeps the last rows on screen at full contrast while a new search or filter loads, and says it is loading", () => {
+    setup({ refreshing: true, query: { ...DEFAULT_QUERY, group: "stuck" } });
     const list = screen.getByRole("list", { name: "Tasks" });
     expect(list.getAttribute("aria-busy")).toBe("true");
-    expect(list.hasAttribute("data-refreshing")).toBe(true);
+    expect(list.hasAttribute("data-refreshing")).toBe(false);
     expect(rowLinks()).toHaveLength(14);
     expect(document.querySelectorAll("[data-skeleton]")).toHaveLength(0);
+    expect(screen.queryByText("14 of 1")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Loading…");
+  });
+
+  it("does not say no tasks match before the new result arrives", () => {
+    setup({ refreshing: true, rows: [], hasMore: false, query: { ...DEFAULT_QUERY, q: "zzz" } });
+    expect(screen.queryByText("No tasks match.")).toBeNull();
+    expect(document.querySelectorAll("[data-skeleton]").length).toBeGreaterThan(5);
   });
 
   it("asks the owner to narrow the search at the page cap", () => {
