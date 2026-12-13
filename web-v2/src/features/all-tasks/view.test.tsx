@@ -1,0 +1,199 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ViewRoute } from "../../app/view-route";
+import { DataProvider, type TaskSummary } from "../../data";
+import { taskServer } from "./fixtures";
+import { AllTasksView, type AllTasksViewProps } from "./view";
+
+function task(n: number, extra: Partial<TaskSummary> = {}): TaskSummary {
+  return {
+    board: "web", id: `T${n}`, title: `Task ${n}`, state: "building", builder: "claude-builder", reviewer: null,
+    latest_event_at: new Date(Date.UTC(2026, 11, 1) + n * 60_000).toISOString(), latest_event_id: `e-${n}`,
+    task_group: null, merged_commit: null, owner_next: false, ...extra,
+  };
+}
+/** T<count> first: with sort=updated, newer task numbers are newer updates. */
+const board = (count: number) => Array.from({ length: count }, (_, i) => task(count - i));
+
+function routeFor(search: string, navigate = vi.fn()): ViewRoute {
+  return { params: {}, search: new URLSearchParams(search), hash: "", navigate };
+}
+
+function mount(rows: TaskSummary[], search = "", props: Partial<AllTasksViewProps> = {}) {
+  const { server, adapter } = taskServer(rows);
+  const navigate = vi.fn();
+  const view = (s: string, extra: Partial<AllTasksViewProps> = {}): ReactElement => (
+    <DataProvider adapter={adapter}>
+      <AllTasksView board="web" route={routeFor(s, navigate)} {...props} {...extra} />
+    </DataProvider>
+  );
+  const result = render(view(search));
+  return { ...result, server, navigate, rerenderAt: (s: string, extra?: Partial<AllTasksViewProps>) => result.rerender(view(s, extra)) };
+}
+
+const ids = (): string[] => [...document.querySelectorAll("[data-nav-row] .at-id")].map((node) => node.textContent ?? "");
+const footer = (): string => document.querySelector(".at-count")?.textContent ?? "";
+const showMore = () => screen.getByRole("button", { name: "Show more" });
+
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+beforeEach(() => {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  window.history.replaceState(null, "", "/");
+});
+
+describe("the read", () => {
+  it("asks for the URL's group, search and sort, 50 rows at a time", async () => {
+    const { server } = mount(board(3), "group=in_motion&q=Task&sort=created");
+    await waitFor(() => expect(ids()).toHaveLength(3));
+    expect(server.calls[0]).toEqual({ board: "web", group: "in_motion", q: "Task", sort: "created", limit: 50 });
+    expect(screen.getByRole("button", { name: /In motion/ }).getAttribute("aria-pressed")).toBe("true");
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("Task");
+    expect((screen.getByRole("combobox", { name: "Sort" }) as HTMLSelectElement).value).toBe("created");
+  });
+
+  it("always sends the sort, and leaves out the All group and an empty search", async () => {
+    const { server } = mount(board(2));
+    await waitFor(() => expect(ids()).toEqual(["T2", "T1"]));
+    expect(server.calls[0]).toEqual({ board: "web", sort: "updated", limit: 50 });
+  });
+
+  it("shows the chip counts and the group total from the read", async () => {
+    mount([...board(60), task(70, { state: "stale" }), task(71, { state: "done", merged_commit: "abcdef1234" })]);
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    expect(within(screen.getByRole("button", { name: /^All/ })).getByText("62")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /Stuck/ })).getByText("1")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /Done/ })).getByText("1")).toBeTruthy();
+    expect(footer()).toBe("50 of 62");
+  });
+
+  it("reads the app URL itself when the shell gives no route", async () => {
+    window.history.replaceState(null, "", "/all?group=stuck");
+    const { server, adapter } = taskServer([task(1, { state: "stale" }), task(2)]);
+    render(<DataProvider adapter={adapter}><AllTasksView board="web" /></DataProvider>);
+    await waitFor(() => expect(ids()).toEqual(["T1"]));
+    expect(server.calls[0]).toMatchObject({ group: "stuck", sort: "updated" });
+  });
+
+  it("passes rows to the glyph slot, except discussions, which keep the speech mark", async () => {
+    const glyph = vi.fn((row: TaskSummary) => <i data-glyph={row.id} />);
+    mount([task(2), task(1, { task_group: "discussion" })], "", { glyph });
+    await waitFor(() => expect(ids()).toEqual(["T2", "T1"]));
+    expect(document.querySelector('[data-glyph="T2"]')).not.toBeNull();
+    expect(document.querySelector('[data-glyph="T1"]')).toBeNull();
+    expect(document.querySelector('[data-mark="discussion"]')).not.toBeNull();
+  });
+});
+
+describe("the URL", () => {
+  it("pushes a chip or sort change and replaces the entry for a search", async () => {
+    const { navigate } = mount(board(2));
+    await waitFor(() => expect(ids()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: /Stuck/ }));
+    expect(navigate).toHaveBeenLastCalledWith({ search: "group=stuck" }, { replace: false });
+    fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), { target: { value: "id" } });
+    expect(navigate).toHaveBeenLastCalledWith({ search: "sort=id" }, { replace: false });
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "fold" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(navigate).toHaveBeenLastCalledWith({ search: "q=fold" }, { replace: true });
+  });
+
+  it("starts paging again for a new filter, keeping the last rows on screen until it answers", async () => {
+    const { server, rerenderAt } = mount([...board(60), task(70, { state: "done" })]);
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    fireEvent.click(showMore());
+    await waitFor(() => expect(ids()).toHaveLength(61));
+    const release = server.hold();
+    rerenderAt("group=done");
+    await waitFor(() => expect(server.calls.at(-1)).toEqual({ board: "web", group: "done", sort: "updated", limit: 50 }));
+    expect(ids()).toHaveLength(61);
+    expect(screen.getByRole("list", { name: "Tasks" }).getAttribute("aria-busy")).toBe("true");
+    expect(footer()).toBe("Loading…");
+    act(() => release());
+    await waitFor(() => expect(ids()).toEqual(["T70"]));
+    expect(footer()).toBe("1 of 1");
+  });
+
+  it("starts again for another board", async () => {
+    const { server, rerenderAt } = mount(board(3));
+    await waitFor(() => expect(ids()).toHaveLength(3));
+    rerenderAt("", { board: "other" });
+    await waitFor(() => expect(server.calls.at(-1)).toEqual({ board: "other", sort: "updated", limit: 50 }));
+  });
+});
+
+describe("paging", () => {
+  it("reads the next cursor on Show more and stops at the end", async () => {
+    const { server } = mount(board(120));
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    fireEvent.click(showMore());
+    await waitFor(() => expect(ids()).toHaveLength(100));
+    expect(server.calls[1]).toMatchObject({ before: expect.any(String), sort: "updated", limit: 50 });
+    expect(footer()).toBe("100 of 120");
+    fireEvent.click(showMore());
+    await waitFor(() => expect(ids()).toHaveLength(120));
+    expect(new Set(ids()).size).toBe(120);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("re-follows the cursor chain on a refresh, so a task added above a list read to its end skips nothing", async () => {
+    const { server } = mount(board(100));
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    fireEvent.click(showMore());
+    await waitFor(() => expect(ids()).toHaveLength(100));
+    server.rows.unshift(task(101));
+    act(() => {
+      setVisibility("hidden");
+      setVisibility("visible");
+    });
+    await waitFor(() => expect(ids()).toHaveLength(101), { timeout: 4000 });
+    expect(new Set(ids()).size).toBe(101);
+    expect(ids()[0]).toBe("T101");
+    expect(ids()).toContain("T51");
+    expect(ids().at(-1)).toBe("T1");
+  });
+
+  it("says when the first page failed, and Retry reads it again", async () => {
+    const { adapter, server } = taskServer(board(2));
+    server.fail("head");
+    render(<DataProvider adapter={adapter}><AllTasksView board="web" route={routeFor("")} /></DataProvider>);
+    await screen.findByText(/Tasks did not load/);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(ids()).toEqual(["T2", "T1"]), { timeout: 3000 });
+  });
+
+  it("says when the next page failed, and Retry reads that cursor again", async () => {
+    const { server } = mount(board(70));
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    const cursorCall = server.calls.length;
+    server.fail("next");
+    fireEvent.click(showMore());
+    await screen.findByText("More tasks did not load.");
+    expect(server.calls.length).toBe(cursorCall + 1);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(ids()).toHaveLength(70), { timeout: 3000 });
+    expect(screen.queryByText("More tasks did not load.")).toBeNull();
+  });
+});
+
+describe("the clock", () => {
+  it("moves row ages on once a minute", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(Date.UTC(2026, 11, 1) + 2 * 60_000 + 30_000));
+    mount([task(2)]);
+    await waitFor(() => expect(ids()).toEqual(["T2"]));
+    expect(screen.getByText("now")).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(60_000));
+    expect(screen.getByText("1m")).toBeTruthy();
+  });
+});

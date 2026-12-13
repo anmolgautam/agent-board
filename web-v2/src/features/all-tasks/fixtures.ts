@@ -1,6 +1,6 @@
-// The mock's All tasks rows (#tasks and #busy) as task-list read data. Tests and the preview page use them;
-// the app never imports this file.
-import type { TaskSummary } from "../../data";
+// The mock's All tasks rows (#tasks and #busy) as task-list read data, and a stand-in task-list read over them.
+// Tests and the preview page use them; the app never imports this file.
+import { ApiError, type ReadAdapter, type TaskGroup, type TaskPage, type TaskSummary, type TasksQuery } from "../../data";
 
 /** The moment the fixture ages are measured from. */
 export const FIXTURE_NOW = new Date("2026-12-13T13:00:00Z");
@@ -88,4 +88,78 @@ export function busyBoard(total = 167): TaskSummary[] {
     );
   }
   return rows;
+}
+
+/** The Needs you group comes only from `owner_next`, as the read's own predicate does. */
+export function groupOf(task: TaskSummary): TaskGroup {
+  if (task.owner_next === true && task.state !== "done" && task.state !== "cancelled") return "needs_you";
+  if (task.state === "stale") return "stuck";
+  if (task.state === "done" || task.state === "cancelled" || task.state === "ready") return task.state;
+  return task.task_group === "discussion" ? "discussions" : "in_motion";
+}
+
+const GROUP_KEYS: TaskGroup[] = ["needs_you", "ready", "in_motion", "stuck", "discussions", "done", "cancelled"];
+const idNumber = (task: TaskSummary): number => Number(task.id.slice(1));
+const sortValue = (task: TaskSummary, sort: TasksQuery["sort"]): string =>
+  sort === "updated" ? task.latest_event_at ?? "" : String(idNumber(task)).padStart(9, "0");
+
+function matches(task: TaskSummary, q: string): boolean {
+  const needle = q.toLowerCase();
+  return [task.id, task.title, task.builder ?? "", task.reviewer ?? "", task.merged_commit ?? ""].some((field) => field.toLowerCase().includes(needle));
+}
+
+/**
+ * A stand-in task-list read: filter before limit, group counts scoped to the search, and keyset cursors of
+ * (sort key, task ID), so a page before a cursor never changes but the head moves when tasks change.
+ * `rows` is live: change it and the next read sees it. `hold()` parks reads until released; `fail(page)` makes
+ * the next read of the head page, or of any later page, fail with a non-retryable error.
+ */
+export function taskServer(initial: TaskSummary[]) {
+  const server = {
+    rows: [...initial],
+    calls: [] as TasksQuery[],
+    gate: null as Promise<void> | null,
+    failures: new Set<"head" | "next">(),
+    hold(): () => void {
+      let release = () => {};
+      server.gate = new Promise((resolve) => {
+        release = () => {
+          server.gate = null;
+          resolve();
+        };
+      });
+      return release;
+    },
+    fail(page: "head" | "next"): void {
+      server.failures.add(page);
+    },
+    async tasks(query: TasksQuery = {}): Promise<TaskPage> {
+      server.calls.push(query);
+      if (server.gate !== null) await server.gate;
+      if (server.failures.delete(query.before === undefined ? "head" : "next")) throw new ApiError(400, "invalid_input", "The read failed.");
+      const sort = query.sort ?? "id";
+      const searched = server.rows.filter((task) => matches(task, query.q ?? ""));
+      const counts = Object.fromEntries([["all", searched.length], ...GROUP_KEYS.map((group) => [group, searched.filter((task) => groupOf(task) === group).length])]);
+      const key = (task: TaskSummary) => `${sortValue(task, sort)}|${String(idNumber(task)).padStart(9, "0")}`;
+      const order = searched
+        .filter((task) => query.group === undefined || groupOf(task) === query.group)
+        .sort((a, b) => key(b).localeCompare(key(a)));
+      const after = query.before === undefined ? order : order.filter((task) => key(task) < (query.before ?? ""));
+      const limit = query.limit ?? 50;
+      const items = after.slice(0, limit);
+      const last = items[items.length - 1];
+      return {
+        items,
+        next_cursor: after.length > limit && last !== undefined ? key(last) : null,
+        group_counts: counts as TaskPage["group_counts"],
+      };
+    },
+  };
+  const refuse = () => Promise.reject(new ApiError(404, "not_found", "Not served here."));
+  const adapter: ReadAdapter = {
+    tasks: (query) => server.tasks(query),
+    overview: refuse, lane: refuse, taskDetail: refuse, thread: refuse, activity: refuse,
+    presence: refuse, pending: refuse, boards: refuse, session: refuse, bootstrap: refuse,
+  };
+  return { server, adapter };
 }
