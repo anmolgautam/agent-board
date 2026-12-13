@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import subprocess
 
+from agent_board.store_repo import head
 from helpers_server import CHANNEL
 from conftest import OWNER, REVIEWER, add_worktree, init_committed_git
 from test_cli import BOARD, CLI, _env
@@ -72,6 +73,7 @@ def test_serve_bootstraps_owner_and_preserves_token_on_restart(tmp_path):
 def test_pilot_sample_with_crash_before_ack_and_cause_replay(tmp_path):
     worktree = tmp_path / "ctx-t2"
     init_committed_git(worktree)
+    initial_commit = head(worktree)
     brief = tmp_path / "brief.md"
     brief.write_text("Clear old tool results", encoding="utf-8")
 
@@ -102,10 +104,10 @@ def test_pilot_sample_with_crash_before_ack_and_cause_replay(tmp_path):
         answer = cli.data(COORDINATOR, "decision", "answer", ask["data"]["decision_id"], "--relayed", "overall")
         assert answer["id"] in {event["id"] for event in
                                 cli.data(BUILDER, "wait", "--for-me", "--timeout", "0")["entries"]}
-        request = cli.data(BUILDER, "review", "request", task, "--commit", "a1b2c30",
+        request = cli.data(BUILDER, "review", "request", task, "--commit", initial_commit,
                            "--cause", answer["id"])
         cli.ok(BUILDER, "ack", answer["id"])
-        verdict = cli.data(REVIEWER, "review", "verdict", task, "--commit", "a1b2c30",
+        verdict = cli.data(REVIEWER, "review", "verdict", task, "--commit", initial_commit,
                            "--cause", request["id"], "findings",
                            "P1 clear.py:88 cancel mid-clear leaves half a note")
 
@@ -128,16 +130,19 @@ def test_pilot_sample_with_crash_before_ack_and_cause_replay(tmp_path):
         assert cli.data(BUILDER, "claim", "check", task)["id"] == claim["id"]
         redelivery = cli.data(BUILDER, "wait", "--for-me", "--timeout", "0")["entries"]
         assert redelivery == [verdict]
-        rerequest_args = ("review", "request", task, "--commit", "d4e5f60", "--cause", verdict["id"])
+        init_committed_git(worktree)
+        fixed_commit = head(worktree)
+        rerequest_args = ("review", "request", task, "--commit", fixed_commit, "--cause", verdict["id"])
         rerequest = cli.data(BUILDER, *rerequest_args)
         assert cli.data(BUILDER, *rerequest_args) == rerequest
         assert cli.data(BUILDER, "ack", verdict["id"])["results"][0]["acked"] == 1
         assert cli.data(BUILDER, "ack", verdict["id"])["results"][0]["acked"] == 0
-        passed = cli.data(REVIEWER, "review", "verdict", task, "--commit", "d4e5f60",
+        passed = cli.data(REVIEWER, "review", "verdict", task, "--commit", fixed_commit,
                           "--cause", rerequest["id"], "pass", "")
         merge_note = cli.data(COORDINATOR, "post", task,
-                              "Passed review at d4e5f60. Merge gate (CI, diff) is mine; @owner PR #NNN when ready.")
-        done = cli.data(COORDINATOR, "task", "done", task, "--merged", "d4e5f61", "--cause", passed["id"])
+                              f"Passed review at {fixed_commit}. Merge gate (CI, diff) is mine; @owner PR #NNN when ready.")
+        init_committed_git(worktree)
+        done = cli.data(COORDINATOR, "task", "done", task, "--merged", head(worktree), "--cause", passed["id"])
 
         expected = [
             (create, "task.create", "ready", [BUILDER, REVIEWER]),
@@ -178,6 +183,6 @@ def test_pilot_sample_with_crash_before_ack_and_cause_replay(tmp_path):
         old_check = cli.call(BUILDER, "claim", "check", followup)
         assert old_check.returncode == 3 and old_check.stderr.startswith("claim_lost")
         assert REPLACEMENT in old_check.stderr and str(replacement_tree.resolve()) in old_check.stderr
-        denied = cli.call(BUILDER, "review", "request", followup, "--commit", "a1b2c30")
+        denied = cli.call(BUILDER, "review", "request", followup, "--commit", initial_commit)
         assert denied.returncode == 3 and denied.stderr.startswith("claim_lost")
         cli.ok(BUILDER, "post", followup, "Handoff note")

@@ -294,7 +294,7 @@ def test_answer_with_attachment_round_trips_to_the_asker(cli, http_board, tmp_pa
 
 def test_review_verdict_with_attachment_round_trips_to_the_builder(cli, http_board, tmp_path: Path) -> None:
     task, claim = http_board.start()
-    commit = "a1b2c30"
+    commit = http_board.make_commit("Change with attached findings")
     review = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER, body={"claim_id": claim, "commit": commit})
     source = tmp_path / "findings.md"
     content = b"# Review findings\n"

@@ -166,9 +166,10 @@ def test_continuing_legacy_work_and_allocating_a_task(legacy):
         checkout.mkdir()
         session = store.resume(Session("lead", "test", "04" * 32), "codex", cwd=checkout)
         assert store.authenticate(session).name == "lead"
-        request = store.review_request("lead", "T5", "c-4", "abcdef2")
-        passed = store.verdict("reviewer", "T5", "abcdef2", "pass", "ok", cause=request.id)
-        store.mark_done("chief", "T5", merged="abcdef3", cause=passed.id)
+        commit = "a" * 40
+        request = store.review_request("lead", "T5", "c-4", commit)
+        passed = store.verdict("reviewer", "T5", commit, "pass", "ok", cause=request.id)
+        store.mark_done("chief", "T5", merged="b" * 40, cause=passed.id)
         assert store.verdict("reviewer", "T9", "abcdef0", "pass", "Reviewed", cause="e-33").id == "e-34"
         greatest = store._db.execute("SELECT max(id) FROM threads").fetchone()[0]
         created = store.create_task("chief", "A", "Next")

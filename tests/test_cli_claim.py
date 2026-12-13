@@ -100,7 +100,7 @@ def test_own_live_claim_outside_worktree_refuses_worktree_mismatch(cli, http_boa
 def test_own_paused_claim_is_checked_with_the_lease_paused(cli, http_board):
     task = http_board.create()["task_id"]
     cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
-    cli.ok(BUILDER, "review", "request", task, "--commit", "a1b2c30")
+    cli.ok(BUILDER, "review", "request", task, "--commit", http_board.make_commit("Change under review"))
     assert state(cli, task) == "in_review"
     line = cli.ok(BUILDER, "task", "claim", task)
     assert line.startswith(f"checked {task}") and line.endswith("lease_until=paused")

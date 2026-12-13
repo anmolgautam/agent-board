@@ -327,11 +327,12 @@ def test_join_restricts_existing_state_directory(cli):
 
 def test_verdict_text_names_the_reviewed_commit(cli, http_board):
     task, claim = http_board.start()
+    commit = http_board.make_commit("Change with findings")
     review = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER,
-                           body={"claim_id": claim, "commit": "a1b2c30"})
-    verdict = cli.ok(REVIEWER, "review", "verdict", task, "--commit", "a1b2c30",
+                           body={"claim_id": claim, "commit": commit})
+    verdict = cli.ok(REVIEWER, "review", "verdict", task, "--commit", commit,
                      "--cause", review["id"], "findings", "P1 details")
-    assert "verdict findings a1b2c30 P1 details" in verdict
+    assert f"verdict findings {commit} P1 details" in verdict
 
 
 def test_read_all_caps_large_threads_and_reports_truncation():

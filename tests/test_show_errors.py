@@ -175,17 +175,21 @@ def test_client_attaches_only_approved_why(monkeypatch):
     assert refused.value.details == {"why": "unknown_event"}
 
 
-def test_merge_and_pr_sha_refusals_say_bad_commit(board):
+def test_invalid_commit_refusals_use_the_reason_for_each_action(board):
     task, claim = board.start()
-    request = board.store.review_request(BUILDER, task, claim.id, "abcdef1")
-    passed = board.store.verdict(REVIEWER, task, "abcdef1", "pass", "Reviewed", cause=request.id)
+    commit = "a" * 40
+    request = board.store.review_request(BUILDER, task, claim.id, commit)
+    with pytest.raises(InvalidInput) as refused:
+        store_review.accept(board.store, COORDINATOR, task, "xyz", "Read the pool post")
+    assert refused.value.details["why"] == "commit_full_id_required"
+
+    passed = board.store.verdict(REVIEWER, task, commit, "pass", "Reviewed", cause=request.id)
     attempts = [
-        lambda: board.store.record_pr(BUILDER, task, url="https://github.com/example/board/pull/1", head="xyz"),
-        lambda: board.store.mark_merged(COORDINATOR, task, merge_sha="xyz"),
-        lambda: board.store.mark_done(COORDINATOR, task, merged="xyz", cause=passed.id),
-        lambda: store_review.accept(board.store, COORDINATOR, task, "xyz", "Read the pool post"),
+        (lambda: board.store.record_pr(BUILDER, task, url="https://github.com/example/board/pull/1", head="xyz"), "bad_commit"),
+        (lambda: board.store.mark_merged(COORDINATOR, task, merge_sha="xyz"), "commit_full_id_required"),
+        (lambda: board.store.mark_done(COORDINATOR, task, merged="xyz", cause=passed.id), "commit_full_id_required"),
     ]
-    for attempt in attempts:
+    for attempt, why in attempts:
         with pytest.raises(InvalidInput) as refused:
             attempt()
-        assert refused.value.details["why"] == "bad_commit"
+        assert refused.value.details["why"] == why

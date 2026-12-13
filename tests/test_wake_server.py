@@ -163,8 +163,9 @@ def stepped_board(monkeypatch, request):
 def test_review_reminder_and_receipt_through_actual_server_runtime(stepped_board):
     board, scheduler = stepped_board
     task, claim = board.start()
+    commit = board.make_commit("Change awaiting review")
     review = board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER,
-                      body={"commit": "abc1234", "claim_id": claim})
+                      body={"commit": commit, "claim_id": claim})
     board.ok("POST", "/ack", as_agent=REVIEWER, body={"event_ids": [review["id"]]})
     board.clock.advance(600)
     route = "/wait?timeout=0&type=pickup.nudge"
@@ -173,7 +174,7 @@ def test_review_reminder_and_receipt_through_actual_server_runtime(stepped_board
     nudge, = board.ok("GET", route, as_agent=REVIEWER)["entries"]
     assert nudge["cause"] == review["id"] and nudge["data"]["stage"] == 1
     board.ok("POST", "/ack", as_agent=REVIEWER, body={"event_ids": [nudge["id"]]})
-    receipt = board.ok("POST", f'/events/{review["id"]}/pickup', as_agent=REVIEWER, body={"commit": "abc1234"})
+    receipt = board.ok("POST", f'/events/{review["id"]}/pickup', as_agent=REVIEWER, body={"commit": commit})
     assert receipt["request"]["id"] == review["id"]
     seen, = board.ok("GET", "/wait?timeout=0&type=pickup", as_agent=BUILDER)["entries"]
     assert seen["id"] == receipt["receipt"]["id"]

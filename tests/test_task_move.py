@@ -413,7 +413,7 @@ def test_timely_write_before_expiry_preserves_claim(moving, operation):
         if operation == "renew":
             rival.renew(BUILDER, task, old.id)
         else:
-            rival.review_request(BUILDER, task, old.id, "abcdef0")
+            rival.review_request(BUILDER, task, old.id, head(board.worktree))
     board.clock.advance(1)
     denied("invalid_transition", move, moving)
     assert board.store.handoff(COORDINATOR, task).claim_id == old.id

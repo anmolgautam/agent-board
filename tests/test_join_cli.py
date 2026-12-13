@@ -87,8 +87,9 @@ def test_joined_agents_complete_review_over_socket(http_board, tmp_path):
     claim = run(builder, "task", "claim", task, "--worktree", str(http_board.repo))
     assert run(builder, "whoami")["saved_claims"][task]["claim_id"] == claim["id"]
     post = run(builder, "post", task, "ready")
-    review = run(builder, "review", "request", task, "--commit", "a1b2c30", "--cause", post["id"])
-    assert run(reviewer, "review", "verdict", task, "--commit", "a1b2c30", "--cause",
+    commit = http_board.make_commit("Change ready for review")
+    review = run(builder, "review", "request", task, "--commit", commit, "--cause", post["id"])
+    assert run(reviewer, "review", "verdict", task, "--commit", commit, "--cause",
                review["id"], "pass", "verified")["state"] == "passed_review"
 
 

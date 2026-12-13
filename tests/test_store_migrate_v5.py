@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from agent_board import store_migrate
+from agent_board import store_commit, store_migrate
 from agent_board.clock import FakeClock
 from agent_board.errors import BoardError
 from agent_board.store import Store
@@ -54,7 +54,9 @@ def test_v3_upgrades_directly_with_one_source_backup(legacy):
 def v4_board(tmp_path, monkeypatch):
     """Seed synthetic pre-upgrade data through the existing Store methods."""
     path = tmp_path / "v4.db"
-    with seed_v4(path, monkeypatch, clock=FakeClock(100)) as store:
+    with seed_v4(path, monkeypatch, clock=FakeClock(100)) as store, monkeypatch.context() as historical:
+        # These short IDs are data written before the full-ID requirement.
+        historical.setattr(store_commit, "normalize_commit", str.lower)
         store.join("lead-agent", "claude")
         store.join("builder", "codex")
         store.join("reviewer", "claude")
