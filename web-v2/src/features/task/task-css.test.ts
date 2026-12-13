@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 
-const css = ["task.css", "story-glyph.css"].map((name) => readFileSync(new URL(name, import.meta.url), "utf8")).join("\n");
+const css = ["task.css", "story-glyph.css", "review-trail.css"].map((name) => readFileSync(new URL(name, import.meta.url), "utf8")).join("\n");
 
 /** Every rule as [selector, declarations], comments removed and at-rule wrappers flattened. */
 function rules(text: string): [string, string][] {

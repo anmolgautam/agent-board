@@ -1,5 +1,6 @@
 import { AgentName } from "../../components/ui/agent-name";
 import { useMemo, type ReactElement, type ReactNode } from "react";
+import "./review-trail.css";
 import type { LandingStatus, ReviewOutcome, ReviewTrail, ReviewTrailLanding, ReviewTrailRound } from "./api-types";
 import { useMilestoneHref } from "./entries";
 import type { Entry, Story } from "./story-model";
