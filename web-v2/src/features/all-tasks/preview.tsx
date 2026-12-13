@@ -8,7 +8,7 @@ import "./preview-tokens.css";
 import "./preview.css";
 import { AllTasks, type AllTasksProps, type QueryChange } from "./all-tasks";
 import { BUSY_COUNTS, FIXTURE_NOW, MOCK_COUNTS, MOCK_ROWS, busyBoard } from "./fixtures";
-import { MAX_PAGES, hasMore, mergeRows, pagingFor, requestMore, type Paging } from "./paging";
+import { chainState, followChain, mergeRows, pagingFor, requestMore, settle, type Paging } from "./paging";
 import { GROUPS, PAGE_SIZE, allTasksSearch, cleanQ, parseAllTasksSearch, type AllTasksQuery, type TaskGroupKey } from "./query";
 import type { TaskRow } from "./rows";
 
@@ -22,10 +22,11 @@ function Glyph({ task }: { task: TaskRow }): ReactElement {
   if (task.state === "done") return <span className="pv-mini full"><i /><i /><i /><i /><i /></span>;
   if (task.state === "cancelled") return <span className="pv-mini muted"><i /><i /><i /><i /><i /></span>;
   const at = { ready: 0, building: 2, fixing: 2, stale: 2, blocked_owner: 1, in_review: 3, passed_review: 3 }[task.state];
+  const owner = task.owner_next === true;
   return (
     <span className="pv-mini">
       {[0, 1, 2, 3, 4].map((i) => (
-        <i key={i} className={i < at ? "d" : i === at ? (task.state === "blocked_owner" ? "o" : "c") : undefined} />
+        <i key={i} className={i < at ? "d" : i === at ? (owner ? "o" : "c") : undefined} />
       ))}
     </span>
   );
@@ -33,7 +34,7 @@ function Glyph({ task }: { task: TaskRow }): ReactElement {
 const glyph = (task: TaskRow) => <Glyph task={task} />;
 
 function groupOf(task: TaskRow): TaskGroupKey {
-  if (task.state === "blocked_owner") return "needs_you";
+  if (task.owner_next === true) return "needs_you";
   if (task.state === "stale") return "stuck";
   if (task.state === "done" || task.state === "cancelled" || task.state === "ready") return task.state;
   return task.task_group === "discussion" ? "discussions" : "in_motion";
@@ -82,41 +83,40 @@ function Live({ query, onQueryChange }: { query: AllTasksQuery; onQueryChange: A
   const key = JSON.stringify(["preview", query]);
   const [paging, setPaging] = useState<Paging>(() => pagingFor(key));
   const current = pagingFor(key, paging);
+  // The read cache, by query and cursor ("" is the head page).
   const [pages, setPages] = useState<Record<string, Page>>({});
-  const cursors: (string | undefined)[] = [undefined, ...current.more];
+  const head = pages[`${key}|`];
+  const chain = useMemo(() => followChain(head, current, (cursor) => pages[`${key}|${cursor}`]), [head, current, pages, key]);
+  const missing = head === undefined ? "" : chain.need;
   useEffect(() => {
-    for (const cursor of cursors) {
-      const id = `${key}|${cursor ?? ""}`;
-      if (pages[id] !== undefined) continue;
-      const timer = setTimeout(() => setPages((had) => ({ ...had, [id]: serve(board, query, cursor) })), 450);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  });
-  const loaded: (Page | undefined)[] = cursors.map((cursor) => pages[`${key}|${cursor ?? ""}`]);
-  const head = loaded[0];
-  const last = loaded[loaded.length - 1];
-  // While a new search or filter loads, the last list stays on screen, dimmed.
-  const [shown, setShown] = useState<{ rows: TaskRow[]; counts: Record<string, number> } | null>(null);
-  const fresh = head === undefined ? null : { rows: mergeRows(loaded), counts: head.group_counts };
+    if (missing === null) return undefined;
+    const timer = setTimeout(() => setPages((had) => ({ ...had, [`${key}|${missing}`]: serve(board, query, missing === "" ? undefined : missing) })), 450);
+    return () => clearTimeout(timer);
+  }, [missing, key, board, query]);
+
+  const rows = useMemo(() => mergeRows(chain.pages), [chain]);
+  // While a new search or filter loads, the last list stays on screen; while a page loads, the list grows after it.
+  const [shown, setShown] = useState<{ key: string; rows: TaskRow[]; counts: Record<string, number> } | null>(null);
   useEffect(() => {
-    if (fresh !== null) setShown(fresh);
-    // Only when a page lands or the query changes; `fresh` is rebuilt every render.
-  }, [key, pages, current.more.length]);
-  const view = fresh ?? shown;
+    if (!chain.complete || head === undefined) return;
+    setPaging(settle(current, chain));
+    setShown({ key, rows, counts: head.group_counts });
+  }, [chain, current, head, key, rows]);
+  const view = chain.complete && head !== undefined ? { rows, counts: head.group_counts } : shown;
+  const { hasMore, capped, loadingMore } = chainState(chain);
   return (
     <AllTasks
       query={query}
       onQueryChange={onQueryChange}
       rows={view?.rows ?? []}
       counts={view?.counts ?? null}
-      refreshing={fresh === null && shown !== null}
+      refreshing={head === undefined && shown !== null}
       status={view === null ? "loading" : "ready"}
       now={FIXTURE_NOW}
-      hasMore={hasMore(loaded) || (loaded.includes(undefined) && loaded.length > 1)}
-      more={loaded.length > 1 && last === undefined ? "loading" : "idle"}
-      capped={loaded.length >= MAX_PAGES && last?.next_cursor !== null}
-      onShowMore={() => setPaging(requestMore(current, last?.next_cursor ?? null))}
+      hasMore={hasMore}
+      more={loadingMore ? "loading" : "idle"}
+      capped={capped}
+      onShowMore={() => setPaging(requestMore(current))}
       glyph={glyph}
     />
   );

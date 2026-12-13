@@ -1,62 +1,162 @@
 import { describe, expect, it } from "vitest";
 import type { TaskSummary } from "../../data";
-import { MAX_PAGES, footerLabel, hasMore, mergeRows, pagingFor, requestMore, type PageLike } from "./paging";
+import { MAX_PAGES, chainState, followChain, footerLabel, mergeRows, pagingFor, requestMore, settle, type PageLike, type Paging } from "./paging";
 
 const task = (n: number): TaskSummary => ({
   board: "web", builder: null, id: `T${n}`, latest_event_at: null, latest_event_id: null, reviewer: null, state: "ready", title: `Task ${n}`,
 });
 const page = (ids: number[], next: string | null): PageLike => ({ items: ids.map(task), next_cursor: next });
+const range = (from: number, to: number): number[] => Array.from({ length: from - to + 1 }, (_, i) => from - i);
+
+/**
+ * A stand-in for the keyset read: `order` is the board in sort order (task numbers), pages of `size`,
+ * and the cursor names the last task of a page. A read is answered from the order as it is when it runs.
+ */
+function server(order: number[], size = 50) {
+  return {
+    order,
+    read(before?: string): PageLike {
+      const start = before === undefined ? 0 : order.indexOf(Number(before)) + 1;
+      const ids = order.slice(start, start + size);
+      const last = ids[ids.length - 1];
+      return page(ids, start + size < order.length && last !== undefined ? String(last) : null);
+    },
+  };
+}
+
+/** The container in miniature: a cache of reads by cursor, filled one missing link at a time. */
+function load(srv: ReturnType<typeof server>, paging: Paging, cache: Map<string, PageLike>, head: PageLike) {
+  let chain = followChain(head, paging, (cursor) => cache.get(cursor));
+  for (let guard = 0; chain.need !== null && guard < MAX_PAGES; guard++) {
+    cache.set(chain.need, srv.read(chain.need));
+    chain = followChain(head, paging, (cursor) => cache.get(cursor));
+  }
+  return { chain, paging: settle(paging, chain) };
+}
 
 describe("paging state", () => {
   it("starts with only the head page for a new key", () => {
-    expect(pagingFor("k1")).toEqual({ key: "k1", more: [] });
+    expect(pagingFor("k1")).toEqual({ key: "k1", depth: 1, end: false });
   });
 
-  it("resets the extra pages when the board, group, search or sort change", () => {
-    const state = requestMore(pagingFor("k1"), "c1");
+  it("resets when the board, group, search or sort change", () => {
+    const state = requestMore(pagingFor("k1"));
     expect(pagingFor("k1", state)).toBe(state);
-    expect(pagingFor("k2", state)).toEqual({ key: "k2", more: [] });
+    expect(pagingFor("k2", state)).toEqual({ key: "k2", depth: 1, end: false });
   });
 
-  it("asks for a cursor once", () => {
-    const once = requestMore(pagingFor("k"), "c1");
-    expect(once.more).toEqual(["c1"]);
-    expect(requestMore(once, "c1")).toBe(once);
-    expect(requestMore(once, null)).toBe(once);
-  });
-
-  it("stops at the page cap", () => {
+  it("asks for one more page at a time and stops at the cap", () => {
+    expect(requestMore(pagingFor("k")).depth).toBe(2);
     let state = pagingFor("k");
-    for (let i = 0; i < MAX_PAGES + 5; i++) state = requestMore(state, `c${i}`);
-    expect(state.more).toHaveLength(MAX_PAGES - 1);
+    for (let i = 0; i < MAX_PAGES + 5; i++) state = requestMore(state);
+    expect(state.depth).toBe(MAX_PAGES);
     expect(MAX_PAGES).toBe(20);
   });
 });
 
-describe("mergeRows", () => {
-  it("joins loaded pages in order", () => {
-    expect(mergeRows([page([5, 4], "a"), page([3, 2], "b")]).map((t) => t.id)).toEqual(["T5", "T4", "T3", "T2"]);
+describe("followChain", () => {
+  it("follows the current head's cursor, never a cursor from an older chain", () => {
+    const cache = new Map([["51", page(range(50, 1), null)]]);
+    const head = page(range(101, 52), "52");
+    const chain = followChain(head, { key: "k", depth: 2, end: false }, (cursor) => cache.get(cursor));
+    expect(chain.complete).toBe(false);
+    expect(chain.need).toBe("52");
+    expect(chain.cursors).toEqual(["52"]);
+    expect(chain.pages).toHaveLength(1);
   });
 
-  it("keeps the first copy of a task that moved up after a refresh", () => {
-    expect(mergeRows([page([9, 5], "a"), page([9, 4], null)]).map((t) => t.id)).toEqual(["T9", "T5", "T4"]);
+  it("is complete with nothing to fetch for the head alone", () => {
+    const chain = followChain(page([3, 2], "2"), pagingFor("k"), () => undefined);
+    expect(chain).toMatchObject({ complete: true, need: null, cursors: [] });
+    expect(chain.pages).toHaveLength(1);
   });
 
-  it("stops at the first page that has not loaded, so the list never has a gap", () => {
-    expect(mergeRows([page([5], "a"), undefined, page([1], null)]).map((t) => t.id)).toEqual(["T5"]);
+  it("waits for the head", () => {
+    expect(followChain(undefined, pagingFor("k"), () => undefined)).toMatchObject({ complete: false, need: null, pages: [] });
   });
 });
 
-describe("hasMore", () => {
-  it("is true when the last loaded page has a cursor and the cap is not reached", () => {
-    expect(hasMore([page([1], "a")])).toBe(true);
-    expect(hasMore([page([1], null)])).toBe(false);
-    expect(hasMore([])).toBe(false);
-    expect(hasMore([page([1], "a"), undefined])).toBe(false);
+describe("refresh while paged", () => {
+  it("keeps every task when a new one arrives above a fully loaded list (T101 over T100..T1)", () => {
+    const srv = server(range(100, 1));
+    const cache = new Map<string, PageLike>();
+    let paging = requestMore(pagingFor("k"));
+    ({ paging } = load(srv, paging, cache, srv.read()));
+    expect(paging.end).toBe(true);
+
+    srv.order.unshift(101);
+    const { chain } = load(srv, paging, cache, srv.read());
+    const ids = mergeRows(chain.pages).map((t) => t.id);
+    expect(ids).toHaveLength(101);
+    expect(ids).toContain("T51");
+    expect(new Set(ids).size).toBe(101);
+    expect(chainState(chain)).toEqual({ hasMore: false, capped: false, loadingMore: false });
   });
 
-  it("is false at the page cap", () => {
-    expect(hasMore(Array.from({ length: MAX_PAGES }, () => page([1], "a")))).toBe(false);
+  it("keeps every task once when an older task moves to the head", () => {
+    const srv = server(range(100, 1));
+    const cache = new Map<string, PageLike>();
+    let paging = requestMore(pagingFor("k"));
+    ({ paging } = load(srv, paging, cache, srv.read()));
+
+    srv.order.splice(srv.order.indexOf(30), 1);
+    srv.order.unshift(30);
+    const { chain } = load(srv, paging, cache, srv.read());
+    const ids = mergeRows(chain.pages).map((t) => t.id);
+    expect(ids[0]).toBe("T30");
+    expect(ids).toHaveLength(100);
+    expect(new Set(ids).size).toBe(100);
+  });
+
+  it("keeps offering Show more when the list was not read to its end", () => {
+    const srv = server(range(300, 1));
+    const cache = new Map<string, PageLike>();
+    let paging = requestMore(pagingFor("k"));
+    ({ paging } = load(srv, paging, cache, srv.read()));
+    expect(paging.end).toBe(false);
+    srv.order.unshift(301);
+    const { chain } = load(srv, paging, cache, srv.read());
+    expect(mergeRows(chain.pages)).toHaveLength(100);
+    expect(chainState(chain).hasMore).toBe(true);
+  });
+});
+
+describe("settle", () => {
+  it("remembers the depth reached and whether the list was read to its end", () => {
+    const paging = { key: "k", depth: 2, end: false };
+    const chain = followChain(page([2], "2"), paging, () => page([1], null));
+    expect(settle(paging, chain)).toEqual({ key: "k", depth: 2, end: true });
+  });
+
+  it("changes nothing while a link is missing", () => {
+    const paging = { key: "k", depth: 2, end: false };
+    expect(settle(paging, followChain(page([2], "2"), paging, () => undefined))).toBe(paging);
+  });
+});
+
+describe("chainState", () => {
+  it("offers more only when the chain is complete and its last page has a cursor", () => {
+    const paging = pagingFor("k");
+    expect(chainState(followChain(page([1], "a"), paging, () => undefined))).toEqual({ hasMore: true, capped: false, loadingMore: false });
+    expect(chainState(followChain(page([1], null), paging, () => undefined)).hasMore).toBe(false);
+  });
+
+  it("is loading more while a link of the chain is missing", () => {
+    const paging = { key: "k", depth: 2, end: false };
+    expect(chainState(followChain(page([1], "a"), paging, () => undefined))).toEqual({ hasMore: true, capped: false, loadingMore: true });
+  });
+
+  it("is capped at the page cap with more rows left", () => {
+    const paging = { key: "k", depth: MAX_PAGES, end: false };
+    const chain = followChain(page([1], "a"), paging, () => page([0], "a"));
+    expect(chain.pages).toHaveLength(MAX_PAGES);
+    expect(chainState(chain)).toEqual({ hasMore: false, capped: true, loadingMore: false });
+  });
+});
+
+describe("mergeRows", () => {
+  it("joins pages in order and keeps the first copy of a task", () => {
+    expect(mergeRows([page([9, 5], "a"), page([9, 4], null)]).map((t) => t.id)).toEqual(["T9", "T5", "T4"]);
   });
 });
 

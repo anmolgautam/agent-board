@@ -1,35 +1,76 @@
 // Paging for All tasks: a head page plus the older pages the owner asked for with "Show more".
-// Pure state, so the container only keeps `Paging` and the loaded pages.
+//
+// The read pages with keyset cursors, so when the head page refreshes every cursor behind it can move.
+// The state therefore keeps no cursors: it keeps how deep the owner has read (`depth`) and whether they
+// read to the end (`end`). Each refresh re-follows the chain from the current head, one page's
+// `next_cursor` to the next, so a cursor from an older chain is never reused and no task is skipped.
+// Reads for those cursors live in the container's cache; these functions only decide which ones it needs.
 import type { TaskSummary } from "../../data";
 
 export type PageLike = { items: readonly TaskSummary[]; next_cursor: string | null };
 
-/** `key` names the board, group, search and sort; `more` holds the cursors asked for after the head page. */
-export type Paging = { key: string; more: readonly string[] };
+/** `key` names the board, group, search and sort. `depth` is the pages asked for; `end` means the owner read to the end. */
+export type Paging = { key: string; depth: number; end: boolean };
+
+/** The pages of the current chain from the head, the cursors it reads, and the first cursor without a read. */
+export type Chain<P extends PageLike = PageLike> = { pages: P[]; cursors: string[]; need: string | null; complete: boolean };
 
 /** At most this many pages (1,000 rows) stay in the list; past that the owner narrows the search. */
 export const MAX_PAGES = 20;
 
 /** The paging for `key`: the current state when the key is the same, else only the head page. */
 export function pagingFor(key: string, state?: Paging): Paging {
-  return state !== undefined && state.key === key ? state : { key, more: [] };
+  return state !== undefined && state.key === key ? state : { key, depth: 1, end: false };
 }
 
-/** Ask for the page after `cursor`. A cursor is asked once, and never past the page cap. */
-export function requestMore(state: Paging, cursor: string | null): Paging {
-  if (cursor === null || state.more.includes(cursor) || state.more.length >= MAX_PAGES - 1) return state;
-  return { ...state, more: [...state.more, cursor] };
+/** Ask for one more page, never past the page cap. */
+export function requestMore(state: Paging): Paging {
+  return state.depth >= MAX_PAGES ? state : { ...state, depth: state.depth + 1 };
 }
 
 /**
- * The rows of the loaded pages in order. A task that moved up after a refresh keeps its first (newest) place.
- * The list stops at the first page that has not loaded, so it never shows a gap.
+ * Follow the chain from `head`: each page's `next_cursor` names the next read. It stops at the depth asked
+ * for (or, once the owner has read to the end, at the end, so new tasks above never push a loaded one out),
+ * at the page cap, or at the first cursor whose read is not in `pageFor` yet (`need`).
  */
-export function mergeRows<T extends TaskSummary>(pages: readonly ({ items: readonly T[] } | undefined)[]): T[] {
+export function followChain<P extends PageLike>(head: P | undefined, paging: Paging, pageFor: (cursor: string) => P | undefined): Chain<P> {
+  if (head === undefined) return { pages: [], cursors: [], need: null, complete: false };
+  const pages: P[] = [head];
+  const cursors: string[] = [];
+  for (let last = head; pages.length < MAX_PAGES && (paging.end || pages.length < paging.depth); ) {
+    const cursor = last.next_cursor;
+    if (cursor === null) break;
+    cursors.push(cursor);
+    const next = pageFor(cursor);
+    if (next === undefined) return { pages, cursors, need: cursor, complete: false };
+    pages.push(next);
+    last = next;
+  }
+  return { pages, cursors, need: null, complete: true };
+}
+
+/** After a complete chain: keep the depth reached, and note whether the list was read to its end. */
+export function settle(paging: Paging, chain: Chain): Paging {
+  if (!chain.complete) return paging;
+  const depth = Math.max(paging.depth, chain.pages.length);
+  const end = chain.pages[chain.pages.length - 1]?.next_cursor === null;
+  return depth === paging.depth && end === paging.end ? paging : { ...paging, depth, end };
+}
+
+/** What the footer offers: Show more, the cap note, or a page on its way. */
+export function chainState(chain: Chain): { hasMore: boolean; capped: boolean; loadingMore: boolean } {
+  const last = chain.pages[chain.pages.length - 1];
+  if (!chain.complete) return { hasMore: last !== undefined, capped: false, loadingMore: last !== undefined };
+  const open = last !== undefined && last.next_cursor !== null;
+  const atCap = chain.pages.length >= MAX_PAGES;
+  return { hasMore: open && !atCap, capped: open && atCap, loadingMore: false };
+}
+
+/** The rows of a chain in order. A task that moved up after a refresh keeps its first (newest) place. */
+export function mergeRows<T extends TaskSummary>(pages: readonly { items: readonly T[] }[]): T[] {
   const seen = new Set<string>();
   const rows: T[] = [];
   for (const page of pages) {
-    if (page === undefined) break;
     for (const task of page.items) {
       if (seen.has(task.id)) continue;
       seen.add(task.id);
@@ -37,12 +78,6 @@ export function mergeRows<T extends TaskSummary>(pages: readonly ({ items: reado
     }
   }
   return rows;
-}
-
-/** More rows exist: every page has loaded, the last one has a cursor and the cap is not reached. */
-export function hasMore(pages: readonly (PageLike | undefined)[]): boolean {
-  if (pages.length === 0 || pages.length >= MAX_PAGES || pages.includes(undefined)) return false;
-  return pages[pages.length - 1]?.next_cursor !== null;
 }
 
 /** A count with thousands separators, the same in every locale. */
