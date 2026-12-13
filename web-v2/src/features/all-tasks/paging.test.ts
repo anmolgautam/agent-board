@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskSummary } from "../../data";
-import { MAX_PAGES, chainState, needsNewerHead, followChain, footerLabel, mergeRows, pagingFor, requestMore, settle, type PageLike, type Paging } from "./paging";
+import { MAX_PAGES, chainState, judgeChain, followChain, footerLabel, mergeRows, pagingFor, requestMore, settle, type PageLike, type Paging } from "./paging";
 
 const task = (n: number): TaskSummary => ({
   board: "web", builder: null, id: `T${n}`, latest_event_at: null, latest_event_id: null, reviewer: null, state: "ready", title: `Task ${n}`,
@@ -188,25 +188,33 @@ describe("footerLabel", () => {
   });
 });
 
-describe("needsNewerHead", () => {
-  const head = { seq: 5, again: false };
-  it("waits for the head when an older page answered again after it", () => {
-    expect(needsNewerHead(head, [{ seq: 7, again: true }], 99, 100, true)).toBe(true);
-    expect(needsNewerHead(head, [{ seq: 7, again: true }], 100, 100, false)).toBe(true);
+describe("judgeChain", () => {
+  const head = 5;
+  const page = (seq: number, dropped = false) => ({ seq, dropped });
+
+  it("shows a chain whose pages answered after the head and add up", () => {
+    expect(judgeChain(head, [page(7)], 100, 100, true)).toEqual({ show: true, askHead: false, refollow: false });
+    expect(judgeChain(head, [page(7)], 100, 140, false)).toEqual({ show: true, askHead: false, refollow: false });
   });
 
-  it("accepts a first answer for a new cursor, and anything older than the head", () => {
-    expect(needsNewerHead(head, [{ seq: 7, again: false }], 100, 100, true)).toBe(false);
-    expect(needsNewerHead(head, [{ seq: 3, again: true }], 120, 100, true)).toBe(false);
+  it("asks the head again when a newer page dropped a task the head does not show", () => {
+    expect(judgeChain(head, [page(7, true)], 99, 100, true)).toEqual({ show: false, askHead: true, refollow: false });
+    expect(judgeChain(head, [page(7, true)], 99, 140, false)).toEqual({ show: false, askHead: true, refollow: false });
   });
 
-  it("waits for the head when a list read to its end after the head does not add up to the total", () => {
-    expect(needsNewerHead(head, [{ seq: 7, again: false }], 100, 101, true)).toBe(true);
-    expect(needsNewerHead(head, [{ seq: 7, again: false }], 100, 101, false)).toBe(false);
-    expect(needsNewerHead(head, [{ seq: 7, again: false }], 100, null, true)).toBe(false);
+  it("re-reads pages older than the head, showing them meanwhile only when nothing disagrees", () => {
+    expect(judgeChain(head, [page(3)], 100, 140, false)).toEqual({ show: true, askHead: false, refollow: true });
+    expect(judgeChain(head, [page(3)], 100, 99, true)).toEqual({ show: false, askHead: false, refollow: true });
+    expect(judgeChain(head, [page(3)], 100, 101, true)).toEqual({ show: false, askHead: false, refollow: true });
   });
 
-  it("never waits for a head page alone", () => {
-    expect(needsNewerHead(head, [], 3, 4, true)).toBe(false);
+  it("asks the head again when pages newer than it do not add up to its total", () => {
+    expect(judgeChain(head, [page(7)], 100, 101, true)).toEqual({ show: false, askHead: true, refollow: false });
+    expect(judgeChain(head, [page(3), page(7)], 100, 101, true)).toEqual({ show: false, askHead: true, refollow: true });
+  });
+
+  it("never judges a head page alone or a list with no total", () => {
+    expect(judgeChain(head, [], 3, 4, true).show).toBe(true);
+    expect(judgeChain(head, [page(7)], 100, null, true).show).toBe(true);
   });
 });

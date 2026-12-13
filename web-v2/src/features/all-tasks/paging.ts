@@ -60,19 +60,26 @@ export function settle(paging: Paging, chain: Chain): Paging {
   return depth === paging.depth && end === paging.end ? paging : { ...paging, depth, end };
 }
 
-/** When a read's data arrived (a counter shared by the head and the older pages), and whether it answered its cursor before. */
-export type Answer = { seq: number; again: boolean };
+/** When a page's data arrived (a counter shared with the head), and whether it lost a task the rest of the chain lacks. */
+export type PageAnswer = { seq: number; dropped: boolean };
+
+/** What to do with a whole chain: show it, read the head again, re-read the older pages behind the head. */
+export type Verdict = { show: boolean; askHead: boolean; refollow: boolean };
 
 /**
- * Whether a whole chain must wait for the head to answer again before it is shown. The pages are separate reads, so
- * an older page that answers again after the head can already miss a task that moved above it while the head still
- * shows the old order. A list read to its end that does not add up to the group total, with a page newer than the
- * head, is the same race seen in the counts. Pages older than the head never hold the list, so it cannot wait forever.
+ * Judge a whole chain. The pages are separate reads, so they can disagree:
+ * - a page that answered after the head and dropped a task the chain does not show may have lost a task that moved
+ *   above it while the head still shows the old order: the head is read again;
+ * - pages that answered before the head are re-read behind its current cursor;
+ * - a list read to its end must add up to the head's group total; if pages newer than the head do not, the head
+ *   is read again, and if older ones do not, they are re-read.
+ * The list is shown only when nothing disagrees. The caller bounds how often it acts on a verdict.
  */
-export function needsNewerHead(head: Answer, pages: readonly Answer[], rows: number, total: number | null, readToEnd: boolean): boolean {
-  const newer = pages.filter((page) => page.seq > head.seq);
-  if (newer.some((page) => page.again)) return true;
-  return readToEnd && total !== null && newer.length > 0 && rows !== total;
+export function judgeChain(headSeq: number, pages: readonly PageAnswer[], rows: number, total: number | null, readToEnd: boolean): Verdict {
+  const newer = pages.filter((page) => page.seq > headSeq);
+  const mismatch = readToEnd && pages.length > 0 && total !== null && rows !== total;
+  const askHead = newer.some((page) => page.dropped) || (mismatch && newer.length > 0);
+  return { show: !askHead && !mismatch, askHead, refollow: newer.length < pages.length };
 }
 
 /** What the footer offers: Show more, the cap note, or a page on its way. */

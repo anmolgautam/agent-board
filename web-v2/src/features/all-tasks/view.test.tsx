@@ -257,6 +257,98 @@ describe("paging", () => {
     expect(new Set(ids()).size).toBe(101);
   });
 
+  /** All but `except` are Ready; T`n` sorts by ID, newest number first. */
+  const readyBoard = (count: number, except: number[] = []) =>
+    Array.from({ length: count }, (_, i) => task(count - i, { state: except.includes(count - i) ? "building" : "ready" }));
+  /** Let React and the cache run for `ms`, in short steps so renders and effects are not held back. */
+  const pause = async (ms: number) => {
+    for (let waited = 0; waited < ms; waited += 100) await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  };
+  /** Reads made in a 2.5 s window after the repairs in progress have had 2.5 s to finish. */
+  const settled = async (server: { calls: unknown[] }) => {
+    await pause(2500);
+    const before = server.calls.length;
+    await pause(2500);
+    return server.calls.length - before;
+  };
+
+  it("holds a list read to its end until it adds up when a task joins the group, then stops reading", async () => {
+    const { server } = mount(readyBoard(101, [30]), "group=ready&sort=id");
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    fireEvent.click(showMore());
+    await waitFor(() => expect(footer()).toBe("100 of 100"));
+    const seen = await footersDuring(async () => {
+      server.rows.find((row) => row.id === "T30")!.state = "ready";
+      refreshAll();
+      await waitFor(() => expect(footer()).toBe("101 of 101"), { timeout: 4000 });
+    });
+    expect(gaps(seen)).toEqual([]);
+    expect(ids()).toContain("T30");
+    expect(await settled(server)).toBe(0);
+  }, 20_000);
+
+  it("re-reads the older pages when the newest head says a task left, then stops reading", async () => {
+    const { server } = mount(readyBoard(100), "group=ready&sort=id");
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    fireEvent.click(showMore());
+    await waitFor(() => expect(footer()).toBe("100 of 100"));
+    const release = server.hold("head");
+    const seen = await footersDuring(async () => {
+      const calls = server.calls.length;
+      refreshAll();
+      // The older page answers first; T30 is claimed before the head answers.
+      await waitFor(() => expect(server.calls.slice(calls).some((call) => call.before !== undefined)).toBe(true), { timeout: 3000 });
+      await pause(100);
+      server.rows.find((row) => row.id === "T30")!.state = "building";
+      act(() => release());
+      await waitFor(() => expect(footer()).toBe("99 of 99"), { timeout: 4000 });
+    });
+    expect(gaps(seen)).toEqual([]);
+    expect(ids()).not.toContain("T30");
+    expect(await settled(server)).toBe(0);
+  }, 20_000);
+
+  it("shows a change on a deep page soon after the head answers, reading the pages back to back", async () => {
+    const { server } = mount(readyBoard(300), "sort=id");
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    for (let shown = 100; shown <= 300; shown += 50) {
+      fireEvent.click(showMore());
+      await waitFor(() => expect(ids()).toHaveLength(shown));
+    }
+    server.rows.find((row) => row.id === "T3")!.title = "Renamed deep task";
+    await pause(1000);
+    const calls = server.calls.length;
+    // A fake clock, so the test counts queue slots rather than racing a busy machine. The shared cache refreshes
+    // one read a second: under 1 s, it reads the head and at most one older page. One re-read behind the head
+    // reads the five older pages back to back.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    refreshAll();
+    for (let step = 0; step < 18; step += 1) await act(() => vi.advanceTimersByTimeAsync(50));
+    // The head, then each older page once: no page read twice, none dropped half way.
+    expect(server.calls.slice(calls).map((call) => call.before ?? "head")).toHaveLength(6);
+    expect(screen.getByText("Renamed deep task")).toBeTruthy();
+    expect(ids()).toHaveLength(300);
+  }, 15_000);
+
+  it("says Could not refresh when the reads keep disagreeing, stops reading, and Retry reads again", async () => {
+    const { server } = mount(readyBoard(100), "sort=id");
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    fireEvent.click(showMore());
+    await waitFor(() => expect(footer()).toBe("100 of 100"));
+    server.skew = 1;
+    server.rows.find((row) => row.id === "T7")!.title = "Not shown while the counts disagree";
+    refreshAll();
+    await waitFor(() => expect(footer()).toContain("Could not refresh."), { timeout: 5000 });
+    expect(footer()).toContain("100 of 100");
+    expect(screen.queryByText("Not shown while the counts disagree")).toBeNull();
+    expect(await settled(server)).toBe(0);
+    expect(footer()).toContain("Could not refresh.");
+    server.skew = 0;
+    fireEvent.click(within(screen.getByRole("status")).getByRole("button", { name: "Retry" }));
+    await screen.findByText("Not shown while the counts disagree", undefined, { timeout: 4000 });
+    expect(footer()).toBe("100 of 100");
+  }, 20_000);
+
   it("says when the first page failed, and Retry reads it again", async () => {
     const { adapter, server } = taskServer(board(2));
     server.fail("head");
