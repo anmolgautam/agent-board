@@ -291,6 +291,40 @@ describe("the brief folds by the lines it renders to", () => {
   const links = (root: ParentNode) =>
     [...root.querySelectorAll<HTMLAnchorElement>("a[href]")].map((link) => `${link.textContent?.replace(/\u00a0↗$/, "")} -> ${link.getAttribute("href")}`);
 
+  /**
+   * Lays out `count` one-line paragraphs 24px tall with 8px between them. As in Chromium, text after
+   * a clamp that falls inside the body has no line boxes, so the full count exists only unclamped.
+   */
+  function paragraphs(count: number) {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("task-fold") ? count * 24 + (count - 1) * 8 : 0;
+    });
+    const styleFor = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) =>
+      element.classList.contains("task-fold") ? { lineHeight: "24px", fontSize: "15px" } as CSSStyleDeclaration : styleFor(element, pseudo));
+    vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+      const block = this.startContainer.parentElement?.closest("p");
+      const box = block?.closest(".task-fold");
+      if (!block || !box) return [] as unknown as DOMRectList;
+      const index = [...box.querySelectorAll("p")].indexOf(block);
+      const clamped = box.getAttribute("data-open") === "false" && !box.hasAttribute("data-measure");
+      if (clamped && index >= 8) return [] as unknown as DOMRectList;
+      return [new DOMRect(0, index * 32, 80, 24)] as unknown as DOMRectList;
+    });
+  }
+  const blocks = (count: number) => Array.from({ length: count }, (_, i) => `Paragraph ${i + 1}.`).join("\n\n");
+
+  it("counts rendered lines, not the space between paragraphs", async () => {
+    for (const [count, label] of [[7, null], [8, null], [9, "9 lines"], [12, "12 lines"]] as const) {
+      paragraphs(count);
+      await open({ events: [{ ...events[0], text: blocks(count) }], detail: { ...snapshot.detail, state: "ready" } });
+      const toggle = screen.queryByRole("button", { name: /Show full brief/ });
+      expect(toggle?.textContent ?? null, `${count} paragraphs`).toBe(label === null ? null : `Show full brief${label}`);
+      cleanup();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("keeps every link's label and destination when the brief collapses", async () => {
     const filler = Array.from({ length: 10 }, (_, i) => `Line ${i + 2}.`);
     const cases = [

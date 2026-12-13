@@ -4,7 +4,7 @@ import { BoardText } from "../../components/ui/board-text";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import { WordReveal } from "../../components/word-reveal";
 import { useBody } from "./body";
-import { briefLines, FOLD_LINES } from "./brief";
+import { briefLines, FOLD_LINES, renderedLines } from "./brief";
 import { useClipped } from "./clip";
 import { formatClock } from "./format";
 import { Chevron, Tick } from "./icons";
@@ -360,7 +360,12 @@ function StatusRow({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   );
 }
 
-/** The brief's rendered line count at its reading width, rechecked when a resize changes the wrap. */
+/**
+ * The brief's rendered line count at its reading width, rechecked when a resize changes the wrap.
+ * It counts text lines with the clamp lifted for the measurement (`data-measure`): a browser lays out
+ * no lines after a clamp that falls inside a block, and block margins are not lines. Without line
+ * boxes to count, it falls back to the height in lines, then to the source estimate.
+ */
 function useBriefLines(ref: RefObject<HTMLDivElement | null>, text: string): number {
   const [measured, setMeasured] = useState<{ text: string; lines: number } | null>(null);
   useLayoutEffect(() => {
@@ -368,9 +373,14 @@ function useBriefLines(ref: RefObject<HTMLDivElement | null>, text: string): num
     if (!element) return;
     const measure = () => {
       const line = Number.parseFloat(getComputedStyle(element).lineHeight);
-      // The clipped box keeps its full scroll height, so this counts every line, shown or not.
-      if (!(line > 0) || !element.scrollHeight) return;
-      const lines = Math.round(element.scrollHeight / line);
+      if (!(line > 0)) return;
+      // Lifted and restored in one task, before paint: the box never shows unclamped.
+      element.setAttribute("data-measure", "");
+      const counted = renderedLines(element);
+      const height = element.scrollHeight;
+      element.removeAttribute("data-measure");
+      const lines = counted > 0 ? counted : Math.round(height / line);
+      if (lines === 0) return;
       setMeasured((last) => (last?.text === text && last.lines === lines ? last : { text, lines }));
     };
     measure();
