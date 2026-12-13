@@ -58,6 +58,7 @@
 .task-byline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 12px; color: var(--t2); }
 .task-byline-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .task-byline .agent-name { color: inherit; font-weight: inherit; }
+.task-kind { display: inline-flex; align-items: center; gap: 6px; margin-right: 8px; padding-right: 16px; border-right: 1px solid var(--hair-2); line-height: 16px; color: var(--t2); }
 .task-next { margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--hair-2); line-height: 16px; color: var(--t2); }
 
 /* The story line: the one signature element. Nodes sit on the track at 0, 25, 50, 75 and 100 per cent. */

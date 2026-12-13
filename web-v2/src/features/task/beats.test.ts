@@ -152,6 +152,21 @@ describe("page beats", () => {
     expect(beats.nodes[4].fact).toEqual({ text: "54bddf8", mono: true });
   });
 
+  it("states the served merge SHA when the merge event is not in the loaded history", () => {
+    const beats = pageBeats({ detail: detail({ state: "done", next_to_act: null, close_basis: "merge_verified", merged_commit: "54bddf8aa11" }), story, events: snapshot.events });
+    expect(beats.tone).toBe("complete");
+    expect(beats.nodes[4].fact).toEqual({ text: "54bddf8", mono: true });
+  });
+
+  it("takes the owner tone from the served owner_next, not from the decision list", () => {
+    const decision = { decision_id: "D-12", event_id: "e-2150", options: [], question: "Ship it?", recommendation: "" };
+    const open = pageBeats({ detail: detail({ state: "blocked_owner", open_decisions: [decision], owner_next: true }), story, events: snapshot.events });
+    expect(open.tone).toBe("owner");
+    const served = pageBeats({ detail: detail({ state: "blocked_owner", open_decisions: [decision], owner_next: false }), story, events: snapshot.events });
+    expect(served.tone).toBe("normal");
+    expect(served.nodes.some((node) => node.fact?.owner === true)).toBe(false);
+  });
+
   it("shows a complete but muted line that says Closed for a close without merge", () => {
     const closed: BoardEvent = { id: "e-2150", type: "merge", at: "2026-12-04T01:00:00Z", author: "observer", reason: "", text: "Closed without merge" };
     const events = [...snapshot.events, closed];

@@ -1,5 +1,6 @@
 import type { TaskDetail, TaskState } from "./api-types";
 import { formatClock } from "./format";
+import { ownerNext } from "./next";
 import { reviewRounds } from "./review-rounds";
 import { eventNumber, isCloseWithoutMerge, type Story } from "./story-model";
 import type { BoardEvent, Stage } from "./types";
@@ -141,8 +142,10 @@ function historyFact(beat: Beat, input: PageBeatsInput, startAt: string | undefi
       return verdict === undefined ? undefined : { text: verdict.verdict === "pass" ? "Passed" : "Findings" };
     }
     case "merge": {
+      // The served merge commit holds even when the merge event is older than the loaded history.
       const merge = [...events].reverse().find((event) => event.type === "merge" && !isCloseWithoutMerge(event));
-      return merge?.sha === undefined ? undefined : { text: merge.sha.slice(0, 7), mono: true };
+      const sha = input.detail.merged_commit ?? merge?.sha;
+      return sha == null ? undefined : { text: sha.slice(0, 7), mono: true };
     }
   }
 }
@@ -164,7 +167,7 @@ function toneOf(detail: TaskDetail, events: readonly BoardEvent[]): LineTone {
     if (detail.close_basis != null) return "complete";
     return events.some(isCloseWithoutMerge) ? "closed" : "complete";
   }
-  return detail.open_decisions.length > 0 ? "owner" : "normal";
+  return ownerNext(detail) ? "owner" : "normal";
 }
 
 function inBoardOrder(events: readonly BoardEvent[]): BoardEvent[] {

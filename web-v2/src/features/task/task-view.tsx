@@ -7,8 +7,8 @@ import { pageBeats } from "./beats";
 import { useBody } from "./body";
 import { buildChapters } from "./chapters";
 import { DecisionCard } from "./decision-card";
-import { TaskHeader } from "./header";
-import { deriveNext, historyFacts, type Next } from "./next";
+import { isDiscussion, TaskHeader } from "./header";
+import { deriveNext, historyFacts, ownerNext as isOwnerNext, type Next } from "./next";
 import { filesOf, Properties, type FileRef } from "./properties";
 import type { TaskSource } from "./source";
 import { buildStory, workingNow, type Story } from "./story-model";
@@ -78,7 +78,7 @@ function useDeepLink(anchor: string | null, ready: boolean): void {
 function Decision({ detail, events, timeZone }: { detail: TaskDetail; events: readonly BoardEvent[]; timeZone?: string }): ReactElement | null {
   const render = useBody();
   const [decision, ...rest] = detail.open_decisions;
-  if (decision === undefined || detail.state === "done" || detail.state === "cancelled") return null;
+  if (decision === undefined || !isOwnerNext(detail)) return null;
   const ask = events.find((event) => event.id === decision.event_id);
   const verdict = detail.current_verdict;
   return (
@@ -151,8 +151,7 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
   const { detail, events } = state;
   const facts = historyFacts(detail, events);
   const next = deriveNext(detail, facts);
-  const finished = detail.state === "done" || detail.state === "cancelled";
-  const ownerNext = !finished && detail.open_decisions.length > 0;
+  const ownerNext = isOwnerNext(detail);
   const beats = pageBeats({ detail, story, events, timeZone });
   const pr = [...events].reverse().find((event) => event.type === "pr");
   return (
@@ -160,7 +159,7 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
       <div className="task-page">
         <article className="task-thread">
           <TaskHeader detail={detail} next={nextLine(detail, next, story, ownerNext)} />
-          <StoryLine beats={beats} taskId={taskId} />
+          {!isDiscussion(detail) && <StoryLine beats={beats} taskId={taskId} />}
           <Decision detail={detail} events={events} timeZone={timeZone} />
           <AttachmentPreviews key={taskId}>
             <Thread chapters={chapters} ctx={ctx} ownerNext={ownerNext} />

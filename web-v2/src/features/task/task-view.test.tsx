@@ -92,6 +92,27 @@ it("shows a decision that arrives live", async () => {
   expect(screen.getByRole("region", { name: "Your decision" }).textContent).toContain("Keep it?");
 });
 
+it("shows the decision card only when the server says the owner is next", async () => {
+  const ask: BoardEvent = { id: "e-2150", type: "ask", at: "2026-12-04T00:30:00Z", author: "observer", ref: "D-12", toOwner: true, text: "Ship it?" };
+  const decision = { decision_id: "D-12", event_id: "e-2150", options: [], question: "Ship it?", recommendation: "" };
+  const blocked = { ...snapshot.detail, state: "blocked_owner" as const, open_decisions: [decision] };
+  await open({ events: [...snapshot.events, ask], detail: { ...blocked, owner_next: false } });
+  expect(screen.queryByRole("region", { name: "Your decision" })).toBeNull();
+  expect(document.querySelector(".task-chapter[data-owner='true']")).toBeNull();
+  cleanup();
+  await open({ events: [...snapshot.events, ask], detail: { ...blocked, owner_next: true } });
+  expect(screen.getByRole("region", { name: "Your decision" })).toBeTruthy();
+});
+
+it("tells a discussion without the five-beat story line", async () => {
+  await open({ detail: { ...snapshot.detail, state: "building", task_group: "discussion" } });
+  expect(screen.queryByRole("list", { name: "Story" })).toBeNull();
+  expect(within(screen.getByRole("banner")).getByText("Discussion")).toBeTruthy();
+  cleanup();
+  await open({ detail: { ...snapshot.detail, state: "building", task_group: "web" } });
+  expect(screen.getByRole("list", { name: "Story" })).toBeTruthy();
+});
+
 it("nests the answer inside its question card", async () => {
   await open();
   const card = screen.getByRole("article", { name: "Question Q-140" });

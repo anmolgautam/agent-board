@@ -1,12 +1,7 @@
 import type { components } from "../../api/schema";
-import type { EventAttachment } from "../../data/types";
+import type { EventAttachment, OpenDecision, TaskDetail as DataTaskDetail, TaskState, VerdictEvent } from "../../data/types";
 
-/**
- * The slice of the T81 contract (4ef660f web-v2/src/api/schema.d.ts) that the task screen reads.
- * Copied here so this folder stands alone until the generated file is in the base branch; swap for
- * `components["schemas"][...]` imports then. Keep names identical to the schema.
- */
-export type TaskState = "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+export type { OpenDecision, TaskState, VerdictEvent };
 
 interface Base {
   attachments?: EventAttachment[];
@@ -31,6 +26,11 @@ export type SystemEventType =
   | "team.replaced"
   | "unknown";
 
+/**
+ * The public events the task screen reads. The shared data types narrow `task.done` to a merged
+ * commit; the board also records a close without merge (`merged_commit: null`, with a reason), so
+ * this union keeps that case. Every other member matches the generated schema.
+ */
 export type PublicEvent =
   | (Base & { type: "task.create" | "post"; payload: { text: string } })
   | (Base & { type: "review.request"; payload: { commit: string } })
@@ -49,33 +49,11 @@ export type PublicEvent =
   | (Base & { type: "task.done"; payload: { merged_commit: string | null; reason?: string } })
   | (Base & { type: SystemEventType; payload: Record<string, never> });
 
-export type VerdictEvent = Base & { type: "verdict"; payload: { commit: string; result: "findings" | "pass"; text: string } };
+type ServedDetail = components["schemas"]["TaskDetail"];
 
-export interface OpenDecision {
-  decision_id: string;
-  event_id: string;
-  options: string[];
-  question: string;
-  recommendation: string;
-}
-
-/** `components["schemas"]["TaskDetail"]`: the server's own workflow state for one task. */
-export interface TaskDetail {
-  board: string;
-  brief: string;
-  builder: string | null;
-  /** How a done task closed. Optional here so older fixtures stay valid; `closed_unmerged` is a close without merge. */
-  close_basis?: "merge_verified" | "lead_recorded" | "owner_signoff" | "closed_unmerged" | null;
-  coordinator: string | null;
-  current_verdict: VerdictEvent | null;
-  id: string;
-  latest_event_at: string | null;
-  latest_event_id: string | null;
-  next_to_act: string | null;
-  open_decisions: OpenDecision[];
-  open_findings: VerdictEvent[];
-  review_request_id: string | null;
-  reviewer: string | null;
-  state: TaskState;
-  title: string;
-}
+/**
+ * The task detail as the data layer reads it, plus the served facts the shared type does not name
+ * yet. They are optional so a detail from an older fixture still reads: `owner_next` (an open owner
+ * decision, the only source for the owner colour), `merged_commit`, `close_basis` and `task_group`.
+ */
+export type TaskDetail = DataTaskDetail & Partial<Pick<ServedDetail, "owner_next" | "merged_commit" | "close_basis" | "task_group">>;

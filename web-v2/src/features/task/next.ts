@@ -66,9 +66,18 @@ export function currentStage(detail: TaskDetail): Stage | null {
   }
 }
 
+/**
+ * The owner is next: the server's `owner_next` (an open owner decision on an open task) decides.
+ * A detail that does not carry the flag falls back to the same rule over its open decisions.
+ */
+export function ownerNext(detail: TaskDetail): boolean {
+  if (detail.owner_next !== undefined) return detail.owner_next;
+  return detail.state !== "done" && detail.state !== "cancelled" && detail.open_decisions.length > 0;
+}
+
 function ownerDecision(detail: TaskDetail): Next | null {
   const [first, ...rest] = detail.open_decisions;
-  if (first === undefined) return null;
+  if (first === undefined || !ownerNext(detail)) return null;
   const more = rest.length === 0 ? "" : ` and ${rest.length} more`;
   const recommended = first.recommendation === "" ? "" : ` Recommended: ${first.recommendation}`;
   return { lead: `Next: your answer to ${first.decision_id}${more}.`, detail: clamp(`${first.question}${recommended}`), needsOwner: true };

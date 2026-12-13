@@ -107,3 +107,11 @@ export function StopIcon({ className }: { className?: string }): ReactElement {
     </svg>
   );
 }
+
+export function TalkIcon({ className }: { className?: string }): ReactElement {
+  return (
+    <svg {...BASE} className={className}>
+      <path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z" />
+    </svg>
+  );
+}
