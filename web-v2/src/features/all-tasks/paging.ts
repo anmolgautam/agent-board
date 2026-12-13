@@ -60,6 +60,21 @@ export function settle(paging: Paging, chain: Chain): Paging {
   return depth === paging.depth && end === paging.end ? paging : { ...paging, depth, end };
 }
 
+/** When a read's data arrived (a counter shared by the head and the older pages), and whether it answered its cursor before. */
+export type Answer = { seq: number; again: boolean };
+
+/**
+ * Whether a whole chain must wait for the head to answer again before it is shown. The pages are separate reads, so
+ * an older page that answers again after the head can already miss a task that moved above it while the head still
+ * shows the old order. A list read to its end that does not add up to the group total, with a page newer than the
+ * head, is the same race seen in the counts. Pages older than the head never hold the list, so it cannot wait forever.
+ */
+export function needsNewerHead(head: Answer, pages: readonly Answer[], rows: number, total: number | null, readToEnd: boolean): boolean {
+  const newer = pages.filter((page) => page.seq > head.seq);
+  if (newer.some((page) => page.again)) return true;
+  return readToEnd && total !== null && newer.length > 0 && rows !== total;
+}
+
 /** What the footer offers: Show more, the cap note, or a page on its way. */
 export function chainState(chain: Chain): { hasMore: boolean; capped: boolean; loadingMore: boolean } {
   const last = chain.pages[chain.pages.length - 1];

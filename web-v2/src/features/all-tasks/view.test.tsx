@@ -180,6 +180,73 @@ describe("paging", () => {
     expect(ids().at(-1)).toBe("T1");
   });
 
+  /** Every footer the list showed while `run` went on. A list read to its end must always show "N of N". */
+  async function footersDuring(run: () => Promise<void>): Promise<string[]> {
+    const seen: string[] = [];
+    const observer = new MutationObserver(() => seen.push(`${ids().length}|${footer()}`));
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    try {
+      await run();
+    } finally {
+      observer.disconnect();
+    }
+    return seen;
+  }
+  const gaps = (seen: string[]) => seen.filter((entry) => {
+    const [shown, label] = entry.split("|");
+    const match = /^(\d+) of (\d+)$/.exec(label ?? "");
+    return match !== null && (match[1] !== shown || match[1] !== match[2]);
+  });
+  const refreshAll = () => act(() => {
+    setVisibility("hidden");
+    setVisibility("visible");
+  });
+
+  it("keeps the whole list while an older page refreshes before the head: no task drops out", async () => {
+    const { server } = mount(board(100));
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    fireEvent.click(showMore());
+    await waitFor(() => expect(ids()).toHaveLength(100));
+    const calls = server.calls.length;
+    // T30 is updated: it moves out of the older page and to the top, but the head answers last.
+    const moved = server.rows.find((row) => row.id === "T30")!;
+    moved.latest_event_at = new Date(Date.UTC(2026, 11, 2)).toISOString();
+    const release = server.hold("head");
+    const seen = await footersDuring(async () => {
+      refreshAll();
+      await waitFor(() => expect(server.calls.slice(calls).some((call) => call.before !== undefined)).toBe(true), { timeout: 3000 });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+      expect(ids()).toHaveLength(100);
+      expect(ids()).toContain("T30");
+      expect(footer()).toBe("100 of 100");
+      act(() => release());
+      await waitFor(() => expect(ids()[0]).toBe("T30"), { timeout: 4000 });
+    });
+    expect(gaps(seen)).toEqual([]);
+    expect(new Set(ids()).size).toBe(100);
+  });
+
+  it("checks a list read to its end against the group total before showing it", async () => {
+    const { server } = mount(board(100));
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    fireEvent.click(showMore());
+    await waitFor(() => expect(ids()).toHaveLength(100));
+    server.rows.unshift(task(101));
+    // After the head answers with T101, T30 moves up just before the older page is read: that page misses it.
+    server.onRead = (query) => {
+      if (query.before === undefined) return;
+      server.onRead = null;
+      server.rows.find((row) => row.id === "T30")!.latest_event_at = new Date(Date.UTC(2026, 11, 2)).toISOString();
+    };
+    const seen = await footersDuring(async () => {
+      refreshAll();
+      await waitFor(() => expect(ids()[0]).toBe("T30"), { timeout: 4000 });
+      await waitFor(() => expect(ids()).toHaveLength(101), { timeout: 4000 });
+    });
+    expect(gaps(seen)).toEqual([]);
+    expect(new Set(ids()).size).toBe(101);
+  });
+
   it("says when the first page failed, and Retry reads it again", async () => {
     const { adapter, server } = taskServer(board(2));
     server.fail("head");

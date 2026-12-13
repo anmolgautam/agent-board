@@ -116,7 +116,8 @@ function matches(task: TaskSummary, q: string): boolean {
 /**
  * A stand-in task-list read: filter before limit, group counts scoped to the search, and keyset cursors of
  * (sort key, task ID), so a page before a cursor never changes but the head moves when tasks change.
- * `rows` is live: change it and the next read sees it. `hold()` parks reads until released; `fail(page)` makes
+ * `rows` is live: change it and the next read sees it. `hold(page)` parks reads (all, or only the head page)
+ * until released; `onRead(read)` runs just before a read is served; `fail(page)` makes
  * the next read of the head page, or of any later page, fail with a non-retryable error.
  */
 export function taskServer(initial: TaskSummary[]) {
@@ -124,9 +125,12 @@ export function taskServer(initial: TaskSummary[]) {
     rows: [...initial],
     calls: [] as TasksQuery[],
     gate: null as Promise<void> | null,
+    gated: "all" as "all" | "head",
+    onRead: null as ((query: TasksQuery) => void) | null,
     failures: new Set<"head" | "next">(),
-    hold(): () => void {
+    hold(page: "all" | "head" = "all"): () => void {
       let release = () => {};
+      server.gated = page;
       server.gate = new Promise((resolve) => {
         release = () => {
           server.gate = null;
@@ -140,7 +144,8 @@ export function taskServer(initial: TaskSummary[]) {
     },
     async tasks(query: TasksQuery = {}): Promise<TaskPage> {
       server.calls.push(query);
-      if (server.gate !== null) await server.gate;
+      if (server.gate !== null && (server.gated === "all" || query.before === undefined)) await server.gate;
+      server.onRead?.(query);
       if (server.failures.delete(query.before === undefined ? "head" : "next")) throw new ApiError(400, "invalid_input", "The read failed.");
       const sort = query.sort ?? "id";
       const searched = server.rows.filter((task) => (query.board === undefined || task.board === query.board) && matches(task, query.q ?? ""));

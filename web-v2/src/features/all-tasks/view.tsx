@@ -10,7 +10,7 @@ import { useRoute, viewRouteOf } from "../../app/router";
 import type { ViewRoute } from "../../app/view-route";
 import { useTasks, type ReadResult, type TaskPage, type TaskSummary } from "../../data";
 import { AllTasks, type QueryChange } from "./all-tasks";
-import { chainState, followChain, mergeRows, pagingFor, requestMore, settle, type Paging } from "./paging";
+import { chainState, followChain, mergeRows, needsNewerHead, pagingFor, requestMore, settle, type Answer, type Paging } from "./paging";
 import { allTasksSearch, parseAllTasksSearch, tasksRead, type AllTasksQuery } from "./query";
 
 export type AllTasksViewProps = {
@@ -23,6 +23,7 @@ export type AllTasksViewProps = {
 };
 
 type PageRead = Pick<ReadResult<TaskPage>, "data" | "status" | "error" | "refresh">;
+type Reported = PageRead & Answer;
 type Report = (key: string, cursor: string, read: PageRead | undefined) => void;
 type Footer = { hasMore: boolean; capped: boolean };
 type Shown = { key: string; rows: TaskSummary[]; counts: Record<string, number> | null; depth: number; footer: Footer };
@@ -68,34 +69,67 @@ type BoardTasksProps = Required<Pick<AllTasksViewProps, "board">> & Pick<AllTask
   onQueryChange: (next: AllTasksQuery, how: QueryChange) => void;
 };
 
-/** One board's list: the head read, the cursor chain and the last whole list. */
-function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): ReactElement {
-  const now = useMinuteClock();
-
-  // The older pages' reads, by cursor, for the current board, filter, search and sort only.
-  const readKey = JSON.stringify([board, query.group, query.q, query.sort]);
-  const reports = useRef<{ key: string; map: Map<string, PageRead> }>({ key: readKey, map: new Map() });
+/**
+ * The head read and the cursor chain behind it for one board, filter, search and sort (`readKey`). `whole` is true
+ * only for a complete chain that is one consistent list; for an inconsistent one the head is asked again first.
+ * `older` holds the older pages' reads and must be rendered.
+ */
+function useTaskChain(board: string, query: AllTasksQuery, readKey: string, current: Paging) {
+  // Each new answer, head or older page, takes the next number, so the list can tell which read is newer.
+  const answers = useRef(0);
+  const reports = useRef<{ key: string; map: Map<string, Reported> }>({ key: readKey, map: new Map() });
   if (reports.current.key !== readKey) reports.current = { key: readKey, map: new Map() };
   const [version, bump] = useState(0);
   const report = useCallback<Report>((key, cursor, read) => {
     const current = reports.current;
     if (current.key !== key) return;
+    const before = current.map.get(cursor);
     if (read === undefined) current.map.delete(cursor);
-    else current.map.set(cursor, read);
+    else if (read.data !== undefined && read.data !== before?.data) current.map.set(cursor, { ...read, seq: ++answers.current, again: before?.data !== undefined });
+    else current.map.set(cursor, { ...read, seq: before?.seq ?? 0, again: before?.again ?? false });
     bump((value) => value + 1);
   }, []);
+  const readFor = (cursor: string): Reported | undefined => reports.current.map.get(cursor);
 
   const head = useTasks(tasksRead(board, query));
-  const [paging, setPaging] = useState<Paging>(() => pagingFor(readKey));
-  const current = useMemo(() => pagingFor(readKey, paging), [readKey, paging]);
+  const headAnswer = useRef<{ data: TaskPage | undefined; seq: number }>({ data: undefined, seq: 0 });
+  if (head.data !== headAnswer.current.data) headAnswer.current = { data: head.data, seq: ++answers.current };
   // `version` stands for the reports map, which changes in place.
   const chain = useMemo(
     () => followChain(head.data, current, (cursor) => reports.current.map.get(cursor)?.data),
     [head.data, current, version], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const rows = useMemo(() => mergeRows(chain.pages), [chain]);
-  const whole = chain.complete && head.data !== undefined;
   const counts = head.data?.group_counts ?? null;
+  const held = chain.complete && head.data !== undefined && needsNewerHead(
+    { seq: headAnswer.current.seq, again: false },
+    chain.cursors.slice(0, chain.pages.length - 1).map((cursor) => readFor(cursor) ?? { seq: 0, again: false }),
+    rows.length,
+    counts?.[query.group] ?? null,
+    chain.pages[chain.pages.length - 1]?.next_cursor === null,
+  );
+  // Ask the head once per answer it gave, so a hold always ends and never loops on one answer.
+  const askedHead = useRef(-1);
+  const { refresh: refreshHead } = head;
+  useEffect(() => {
+    if (!held || askedHead.current === headAnswer.current.seq) return;
+    askedHead.current = headAnswer.current.seq;
+    refreshHead();
+  }, [held, refreshHead]);
+
+  const older = chain.cursors.map((cursor) => (
+    <OlderPage key={`${readKey}|${cursor}`} readKey={readKey} board={board} query={query} cursor={cursor} report={report} />
+  ));
+  return { head, chain, rows, counts, whole: chain.complete && head.data !== undefined && !held, readFor, older };
+}
+
+/** One board's list: the paging, the last whole list, and what the footer offers. */
+function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): ReactElement {
+  const now = useMinuteClock();
+  const readKey = JSON.stringify([board, query.group, query.q, query.sort]);
+  const [paging, setPaging] = useState<Paging>(() => pagingFor(readKey));
+  const current = useMemo(() => pagingFor(readKey, paging), [readKey, paging]);
+  const { head, chain, rows, counts, whole, readFor, older } = useTaskChain(board, query, readKey, current);
 
   // The last whole list, so a refresh or a new filter never shows a list with a gap.
   const [shown, setShown] = useState<Shown | null>(null);
@@ -109,13 +143,13 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
   const headFailed = head.data === undefined && head.status === "error";
   const view = whole ? { rows, counts } : shown;
   const footer = whole ? chainState(chain) : same?.footer ?? { hasMore: false, capped: false };
-  const need = chain.need === null ? undefined : reports.current.map.get(chain.need);
+  const need = chain.need === null ? undefined : readFor(chain.need);
   // A page the owner asked for with Show more is on its way; a re-followed chain keeps the footer it had.
   const asked = !whole && same !== null && current.depth > same.depth;
   const more = need?.status === "error" ? "error" : asked ? "loading" : "idle";
 
   // A read that had answered and then failed to refresh keeps its rows; the footer says so and Retry asks again.
-  const stale = [head, ...chain.cursors.map((cursor) => reports.current.map.get(cursor))].filter(
+  const stale = [head, ...chain.cursors.map(readFor)].filter(
     (read): read is PageRead => read !== undefined && read.data !== undefined && read.status === "error",
   );
   const onRetry = () => {
@@ -130,9 +164,7 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
 
   return (
     <>
-      {chain.cursors.map((cursor) => (
-        <OlderPage key={`${readKey}|${cursor}`} readKey={readKey} board={board} query={query} cursor={cursor} report={report} />
-      ))}
+      {older}
       <AllTasks
         query={query}
         onQueryChange={onQueryChange}

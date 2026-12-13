@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskSummary } from "../../data";
-import { MAX_PAGES, chainState, followChain, footerLabel, mergeRows, pagingFor, requestMore, settle, type PageLike, type Paging } from "./paging";
+import { MAX_PAGES, chainState, needsNewerHead, followChain, footerLabel, mergeRows, pagingFor, requestMore, settle, type PageLike, type Paging } from "./paging";
 
 const task = (n: number): TaskSummary => ({
   board: "web", builder: null, id: `T${n}`, latest_event_at: null, latest_event_id: null, reviewer: null, state: "ready", title: `Task ${n}`,
@@ -185,5 +185,28 @@ describe("footerLabel", () => {
   it("falls back when the total is unknown", () => {
     expect(footerLabel(14, null)).toBe("14 tasks");
     expect(footerLabel(1, null)).toBe("1 task");
+  });
+});
+
+describe("needsNewerHead", () => {
+  const head = { seq: 5, again: false };
+  it("waits for the head when an older page answered again after it", () => {
+    expect(needsNewerHead(head, [{ seq: 7, again: true }], 99, 100, true)).toBe(true);
+    expect(needsNewerHead(head, [{ seq: 7, again: true }], 100, 100, false)).toBe(true);
+  });
+
+  it("accepts a first answer for a new cursor, and anything older than the head", () => {
+    expect(needsNewerHead(head, [{ seq: 7, again: false }], 100, 100, true)).toBe(false);
+    expect(needsNewerHead(head, [{ seq: 3, again: true }], 120, 100, true)).toBe(false);
+  });
+
+  it("waits for the head when a list read to its end after the head does not add up to the total", () => {
+    expect(needsNewerHead(head, [{ seq: 7, again: false }], 100, 101, true)).toBe(true);
+    expect(needsNewerHead(head, [{ seq: 7, again: false }], 100, 101, false)).toBe(false);
+    expect(needsNewerHead(head, [{ seq: 7, again: false }], 100, null, true)).toBe(false);
+  });
+
+  it("never waits for a head page alone", () => {
+    expect(needsNewerHead(head, [], 3, 4, true)).toBe(false);
   });
 });
