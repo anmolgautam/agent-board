@@ -10,6 +10,7 @@ from helpers_server import CHANNEL, http_board  # noqa: F401
 
 _THREAD = "11111111-2222-3333-4444-5555555589ab"
 _PENDING = {"agent": BUILDER, "state": "pending", "thread": "…89ab", "handshake": None}
+_APPROVAL_ROUTE = {"control_channel": CHANNEL, "approval_lead": COORDINATOR}
 
 
 def _setup(board):
@@ -101,7 +102,7 @@ def test_self_and_lead_disable_have_distinct_reenable_behavior(http_board, monke
     assert _post(http_board, "disable", COORDINATOR, agent=BUILDER) == {
         "agent": BUILDER, "state": "off", "approval": "revoked"
     }
-    assert _post(http_board, "enable", codex_thread=_THREAD) == _PENDING
+    assert _post(http_board, "enable", codex_thread=_THREAD) == {**_PENDING, **_APPROVAL_ROUTE}
 
 
 def test_self_disable_before_confirmation_requires_new_approval(http_board, monkeypatch):
@@ -110,7 +111,7 @@ def test_self_disable_before_confirmation_requires_new_approval(http_board, monk
     _post(http_board, "enable", codex_thread=_THREAD)
     _post(http_board, "approve", COORDINATOR, agent=BUILDER)
     assert _post(http_board, "disable") == {"agent": BUILDER, "state": "off", "approval": "revoked"}
-    assert _post(http_board, "enable", codex_thread=_THREAD) == _PENDING
+    assert _post(http_board, "enable", codex_thread=_THREAD) == {**_PENDING, **_APPROVAL_ROUTE}
 
 
 def test_parent_route_switch_agrees_with_show(http_board):
@@ -322,7 +323,10 @@ def test_terminal_registration_needs_matching_live_actor_and_reuses_handshake(st
         reader = workers.submit(_post, http_board, "channel/next", REVIEWER, **fields)
         assert registered.wait(2)
         enabled = _post(http_board, "enable", REVIEWER, claude_channel=_THREAD)
-        assert enabled == {"agent": REVIEWER, "state": "pending", "thread": None, "method": "claude_channel", "handshake": None}
+        assert enabled == {
+            "agent": REVIEWER, "state": "pending", "thread": None, "method": "claude_channel",
+            "handshake": None, **_APPROVAL_ROUTE,
+        }
         assert http_board.call("POST", "/wake/channel/next", as_agent=COORDINATOR, body=fields).status == 403
         assert _post(http_board, "approve", COORDINATOR, agent=REVIEWER)["handshake"] == "queued"
         notification = reader.result(4)["notification"]

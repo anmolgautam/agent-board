@@ -123,7 +123,8 @@ def _member(db: sqlite3.Connection, agent: str) -> bool:
     return db.execute("SELECT 1 FROM team_members WHERE agent=? LIMIT 1", (agent,)).fetchone() is not None
 
 
-def _leads(db: sqlite3.Connection, actor: str, agent: str) -> bool:
+def leads_agent_channel(db: sqlite3.Connection, actor: str, agent: str) -> bool:
+    """Return whether the actor leads a channel that the agent belongs to."""
     return db.execute(
         """SELECT 1 FROM team_members target
            JOIN channels c ON c.channel=target.channel AND c.lead=?
@@ -134,7 +135,7 @@ def _leads(db: sqlite3.Connection, actor: str, agent: str) -> bool:
 
 
 def _require_reader(db: sqlite3.Connection, actor: str, agent: str) -> None:
-    if not _member(db, agent) or (actor != agent and not _leads(db, actor, agent)):
+    if not _member(db, agent) or (actor != agent and not leads_agent_channel(db, actor, agent)):
         raise NotAllowed()
 
 
@@ -152,13 +153,13 @@ def _authorized(db: sqlite3.Connection, actor: str, agent: str, parent: str | No
         return True
     if parent is not None and actor == parent and _shares(db, agent, parent):
         return True
-    return _leads(db, actor, agent)
+    return leads_agent_channel(db, actor, agent)
 
 
 def _may_route(db: sqlite3.Connection, actor: str, agent: str, parent: str, route: str) -> bool:
     if actor == agent or (actor == parent and _shares(db, agent, parent)):
         return True
-    return route == "off" and _leads(db, actor, agent)
+    return route == "off" and leads_agent_channel(db, actor, agent)
 
 
 def _effective_route(

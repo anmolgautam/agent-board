@@ -58,6 +58,17 @@ def _wake_binding(result: dict[str, object]) -> str:
     return f" (codex thread {thread})" if thread != "-" else ""
 
 
+def _pending_approval(result: dict[str, object], agent: str) -> str:
+    channel = result.get("control_channel")
+    if not isinstance(channel, str):
+        return ""
+    lead = result.get("approval_lead")
+    if not isinstance(lead, str):
+        return f"; control channel {_line(channel)} has no lead"
+    return (f"; {_line(lead)} leads control channel {_line(channel)}. "
+            f"With the owner's assent, they run board wake approve {agent}.")
+
+
 def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
     agent = _line(_text(result, "agent"))
     match action:
@@ -65,7 +76,7 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             state = _text(result, "state")
             binding = _wake_binding(result)
             if state == "pending":
-                return f"wake pending approval for {agent}{binding}", 0
+                return f"wake pending approval for {agent}{binding}{_pending_approval(result, agent)}", 0
             if state != "approved":
                 raise InvalidResponse()
             extra = "; handshake queued, confirm it in this window" if result.get("handshake") == "queued" else ""
@@ -97,6 +108,8 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             reason = result.get("unavailable_reason")
             explanation = _UNAVAILABLE_WAKE.get(reason) if isinstance(reason, str) else None
             suffix = f" | {explanation}" if explanation else ""
+            if result.get("wake") == "pending":
+                suffix = _pending_approval(result, agent)
             return (f"{agent} wake {_wake_value(result, 'wake')}{binding} | "
                     f"handshake {_wake_value(result, 'handshake')} | parent route {_wake_value(result, 'parent_route')}{suffix}"), 0
         case "parent-route":
