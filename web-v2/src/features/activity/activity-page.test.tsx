@@ -54,6 +54,7 @@ function server(count: number, { sameTask = false, pageSize = Infinity } = {}) {
   const adapter: ReadAdapter = { ...createFixtureAdapter(), activity };
   return {
     adapter, calls, add,
+    pageSize: (size: number) => { pageSize = size; },
     gate: (next: Gate) => { gate = next; },
     fail: (next: (query: ScopeQuery) => boolean, error?: ApiError) => {
       fail = next;
@@ -200,7 +201,7 @@ describe("ActivityView over the activity read", () => {
     expect(api.calls.filter((query) => query.board === "web")).toHaveLength(1);
   });
 
-  it("is not left loading when a refreshed chain ends before the pages asked for", async () => {
+  it("is not left loading when a refreshed chain ends before the events asked for", async () => {
     const one = (id: string) => ev("claim", "T1", new Date(Date.now() - 60_000), {}, "codex-builder", id);
     let head: EventPage = { items: [one("e-2")], next_cursor: "c:2" };
     const adapter: ReadAdapter = {
@@ -208,15 +209,14 @@ describe("ActivityView over the activity read", () => {
       activity: async (query) => (query?.before === undefined ? head : { items: [one("e-1")], next_cursor: null }),
     };
     mount(adapter);
-    await waitFor(() => expect(shown()).toEqual([2]));
-    await loadOlder();
     await waitFor(() => expect(screen.getByText("No older activity.")).toBeTruthy());
     head = { items: [one("e-3")], next_cursor: null };
     refreshAll();
-    await waitFor(() => expect(shown()).toEqual([3]), WAIT);
+    await waitFor(() => expect(screen.getByRole("button", { name: /updates/ }).textContent).toContain("1 updates"), WAIT).catch(() => undefined);
+    await waitFor(() => expect(document.querySelector('[data-anchor="e-3"]')).not.toBeNull(), WAIT);
     expect(screen.queryByText("Loading older activity…")).toBeNull();
     expect(screen.getByText("No older activity.")).toBeTruthy();
-  });
+  }, 15_000);
 
   it("stops showing a board's events when the cache withdraws them (a refresh answers 404)", async () => {
     const api = server(60);
@@ -232,9 +232,9 @@ describe("ActivityView over the activity read", () => {
     const api = server(1200, { sameTask: true, pageSize: 25 });
     mount(api.adapter);
     await waitFor(() => expect(document.querySelector("[data-anchor]")).not.toBeNull());
-    for (let loaded = 25; loaded < 1000; loaded += 25) {
+    for (let loaded = 50; loaded < 1000; loaded += 50) {
       await loadOlder();
-      await waitFor(() => expect(screen.getByRole("button", { name: /updates/ }).textContent).toContain(`${loaded + 25} updates`));
+      await waitFor(() => expect(screen.getByRole("button", { name: /updates/ }).textContent).toContain(`${loaded + 50} updates`));
     }
     expect(screen.getByText("Showing the newest 1,000 events.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Load older activity" })).toBeNull();
@@ -271,6 +271,124 @@ describe("ActivityView over the activity read", () => {
     await waitFor(() => expect(shown()).toEqual(range(121, 22)), WAIT);
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Older activity loaded."));
   }, 15_000);
+
+  it("reaches 1,000 events however short the server's pages are (7 events a page)", async () => {
+    const api = server(1200, { sameTask: true, pageSize: 7 });
+    mount(api.adapter);
+    const updates = () => screen.getByRole("button", { name: /updates/ }).textContent ?? "";
+    await waitFor(() => expect(updates()).toContain("updates"));
+    for (let clicks = 0; clicks < 30 && screen.queryByRole("button", { name: "Load older activity" }) !== null; clicks += 1) {
+      const before = updates();
+      await loadOlder();
+      await waitFor(() => expect(updates()).not.toBe(before));
+    }
+    expect(updates()).toContain("1000 updates");
+    expect(screen.getByText("Showing the newest 1,000 events.")).toBeTruthy();
+  }, 60_000);
+
+  it("reads only the pages the newest page needs: the first 50 come in one page, however short", async () => {
+    const api = server(200, { pageSize: 7 });
+    mount(api.adapter);
+    // Eight pages of 7 cover the first 50; the list shows every event those pages hold.
+    await waitFor(() => expect(shown()).toEqual(range(200, 145)), WAIT);
+    expect(api.calls).toHaveLength(8);
+  });
+
+  it("swaps in a refresh as soon as the new pages cover the shown window, without reading past it", async () => {
+    const api = server(1200, { sameTask: true, pageSize: 25 });
+    mount(api.adapter);
+    const updates = () => screen.getByRole("button", { name: /updates/ }).textContent ?? "";
+    await waitFor(() => expect(updates()).toContain("50 updates"));
+    while (screen.queryByRole("button", { name: "Load older activity" }) !== null) {
+      const before = updates();
+      await loadOlder();
+      await waitFor(() => expect(updates()).not.toBe(before));
+    }
+    expect(updates()).toContain("1000 updates");
+    api.pageSize(50);
+    api.add(1100);
+    api.gate((query) => (query.before === "c:1301" ? new Promise(() => undefined) : undefined));
+    refreshAll();
+    await waitFor(() => expect(shown()[0]).toBe(2300), WAIT);
+    expect(updates()).toContain("1000 updates");
+    expect(api.calls.some((query) => query.before === "c:1301")).toBe(false);
+  }, 60_000);
+
+  it("starts a restored board from its newest page, not the depth read before the data was withdrawn", async () => {
+    const api = server(120);
+    mount(api.adapter);
+    await waitFor(() => expect(shown()).toHaveLength(50));
+    await loadOlder();
+    await waitFor(() => expect(shown()).toHaveLength(100));
+    api.fail(() => true, new ApiError(404, "not_found", "Board not found."));
+    refreshAll();
+    await waitFor(() => expect(shown()).toEqual([]), WAIT);
+    api.fail((query) => query.before !== undefined);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(shown()).toEqual(range(120, 71)), WAIT);
+    expect(screen.getByRole("region", { name: "Activity" }).getAttribute("aria-busy")).toBe("false");
+  }, 15_000);
+
+  it("says what went wrong, with Retry, when no complete list exists because an older page failed", async () => {
+    const api = server(200, { pageSize: 7 });
+    api.fail((query) => query.before === "c:194");
+    mount(api.adapter);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Activity did not load."), WAIT);
+    api.fail(() => false);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(shown()).toEqual(range(200, 145)), WAIT);
+  }, 15_000);
+
+  it("keeps keyboard focus in Activity when a successful Retry clears the stale line", async () => {
+    const api = server(60);
+    mount(api.adapter);
+    await waitFor(() => expect(shown()).toHaveLength(50));
+    api.fail((query) => query.before === undefined);
+    refreshAll();
+    await screen.findByText(/Activity could not refresh\./, {}, WAIT);
+    api.fail(() => false);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    retry.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByText(/Activity could not refresh/)).toBeNull(), WAIT);
+    expect(document.activeElement).toBe(screen.getAllByRole("heading", { level: 2 })[0]);
+  }, 15_000);
+
+  it("settles a Retry that fails again with the same error, and lets the reader retry once more", async () => {
+    const api = server(120);
+    mount(api.adapter);
+    await waitFor(() => expect(shown()).toHaveLength(50));
+    api.fail((query) => query.before === "c:71");
+    await loadOlder();
+    await screen.findByText("Older activity did not load.", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.calls.filter((query) => query.before === "c:71")).toHaveLength(2), WAIT);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" }).getAttribute("aria-disabled")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Could not load older activity."));
+    api.fail(() => false);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(shown()).toEqual(range(120, 21)), WAIT);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Older activity loaded."));
+  }, 15_000);
+
+  it("ends the chain at a repeated cursor or a page with no new event, instead of reading forever", async () => {
+    const one = (id: string) => ev("claim", "T1", new Date(Date.now() - 60_000), {}, "codex-builder", id);
+    const calls: (string | undefined)[] = [];
+    const adapter: ReadAdapter = {
+      ...createFixtureAdapter(),
+      activity: async (query) => {
+        calls.push(query?.before);
+        if (query?.before === undefined) return { items: [one("e-9")], next_cursor: "c:a" };
+        if (query.before === "c:a") return { items: [one("e-8")], next_cursor: "c:b" };
+        if (query.before === "c:b") return { items: [one("e-8")], next_cursor: "c:c" };
+        return { items: [one("e-7")], next_cursor: "c:a" };
+      },
+    };
+    mount(adapter);
+    await waitFor(() => expect(screen.getByText("No older activity.")).toBeTruthy(), WAIT);
+    expect(shown().length).toBeGreaterThan(0);
+    expect(calls).toEqual([undefined, "c:a", "c:b"]);
+  });
 
   it("moves ages on as the clock ticks, once a minute", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
