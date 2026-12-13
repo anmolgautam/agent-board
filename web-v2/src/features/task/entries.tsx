@@ -4,7 +4,8 @@ import { BoardText } from "../../components/ui/board-text";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import { WordReveal } from "../../components/word-reveal";
 import { useBody } from "./body";
-import { briefLines, briefPreview, FOLD_LINES, measuredBriefPreview } from "./brief";
+import { briefLines, FOLD_LINES } from "./brief";
+import { useClipped } from "./clip";
 import { formatClock } from "./format";
 import { Chevron, Tick } from "./icons";
 import { Message, Person } from "./message";
@@ -330,25 +331,18 @@ function StatusRow({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   );
 }
 
-interface BriefLayout {
-  text: string;
-  lines: number;
-  preview: string;
-}
-
-/** Measure the inert full body at its reading width, including when a resize changes the wrap. */
-function useBriefLayout(ref: RefObject<HTMLDivElement | null>, text: string): BriefLayout {
-  const [measured, setMeasured] = useState<BriefLayout | null>(null);
+/** The brief's rendered line count at its reading width, rechecked when a resize changes the wrap. */
+function useBriefLines(ref: RefObject<HTMLDivElement | null>, text: string): number {
+  const [measured, setMeasured] = useState<{ text: string; lines: number } | null>(null);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     const measure = () => {
       const line = Number.parseFloat(getComputedStyle(element).lineHeight);
+      // The clipped box keeps its full scroll height, so this counts every line, shown or not.
       if (!(line > 0) || !element.scrollHeight) return;
       const lines = Math.round(element.scrollHeight / line);
-      const preview = lines > FOLD_LINES ? measuredBriefPreview(element, text, line) ?? briefPreview(text) : text;
-      setMeasured((last) => last?.text === text && last.lines === lines && last.preview === preview
-        ? last : { text, lines, preview });
+      setMeasured((last) => (last?.text === text && last.lines === lines ? last : { text, lines }));
     };
     measure();
     if (typeof ResizeObserver !== "function") return;
@@ -356,19 +350,18 @@ function useBriefLayout(ref: RefObject<HTMLDivElement | null>, text: string): Br
     observer.observe(element);
     return () => observer.disconnect();
   }, [ref, text]);
-  return measured?.text === text ? measured : { text, lines: briefLines(text).lines, preview: briefPreview(text) };
+  return measured?.text === text ? measured.lines : briefLines(text).lines;
 }
 
 /**
- * The brief folds past eight rendered lines; the `#m-brief` deep link opens it unfolded. Folded, it
- * shows a preview of its leading lines, whole and operable (links work, a screen reader reads it).
- * The full body stays laid out for measuring but hidden and inert, so nothing clipped takes a stop.
+ * The brief folds past eight rendered lines; the `#m-brief` deep link opens it unfolded. Folded, the
+ * one rendered body is clipped to eight whole lines (CSS line clamp, with an ellipsis), so every
+ * visible link is the full brief's own link. What lies below the clip is inert until shown.
  */
 function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): ReactElement {
-  const render = useBody();
   const body = useEventBody(event, ctx);
   const ref = useRef<HTMLDivElement>(null);
-  const { lines, preview } = useBriefLayout(ref, event.text);
+  const lines = useBriefLines(ref, event.text);
   const fold = lines > FOLD_LINES;
   const deepLinked = ctx.target === "m-brief";
   const [open, setOpen] = useState(deepLinked);
@@ -377,10 +370,10 @@ function BriefBody({ event, ctx }: { event: BoardEvent; ctx: EntryContext }): Re
   }, [deepLinked]);
   const id = `brief-${event.id}`;
   const shown = open || !fold;
+  useClipped(ref, !shown, event.text);
   return (
     <div className="task-brief">
-      {!shown && <div className="task-fold-preview">{render(preview)}</div>}
-      <div ref={ref} id={id} className="task-fold" data-open={shown} inert={!shown} aria-hidden={shown ? undefined : true}>
+      <div ref={ref} id={id} className="task-fold" data-open={shown}>
         {body}
       </div>
       {fold && (

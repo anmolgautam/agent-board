@@ -89,7 +89,7 @@ function Decision({ detail, events, timeZone }: { detail: TaskDetail; events: re
       asked={ask === undefined ? undefined : { author: ask.author, at: ask.at }}
       verdict={verdict === null ? undefined : { author: verdict.author ?? "board", result: verdict.payload.result, commit: verdict.payload.commit, at: verdict.created_at }}
       timeZone={timeZone}
-      body={render(decision.question, { clamp: 3 })}
+      body={render(decision.question)}
     />
   );
 }

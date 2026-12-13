@@ -35,3 +35,8 @@ it("uses the shared type and owner tokens without local stand-ins", () => {
   expect(css).not.toMatch(/--task-owner-line/);
   expect(css).toMatch(/\.task-decision\s*\{[^}]*border:\s*1px solid var\(--owner-line\)/);
 });
+
+it("clips a collapsed brief and the decision question by whole lines", () => {
+  expect(css).toMatch(/\.task-fold\[data-open="false"\]\s*\{[^}]*-webkit-line-clamp:\s*8/);
+  expect(css).toMatch(/\.task-dec-q\s*\{[^}]*-webkit-line-clamp:\s*3/);
+});

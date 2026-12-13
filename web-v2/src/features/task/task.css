@@ -115,6 +115,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-dec-id { margin-left: auto; color: var(--t3); }
 .task-dec-question { padding: 6px 20px 0; font-size: var(--fs-15); color: var(--t1); }
 .task-dec-question > * { margin: 0; }
+/* The card shows three lines of the question; the full question is in the thread. */
+.task-dec-q { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .task-dec-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 8px 20px 0; color: var(--t3); font-size: var(--fs-12); }
 .task-dec-meta:empty { display: none; }
 .task-dec-meta .agent-name { color: var(--t2); }
@@ -215,13 +217,15 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-context-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-live:focus:not(:focus-visible) { outline: none; }
 
-/* The brief folds after eight lines, with a fade. */
-/* The brief's measure: a line is 24px (15px at 1.6), so eight lines are 192px. */
+/* The brief folds after eight lines. Folded, the one rendered body is clipped by whole lines across
+   its paragraphs, lists and code (the line clamp ends the last line with an ellipsis), with a fade.
+   Its scroll height still counts every line, so the page can say how long the brief is. */
 .task-brief { position: relative; }
-.task-fold, .task-fold-preview { font-size: var(--fs-15); line-height: 1.6; }
-/* Folded: the full body stays laid out (for measuring) but is invisible; the preview shows instead. */
-.task-fold[data-open="false"] { position: absolute; inset: 0 0 auto; visibility: hidden; pointer-events: none; }
-.task-fold-preview { max-height: 8lh; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, var(--t1) 70%, transparent); mask-image: linear-gradient(to bottom, var(--t1) 70%, transparent); }
+.task-fold { font-size: var(--fs-15); line-height: 1.6; }
+.task-fold[data-open="false"] {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, var(--t1) 75%, transparent); mask-image: linear-gradient(to bottom, var(--t1) 75%, transparent);
+}
 .task-unfold { display: inline-flex; align-items: center; gap: 8px; height: 28px; margin-top: 8px; padding: 0 10px; border: 0; border-radius: var(--radius-ctl); background: transparent; box-shadow: var(--task-hair-ring); color: var(--t2); font: inherit; cursor: pointer; }
 .task-unfold:hover { background: var(--s3); color: var(--t1); }
 .task-unfold .task-mono { color: var(--t3); }

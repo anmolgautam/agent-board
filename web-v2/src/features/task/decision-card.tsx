@@ -1,6 +1,7 @@
-import { useEffect, useId, useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { AgentName } from "../../components/ui/agent-name";
 import type { OpenDecision } from "./api-types";
+import { useClipped } from "./clip";
 import { formatClock } from "./format";
 import { ChevronDown, CircleTick, CopyIcon, Tick } from "./icons";
 
@@ -23,7 +24,7 @@ export interface DecisionCardProps {
   /** The task's current review verdict, folded behind Details. */
   verdict?: DecisionVerdict;
   timeZone?: string;
-  /** The question, rendered by the caller (Markdown, clamped to three lines). */
+  /** The question, rendered whole by the caller (Markdown). The card shows three lines of it. */
   body: ReactNode;
 }
 
@@ -93,6 +94,8 @@ export function DecisionCard({ decision, more, lead, asked, verdict, timeZone, b
   const prefix = `Answer ${decision.decision_id}: `;
   const [copy, onCopy] = useCopy(prefix);
   const leadName = lead ?? "the lead";
+  const question = useRef<HTMLDivElement>(null);
+  useClipped(question, true, decision.question);
   return (
     <section className="task-decision" aria-labelledby={headingId}>
       <div className="task-dec-top">
@@ -101,7 +104,11 @@ export function DecisionCard({ decision, more, lead, asked, verdict, timeZone, b
         </h3>
         <span className="task-mono task-dec-id">{decision.decision_id}</span>
       </div>
-      <div className="task-dec-question">{body}</div>
+      <div className="task-dec-question">
+        <div ref={question} className="task-dec-q">
+          {body}
+        </div>
+      </div>
       <p className="task-dec-meta">
         {asked !== undefined && (
           <span>

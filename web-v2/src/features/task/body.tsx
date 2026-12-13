@@ -1,16 +1,14 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { Markdown } from "../../components/markdown";
 
-export interface BodyOptions {
-  /** Maximum visible lines, for snippets such as the decision question. */
-  clamp?: number;
-}
-
-/** Turns a message's raw text into its body block. Every string is data, never parsed as HTML. */
-export type RenderBody = (text: string, options?: BodyOptions) => ReactNode;
+/**
+ * Turns a message's raw text into its body block. Every string is data, never parsed as HTML. Bodies
+ * always render whole; a box that shows fewer lines clips the rendered body (`clip.ts`).
+ */
+export type RenderBody = (text: string) => ReactNode;
 
 /** The shared safe Markdown subset: links open only http and https, raw HTML stays text. */
-const markdownBody: RenderBody = (text, options = {}) => <Markdown text={text} clamp={options.clamp} />;
+const markdownBody: RenderBody = (text) => <Markdown text={text} />;
 
 /**
  * Every body on the task page (messages, answers, verdicts, the brief and the decision question)
