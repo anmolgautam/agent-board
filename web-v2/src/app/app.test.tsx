@@ -688,6 +688,30 @@ it("/activity and /all mount the real views in the shell, scoped to the resolved
   expect(content().querySelector("[data-stub]")).toBeNull();
 });
 
+it("says what Activity lists beside its title, as the mock's header does", async () => {
+  start("/activity?board=board");
+  mount();
+  expect(await activityChapter()).toBeTruthy();
+  expect(content().querySelector(".ab-ctx .ab-detail")?.textContent).toBe("All tasks, newest first");
+});
+
+it("draws the story glyph on Activity rows, a merged task's line complete as in All tasks", async () => {
+  const base = createFixtureAdapter();
+  const merged: ReadAdapter = {
+    ...base,
+    activity: async (query, signal) => {
+      const page = await base.activity(query, signal);
+      return { ...page, items: page.items.map((event) => (event.task_id === null ? event : { ...event, task_title: "Merged task", task_state: "done", owner_next: false })) };
+    },
+  };
+  start("/activity?board=board");
+  mount(merged);
+  expect(await activityChapter()).toBeTruthy();
+  await vi.waitFor(() => expect(content().querySelector(".a-lead .story-glyph")).not.toBeNull());
+  expect(content().querySelector(".a-lead .story-glyph")?.getAttribute("data-tone")).toBe("complete");
+  expect(content().querySelector(".a-blank")).toBeNull();
+});
+
 it("All tasks writes its filter to /all through the shell: board kept, one entry pushed, Back restores it", async () => {
   const user = userEvent.setup();
   start("/all?board=web");

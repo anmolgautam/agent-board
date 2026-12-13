@@ -3,7 +3,7 @@ import { useTaskDetail, type TaskSummary } from "../data";
 import { LaneShell } from "../components/app-shell";
 import { CommandMenu, type CommandItem } from "../components/command-menu";
 import { ThemeToggle } from "../components/theme-toggle";
-import { ActivityView } from "../features/activity";
+import { ActivityView, type ActivityTask } from "../features/activity";
 import { AgentsTab } from "../features/agents";
 import { AllTasksView } from "../features/all-tasks";
 import { DashboardTab } from "../features/dashboard";
@@ -38,7 +38,7 @@ export type Views = {
   AgentsTab: ComponentType<TabProps & { selectedAgent?: string | null } & Mounted>;
   DocsTab: ComponentType<Mounted>;
   /** Owner page v2: the board timeline at `/activity` and the task list at `/all`. */
-  ActivityView: ComponentType<{ board: string } & Mounted>;
+  ActivityView: ComponentType<{ board: string; glyph?: (task: ActivityTask) => ReactNode } & Mounted>;
   AllTasksView: ComponentType<{ board: string; glyph?: (task: TaskSummary) => ReactNode } & Mounted>;
   /** The five-dot story glyph for lane and All tasks rows; `done` asks for the complete line of a merged task. */
   glyph?: GlyphSlot;
@@ -50,6 +50,8 @@ const storyGlyph: GlyphSlot = (task, done) => <StoryGlyph state={done ? "done" :
 const DEFAULTS: Views = { TaskView, DashboardTab, AgentsTab, DocsTab: DocsStub, ActivityView, AllTasksView, glyph: storyGlyph };
 
 const TITLES = { activity: "Activity", all: "All tasks", agents: "Agents", dashboard: "Dashboard", docs: "Docs" } as const;
+/** What Activity lists, beside its title. */
+const ACTIVITY_DETAIL = "All tasks, newest first";
 
 /** Task ids in lane order, once each: what the header's previous and next arrows walk. */
 function laneOrder(groups: readonly LaneGroup[] | null): string[] {
@@ -117,7 +119,7 @@ function header(route: Route, shell: ShellRead, now: Date, actions: ReactNode): 
     return <ContextHeader title="Workspace" detail={now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })} actions={actions} />;
   }
   const count = route.view === "all" && shell.allCount !== null ? <span className="ln-mono">{shell.allCount}</span> : undefined;
-  return <ContextHeader title={TITLES[route.view]} detail={count} actions={actions} />;
+  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} />;
 }
 
 /** Where the shell is, for its frame: the route, the screen and the clock. */
@@ -167,10 +169,16 @@ export function App({ views }: { views?: Partial<Views> }): ReactElement {
   );
 }
 
-/** What the content column shows for the route. */
-type ListGlyph = ((task: TaskSummary) => ReactNode) | undefined;
+/** The lane's glyph slot as the list views take it: All tasks rows and Activity rows. */
+type ListGlyphs = { list?: (task: TaskSummary) => ReactNode; activity?: (task: ActivityTask) => ReactNode };
 
-function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewRoute: ViewRoute, taskHref: (taskId: string) => string, listGlyph: ListGlyph): ReactNode {
+/** An Activity row's task facts as a summary, for the lane's glyph slot (it reads the state and owner flag). */
+function summaryOf(task: ActivityTask, board: string): TaskSummary {
+  return { ...task, board, builder: null, reviewer: null, latest_event_id: null, latest_event_at: null };
+}
+
+/** What the content column shows for the route. */
+function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewRoute: ViewRoute, taskHref: (taskId: string) => string, glyphs: ListGlyphs): ReactNode {
   const taskId = route.view === "workspace" ? route.taskId : null;
   const board = shell.board;
   const { DashboardTab: Dashboard, AgentsTab: Agents, DocsTab: Docs, TaskView: Task, ActivityView: Activity, AllTasksView: AllTasks } = views;
@@ -189,8 +197,8 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
     if (shell.status === "error") return <BoardError shell={shell} />;
     return shell.status === "none" ? <NoBoards onRefresh={shell.refreshBoards} /> : <ContentSkeleton slow />;
   }
-  if (route.view === "activity") return <Activity board={board.id} route={viewRoute} />;
-  if (route.view === "all") return <AllTasks board={board.id} route={viewRoute} glyph={listGlyph} />;
+  if (route.view === "activity") return <Activity board={board.id} route={viewRoute} glyph={glyphs.activity} />;
+  if (route.view === "all") return <AllTasks board={board.id} route={viewRoute} glyph={glyphs.list} />;
   if (route.view === "dashboard") return <Dashboard board={board.id} taskHref={taskHref} route={viewRoute} />;
   return <Agents board={board.id} taskHref={taskHref} selectedAgent={route.agent} route={viewRoute} />;
 }
@@ -239,10 +247,14 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
   const taskId = route.view === "workspace" ? route.taskId : null;
   // One view route per URL: views may key effects on it.
   const viewRoute = useMemo(() => viewRouteOf(route), [route]);
-  // All tasks keeps the same glyph function for as long as the lane's slot is the same.
+  // All tasks and Activity keep the same glyph functions for as long as the lane's slot and the board are the same.
   const slot = views.glyph;
-  const listGlyph = useMemo<ListGlyph>(() => (slot === undefined ? undefined : (task: TaskSummary) => slot(task, false)), [slot]);
-  const content = contentOf(shell, place, viewRoute, taskHref, listGlyph);
+  const boardId = board?.id ?? "";
+  const glyphs = useMemo<ListGlyphs>(() => (slot === undefined ? {} : {
+    list: (task: TaskSummary) => slot(task, false),
+    activity: (task: ActivityTask) => slot(summaryOf(task, boardId), false),
+  }), [slot, boardId]);
+  const content = contentOf(shell, place, viewRoute, taskHref, glyphs);
 
   // A failed refresh keeps what is shown and says when it was last good. A first failure names itself in the
   // lane on a desktop; a phone hides the lane, so there it goes above the content, unless the content is

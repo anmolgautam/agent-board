@@ -10,10 +10,10 @@
 // budget can shorten any page), a refresh never waits for a page beyond the window, and a single insert or a burst
 // of any size leaves no gap and repeats nothing. The cursor and the event cap bound the reads: each page read adds
 // at least one new event, or the chain ends there.
-import { memo, useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useActivity, type EventPage, type PublicEvent, type ReadResult } from "../../data";
 import { ActivityTimeline, FEED_CAP } from "./activity-view";
-import { mergePages } from "./timeline";
+import { mergePages, type ActivityTask } from "./timeline";
 
 const PAGE = 50;
 const TICK = 60_000;
@@ -108,7 +108,10 @@ function useMinuteClock(): number {
   return now;
 }
 
-function Feed({ board }: { board: string }): ReactElement {
+/** The row glyph slot: the five-dot story line for an ordinary task (U4's StoryGlyph, through the shell). */
+type Glyph = (task: ActivityTask) => ReactNode;
+
+function Feed({ board, glyph }: { board: string; glyph?: Glyph }): ReactElement {
   const head = useActivity({ board, limit: PAGE });
   const reports = useRef(new Map<string, PageRead>());
   const [, bump] = useState(0);
@@ -174,6 +177,7 @@ function Feed({ board }: { board: string }): ReactElement {
       onLoadOlder={onLoadOlder}
       onRetryInitial={shown === null ? failed?.refresh : undefined}
       notice={stale}
+      leading={glyph}
     />
   );
   // The page reads stay at one place in the tree whatever shows, so a change of view never remounts (and so
@@ -182,6 +186,6 @@ function Feed({ board }: { board: string }): ReactElement {
 }
 
 /** The board-wide Activity view at `/activity`: time chapters of task groups, newest first, 50 events a page. */
-export function ActivityView({ board }: { board: string }): ReactElement {
-  return <Feed key={board} board={board} />;
+export function ActivityView({ board, glyph }: { board: string; glyph?: Glyph }): ReactElement {
+  return <Feed key={board} board={board} glyph={glyph} />;
 }
