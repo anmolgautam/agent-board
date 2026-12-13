@@ -1,3 +1,4 @@
+import { ellipsize } from "../../lib/utils";
 import type { TaskDetail } from "./api-types";
 import { isCloseWithoutMerge } from "./story-model";
 import type { BoardEvent, Stage } from "./types";
@@ -25,7 +26,7 @@ export interface HistoryFacts {
 }
 
 function clamp(text: string, max = 260): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+  return text.length <= max ? text : ellipsize(text.slice(0, max - 1));
 }
 
 function shortSha(commit: string): string {

@@ -1,6 +1,7 @@
 // Pure mapping from T88 read shapes to the shell's shim shapes. No hooks, no fetching.
 import type { IconName } from "../../components/icon";
 import type { PendingItem, PresenceItem, PublicEvent, TaskCounts, TaskState, TaskSummary } from "../../data";
+import { ellipsize } from "../../lib/utils";
 import type { Burst, NeedsYou, Person, QuietEntry, Space, TaskGroup, TaskItem, Tone, WhoEntry } from "./types";
 
 export const GROUPS: readonly { key: TaskState; label: string; icon: IconName; tone: Tone; collapsed: boolean }[] = [
@@ -78,7 +79,7 @@ function timeOf(value: string): string {
 }
 
 function clip(text: string): string {
-  return text.length > TEXT_LIMIT ? `${text.slice(0, TEXT_LIMIT - 1)}…` : text;
+  return text.length > TEXT_LIMIT ? ellipsize(text.slice(0, TEXT_LIMIT - 1)) : text;
 }
 
 function short(commit: string): string {

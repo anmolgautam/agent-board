@@ -3,6 +3,7 @@ import { AgentName } from "../../components/ui/agent-name";
 import { BoardText } from "../../components/ui/board-text";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import { WordReveal } from "../../components/word-reveal";
+import { ellipsize } from "../../lib/utils";
 import { useBody } from "./body";
 import { briefLines, FOLD_LINES, renderedLines } from "./brief";
 import { useClipped } from "./clip";
@@ -214,7 +215,7 @@ function Question({ entry, ctx }: { entry: Extract<Entry, { type: "question" }>;
 /** The first line of a parent's text, for a reply shown without it. */
 function contextOf(text: string): string {
   const line = text.split("\n").find((part) => part.trim() !== "") ?? "";
-  return line.length > 140 ? `${line.slice(0, 139).trimEnd()}…` : line;
+  return line.length > 140 ? ellipsize(line.slice(0, 139)) : line;
 }
 
 /**

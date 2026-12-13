@@ -155,6 +155,12 @@ describe("deriveNext from the task detail", () => {
     expect(next.detail.length).toBe(260);
     expect(next.detail.endsWith("…")).toBe(true);
   });
+
+  it("drops a period at the cut before the ellipsis, so a clamp never reads as four dots", () => {
+    const sentence = `${"a".repeat(257)}. ${"b".repeat(100)}`;
+    const next = deriveNext(detail({ state: "fixing", current_verdict: verdict("findings", sentence) }));
+    expect(next.detail).toBe(`${"a".repeat(257)}…`);
+  });
 });
 
 describe("currentStage from the task state", () => {
