@@ -1,6 +1,6 @@
 // Preview only (never imported by the app): the mounted All tasks view over a stand-in task-list read, for
 // screenshots until the shell mounts it at `/all`. URL options: theme=light|dark and
-// state=live|loading|error|empty|more-error, plus the view's own group, q and sort.
+// state=live|loading|error|empty|more-error|refresh-error (the head fails after its first answer), plus the view's own group, q and sort.
 import { StrictMode, useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import "../../styles.css";
@@ -37,7 +37,11 @@ function makeAdapter() {
   const { server, adapter } = taskServer(state === "empty" ? [] : busyBoard(167));
   if (state === "loading") server.hold();
   // Every read of the failing page fails, so a remount (StrictMode) or a retry shows the same state.
-  const failing = (before: string | undefined) => (state === "error" && before === undefined) || (state === "more-error" && before !== undefined);
+  let heads = 0;
+  const failing = (before: string | undefined) =>
+    (state === "error" && before === undefined) ||
+    (state === "more-error" && before !== undefined) ||
+    (state === "refresh-error" && before === undefined && ++heads > 2);
   const tasks = adapter.tasks;
   adapter.tasks = async (query, signal) => {
     await new Promise((resolve) => setTimeout(resolve, 350));
