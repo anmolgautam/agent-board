@@ -59,6 +59,17 @@ export function AllTasksView({ board, route, glyph }: AllTasksViewProps): ReactE
     (next: AllTasksQuery, how: QueryChange) => navigate({ search: allTasksSearch(next) }, { replace: how === "replace" }),
     [navigate],
   );
+  // Each board is its own list: rows, paging, focus and a pending search never cross to another board.
+  return <BoardTasks key={board} board={board} query={query} onQueryChange={onQueryChange} glyph={glyph} />;
+}
+
+type BoardTasksProps = Required<Pick<AllTasksViewProps, "board">> & Pick<AllTasksViewProps, "glyph"> & {
+  query: AllTasksQuery;
+  onQueryChange: (next: AllTasksQuery, how: QueryChange) => void;
+};
+
+/** One board's list: the head read, the cursor chain and the last whole list. */
+function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): ReactElement {
   const now = useMinuteClock();
 
   // The older pages' reads, by cursor, for the current board, filter, search and sort only.

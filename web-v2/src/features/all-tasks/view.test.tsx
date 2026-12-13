@@ -124,6 +124,23 @@ describe("the URL", () => {
     expect(footer()).toBe("1 of 1");
   });
 
+  it("clears the last board's rows and its pending search when the board changes", async () => {
+    const rows = [task(1), task(2), task(3), task(11, { board: "other" }), task(12, { board: "other" })];
+    const { server, navigate, rerenderAt } = mount(rows);
+    await waitFor(() => expect(ids()).toEqual(["T3", "T2", "T1"]));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "old-board-draft" } });
+    const release = server.hold();
+    rerenderAt("", { board: "other" });
+    await waitFor(() => expect(server.calls.at(-1)).toMatchObject({ board: "other" }));
+    expect(ids()).toEqual([]);
+    expect(document.querySelectorAll("[data-skeleton]").length).toBeGreaterThan(0);
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(navigate).not.toHaveBeenCalled();
+    act(() => release());
+    await waitFor(() => expect(ids()).toEqual(["T12", "T11"]));
+  });
+
   it("starts again for another board", async () => {
     const { server, rerenderAt } = mount(board(3));
     await waitFor(() => expect(ids()).toHaveLength(3));
