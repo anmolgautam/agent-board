@@ -48,12 +48,12 @@ def show(db: sqlite3.Connection, actor: str, agent: str) -> dict[str, str | None
         "SELECT method, thread_uuid, state, set_at FROM wake_targets WHERE agent=?", (agent,)
     ).fetchone()
     parent = _parent(db, agent)
-    if row is None or row["method"] != "codex_queue":
+    if row is None or row["method"] not in ("codex_queue", "claude_channel"):
         route = _effective_route(db, agent, None if row is None else str(row["method"]), parent)
         return {
             "agent": agent, "wake": None, "thread": None, "handshake": None, "parent_route": route,
         }
-    thread = None if row["thread_uuid"] is None else f"…{row['thread_uuid'][-4:]}"
+    thread = f"…{row['thread_uuid'][-4:]}" if row["method"] == "codex_queue" and row["thread_uuid"] else None
     attempt = None
     if row["state"] in ("approved", "verified"):
         attempt = db.execute(
@@ -64,10 +64,11 @@ def show(db: sqlite3.Connection, actor: str, agent: str) -> dict[str, str | None
         ).fetchone()
     return {
         "agent": agent,
+        **({"method": "claude_channel"} if row["method"] == "claude_channel" else {}),
         "wake": str(row["state"]),
         "thread": thread,
         "handshake": None if attempt is None else str(attempt["state"]),
-        "parent_route": _effective_route(db, agent, str(row["method"]), parent),
+        "parent_route": _effective_route(db, agent, str(row["method"]), parent, state=str(row["state"])),
     }
 
 
@@ -92,12 +93,16 @@ def parent_route(
     if not _may_route(db, actor, agent, parent, route):
         raise NotAllowed()
     row = db.execute("SELECT method, state FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+    direct = row is not None and (
+        (row["method"] == "codex_queue" and row["state"] != "off")
+        or (row["method"] == "claude_channel" and row["state"] in ("pending", "approved", "verified"))
+    )
     if route == "on":
-        if row is not None and row["method"] == "codex_queue" and row["state"] != "off":
+        if direct:
             raise InvalidTransition()
         _set_parent(db, agent, now, row is None)
         return {"agent": agent, "parent_route": "on", "parent": parent}
-    if row is None or row["method"] != "codex_queue":
+    if not direct and (row is None or row["method"] != "codex_queue"):
         _persist_off(db, agent, now, row is None)
     return {"agent": agent, "parent_route": "off"}
 
@@ -157,12 +162,12 @@ def _may_route(db: sqlite3.Connection, actor: str, agent: str, parent: str, rout
 
 
 def _effective_route(
-    db: sqlite3.Connection, agent: str, method: str | None, parent: str | None,
+    db: sqlite3.Connection, agent: str, method: str | None, parent: str | None, *, state: str | None = None,
 ) -> str | None:
     """Resolve parent routing from an explicit row, otherwise the Claude helper default."""
     if parent is None or not _shares(db, agent, parent):
         return None
-    if method == "none":
+    if method == "none" or (method == "claude_channel" and state in ("pending", "approved", "verified")):
         return "off"
     if method == "parent":
         return "on"

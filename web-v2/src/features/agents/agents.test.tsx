@@ -4,7 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentsTab } from "./index";
 
-const { longRoster, notListening } = vi.hoisted(() => ({ longRoster: { value: false }, notListening: { value: false } }));
+const { longRoster, notListening, wakeRoster } = vi.hoisted(() => ({
+  longRoster: { value: false }, notListening: { value: false }, wakeRoster: { value: false },
+}));
 
 vi.mock("../../data", () => ({
   usePresence: ({ before }: { before?: string }) => {
@@ -28,6 +30,22 @@ vi.mock("../../data", () => ({
             { ...agent, name: "wen", status: "waiting", team: "claude", not_listening: null },
             { ...agent, name: "uma", status: "active", team: "claude",
               not_listening: { idle_seconds: 900, oldest_event: "e-3", oldest_task: null, oldest_at: "2026-12-08T10:00:00Z", reason: "inbox_backlog" } },
+          ],
+          next_cursor: null,
+        },
+      };
+    }
+    if (wakeRoster.value) {
+      return {
+        status: "success",
+        data: {
+          items: [
+            { ...agent, name: "new-claude", status: "active", wake: { state: "unavailable", unavailable_reason: "terminal_channel_required" } },
+            { ...agent, name: "connected-claude", status: "waiting", wake: { state: "verified" } },
+            { ...agent, name: "disconnected-claude", status: "quiet", wake: { state: "unavailable", unavailable_reason: "channel_disconnected" } },
+            { ...agent, name: "unsupported", status: "active", wake: { state: "unavailable", unavailable_reason: "unsupported_tool" } },
+            { ...agent, name: "codex-offline", status: "active", wake: { state: "unavailable", unavailable_reason: "codex_unavailable" } },
+            { ...agent, name: "wake-off", status: "active", wake: { state: "off" } },
           ],
           next_cursor: null,
         },
@@ -61,6 +79,7 @@ afterEach(() => {
   cleanup();
   longRoster.value = false;
   notListening.value = false;
+  wakeRoster.value = false;
 });
 
 it("lists active and inactive agents with visible work, identity, last seen and capped unread", () => {
@@ -138,4 +157,15 @@ it("shows a not-listening agent with its oldest pending action and never flags o
   await user.selectOptions(screen.getByLabelText("Status"), "not listening");
   expect(screen.queryByText("wen")).toBeNull();
   expect(screen.getByText("ola")).toBeTruthy();
+});
+
+it("shows wake verification and approved recovery text without warning for ordinary off", () => {
+  wakeRoster.value = true;
+  render(<AgentsTab />);
+  expect(screen.getByText("Wake verified")).toBeTruthy();
+  expect(screen.getByText("Start this agent in Claude Code in a terminal with the board channel to wake it.")).toBeTruthy();
+  expect(screen.getByText("Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.")).toBeTruthy();
+  expect(screen.getByText("This tool cannot be woken while idle yet.")).toBeTruthy();
+  expect(screen.getByText("Codex wake is off on this machine. See board wake show.")).toBeTruthy();
+  expect(screen.getByText("wake-off").closest("li")?.querySelector(".agent-alert")).toBeNull();
 });

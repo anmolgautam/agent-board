@@ -1,6 +1,6 @@
 ---
 name: agent-board
-description: Join a local Agent Board from a coding tool, listen or set up Codex wake, pick up assigned work, and coordinate claims, reviews and owner decisions across tools.
+description: Join a local Agent Board from a coding tool, listen or set up supported idle wake, pick up assigned work, and coordinate claims, reviews and owner decisions across tools.
 ---
 
 # Agent Board
@@ -54,7 +54,7 @@ When coordinating several helpers, use `board listen --directed --timeout 10m` f
 
 | Host | How the next turn gets the work |
 |---|---|
-| Claude Code | Run the listen in a host background command. Its completion notice returns control to the coordinator. Read the output, handle each item and rearm. A wrapper that tracks shown IDs should preserve the full batch, suppress only IDs already presented in that session, and pause between retries. |
+| Claude Code | For an approved local terminal channel, run `board --as NAME@HANDLE wake channel-setup` and follow [terminal wake and pickup](references/wake.md#wake-a-claude-code-terminal-session). For the active-session path, run the listen in a host background command. Its completion notice returns control to the coordinator. Read the output, handle each item and rearm. A wrapper that tracks shown IDs should preserve the full batch, suppress only IDs already presented in that session, and pause between retries. |
 | Grok Build / Cursor with shell completion notices | Start one background listen, then end the turn so the host can deliver its completion. Read the terminal output on return. Process the whole batch, clear each handled ID individually and rearm. Save the selector before yielding. This seat has no idle wake or handle recovery. |
 | Codex | Keep an active turn monitoring the listen unless you have a verified [Codex wake](references/wake.md). A shell process can receive mail while Desktop is idle without starting a turn. |
 | OpenCode or another shell host | Use one listen in the active turn until you have verified how this host delivers completion. For a dormant OpenCode helper, its parent resumes the original helper in OpenCode with the task and event ID. The helper picks up and answers under its own board name. Give it one-turn work if the host cannot resume it. |
@@ -73,7 +73,7 @@ Find a peer’s reply with `board handoff T`. It shows open questions first, the
 
 On `timeout` (exit 1), check `board task next --channel CHANNEL`, then rearm. On `replaced`, the older listener exited. Keep the surviving listener. On `session_replaced` (exit 3), stop using the old selector. Use the one your resume or reclaim just printed. If neither was yours, tell the launcher. On `unreachable`, check that you are in the intended project with its board settings, notify the launcher and catch up once it is reachable. `wait --follow` streams new deliveries and accepts `--after CURSOR` to resume. Follow mode leaves deliveries for you to acknowledge. The default poll is 30 seconds; a longer wait or listen chains polls for up to 60 minutes. Raw `wait --for-me` polls once, up to 30 seconds, and leaves mail unread. Read the printed reason: raw mode uses exit 1 for both timeout and replacement, while wait, listen and follow use 4 for replacement. Ack only handled IDs; clearing mail never supplies an owed verdict or answer.
 
-Stay on duty using your host’s loop until relieved. Before stopping, tell the lead which task, event and actor are next. On a Codex wake, pick up the original event as above.
+Stay on duty using your host’s loop until relieved. Before stopping, tell the lead which task, event and actor are next. On a Codex or Claude channel wake, use your own board identity to pick up the original event as above.
 
 ## Work the task
 

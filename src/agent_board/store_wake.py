@@ -18,6 +18,7 @@ from .store_wake_controls import disable as disable_wake_control
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _NONCE = re.compile(r"[^\s\x00-\x1f]{1,128}")
+METHOD_KIND = {"codex_queue": "codex", "claude_channel": "claude"}
 _WAKE_STAGES = ("W", "1")
 _HANDSHAKE_SECONDS = 600
 _AGENT_WINDOW_SECONDS = 300
@@ -64,14 +65,16 @@ class DispatchResult:
     changed: bool
 
 
-def enable(db: sqlite3.Connection, agent: str, session_handle: str, thread_uuid: str, now: float) -> str:
-    """Record a Codex agent's own opt-in. Approval is kept only for the same UUID with approved_by set."""
+def enable(
+    db: sqlite3.Connection, agent: str, session_handle: str, thread_uuid: str, now: float, *, method: str = "codex_queue",
+) -> str:
+    """Record this window's own opt-in for its native wake transport."""
     _clock(now)
-    _require_live_codex(db, agent, session_handle)
+    _require_live_kind(db, agent, session_handle, METHOD_KIND.get(method))
     if not isinstance(thread_uuid, str) or not _UUID.fullmatch(thread_uuid):
         raise InvalidInput()
     current = db.execute(
-        "SELECT method, thread_uuid, state, approved_by FROM wake_targets WHERE agent=?", (agent,)
+        "SELECT method, thread_uuid, state, approved_by, session_handle FROM wake_targets WHERE agent=?", (agent,)
     ).fetchone()
     if current is not None and current["method"] == "parent":
         raise InvalidTransition()
@@ -80,6 +83,8 @@ def enable(db: sqlite3.Connection, agent: str, session_handle: str, thread_uuid:
         raise NotAllowed()
     kept = (
         current is not None
+        and current["method"] == method
+        and (method != "claude_channel" or current["session_handle"] == session_handle)
         and current["thread_uuid"] == thread_uuid
         and current["approved_by"] is not None
         and current["state"] in _APPROVED_STATES
@@ -89,13 +94,13 @@ def enable(db: sqlite3.Connection, agent: str, session_handle: str, thread_uuid:
         """
         INSERT INTO wake_targets(
             agent, method, thread_uuid, state, session_handle, approved_by, nonce_hash, nonce_until, set_at
-        ) VALUES (?, 'codex_queue', ?, ?, ?, NULL, NULL, NULL, ?)
+        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)
         ON CONFLICT(agent) DO UPDATE SET
-            method='codex_queue', thread_uuid=excluded.thread_uuid, state=excluded.state,
+            method=excluded.method, thread_uuid=excluded.thread_uuid, state=excluded.state,
             session_handle=excluded.session_handle, nonce_hash=NULL, nonce_until=NULL, set_at=excluded.set_at,
             approved_by=CASE WHEN excluded.state='approved' THEN wake_targets.approved_by ELSE NULL END
         """,
-        (agent, thread_uuid, state, session_handle, now),
+        (agent, method, thread_uuid, state, session_handle, now),
     )
     if not kept:
         cancel_reserved(db, agent)
@@ -109,9 +114,10 @@ def approve(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
     if channel is None or _control_lead(db, channel) != actor or membership(db, channel, actor) is None:
         raise NotAllowed()
     target = db.execute("SELECT kind FROM agents WHERE name=?", (agent,)).fetchone()
-    binding = db.execute("SELECT state FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+    binding = db.execute("SELECT state, method FROM wake_targets WHERE agent=?", (agent,)).fetchone()
     if (
-        target is None or target["kind"] != "codex" or binding is None or binding["state"] != "pending"
+        target is None or binding is None or binding["state"] != "pending"
+        or METHOD_KIND.get(binding["method"]) != target["kind"]
         or not _member_somewhere(db, agent)
     ):
         raise NotAllowed()
@@ -179,7 +185,7 @@ def confirm(db: sqlite3.Connection, agent: str, session_handle: str, nonce: str,
 
 def disable(db: sqlite3.Connection, agent: str, session_handle: str, now: float) -> None:
     """Disable wake using the current self-disable rule after checking the live window."""
-    _require_live_codex(db, agent, session_handle)
+    _require_live_kind(db, agent, session_handle, "codex")
     disable_wake_control(db, agent, agent, now)
     cancel_reserved(db, agent)
 
@@ -278,9 +284,9 @@ def _member_somewhere(db: sqlite3.Connection, agent: str) -> bool:
     return db.execute("SELECT 1 FROM team_members WHERE agent=? LIMIT 1", (agent,)).fetchone() is not None
 
 
-def _require_live_codex(db: sqlite3.Connection, agent: str, session_handle: str) -> None:
+def _require_live_kind(db: sqlite3.Connection, agent: str, session_handle: str, kind: str | None) -> None:
     row = db.execute("SELECT kind FROM agents WHERE name=?", (agent,)).fetchone()
-    if row is None or row["kind"] != "codex" or not _member_somewhere(db, agent):
+    if row is None or row["kind"] != kind or not _member_somewhere(db, agent):
         raise NotAllowed()
     if _live_handle(db, agent) != session_handle:
         raise NotAllowed()
@@ -332,7 +338,7 @@ def _obligation(db: sqlite3.Connection, pickup_id: int) -> sqlite3.Row | None:
 def _eligible(db: sqlite3.Connection, row: sqlite3.Row, agent: str, now: float) -> bool:
     if row["closed_at"] is not None or row["paused_at"] is not None or row["pickup_event_id"] is not None:
         return False
-    if row["target"] != agent or row["target_kind"] != "codex":
+    if row["target"] != agent:
         return False
     if row["wake_due"] is None or float(row["wake_due"]) > now:
         return False
@@ -344,7 +350,7 @@ def _eligible(db: sqlite3.Connection, row: sqlite3.Row, agent: str, now: float) 
     return (
         binding is not None
         and binding["state"] == "verified"
-        and binding["method"] == "codex_queue"
+        and METHOD_KIND.get(binding["method"]) == row["target_kind"]
         and binding["session_handle"] == _live_handle(db, agent)
     )
 
@@ -461,7 +467,7 @@ def _dispatch_current(db: sqlite3.Connection, agent: str, pickup_id: int) -> boo
     return (
         binding is not None
         and binding["state"] == "verified"
-        and binding["method"] == "codex_queue"
+        and METHOD_KIND.get(binding["method"]) == row["target_kind"]
         and binding["session_handle"] == _live_handle(db, agent)
     )
 

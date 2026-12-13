@@ -19,9 +19,9 @@ from uvicorn.server import ServerState
 
 from .errors import BoardError
 from .web_policy import DEFAULT_CSP
+from .web_startup import WEB_START_SECONDS, WebRuntimeStartFailed as WebRuntimeStartFailed, WebStartupReason
 
 _LOG = logging.getLogger(__name__)
-_START_SECONDS = 3.0
 _DRAIN_SECONDS = 3
 _STREAM_SEND_SECONDS = 2.0
 _HTTP_SEND_SECONDS = 5.0
@@ -45,12 +45,6 @@ _UVICORN_CODES = {
     "Exception in ASGI application\n": "web_app_failed",
     "web_lifespan_failed": "web_lifespan_failed",
 }
-
-
-class WebRuntimeStartFailed(BoardError):
-    """The web runtime stopped or timed out before it could accept requests."""
-
-    code = "web_runtime_start_failed"
 
 
 class _WebAppFailed(BoardError):
@@ -147,6 +141,10 @@ def create_health_app(*, lifespan: Lifespan[FastAPI] | None = None) -> FastAPI:
     return app
 
 
+class AttachmentSendDeadline(ConnectionAbortedError):
+    """An attachment response exceeded its write deadline after starting."""
+
+
 class _RuntimeLogs(logging.Filter):
     def __init__(self) -> None:
         super().__init__()
@@ -166,6 +164,8 @@ class _RuntimeLogs(logging.Filter):
                 # Uvicorn already warned about the unsupported upgrade.
                 return False
             code = _UVICORN_CODES.get(message, "web_server_failed")
+            if code == "web_app_failed" and record.exc_info and type(record.exc_info[1]) is AttachmentSendDeadline:
+                return False
         now = monotonic()
         deadline, pending = self._buckets.get(code, (now, 0))
         pending += 1
@@ -265,10 +265,13 @@ class WebRuntime:
         ))
         self._thread = Thread(target=self._run, name="board-web", daemon=True)
 
-    def start(self, *, timeout: float = _START_SECONDS) -> None:
+    def start(self, *, timeout: float = WEB_START_SECONDS) -> None:
         """Start once and wait for lifespan and the listening socket to be ready."""
         self._thread.start()
-        if not self._startup_done.wait(timeout) or not self._ready:
+        if not self._startup_done.wait(timeout):
+            self.request_stop(force=True)
+            raise WebRuntimeStartFailed(WebStartupReason.WEB_START_TIMEOUT)
+        if not self._ready:
             self.request_stop(force=True)
             raise WebRuntimeStartFailed()
 
@@ -316,15 +319,22 @@ class WebRuntime:
             return
         try:
             await self._app(scope, receive, send)
-        except Exception:
+        except Exception as error:
+            if type(error) is AttachmentSendDeadline:
+                raise
             # Let uvicorn finish or abort the response without logging app exception text.
             raise _WebAppFailed() from None
 
     async def _dispatch_lifespan(self, scope: Scope, receive: Receive, send: Send) -> None:
         failed = False
+        shutdown_complete = False
 
         async def report(message: Message) -> None:
-            nonlocal failed
+            nonlocal failed, shutdown_complete
+            if message["type"] == "lifespan.shutdown.complete":
+                # Uvicorn otherwise exits and cancels the enclosing application cleanup.
+                shutdown_complete = True
+                return
             if message["type"] in {"lifespan.startup.failed", "lifespan.shutdown.failed"}:
                 failed = True
                 message = {"type": message["type"], "message": "web_lifespan_failed"}
@@ -336,6 +346,9 @@ class WebRuntime:
             # Starlette re-raises after a lifespan failure. Uvicorn already has the failure signal.
             if not failed:
                 raise _WebAppFailed() from None
+        else:
+            if shutdown_complete and not failed:
+                await send({"type": "lifespan.shutdown.complete"})
 
     def _run(self) -> None:
         try:

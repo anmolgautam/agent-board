@@ -185,6 +185,14 @@
       "DecisionAnswerEvent": {
         "description": "An owner decision answer.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -276,6 +284,14 @@
       "DecisionAskEvent": {
         "description": "An owner decision request.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -981,6 +997,7 @@
               "unauthorized",
               "not_allowed",
               "not_found",
+              "attachment_unavailable",
               "method_not_allowed",
               "not_acceptable",
               "response_too_large",
@@ -1015,6 +1032,45 @@
           "error"
         ],
         "title": "ErrorResponse",
+        "type": "object"
+      },
+      "EventAttachment": {
+        "additionalProperties": false,
+        "description": "Public metadata for a file referenced by a visible task event.",
+        "properties": {
+          "availability": {
+            "enum": [
+              "available",
+              "pruned"
+            ],
+            "title": "Availability",
+            "type": "string"
+          },
+          "byte_size": {
+            "title": "Byte Size",
+            "type": "integer"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "filename",
+          "media_type",
+          "byte_size",
+          "availability"
+        ],
+        "title": "EventAttachment",
         "type": "object"
       },
       "EventItem": {
@@ -1773,6 +1829,16 @@
           },
           "unread": {
             "$ref": "#/components/schemas/PresenceCount"
+          },
+          "wake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PresenceWake"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1842,6 +1908,47 @@
         "title": "PresenceReview",
         "type": "object"
       },
+      "PresenceWake": {
+        "additionalProperties": false,
+        "description": "An agent's public direct wake state and optional recovery reason.",
+        "properties": {
+          "state": {
+            "enum": [
+              "pending",
+              "approved",
+              "verified",
+              "off",
+              "stale",
+              "failed",
+              "unavailable"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "terminal_channel_required",
+                  "channel_disconnected",
+                  "unsupported_tool",
+                  "codex_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "PresenceWake",
+        "type": "object"
+      },
       "Prose": {
         "description": "Inline content for a paragraph or quote.",
         "properties": {
@@ -1887,6 +1994,14 @@
       "PullRequestOpenedEvent": {
         "description": "A pull request recorded for a passing review.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -1978,6 +2093,14 @@
       "QuestionAnswerEvent": {
         "description": "An answer in a task or board room.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -2069,6 +2192,14 @@
       "QuestionAskEvent": {
         "description": "A question in a task or board room.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -2231,6 +2362,14 @@
       "ReviewAcceptEvent": {
         "description": "A review request settled by the lead's acceptance.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -2338,6 +2477,14 @@
       "ReviewPoolEvent": {
         "description": "A reviewer pool named for the task.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -2432,6 +2579,14 @@
       "ReviewRequestEvent": {
         "description": "A task review request.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -2568,6 +2723,14 @@
       "SystemEvent": {
         "description": "Other event types carry an empty public payload.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -2702,6 +2865,14 @@
       "TaskAssignEvent": {
         "description": "A change to the task's assigned roles.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -2773,6 +2944,14 @@
       "TaskCancelEvent": {
         "description": "A task cancellation.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -3077,6 +3256,14 @@
       "TaskDoneEvent": {
         "description": "A completed task.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -3170,6 +3357,14 @@
       "TaskGrantEvent": {
         "description": "An owned path granted by the channel lead.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -3359,6 +3554,14 @@
       "TeamMemberEvent": {
         "description": "A team membership change made by an assignment.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -3492,6 +3695,14 @@
       "TextEvent": {
         "description": "A task brief or discussion post.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -3608,6 +3819,14 @@
       "VerdictEvent": {
         "description": "A verdict for a task review request.",
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
           "author": {
             "anyOf": [
               {
@@ -3869,6 +4088,200 @@
           }
         },
         "summary": "List Activity"
+      }
+    },
+    "/api/v1/attachments/{attachment_id}": {
+      "get": {
+        "description": "Download or preview the verified file from a visible task event.",
+        "operationId": "getAttachment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "title": "Attachment Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "preview",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "View"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Method Not Allowed"
+          },
+          "406": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Get Attachment"
       }
     },
     "/api/v1/boards": {

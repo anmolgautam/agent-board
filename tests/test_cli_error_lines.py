@@ -145,9 +145,13 @@ def test_branch_required_fix_line_names_only_shipped_commands(
     assert capsys.readouterr().err == expected + "\n"
 
 
-@pytest.mark.parametrize("number, absent", [(errno.ENOENT, True), (errno.ECONNREFUSED, True), (errno.ETIMEDOUT, False)])
+@pytest.mark.parametrize("number, expected", [
+    (errno.ENOENT, "unreachable: No board is running in this state directory. Fix: ask the owner to run board up, or check BOARD_STATE."),
+    (errno.ECONNREFUSED, "unreachable: The board socket refused the connection. Check that the board is running and try again."),
+    (errno.ETIMEDOUT, "unreachable Check that the board is running in this state directory."),
+])
 @pytest.mark.parametrize("wrapped", [False, True])
-def test_connection_hint_distinguishes_missing_socket_from_timeout(monkeypatch, tmp_path, capsys, number, absent, wrapped):
+def test_connection_hint_distinguishes_missing_socket_from_timeout(monkeypatch, tmp_path, capsys, number, expected, wrapped):
     _command(monkeypatch, tmp_path)
 
     def reject(_self, _request, *, timeout):
@@ -157,10 +161,6 @@ def test_connection_hint_distinguishes_missing_socket_from_timeout(monkeypatch, 
     monkeypatch.setattr(OpenerDirector, "open", reject)
     monkeypatch.setattr(cli, "_execute", lambda _args, paths, _output: Client(paths.socket).request("GET", "/whoami"))
     assert cli.main() == 3
-    expected = (
-        "unreachable: No board is running in this state directory. Fix: ask the owner to run board up, or check BOARD_STATE."
-        if absent else "unreachable Check that the board is running in this state directory."
-    )
     assert capsys.readouterr().err == expected + "\n"
 
 @pytest.mark.parametrize("branch_required", [False, True], ids=["same-builder", "branch-required"])

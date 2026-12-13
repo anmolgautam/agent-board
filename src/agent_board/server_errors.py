@@ -16,6 +16,11 @@ from .errors import (
 )
 
 STATUS_BY_CODE: dict[str, HTTPStatus] = {
+    "attachment_too_large": HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+    "attachment_quota_exceeded": HTTPStatus.INSUFFICIENT_STORAGE,
+    "attachment_type_refused": HTTPStatus.BAD_REQUEST,
+    "attachments_scope_unsupported": HTTPStatus.BAD_REQUEST,
+    "attachment_unavailable": HTTPStatus.GONE,
     NoTeam.code: HTTPStatus.NOT_FOUND,
     WrongRepo.code: HTTPStatus.FORBIDDEN,
     WrongBranch.code: HTTPStatus.CONFLICT,

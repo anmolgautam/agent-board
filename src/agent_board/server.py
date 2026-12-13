@@ -15,15 +15,15 @@ from pathlib import Path
 import re
 import signal
 import socket
-from socketserver import TCPServer, ThreadingMixIn, UnixStreamServer
+from socketserver import TCPServer, UnixStreamServer
 import sqlite3
-import sys
-from threading import BoundedSemaphore, Condition, Event, Lock, Thread, current_thread, main_thread
+from threading import BoundedSemaphore, Condition, Event, Lock, Thread, current_thread, local, main_thread
 from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
 from urllib.parse import parse_qs
 
-from . import BUILD_HEADER, api, build_id, lease_presence, server_errors, server_presence, server_wait, web
+from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
+from . import attachment_envelope, server_attachments
 from .api import dispatch, join
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
@@ -34,6 +34,7 @@ from .errors import (
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
 from .presence import SeenObservation, WaitEpisode, WaitTicket
+from .server_capacity import BoundedThreads as _BoundedThreads, ConnectionSlot
 from .store import Claim, Store
 from .store_identity import Session
 from .web_workers import LegacyWorkers
@@ -51,21 +52,11 @@ _MAX_BODY_BYTES = 64 * 1024
 # Six JSON bytes per escaped control character, plus ordinary request metadata.
 _MAX_DOC_REQUEST_BYTES = 6 * 262144 + _MAX_BODY_BYTES
 _MAX_TASK_BODY_BYTES = 160 * 1024
-_MAX_CONNECTIONS = 64
 _REQUEST_READ_SECONDS = 5.0
 _RESPONSE_WRITE_SECONDS = 5.0
 _WAIT_RECHECK_SECONDS = 1.0
 _SEEN_FLUSH_SECONDS = 30.0
 _WAIT_EVENT_TYPES = api.INBOX_EVENT_TYPES
-_OVERLOAD_BODY = b'{"error":"too_many_connections"}'
-_OVERLOAD_RESPONSE = (
-    b"HTTP/1.0 503 Service Unavailable\r\n"
-    b"Content-Type: application/json\r\n"
-    b"Cache-Control: no-store\r\n"
-    b"Connection: close\r\n"
-    + f"Content-Length: {len(_OVERLOAD_BODY)}\r\n\r\n".encode("ascii")
-    + _OVERLOAD_BODY
-)
 
 
 def _query(raw: str) -> dict[str, str]:
@@ -86,6 +77,9 @@ class _DeadlineReader(RawIOBase):
         self._connection = connection
         self._deadline = deadline
 
+    def body_deadline(self, deadline: float) -> None:
+        self._deadline = deadline
+
     def readable(self) -> bool:
         return True
 
@@ -94,7 +88,7 @@ class _DeadlineReader(RawIOBase):
         remaining = self._deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError()
-        self._connection.settimeout(remaining)
+        self._connection.settimeout(min(remaining, _REQUEST_READ_SECONDS))
         return self._connection.recv_into(buffer)
 
 
@@ -107,7 +101,8 @@ class _Handler(BaseHTTPRequestHandler):
         deadline = monotonic() + _REQUEST_READ_SECONDS
         super().setup()
         self.rfile.close()
-        self.rfile = BufferedReader(_DeadlineReader(self.connection, deadline))
+        self._reader = _DeadlineReader(self.connection, deadline)
+        self.rfile = BufferedReader(self._reader)
 
     def parse_request(self) -> bool:
         if not super().parse_request():
@@ -259,7 +254,7 @@ class _Handler(BaseHTTPRequestHandler):
         if values.keys() - {"rotate"} or not isinstance(rotate, bool):
             raise InvalidInput()
         code = self.board.auth.open(token, rotate=rotate)
-        return {"origin": self.board.origin, "code": code}
+        return {"origin": self.board.origin, "code": code, "attachment_quota_bytes": self.board.store.attachment_quota_bytes}
 
     def _wait_seen(self, seen: SeenObservation) -> None:
         self._seen = seen
@@ -275,6 +270,16 @@ class _Handler(BaseHTTPRequestHandler):
             limit = _MAX_TASK_BODY_BYTES if write and path == "/tasks" else _MAX_BODY_BYTES
             if write and isinstance(self.server, _UnixServer) and path in {"/docs/create", "/docs/update", "/docs/restore"}:
                 limit = _MAX_DOC_REQUEST_BYTES
+            types = self.headers.get_all("Content-Type", [])
+            envelope = write and any(value.lower().startswith("application/vnd.agent-board.attachments") for value in types)
+            if envelope:
+                if (not isinstance(self.server, _UnixServer) or raw_query or types != [attachment_envelope.MEDIA_TYPE]
+                        or self.headers.get_all("Content-Encoding")):
+                    raise InvalidInput()
+                result = server_attachments.upload(self, path, self._body_size(attachment_envelope.MAX_BODY))
+                self.board.notify_waiters()
+                sent = self._send(HTTPStatus.OK, result)
+                return
             size = self._body_size(limit)
             if not write and size:
                 raise InvalidInput()
@@ -288,7 +293,15 @@ class _Handler(BaseHTTPRequestHandler):
             if write and query:
                 raise InvalidInput()
             values: dict[str, object] = self._body(size) if write else dict(query)
-            if write and path == "/join":
+            if not write and path.startswith("/attachments/"):
+                if query:
+                    raise InvalidInput()
+                server_attachments.download(self, self._request_proof(), path.removeprefix("/attachments/"))
+                sent = True
+                return
+            if write and path == "/attachments/prune":
+                result = server_attachments.prune(self, values)
+            elif write and path == "/join":
                 proof = session_proof(self.headers) if "Authorization" in self.headers else None
                 result = self.board.join(values, proof)
                 if proof is not None and "resume" in values:
@@ -331,6 +344,12 @@ class _Handler(BaseHTTPRequestHandler):
                 session = session_proof(self.headers) if suite_heartbeat else self._request_proof()
                 if not write and path == "/who":
                     result = server_presence.who(self.board, session, query)
+                elif write and path == "/wake/channel/next":
+                    server_wait.channel_poll(
+                        self.board, session, values, lambda payload: self._send(HTTPStatus.OK, payload),
+                        disconnected=server_wait.peer_disconnected(self.connection),
+                    )
+                    return
                 elif path == "/wake" or path.startswith("/wake/"):
                     from . import api_wake
 
@@ -338,7 +357,7 @@ class _Handler(BaseHTTPRequestHandler):
                         self._seen = self.board.capture_seen(agent.name, session.handle)
                         reply = api_wake.dispatch(
                             self.board.store, agent.name, session.handle, self.command, path, values,
-                            wake_available=self.board.pickup_runtime.wake_available,
+                            wake_available=self.board.pickup_runtime.wake_available, channels=self.board.pickup_runtime.channels,
                         )
                     result = api_wake.complete(self.board.store, reply, self.board.pickup_runtime.enqueue_handshake)
                 elif not write and path == "/wait/stream":
@@ -349,7 +368,7 @@ class _Handler(BaseHTTPRequestHandler):
 
                     def write_page(payload: dict[str, object]) -> bool:
                         nonlocal sent
-                        complete = self._send(HTTPStatus.OK, payload)
+                        complete = self._send(HTTPStatus.OK, server_attachments.decorate_page(self.board.store, session.name, payload))
                         sent = True
                         return complete
 
@@ -380,6 +399,8 @@ class _Handler(BaseHTTPRequestHandler):
             if (write and path != "/wait") or path.startswith("/tasks/"):
                 self.board.notify_waiters()
             if not sent:
+                if path in {"/wait", "/wait/stream", "/pending"}:
+                    server_attachments.decorate_page(self.board.store, session.name, result)
                 self._send(HTTPStatus.OK, result)
                 sent = True
         except BoardError as error:
@@ -403,53 +424,8 @@ class _Handler(BaseHTTPRequestHandler):
                     self.board.flush_seen(self._seen)
 
 
-class _BoundedThreads(ThreadingMixIn):
-    daemon_threads = True
-    board: "BoardService"
-    _slots: BoundedSemaphore
-
-    def process_request(self, request: socket.socket | tuple[bytes, socket.socket],
-                        client_address: tuple[str, int]) -> None:
-        if self.board._stopping() or not self._slots.acquire(blocking=False):
-            connection = cast(socket.socket, request)
-            try:
-                connection.setblocking(False)
-                connection.sendall(_OVERLOAD_RESPONSE)
-            except OSError:
-                # Best-effort overload reply; the client may already be gone. No log: it would flood under overload.
-                pass
-            finally:
-                connection.close()
-            return
-        with self.board._requests:
-            self.board._active += 1
-        try:
-            super().process_request(request, client_address)
-        except RuntimeError:
-            self._release_request()
-            raise
-
-    def process_request_thread(self, request: socket.socket | tuple[bytes, socket.socket],
-                               client_address: tuple[str, int]) -> None:
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._release_request()
-
-    def _release_request(self) -> None:
-        self._slots.release()
-        with self.board._requests:
-            self.board._active -= 1
-            if self.board._active == 0:
-                self.board._requests.notify_all()
-
-    def handle_error(self, request: socket.socket | tuple[bytes, socket.socket],
-                     client_address: tuple[str, int]) -> None:
-        if not isinstance(sys.exception(), (ConnectionError, TimeoutError)):
-            _LOG.error("request_failed")
-
-
 class _UnixServer(_BoundedThreads, UnixStreamServer):
+    request_queue_size = 128
     allowed_hosts = frozenset({"localhost"})
 
     def __init__(self, path: Path, board: "BoardService") -> None:
@@ -493,7 +469,14 @@ class BoardService:
         self._changed = Condition()
         self._notification_generation = 0
         self.build_id = build_id()
-        self._max_waiters = server_wait.waiter_limit(_MAX_CONNECTIONS)
+        self._channel_waits = 0
+        self._max_waiters, self._max_requests = server_capacity.connection_limits()
+        self.upload_slots = server_attachments.TransferSlots(server_capacity.MAX_ATTACHMENT_UPLOADS, 1)
+        self.download_slots = server_attachments.TransferSlots(server_capacity.MAX_ATTACHMENT_DOWNLOADS, 2)
+        self._wait_admission = server_wait.WaitAdmission(self._max_waiters)
+        self._short_pool = BoundedSemaphore(self._max_requests)
+        self._worker_slot = local()
+        self._parked_connections: dict[WaitTicket, ConnectionSlot] = {}
         self._waits: dict[str, WaitTicket] = {}
         self._wait_windows: dict[str, server_wait.WaitWindow] = {}
         self._last_wait: dict[str, WaitEpisode] = {}
@@ -532,8 +515,35 @@ class BoardService:
         """Deliver the completed login once the page lane admits the exchange."""
         return await self._pages.run(exchange, login_exchange=True)
 
+    def _admit_wait(self, actor: str) -> None:
+        free = self._max_waiters - len(self._waits) - self._channel_waits
+        self._wait_admission.admit(actor, available=free, now=self._episode_clock())
+
+    def _park_connection(self, ticket: WaitTicket | None = None, previous: WaitTicket | None = None) -> None:
+        # Called under _changed after authentication. A direct, in-process wait has no socket.
+        current: ConnectionSlot | None = getattr(self._worker_slot, "current", None)
+        if current is None:
+            return
+        prior = self._parked_connections.get(previous) if previous is not None else None
+        if prior is not None:
+            # The replaced worker finishes on the newcomer's short-request permit.
+            prior.pool, current.pool = current.pool, prior.pool
+        else:
+            self._wait_admission.take()
+            current.pool.release()
+            current.pool = self._wait_admission
+        if ticket is not None:
+            self._parked_connections[ticket] = current
+
+    def _finish_wait(self) -> None:
+        # Return the wait permit before writing the reply if a short permit is free.
+        slot: ConnectionSlot | None = getattr(self._worker_slot, "current", None)
+        if slot is not None and slot.pool is self._wait_admission and self._short_pool.acquire(blocking=False):
+            slot.pool = self._short_pool
+            self._wait_admission.release()
+
     def _unix_slots(self) -> BoundedSemaphore:
-        return BoundedSemaphore(_MAX_CONNECTIONS)
+        return self._short_pool
 
     def _bind_tcp(self, host: str, port: int) -> None:
         raise NotImplementedError
@@ -817,7 +827,7 @@ class _BoardServer(BoardService, _BoundedThreads, HTTPServer):
 
     def _bind_tcp(self, host: str, port: int) -> None:
         self.board: BoardService = self
-        self._slots = BoundedSemaphore(_MAX_CONNECTIONS)
+        self._slots = self._short_pool
         if ":" in host:
             self.address_family = socket.AF_INET6
         HTTPServer.__init__(self, (host, port), _Handler)
@@ -860,17 +870,17 @@ class _AsgiServer(BoardService):
         self.server_name, self.server_port = self.server_address[:2]
 
     def _start_tcp(self) -> None:
-        from .web_api.errors import ApiError
-        from .web_runtime import WebRuntimeStartFailed
+        from .web_api.reader import ReadPoolStartFailed
+        from .web_startup import WEB_START_SECONDS, WebRuntimeStartFailed
 
-        deadline = monotonic() + 3
+        deadline = monotonic() + WEB_START_SECONDS
         self._web = _make_web(self)
         self._web.hold_admission()
         if self.read_api is not None:
             try:
                 self.read_api.readers.start(timeout=max(0, deadline - monotonic()))
-            except ApiError:
-                raise WebRuntimeStartFailed() from None
+            except ReadPoolStartFailed as error:
+                raise WebRuntimeStartFailed(error.reason) from None
         self._web.start(timeout=max(0, deadline - monotonic()))
 
     def _poll_tcp(self, interval: float) -> None:
@@ -911,6 +921,7 @@ def create_server(
         resources.enter_context(paths.server_lock(Path(db_path)))
         store = Store(db_path, clock=clock, on_claim_end=forget_claim)
         resources.callback(store.close)
+        store.attachment_startup_maintenance()
         server = _make_tcp(host, port, store, RequestAuth(store, owner_token, paths=paths), clock=clock)
         try:
             server._database_path = Path(db_path).resolve()

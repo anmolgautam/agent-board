@@ -69,6 +69,20 @@ def test_source_and_wheel_install(scratch, monkeypatch):
         text=True, timeout=15,
     )
     assert name.strip() == "agent-board-cli"
+    subprocess.run([python, "-c", """
+from pathlib import Path
+from agent_board.attachment_files import BlobFiles
+from agent_board.attachment_types import classify
+
+name, media = classify("report.txt", b"installed")
+assert (name, media) == ("report.txt", "text/plain")
+disk = BlobFiles(Path("wheel-smoke.db"))
+with disk.stage(b"installed") as snapshot:
+    disk.publish(snapshot)
+    with disk.open(snapshot.digest, snapshot.byte_size) as stream:
+        assert stream.read() == b"installed"
+assert disk.root.is_dir()
+"""], check=True, timeout=30, cwd=scratch)
     board = env_dir / "bin/board"
     actual = subprocess.check_output([board, "--version"], text=True, timeout=15)
     assert actual.strip() == version

@@ -1,5 +1,6 @@
 """Public task and event resources."""
 
+from dataclasses import asdict
 from datetime import UTC, datetime
 import json
 import logging
@@ -11,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..errors import NotFound, TooLarge
 from ..states import is_closed
-from ..store_common import MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, _check_sequence, _check_text, _id_number, _optional_event_id
+from ..store_attachments import MAX_FILES, metadata
+from ..store_common import MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES, MAX_PAGE_SIZE, MAX_QUESTION_BYTES, _check_sequence, _check_text, _id_number, _optional_event_id
 from ..store_records import CloseBasis, stored_event_type
 from ..store_threads import AllBoards, BoardScope, Boards, read_closure
 from .context import OwnerContext, reject_query
@@ -152,6 +154,17 @@ class TaskDonePayload(PublicPayload):
     merged_commit: str | None
 
 
+class EventAttachment(BaseModel):
+    """Public metadata for a file referenced by a visible task event."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    filename: str
+    media_type: str
+    byte_size: int
+    availability: Literal["available", "pruned"]
+
+
 class EventFields(BaseModel):
     """Public envelope shared by task thread and activity events."""
 
@@ -161,6 +174,7 @@ class EventFields(BaseModel):
     board: str
     task_id: str | None
     cause_id: str | None
+    attachments: list[EventAttachment] = Field(default_factory=list, max_length=MAX_FILES, exclude_if=lambda items: not items)
 
 
 class TextEvent(EventFields):
@@ -615,6 +629,7 @@ def _read_verdict(db: sqlite3.Connection, board: str, task: int, request: int | 
     if row is None:
         return None
     projected = _event_fields(row, board=board, task=True)
+    _attach_metadata(db, [(row["id"], projected)])
     return projected if isinstance(projected, VerdictEvent) else None
 
 
@@ -652,7 +667,9 @@ def read_task_events(
         """,  # noqa: S608 - Public columns and key predicate use trusted SQL fragments.
         (task, *key_params, limit),
     )
-    return [(row["id"], _event_fields(row, board=board, task=True)) for row in rows]
+    events = [(row["id"], _event_fields(row, board=board, task=True)) for row in rows]
+    _attach_metadata(db, events)
+    return events
 
 
 def _activity_keys(
@@ -710,4 +727,14 @@ def read_activity(
         """,  # noqa: S608 - Keys, trusted columns and visibility predicate bind request inputs.
         (*params, *scope_params),
     )
-    return [(row["id"], _event_fields(row, board=row["channel"], task=row["kind"] == "task")) for row in rows]
+    events = [(row["id"], _event_fields(row, board=row["channel"], task=row["kind"] == "task")) for row in rows]
+    _attach_metadata(db, events)
+    return events
+
+
+def _attach_metadata(db: sqlite3.Connection, events: list[tuple[int, EventItem]]) -> None:
+    refs = {key: item for key, item in events if item.task_id is not None}
+    keys = list(refs)
+    for start in range(0, len(keys), MAX_PAGE_SIZE):
+        for key, files in metadata(db, keys[start:start + MAX_PAGE_SIZE]).items():
+            refs[key].attachments = [EventAttachment.model_validate(asdict(file)) for file in files]

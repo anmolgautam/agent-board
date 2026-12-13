@@ -164,7 +164,8 @@ def test_supervisor_can_hold_admission_until_the_service_is_ready():
         assert runtime.wait_closed()
 
 
-def test_web_error_log_omits_app_exception_text(caplog):
+@pytest.mark.parametrize("app_error", [ValueError, ConnectionAbortedError])
+def test_web_error_log_omits_app_exception_text(caplog, app_error):
     listener, port = _prebound()
     app = create_health_app()
     runtime = WebRuntime(listener, app)
@@ -175,7 +176,7 @@ def test_web_error_log_omits_app_exception_text(caplog):
             "message": "injected loop failure",
             "exception": RuntimeError("injected loop exception"),
         })
-        raise ValueError("injected request failure")
+        raise app_error("injected request failure")
 
     runtime.start()
     try:

@@ -5,6 +5,7 @@ import json
 import sqlite3
 from typing import TYPE_CHECKING
 
+from . import store_attachments
 from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound, TooManyQuestions
 from .states import transition
 from .store_common import (
@@ -43,6 +44,7 @@ def question_record(row: sqlite3.Row) -> Question:
 
 def ask(
     store: "Store", actor: str, task_id: str, target: str, text: str, *, cause: str | None = None,
+    attachments: Sequence[store_attachments.Prepared] = (),
 ) -> Event:
     """Open a directed question without changing the task workflow."""
     _check_message(text, limit=MAX_QUESTION_BYTES)
@@ -56,7 +58,7 @@ def ask(
         payload: dict[str, EventValue] = {"target": name, "question": text}
         cause_number, saved = store._cause(task, actor, "question.ask", cause, payload)
         if saved is not None:
-            return saved
+            return store_attachments.replay(store, saved, attachments)
         if task["state"] == "cancelled":
             raise InvalidTransition("A cancelled task cannot receive a new question")
         route, route_name, recipient = question_route(store, task["channel"], actor, name)
@@ -77,10 +79,12 @@ def ask(
         store._db.execute(
             "UPDATE questions SET ask_event_id = ? WHERE id = ?", (_id_number(event.id, "e-"), number),
         )
+        store_attachments.attach(store, task, event, attachments)
         return store._record_result(actor, event, cause_number)
 
 
-def answer(store: "Store", actor: str, question_id: str, text: str, *, cause: str | None = None) -> Event:
+def answer(store: "Store", actor: str, question_id: str, text: str, *, cause: str | None = None,
+           attachments: Sequence[store_attachments.Prepared] = ()) -> Event:
     """Close a question as its asker, target, or current coordinator."""
     _check_message(text, limit=MAX_QUESTION_BYTES)
     with store._thread_write(actor, question_id=question_id, discussion=True) as (task, now):
@@ -90,7 +94,7 @@ def answer(store: "Store", actor: str, question_id: str, text: str, *, cause: st
         payload: dict[str, EventValue] = {"question_id": question_id, "answer": text}
         cause_number, saved = store._cause(task, actor, "question.answer", cause, payload)
         if saved is not None:
-            return saved
+            return store_attachments.replay(store, saved, attachments)
         if task["state"] == "cancelled":
             raise InvalidTransition("A cancelled task cannot receive a new answer")
         if question["answer_event_id"] is not None:
@@ -107,6 +111,7 @@ def answer(store: "Store", actor: str, question_id: str, text: str, *, cause: st
             "UPDATE questions SET answer_event_id = ? WHERE id = ?",
             (_id_number(event.id, "e-"), question["id"]),
         )
+        store_attachments.attach(store, task, event, attachments)
         return store._record_result(actor, event, cause_number)
 
 

@@ -11,7 +11,8 @@ from typing import cast
 
 from . import store_pr, store_reclaim, store_repo, store_transfer
 from .store_repo import Repository
-from . import store_actions
+from . import store_actions, store_attachments
+from .attachment_files import BlobFiles
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
 from .errors import (
@@ -69,6 +70,8 @@ class Store(IdentityStore):
         on_claim_end: Callable[[Claim], None] | None = None,
     ) -> None:
         self.slot_limits = SlotLimits.from_env()
+        self.blobs = BlobFiles(Path(path))
+        self.attachment_quota_bytes = store_attachments.configured_byte_quota()
         self._clock = clock if clock is not None else RealClock()
         self._event_fault: Callable[[str], None] | None = None
         self._lock = RLock()
@@ -90,6 +93,7 @@ class Store(IdentityStore):
     def close(self) -> None:
         """Close the store's connection."""
         with self._lock:
+            self.blobs.close()
             self._db.close()
 
     @contextmanager
@@ -695,9 +699,18 @@ class Store(IdentityStore):
                 raise ClaimLost()
             return self._claim_record(self._require_claim(task, actor=actor, claim_id=claim_id))
 
+    attachment_startup_maintenance = store_attachments.attachment_startup_maintenance
+    clean_attachment_staging = store_attachments.clean_attachment_staging
+    sweep_attachment_orphans = store_attachments.sweep_attachment_orphans
+    prune_attachments = store_attachments.prune_attachments
+    stage_attachments = store_attachments.stage_attachments
+    open_attachment = store_attachments.open_attachment_record
+    attachment_metadata = store_attachments.attachment_metadata
+
     def post(
         self, actor: str, task_id: str, text: str, *,
         cause: str | None = None, claim_id: str | None = None,
+        attachments: Sequence[store_attachments.Prepared] = (),
     ) -> Event:
         """Append a comment, including from an agent whose claim was lost."""
         _check_message(text)
@@ -705,10 +718,11 @@ class Store(IdentityStore):
             payload: dict[str, EventValue] = {"text": text}
             cause_number, saved = self._cause(task, actor, "post", cause, payload)
             if saved is not None:
-                return saved
+                return store_attachments.replay(self, saved, attachments)
             if task["kind"] == "task":
                 self._renew_if_held(task, actor, claim_id, now)
             event = self._append(task, "post", actor, now, payload, cause=cause_number, text=(text,))
+            store_attachments.attach(self, task, event, attachments)
             return self._record_result(actor, event, cause_number)
 
     @contextmanager
@@ -737,18 +751,22 @@ class Store(IdentityStore):
         number = _id_number(event_id, "e-")
         with self._read():
             self._agent(actor)
-            row = self._db.execute(
-                "SELECT e.thread_id, t.kind FROM events e JOIN threads t ON t.id = e.thread_id WHERE e.id = ?",
-                (number,),
-            ).fetchone()
-            try:
-                if row is None:
-                    raise NotFound("Unknown event", why="unknown_event")
-                store_threads.lookup(self, actor, thread_subject(row["kind"], row["thread_id"]),
-                                     discussion=True, reading=True)
-            except NotAllowed as error:
-                raise NotFound("Unknown event", why="unknown_event") from error
+            self._authorize_event(actor, number)
             return self._event(number)
+
+    def _authorize_event(self, actor: str, number: int) -> None:
+        row = self._db.execute(
+            "SELECT e.thread_id, t.kind FROM events e JOIN threads t ON t.id = e.thread_id WHERE e.id = ?",
+            (number,),
+        ).fetchone()
+        try:
+            if row is None:
+                raise NotFound("Unknown event", why="unknown_event")
+            store_threads.lookup(self, actor, thread_subject(row["kind"], row["thread_id"]),
+                                 discussion=True, reading=True)
+        except NotAllowed as error:
+            raise NotFound("Unknown event", why="unknown_event") from error
+
 
     def expire_due(self, limit: int = MAX_PAGE_SIZE) -> int:
         """Expire up to 50 due editing claims in one transaction and return the count."""
@@ -874,6 +892,7 @@ class Store(IdentityStore):
 
     def verdict(
         self, actor: str, task_id: str, commit: str, result: str, text: str, *, cause: str | None = None,
+        attachments: Sequence[store_attachments.Prepared] = (),
     ) -> Event:
         """Record a verdict from the assigned reviewer or an eligible pool member for the named request and SHA."""
         with self._thread_write(actor, task_id) as (task, now):
@@ -889,7 +908,7 @@ class Store(IdentityStore):
             saved = self._saved_result(actor, "verdict", request_id)
             if saved is not None and saved.task_id == task_id and same_commit(saved.data["commit"], commit):
                 self._check_replay(saved, payload)
-                return saved
+                return store_attachments.replay(self, saved, attachments)
             if task["state"] == "cancelled":
                 raise InvalidTransition("Review is closed for this task")
             if (
@@ -910,34 +929,18 @@ class Store(IdentityStore):
                 "INSERT INTO verdicts(request_id, event_id, commit_sha, result) VALUES (?, ?, ?, ?)",
                 (request_id, _id_number(event.id, "e-"), commit, result),
             )
+            store_attachments.attach(self, task, event, attachments)
             return self._record_result(actor, event, request_id)
 
     open_pickups = store_pickup_action.open_pickups
     pickup_due = store_pickup_action.pickup_due
     pickup = store_pickup_action.pickup
 
-    def ask(
-        self, actor: str, task_id: str, target: str, text: str, *, cause: str | None = None,
-    ) -> Event:
-        """Open a directed question without changing the task workflow."""
-        return store_discussion.ask(self, actor, task_id, target, text, cause=cause)
+    ask = store_discussion.ask
+    answer = store_discussion.answer
 
-    def answer(self, actor: str, question_id: str, text: str, *, cause: str | None = None) -> Event:
-        """Close a question as its asker, target, or current coordinator."""
-        return store_discussion.answer(self, actor, question_id, text, cause=cause)
-
-    def decision_ask(
-        self, actor: str, task_id: str, question: str, recommendation: str, options: Sequence[str], *,
-        cause: str, claim_id: str | None = None,
-    ) -> Event:
-        """Ask the owner a question as coordinator, pausing any live claim."""
-        return store_discussion.decision_ask(
-            self, actor, task_id, question, recommendation, options, cause=cause, claim_id=claim_id,
-        )
-
-    def decision_answer(self, actor: str, decision_id: str, answer: str) -> Event:
-        """Relay the owner's words as coordinator, returning the same event on a repeat."""
-        return store_discussion.decision_answer(self, actor, decision_id, answer)
+    decision_ask = store_discussion.decision_ask
+    decision_answer = store_discussion.decision_answer
 
     def owner_decisions(
         self, actor: str, *, answered: bool = False, before: str | None = None,

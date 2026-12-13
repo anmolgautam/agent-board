@@ -61,15 +61,46 @@ def test_reader_uses_one_readonly_snapshot_per_job(pool, database):
 
 
 def test_no_file_created_on_reader_start_failure(tmp_path):
+    from agent_board.web_api.reader import ReadPoolStartFailed
+    from agent_board.web_startup import WebStartupReason
+
     path = tmp_path / "missing"
     reads = ReadPool(path)
     try:
-        with pytest.raises(ApiError, match="unavailable"):
+        with pytest.raises(ReadPoolStartFailed, match="unavailable") as failure:
             reads.start()
+        assert failure.value.reason is WebStartupReason.READ_CONNECTION_OPEN_FAILED
     finally:
         reads.close()
         reads.wait_closed()
     assert not path.exists()
+
+
+@pytest.mark.parametrize("cause", ["thread_start", "timeout"])
+def test_reader_start_distinguishes_worker_failure_from_timeout(database, monkeypatch, cause):
+    from agent_board.web_api import reader
+    from agent_board.web_startup import WebStartupReason
+
+    reads = ReadPool(database)
+    if cause == "thread_start":
+        def failed_start(_thread):
+            raise RuntimeError("private worker failure")
+
+        monkeypatch.setattr(reader.Thread, "start", failed_start)
+        reason = WebStartupReason.READ_WORKER_START_FAILED
+        timeout = 1.0
+    else:
+        reason = WebStartupReason.READ_POOL_START_TIMEOUT
+        timeout = 0.0
+
+    try:
+        with pytest.raises(reader.ReadPoolStartFailed) as failure:
+            reads.start(timeout=timeout)
+        assert failure.value.reason is reason
+        assert str(failure.value) == "Service unavailable."
+    finally:
+        reads.close()
+        reads.wait_closed()
 
 
 def test_queue_limit_and_timeout(pool, monkeypatch):

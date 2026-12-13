@@ -1,4 +1,5 @@
 import type { TaskDetail } from "./api-types";
+import type { EventAttachment } from "../../data/types";
 
 export type EventType =
   | "created"
@@ -43,6 +44,7 @@ export interface BoardEvent {
   at: string;
   author: string;
   text: string;
+  attachments?: EventAttachment[];
   /** Structured names embedded in generated assignment text. */
   namedAgents?: (string | null)[];
 

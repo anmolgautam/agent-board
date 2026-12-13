@@ -21,6 +21,7 @@ REPLAY_AGE = 15 * 60
 QUEUE_LIMIT = 64
 OWNER_STREAMS = 4
 GLOBAL_STREAMS = 16
+_LIVE_READER_CLOSE_SECONDS = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,8 +88,8 @@ class LiveFeed:
     async def running(self, closing: asyncio.Event) -> AsyncIterator[None]:
         """Own the dedicated SQLite connection through application shutdown."""
         self.closing = closing
-        await asyncio.to_thread(self._reader.start)
         try:
+            await asyncio.to_thread(self._reader.start)
             self._head = await self._reader.run(watermark)
             tail = asyncio.create_task(self._tail())
             try:
@@ -97,8 +98,10 @@ class LiveFeed:
                 closing.set()
                 await tail
         finally:
-            await asyncio.to_thread(self._reader.close)
-            await asyncio.to_thread(self._reader.wait_closed)
+            closed = await asyncio.to_thread(self._reader.close, timeout=_LIVE_READER_CLOSE_SECONDS)
+            if not closed:
+                logging.getLogger(__name__).warning("web_event_reader_close_timeout")
+                raise ApiError("unavailable")
 
     def subscribe(self, scope: BoardScope, principal: str) -> Subscription | None:
         """Capture the dispatched fence and reserve capacity in one loop step."""

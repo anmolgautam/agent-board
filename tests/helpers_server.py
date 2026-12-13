@@ -17,6 +17,7 @@ from agent_board.paths import Paths
 from agent_board.clock import FakeClock
 from agent_board.store import Store
 from agent_board.store_repo import Repository
+from agent_board.web_startup import OWNER_READY_SECONDS
 from conftest import BUILDER, COORDINATOR, OBSERVER, OWNER, REPLACEMENT, REVIEWER, add_worktree, init_committed_git, legacy_channels
 
 
@@ -211,11 +212,11 @@ def http_board(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Board
         worker.start()
         try:
             try:
-                startup.result(timeout=5)
+                startup.result(timeout=OWNER_READY_SECONDS)
             except TimeoutError:
                 if startup.done():
                     raise
-                pytest.fail("test board did not report readiness or a startup error within 5 seconds")
+                pytest.fail(f"test board did not report readiness or a startup error within {OWNER_READY_SECONDS:g} seconds")
             yield BoardHTTP(server.origin, tokens, clock, replacement, db, repo)
         finally:
             server.request_stop()

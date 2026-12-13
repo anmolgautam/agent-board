@@ -13,7 +13,7 @@ def review(session: _Session, args: argparse.Namespace) -> dict[str, object]:
     if args.action == "accept":
         return session.task_request("POST", args.task, "review/accept", commit=args.commit, reason=args.reason)
     return session.task_request("POST", args.task, "review/verdict", commit=args.commit, result=args.result,
-                                text=args.text, cause=args.cause)
+                                text=args.text, cause=args.cause, attach=args.attach)
 
 
 def line(event: dict[str, object]) -> str:

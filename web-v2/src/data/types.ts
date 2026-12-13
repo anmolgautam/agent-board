@@ -3,6 +3,8 @@
 
 import type { components } from "../api/schema";
 
+export type EventAttachment = components["schemas"]["EventAttachment"];
+
 export interface AssignmentPayload {
   builder: string | null;
   reviewer: string | null;
@@ -133,6 +135,8 @@ export interface NotListening {
   reason: "action" | "inbox_backlog";
 }
 
+export type PresenceWake = components["schemas"]["PresenceWake"];
+
 export interface PresenceItem {
   claims: Array<PresenceClaim>;
   claims_more: boolean;
@@ -149,6 +153,7 @@ export interface PresenceItem {
   status_since: string | null;
   team: string | null;
   unread: PresenceCount;
+  wake?: PresenceWake | null;
 }
 
 export interface PresenceReview {
@@ -159,6 +164,7 @@ export interface PresenceReview {
 export type PublicPayload = Record<string, never>;
 
 export interface QuestionAnswerEvent {
+  attachments?: EventAttachment[];
   author: string | null;
   board: string;
   cause_id: string | null;
@@ -175,6 +181,7 @@ export interface QuestionAnswerPayload {
 }
 
 export interface QuestionAskEvent {
+  attachments?: EventAttachment[];
   author: string | null;
   board: string;
   cause_id: string | null;
@@ -289,6 +296,7 @@ export interface TaskSummary {
 }
 
 export interface TextEvent {
+  attachments?: EventAttachment[];
   author: string | null;
   board: string;
   cause_id: string | null;
@@ -304,6 +312,7 @@ export interface TextPayload {
 }
 
 export interface VerdictEvent {
+  attachments?: EventAttachment[];
   author: string | null;
   board: string;
   cause_id: string | null;

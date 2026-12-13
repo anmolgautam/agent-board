@@ -59,7 +59,7 @@ def test_v10_backfill_preserves_all_routes_and_reopens_old_acked_mail(tmp_path, 
         expected = {actor: reference(old._db, actor) for actor in actors}
     with closing(sqlite3.connect(path)) as db:
         store_migrate.initialize(db, path, 100)
-        assert db.execute("PRAGMA user_version").fetchone() == (11,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert [r[0] for r in db.execute("SELECT count(*) FROM directed_backfill")] == [0]
         for actor in actors:
             assert store_actions._actions(db, params(actor), directed=True) == expected[actor]
@@ -104,7 +104,7 @@ def test_large_backfill_commits_and_resumes_at_batch_boundary(tmp_path, monkeypa
                 store_migrate.initialize(db, path, 100)
         assert checkpoints == [0, 512, 1024]
         assert db.execute("SELECT last_rowid FROM directed_backfill").fetchone() == (1024,)
-        assert db.execute("PRAGMA user_version").fetchone() == (11,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         store_migrate.initialize(db, path, 101)
         print("100,000 peer rows + mixed mail upgrade seconds (including backup and interruption), half_read =", half_read,
               round(perf_counter() - start, 3))

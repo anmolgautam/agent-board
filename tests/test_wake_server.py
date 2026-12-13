@@ -292,3 +292,250 @@ def test_handshake_completion_propagates_unexpected_callback_errors(tmp_path):
     with closing(Store(tmp_path / "board.db")) as store:
         with pytest.raises(TypeError, match="unexpected callback error"):
             complete(store, ({"handshake": None}, job), unexpected)
+
+
+def test_terminal_registration_needs_matching_live_actor_and_reuses_handshake(stepped_board, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from agent_board.wake_channel_registry import ChannelRegistry
+
+    http_board, scheduler = stepped_board
+    _setup(http_board)
+    registered = Event()
+    real = ChannelRegistry.register
+
+    def observe(self, *args, **kwargs):
+        lease = real(self, *args, **kwargs)
+        registered.set()
+        return lease
+
+    monkeypatch.setattr(ChannelRegistry, "register", observe)
+    fields = {"binding": _THREAD, "instance": "bbbbbbbb-cccc-4ddd-8eee-eeeeeeeeeeee"}
+    def show():
+        return http_board.ok("GET", "/wake", as_agent=REVIEWER)
+
+    assert show()["unavailable_reason"] == "terminal_channel_required"
+    assert http_board.call("POST", "/wake/enable", as_agent=REVIEWER, body={"claude_channel": _THREAD}).status == 409
+    assert http_board.call("POST", "/wake/channel/next", as_agent=BUILDER, body=fields).status == 403
+    with ThreadPoolExecutor(1) as workers:
+        reader = workers.submit(_post, http_board, "channel/next", REVIEWER, **fields)
+        assert registered.wait(2)
+        enabled = _post(http_board, "enable", REVIEWER, claude_channel=_THREAD)
+        assert enabled == {"agent": REVIEWER, "state": "pending", "thread": None, "method": "claude_channel", "handshake": None}
+        assert http_board.call("POST", "/wake/channel/next", as_agent=COORDINATOR, body=fields).status == 403
+        assert _post(http_board, "approve", COORDINATOR, agent=REVIEWER)["handshake"] == "queued"
+        notification = reader.result(4)["notification"]
+    assert set(notification) == {"confirm"}
+    assert _post(http_board, "confirm", REVIEWER, nonce=notification["confirm"])["state"] == "verified"
+    assert show()["wake"] == "verified"
+    assert show()["thread"] is None
+    http_board.clock.advance(301)
+    assignment = http_board.ok("POST", "/tasks", as_agent=COORDINATOR,
+                               body={**http_board.task_body(), "builder": REVIEWER, "reviewer": BUILDER,
+                                     "brief": "private task text must stay on the board"})
+    request_id = assignment["id"]
+    with ThreadPoolExecutor(1) as workers:
+        registered.clear()
+        reader = workers.submit(_post, http_board, "channel/next", REVIEWER, **fields)
+        assert registered.wait(2)
+        http_board.clock.advance(120)
+        scheduler.tick()
+        assert reader.result(4) == {"notification": {"event_id": request_id}}
+
+    # A fresh board process will recover this same on-disk ledger before serving a new connector.
+    from agent_board.store import Store
+    from agent_board.store_wake import recover_startup, reserve
+    from agent_board.store_pickup_action import pickup
+    with closing(Store(http_board.database, clock=http_board.clock)) as reopened:
+        with reopened._write() as now:
+            db = reopened._db
+            recover_startup(db)
+            row = db.execute("SELECT id,pickup_event_id FROM pickups WHERE request_id=?", (int(request_id[2:]),)).fetchone()
+            assert row["pickup_event_id"] is None
+            assert reserve(db, row["id"], "W", REVIEWER, now) is None
+        first = pickup(reopened, REVIEWER, request_id)
+        assert pickup(reopened, REVIEWER, request_id).id == first.id
+        assert db.execute("SELECT count(*) FROM wake_attempts WHERE pickup_id=?", (row["id"],)).fetchone()[0] == 1
+
+
+def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypatch, request):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+    from uuid import uuid4
+    from agent_board import server
+    from agent_board.wake_channel_registry import ChannelRegistry
+    from conftest import OBSERVER
+
+    monkeypatch.setenv("BOARD_MAX_WAITERS", "3")
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "4")
+    board = request.getfixturevalue("http_board")
+    released = Event()
+    release = server._BoundedThreads._release_request
+
+    def signal_release(self):
+        release(self)
+        released.set()
+
+    monkeypatch.setattr(server._BoundedThreads, "_release_request", signal_release)
+    ready = Barrier(4)
+    finish = Event()
+    receive = ChannelRegistry.receive
+
+    def paused(self, connector, **kwargs):
+        if not finish.is_set():
+            ready.wait(3)
+            finish.wait(4)
+        return receive(self, connector, timeout=0, **kwargs)
+
+    monkeypatch.setattr(ChannelRegistry, "receive", paused)
+    fields = {"binding": str(uuid4()), "instance": str(uuid4())}
+    with ThreadPoolExecutor(3) as workers:
+        polls = [workers.submit(_post, board, "channel/next", name, binding=str(uuid4()), instance=str(uuid4()))
+                 for name in (COORDINATOR, REVIEWER, OBSERVER)]
+        try:
+            ready.wait(3)
+            released.clear()
+            refused = board.call("POST", "/wake/channel/next", as_agent=REVIEWER, body=fields)
+            assert refused.data["error"] == "too_many_waiters"
+            assert released.wait(2)
+            released.clear()
+            wait = board.call("GET", "/wait?timeout=0", as_agent=BUILDER)
+            assert wait.data["error"] == "too_many_waiters"
+            assert released.wait(2)
+            released.clear()
+            assert board.call("GET", "/wake", as_agent=REVIEWER).status == 200
+            assert released.wait(2)
+            assert board.login().status in (200, 303)
+        finally:
+            finish.set()
+        assert all(poll.result(3) == {"notification": None} for poll in polls)
+    assert board.call("GET", "/wait?timeout=0", as_agent=BUILDER).status == 200
+
+
+def test_disconnected_terminal_poll_releases_wait_permit_with_short_pool_full(monkeypatch, request):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+    from threading import Event, current_thread
+
+    from agent_board import server
+    from agent_board.client import UnixConnection
+    from agent_board.paths import Paths
+    from agent_board.wake_channel_registry import ChannelRegistry
+
+    monkeypatch.setenv("BOARD_MAX_WAITERS", "1")
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "1")
+    board = request.getfixturevalue("http_board")
+    parked, released, short_reply_started, finish_short_reply = Event(), Event(), Event(), Event()
+    receive, send, release = ChannelRegistry.receive, server._Handler._send, server._BoundedThreads._release_request
+    poll_thread = None
+
+    def observe(self, connector, **kwargs):
+        nonlocal poll_thread
+        poll_thread = current_thread()
+        parked.set()
+        return receive(self, connector, timeout=4, **kwargs)
+
+    def hold_short_reply(handler, status, payload=None, **headers):
+        if handler.path == "/whoami":
+            short_reply_started.set()
+            assert finish_short_reply.wait(5)
+        return send(handler, status, payload, **headers)
+
+    def observe_release(self):
+        release(self)
+        if current_thread() is poll_thread:
+            released.set()
+
+    monkeypatch.setattr(ChannelRegistry, "receive", observe)
+    monkeypatch.setattr(server._Handler, "_send", hold_short_reply)
+    monkeypatch.setattr(server._BoundedThreads, "_release_request", observe_release)
+    fields = {"binding": _THREAD, "instance": "bbbbbbbb-cccc-4ddd-8eee-eeeeeeeeeeee"}
+    headers = {"Authorization": "Bearer " + board.tokens[REVIEWER], "Content-Type": "application/json"}
+    with ThreadPoolExecutor(1) as executor, closing(UnixConnection(Paths().socket, timeout=5)) as client:
+        try:
+            client.request("POST", "/wake/channel/next", body=json.dumps(fields), headers=headers)
+            assert parked.wait(2)
+            short = executor.submit(board.call, "GET", "/whoami", as_agent=COORDINATOR)
+            assert short_reply_started.wait(2)
+            client.close()
+            assert released.wait(2), "the disconnected poll did not exit while the short request was held"
+        finally:
+            finish_short_reply.set()
+        assert short.result(timeout=2).status == 200
+    reply = board.call("GET", "/wait/stream?timeout=0", as_agent=BUILDER)
+    assert reply.status == 200, "the disconnected terminal poll leaked the only wait permit"
+
+
+def test_persisted_claude_holder_refused_after_volatile_registry_is_empty(http_board, monkeypatch):
+    from agent_board.store import Store
+    from agent_board.wake_channel_registry import ChannelRegistry
+
+    with closing(Store(http_board.database)) as store, store._write():
+        store._db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,approved_by,set_at)
+               SELECT ?, 'claude_channel', ?, 'verified', handle, ?, 100
+               FROM sessions WHERE name=? AND ended_at IS NULL""", (REVIEWER, _THREAD, COORDINATOR, REVIEWER),
+        )
+    # If the persistent owner check is removed, a different Claude identity would get a successful empty poll.
+    monkeypatch.setattr(ChannelRegistry, "receive", lambda *args, **kwargs: None)
+    result = http_board.call("POST", "/wake/channel/next", as_agent=COORDINATOR,
+                             body={"binding": _THREAD, "instance": "bbbbbbbb-cccc-4ddd-8eee-eeeeeeeeeeee"})
+    assert (result.status, result.data) == (403, {"error": "not_allowed"})
+
+
+@pytest.mark.parametrize("scenario", ["settled", "validation_error", "failed_write", "broken_pipe"])
+def test_last_connector_check_and_slot_release_on_response_paths(tmp_path, monkeypatch, scenario):
+    from hashlib import sha256
+    from threading import Condition
+    from types import SimpleNamespace
+    from agent_board import api_wake, server_wait
+    from agent_board.clock import FakeClock
+    from agent_board.store import Store
+    from agent_board.wake_channel_registry import ChannelNotice, ChannelRegistry, Offer
+
+    registry = ChannelRegistry()
+    fields = {"binding": _THREAD, "instance": "bbbbbbbb-cccc-4ddd-8eee-eeeeeeeeeeee"}
+    nonce = "w-0123456789abcdef"
+    with closing(Store(tmp_path / "checks.sqlite", clock=FakeClock(100))) as store:
+        lead = store.join("lead-worker", "claude", channels=["board"])
+        worker = store.join("worker", "claude", channels=["board"])
+        with store._write():
+            store._db.execute(
+                """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,approved_by,nonce_hash,nonce_until,set_at)
+                   VALUES (?,'claude_channel',?,'approved',?,?,?,200,100)""",
+                (worker.name, _THREAD, worker.handle, lead.name, sha256(nonce.encode()).hexdigest()),
+            )
+            attempt = store._db.execute(
+                "INSERT INTO wake_attempts(stage,agent,at,state) VALUES ('H',?,100,?)",
+                (worker.name, "cancelled" if scenario == "settled" else "dispatching"),
+            ).lastrowid
+        service = SimpleNamespace(store=store, pickup_runtime=SimpleNamespace(channels=registry),
+                                  _changed=Condition(), _channel_waits=0, _waits={}, _max_waiters=1, _closing=False,
+                                  _admit_wait=lambda actor: None, _park_connection=lambda: None, _finish_wait=lambda: None)
+        offer = Offer(ChannelNotice(attempt, nonce=nonce), taken=True)
+        monkeypatch.setattr(registry, "receive", lambda *args, **kwargs: offer)
+        replies = []
+
+        def write(payload):
+            assert service._channel_waits == 1
+            replies.append(payload)
+            if scenario == "broken_pipe":
+                raise BrokenPipeError
+            return scenario != "failed_write"
+
+        def fail_check(*args):
+            raise sqlite3.OperationalError("injected read failure")
+
+        if scenario == "validation_error":
+            monkeypatch.setattr(api_wake, "current_notice", fail_check)
+        if scenario in ("validation_error", "broken_pipe"):
+            with pytest.raises(sqlite3.OperationalError if scenario == "validation_error" else BrokenPipeError):
+                server_wait.channel_poll(service, worker, fields, write, disconnected=lambda: False)
+        else:
+            server_wait.channel_poll(service, worker, fields, write, disconnected=lambda: False)
+        assert service._channel_waits == 0
+        if scenario == "settled":
+            assert replies == [{"notification": None}]
+        if scenario == "validation_error":
+            assert not replies
+        assert offer.outcome == ("ambiguous" if scenario in ("failed_write", "broken_pipe") else "cancelled")

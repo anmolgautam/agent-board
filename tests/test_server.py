@@ -114,7 +114,7 @@ def test_connection_cap_returns_503_and_reuses_released_slots(request, monkeypat
 
     # Only the stdlib adapter shares TCP and Unix slots. ASGI has a separate capacity test.
     monkeypatch.setattr(server, "_make_tcp", server._BoardServer)
-    monkeypatch.setattr(server, "_MAX_CONNECTIONS", 2, raising=False)
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "2")
     started = Queue()
     finished = Event()
     original_setup = server._Handler.setup

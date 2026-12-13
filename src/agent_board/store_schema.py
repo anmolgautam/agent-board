@@ -3,7 +3,7 @@
 from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 13
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -170,6 +170,27 @@ SCHEMA_V4 = (
     *WORK_TABLES,
 )
 
+WAKE_TARGET_TABLE = """CREATE TABLE wake_targets (
+    agent TEXT PRIMARY KEY REFERENCES agents(name),
+    method TEXT NOT NULL CHECK (method IN ({methods})),
+    thread_uuid TEXT UNIQUE,
+    state TEXT NOT NULL CHECK (state IN ('pending','approved','verified','stale','off','failed')),
+    session_handle TEXT,
+    approved_by TEXT REFERENCES agents(name),
+    nonce_hash TEXT,
+    nonce_until REAL,
+    set_at REAL NOT NULL,
+    CHECK (({bound_method}) = (thread_uuid IS NOT NULL))
+)"""
+
+WAKE_TARGET_V5 = WAKE_TARGET_TABLE.format(
+    methods="'codex_queue','parent','none'", bound_method="method = 'codex_queue'",
+)
+WAKE_TARGET_V12 = WAKE_TARGET_TABLE.format(
+    methods="'codex_queue','claude_channel','parent','none'",
+    bound_method="method IN ('codex_queue','claude_channel')",
+)
+
 V5_TABLES = (
     """CREATE TABLE pickups (
     id INTEGER PRIMARY KEY,
@@ -206,18 +227,7 @@ V5_TABLES = (
     for_agent TEXT NOT NULL REFERENCES agents(name),
     PRIMARY KEY (parent, event_id, for_agent)
 )""",
-    """CREATE TABLE wake_targets (
-    agent TEXT PRIMARY KEY REFERENCES agents(name),
-    method TEXT NOT NULL CHECK (method IN ('codex_queue','parent','none')),
-    thread_uuid TEXT UNIQUE,
-    state TEXT NOT NULL CHECK (state IN ('pending','approved','verified','stale','off','failed')),
-    session_handle TEXT,
-    approved_by TEXT REFERENCES agents(name),
-    nonce_hash TEXT,
-    nonce_until REAL,
-    set_at REAL NOT NULL,
-    CHECK ((method = 'codex_queue') = (thread_uuid IS NOT NULL))
-)""",
+    WAKE_TARGET_V5,
     """CREATE TABLE wake_attempts (
     id INTEGER PRIMARY KEY,
     pickup_id INTEGER REFERENCES pickups(id),
@@ -395,4 +405,31 @@ V10_SLOTS = (
     "CREATE INDEX slot_agent_tickets ON slot_tickets(agent)",
 )
 SCHEMA_V10 = (*SCHEMA_V9, *V10_SLOTS)
-SCHEMA = (*SCHEMA_V10, *store_directed_index.DDL)
+SCHEMA_V11 = (*SCHEMA_V10, *store_directed_index.DDL)
+SCHEMA_V12 = tuple(WAKE_TARGET_V12 if ddl == WAKE_TARGET_V5 else ddl for ddl in SCHEMA_V11)
+
+ATTACHMENT_TABLES = (
+    """CREATE TABLE attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
+    ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal BETWEEN 1 AND 5),
+    filename TEXT NOT NULL CHECK (typeof(filename) = 'text' AND length(CAST(filename AS BLOB)) BETWEEN 1 AND 120),
+    media_type TEXT NOT NULL CHECK (media_type IN (
+        'image/png', 'image/jpeg', 'image/webp', 'image/gif',
+        'application/pdf', 'text/markdown', 'text/plain',
+        'application/json', 'text/csv', 'text/x-diff'
+    )),
+    byte_size INTEGER NOT NULL CHECK (typeof(byte_size) = 'integer' AND byte_size BETWEEN 1 AND 10000000),
+    sha256 BLOB NOT NULL CHECK (typeof(sha256) = 'blob' AND length(sha256) = 32),
+    pruned_at REAL,
+    UNIQUE (event_id, ordinal)
+)""",
+    """CREATE INDEX attachments_live_digest
+    ON attachments(sha256) WHERE pruned_at IS NULL""",
+    """CREATE TABLE attachment_board_usage (
+    channel TEXT PRIMARY KEY NOT NULL REFERENCES channels(channel) ON DELETE RESTRICT,
+    live_bytes INTEGER NOT NULL CHECK (typeof(live_bytes) = 'integer' AND live_bytes >= 0),
+    live_count INTEGER NOT NULL CHECK (typeof(live_count) = 'integer' AND live_count >= 0)
+)""",
+)
+SCHEMA = (*SCHEMA_V12, *ATTACHMENT_TABLES)

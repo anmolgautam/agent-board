@@ -77,6 +77,11 @@ export function DataProvider({ children, adapter = fixture, live = false, platfo
   );
 }
 
+/** Invalidate the shared owner session after a read outside the JSON cache gets a 401. */
+export function useSignOut() {
+  return useContext(DataContext).cache.signOut;
+}
+
 /** Track whether live updates, reconnecting, or periodic polling is active. */
 export function useStreamStatus(): StreamStatus {
   return useContext(StreamContext);

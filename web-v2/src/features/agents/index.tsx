@@ -3,7 +3,7 @@ import { BoardText } from "../../components/ui/board-text";
 import { AgentName } from "../../components/ui/agent-name";
 import { useId, useRef, useState, type ReactElement } from "react";
 import { Avatar } from "../../components/ui/avatar";
-import type { PresenceItem } from "../../data";
+import type { PresenceItem, PresenceWake } from "../../data";
 import { PresencePages, presencePageLimit } from "./presence-pages";
 import "./agents.css";
 
@@ -46,6 +46,30 @@ function TaskId({ id, taskHref }: { id: string; taskHref?: AgentsProps["taskHref
   return <TaskLink id={id} href={taskHref?.(id)} />;
 }
 
+const wakeReasons: Record<NonNullable<PresenceWake["unavailable_reason"]>, string> = {
+  terminal_channel_required: "Start this agent in Claude Code in a terminal with the board channel to wake it.",
+  channel_disconnected: "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
+  unsupported_tool: "This tool cannot be woken while idle yet.",
+  codex_unavailable: "Codex wake is off on this machine. See board wake show.",
+};
+
+const wakeLabels: Record<Exclude<PresenceWake["state"], "off">, string> = {
+  pending: "Wake pending approval",
+  approved: "Wake approved",
+  verified: "Wake verified",
+  stale: "Wake setup is stale",
+  failed: "Wake setup failed",
+  unavailable: "Wake unavailable",
+};
+
+function AgentWake({ wake }: { wake: Agent["wake"] }): ReactElement | null {
+  if (!wake || wake.state === "off") return null;
+  if (wake.unavailable_reason) {
+    return <p className="agent-meta agent-alert">{wakeReasons[wake.unavailable_reason]}</p>;
+  }
+  return <p className="agent-meta">{wakeLabels[wake.state]}</p>;
+}
+
 function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["taskHref"] }): ReactElement {
   const lastSeen = agent.last_seen_at ? new Date(agent.last_seen_at) : null;
   return (
@@ -78,6 +102,7 @@ function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["t
             ? <time dateTime={agent.last_seen_at ?? undefined}>{dateFormat.format(lastSeen)}</time>
             : "—"}
         </p>
+        <AgentWake wake={agent.wake} />
       </div>
       <div className="agent-work">
         {agent.claims.map(({ task, title }) => (

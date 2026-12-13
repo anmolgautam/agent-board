@@ -199,6 +199,36 @@ class TooLarge(BoardError):
     code = "too_large"
 
 
+class AttachmentTooLarge(TooLarge):
+    """An attachment or attachment bundle exceeds a hard limit."""
+
+    code = "attachment_too_large"
+
+
+class AttachmentTypeRefused(BoardError):
+    """Attachment admission refused the supplied name or content."""
+
+    code = "attachment_type_refused"
+
+
+class AttachmentUnavailable(BoardError):
+    """The authorized attachment bytes cannot be retrieved."""
+
+    code = "attachment_unavailable"
+
+
+class AttachmentQuotaExceeded(TooLarge):
+    """An attachment would exceed the board storage allowance."""
+
+    code = "attachment_quota_exceeded"
+
+
+class AttachmentsScopeUnsupported(BoardError):
+    """Attachments require a task discussion event."""
+
+    code = "attachments_scope_unsupported"
+
+
 class InvalidInput(BoardError):
     """An input is malformed or inconsistent."""
 

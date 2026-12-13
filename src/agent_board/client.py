@@ -1,9 +1,9 @@
 """HTTP client for the local Agent Board."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from errno import ECONNREFUSED, ENOENT
+from errno import EAGAIN, ECONNREFUSED, ENOENT
 from http.client import HTTPConnection, HTTPException, HTTPResponse, IncompleteRead
 import json
 from pathlib import Path
@@ -12,14 +12,16 @@ import re
 import socket
 import sys
 from time import monotonic, sleep
-from typing import IO, BinaryIO, cast
+from typing import IO, TYPE_CHECKING, BinaryIO, cast
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import unquote_to_bytes, urlencode
 from urllib.request import HTTPHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from . import BUILD_HEADER, build_id
+from . import BUILD_HEADER, attachment_envelope, build_id
+from .attachment_types import MAX_ATTACHMENT_BYTES, normalize_filename
 from .auth import RotationFailed, RotationPending, Unauthorized
 from .errors import (
+    AttachmentQuotaExceeded, AttachmentsScopeUnsupported, AttachmentTooLarge, AttachmentTypeRefused, AttachmentUnavailable,
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot, TooManyWaiters,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
     NoRoute, NoTeam, NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, error_reason, error_why,
@@ -32,6 +34,11 @@ from .release import ReleaseStatus, check_release, response_build
 from .store_common import MAX_PAGE_SIZE
 from .store_identity import Session
 from .store_signoff import blocking_reviewer
+
+if TYPE_CHECKING:
+    from _typeshed import ReadableBuffer, SupportsRead
+
+    type _HttpBody = SupportsRead[bytes] | Iterable[ReadableBuffer] | ReadableBuffer
 
 _RETRY_DELAYS = (0.05, 0.1)
 _MAX_WAIT_RETRY_SECONDS = 5
@@ -79,7 +86,9 @@ class Unreachable(BoardError):
 
 
 def _unreachable(error: object) -> Unreachable:
-    if isinstance(error, OSError) and error.errno in {ENOENT, ECONNREFUSED}:
+    if isinstance(error, OSError) and error.errno == ECONNREFUSED:
+        return Unreachable(socket_refused=True)
+    if isinstance(error, OSError) and error.errno == ENOENT:
         return Unreachable(socket_absent=True)
     return Unreachable()
 
@@ -108,7 +117,7 @@ _ERRORS = {
         NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, NoRoute, NoTeam, WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
         LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
         SessionReplaced, StalePass, StalePickup, StaleVerdict, StorageError, TooLarge, TooManyQuestions, Unauthorized, WorktreeInUse, WorktreeMismatch,
-        TooManyWaiters,
+        TooManyWaiters, AttachmentQuotaExceeded, AttachmentsScopeUnsupported, AttachmentTooLarge, AttachmentTypeRefused, AttachmentUnavailable,
     )
 }
 
@@ -146,12 +155,59 @@ class UnixConnection(HTTPConnection):
         self.path = path
 
     def connect(self) -> None:
+        deadline = monotonic() + (2.0 if self.timeout is None else min(2.0, self.timeout))
+        delay = 0.025
+        while True:
+            peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                peer.settimeout(max(0.0, deadline - monotonic()))
+                peer.connect(str(self.path))
+                peer.settimeout(self.timeout)
+            except PermissionError:
+                peer.close()
+                raise SandboxDenied() from None
+            except OSError as error:
+                peer.close()
+                # A full Linux Unix-socket backlog reports EAGAIN before any request is sent.
+                if not isinstance(error, ConnectionRefusedError) and error.errno != EAGAIN:
+                    raise
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise
+                sleep(min(remaining, random.uniform(delay / 2, delay)))  # noqa: S311 -- retry jitter
+                if monotonic() >= deadline:
+                    raise
+                delay = min(0.4, delay * 2)
+            else:
+                self.sock = peer
+                return
+
+
+class _AttachmentConnection(UnixConnection):
+    _write_failure: ConnectionError | None = None
+
+    def endheaders(self, message_body: "_HttpBody | None" = None, *, encode_chunked: bool = False) -> None:
         try:
-            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self.sock.settimeout(self.timeout)
-            self.sock.connect(str(self.path))
-        except PermissionError:
-            raise SandboxDenied() from None
+            super().endheaders(message_body, encode_chunked=encode_chunked)
+        except (BrokenPipeError, ConnectionResetError) as error:
+            if self.sock is None:
+                raise
+            # urllib closes the connection on a request error. Give it a chance
+            # to read the board's early refusal from this same connection first.
+            self._write_failure = error
+
+    def getresponse(self) -> HTTPResponse:
+        failure = self._write_failure
+        if failure is None:
+            return super().getresponse()
+        try:
+            reply = super().getresponse()
+        except (OSError, HTTPException):
+            raise failure from None
+        if 400 <= reply.status < 600:
+            return reply
+        reply.close()
+        raise failure
 
 
 class _UnixHandler(HTTPHandler):
@@ -160,10 +216,31 @@ class _UnixHandler(HTTPHandler):
         self.path = path
 
     def http_open(self, req: Request) -> HTTPResponse:
+        connection_type = _AttachmentConnection if req.get_header("Content-type") == attachment_envelope.MEDIA_TYPE else UnixConnection
+
         def connection(host: str, /, *, port: int | None = None, timeout: float = 10.0,
                        source_address: tuple[str, int] | None = None, blocksize: int = 8192) -> UnixConnection:
-            return UnixConnection(self.path, timeout)
+            return connection_type(self.path, timeout)
         return self.do_open(connection, req)
+
+
+def _attachment_response(reply: HTTPResponse) -> dict[str, object]:
+    lengths = reply.headers.get_all("Content-Length", [])
+    dispositions = reply.headers.get_all("Content-Disposition", [])
+    if (reply.chunked or len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,7}", lengths[0])
+            or int(lengths[0]) > MAX_ATTACHMENT_BYTES or len(dispositions) != 1):
+        raise InvalidResponse()
+    match = re.fullmatch(r"""attachment; filename="[A-Za-z0-9._ -]+"; filename\*=UTF-8''([A-Za-z0-9_.~%-]+)""", dispositions[0])
+    if match is None or re.search(r"%(?![a-fA-F0-9]{2})", match[1]):
+        raise InvalidResponse()
+    try:
+        filename = normalize_filename(unquote_to_bytes(match[1]).decode("utf-8"))
+        content = reply.read(int(lengths[0]))
+    except (UnicodeDecodeError, AttachmentTypeRefused, IncompleteRead):
+        raise InvalidResponse() from None
+    if len(content) != int(lengths[0]):
+        raise InvalidResponse()
+    return {"filename": filename, "bytes": content}
 
 
 class Client:
@@ -219,8 +296,32 @@ class Client:
                 self._wait_retry_at = None
                 return page
 
+    def request_with_attachments(
+        self, path: str, fields: dict[str, object], files: attachment_envelope.FileBytes,
+    ) -> dict[str, object]:
+        """Send an immutable versioned bundle using the ordinary mutation replay policy."""
+        if not files:
+            raise InvalidInput()
+        return self._send_fields("POST", path, fields, deadline=None, bundle=files)
+
+    def get_attachment(self, attachment_id: str) -> tuple[str, bytes]:
+        """Return a complete authenticated download and its checked suggested basename."""
+        if not re.fullmatch(r"a-[1-9][0-9]{0,18}", attachment_id):
+            raise InvalidInput()
+        result = self.request("GET", f"/attachments/{attachment_id}")
+        name, data = result.get("filename"), result.get("bytes")
+        if not isinstance(name, str) or not isinstance(data, bytes):
+            raise InvalidResponse()
+        return name, data
+
     def _request(
         self, method: str, path: str, /, *, deadline: float | None, **fields: object,
+    ) -> dict[str, object]:
+        return self._send_fields(method, path, fields, deadline=deadline)
+
+    def _send_fields(
+        self, method: str, path: str, fields: dict[str, object], *, deadline: float | None,
+        bundle: attachment_envelope.FileBytes = (),
     ) -> dict[str, object]:
         fields = {name: value for name, value in fields.items() if value is not None}
         url = "http://localhost" + path
@@ -229,13 +330,18 @@ class Client:
             window = self._session
             headers["Authorization"] = f"Bearer {window.name}@{window.handle}.{window.secret}"
         elif self._owner_token is not None:
-            if (method, path) != ("GET", "/slots/who") and (method != "POST" or path not in {"/owner/open", "/owner/repo/attach", "/down", "/slots/force-release"}):
+            owner_writes = {"/owner/open", "/owner/repo/attach", "/down", "/slots/force-release", "/attachments/prune"}
+            if (method, path) != ("GET", "/slots/who") and (method != "POST" or path not in owner_writes):
                 raise InvalidInput()
             headers["Authorization"] = f"Owner {self._owner_token}"
-        data = None
+        data: bytes | tuple[bytes, ...] | None = None
         if method == "GET" and fields:
             url += "?" + urlencode(fields)
-        if method == "POST":
+        if bundle:
+            data = attachment_envelope.encode(fields, bundle)
+            headers["Content-Type"] = attachment_envelope.MEDIA_TYPE
+            headers["Content-Length"] = str(sum(map(len, data)))
+        elif method == "POST":
             headers["Content-Type"] = "application/json"
             data = json.dumps(fields, ensure_ascii=False).encode("utf-8")
         request = Request(url, data, headers, method=method)
@@ -251,7 +357,7 @@ class Client:
                 or (not reclaim and not path.startswith("/docs/") and isinstance(cause, str) and bool(cause))
             )
         )
-        timeout = 40.0 if path in {"/wait", "/wait/stream"} else 10.0
+        timeout = 40.0 if bundle or path.startswith("/attachments/") or path in {"/wait", "/wait/stream", "/wake/channel/next"} else 10.0
         for delay in (*_RETRY_DELAYS, None):
             remaining = timeout if deadline is None else deadline - monotonic()
             if remaining <= 0:
@@ -325,6 +431,8 @@ class Client:
             with self._opener.open(request, timeout=timeout) as reply:
                 if _check_build.get() is not None:
                     _compare_build(reply.headers.get(BUILD_HEADER))
+                if request.method == "GET" and re.fullmatch(r"/attachments/a-[1-9][0-9]{0,18}", request.selector):
+                    return _attachment_response(reply)
                 if request.selector.partition("?")[0] == "/wait/stream":
                     if reply.length is None:
                         # A restart can cut the reply between its status and length header.

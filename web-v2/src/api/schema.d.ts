@@ -24,6 +24,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/attachments/{attachment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Attachment
+         * @description Download or preview the verified file from a visible task event.
+         */
+        get: operations["getAttachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/boards": {
         parameters: {
             query?: never;
@@ -477,6 +497,8 @@ export interface components {
          * @description An owner decision answer.
          */
         DecisionAnswerEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -514,6 +536,8 @@ export interface components {
          * @description An owner decision request.
          */
         DecisionAskEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -784,7 +808,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "invalid_input" | "invalid_cursor" | "invalid_host" | "unauthorized" | "not_allowed" | "not_found" | "method_not_allowed" | "not_acceptable" | "response_too_large" | "busy" | "unavailable" | "internal_error";
+            code: "invalid_input" | "invalid_cursor" | "invalid_host" | "unauthorized" | "not_allowed" | "not_found" | "attachment_unavailable" | "method_not_allowed" | "not_acceptable" | "response_too_large" | "busy" | "unavailable" | "internal_error";
             /** Message */
             message: string;
         };
@@ -794,6 +818,25 @@ export interface components {
          */
         ErrorResponse: {
             error: components["schemas"]["ErrorMessage"];
+        };
+        /**
+         * EventAttachment
+         * @description Public metadata for a file referenced by a visible task event.
+         */
+        EventAttachment: {
+            /**
+             * Availability
+             * @enum {string}
+             */
+            availability: "available" | "pruned";
+            /** Byte Size */
+            byte_size: number;
+            /** Filename */
+            filename: string;
+            /** Id */
+            id: string;
+            /** Media Type */
+            media_type: string;
         };
         EventItem: components["schemas"]["TextEvent"] | components["schemas"]["ReviewRequestEvent"] | components["schemas"]["VerdictEvent"] | components["schemas"]["QuestionAskEvent"] | components["schemas"]["QuestionAnswerEvent"] | components["schemas"]["DecisionAskEvent"] | components["schemas"]["DecisionAnswerEvent"] | components["schemas"]["TaskAssignEvent"] | components["schemas"]["TaskCancelEvent"] | components["schemas"]["PullRequestOpenedEvent"] | components["schemas"]["TaskDoneEvent"] | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["SystemEvent"];
         /**
@@ -1082,6 +1125,7 @@ export interface components {
             /** Tool Name */
             tool_name?: string | null;
             unread: components["schemas"]["PresenceCount"];
+            wake?: components["schemas"]["PresenceWake"] | null;
         };
         /**
          * PresencePage
@@ -1102,6 +1146,19 @@ export interface components {
             request_event: string;
             /** Task */
             task: string;
+        };
+        /**
+         * PresenceWake
+         * @description An agent's public direct wake state and optional recovery reason.
+         */
+        PresenceWake: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "pending" | "approved" | "verified" | "off" | "stale" | "failed" | "unavailable";
+            /** Unavailable Reason */
+            unavailable_reason?: ("terminal_channel_required" | "channel_disconnected" | "unsupported_tool" | "codex_unavailable") | null;
         };
         /**
          * Prose
@@ -1129,6 +1186,8 @@ export interface components {
          * @description A pull request recorded for a passing review.
          */
         PullRequestOpenedEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1166,6 +1225,8 @@ export interface components {
          * @description An answer in a task or board room.
          */
         QuestionAnswerEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1203,6 +1264,8 @@ export interface components {
          * @description A question in a task or board room.
          */
         QuestionAskEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1277,6 +1340,8 @@ export interface components {
          * @description A review request settled by the lead's acceptance.
          */
         ReviewAcceptEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1323,6 +1388,8 @@ export interface components {
          * @description A reviewer pool named for the task.
          */
         ReviewPoolEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1360,6 +1427,8 @@ export interface components {
          * @description A task review request.
          */
         ReviewRequestEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1416,6 +1485,8 @@ export interface components {
          * @description Other event types carry an empty public payload.
          */
         SystemEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1463,6 +1534,8 @@ export interface components {
          * @description A change to the task's assigned roles.
          */
         TaskAssignEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1490,6 +1563,8 @@ export interface components {
          * @description A task cancellation.
          */
         TaskCancelEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1574,6 +1649,8 @@ export interface components {
          * @description A completed task.
          */
         TaskDoneEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1609,6 +1686,8 @@ export interface components {
          * @description An owned path granted by the channel lead.
          */
         TaskGrantEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1671,6 +1750,8 @@ export interface components {
          * @description A team membership change made by an assignment.
          */
         TeamMemberEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1722,6 +1803,8 @@ export interface components {
          * @description A task brief or discussion post.
          */
         TextEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1768,6 +1851,8 @@ export interface components {
          * @description A verdict for a task review request.
          */
         VerdictEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
             /** Author */
             author: string | null;
             /** Board */
@@ -1874,6 +1959,135 @@ export interface operations {
             };
             /** @description Method Not Allowed */
             405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getAttachment: {
+        parameters: {
+            query?: {
+                view?: "preview" | null;
+            };
+            header?: never;
+            path: {
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "application/pdf": string;
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
+                    "text/plain": string;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Method Not Allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Acceptable */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gone */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from io import StringIO
+import sys
 
 import pytest
 
@@ -68,6 +69,35 @@ def test_start_reuses_reachable_listener(monkeypatch, tmp_path):
     monkeypatch.setattr(cli_lifecycle, "_spawn", lambda *_: pytest.fail("spawned a second server"))
 
     cli_lifecycle._ensure_listener(paths)
+
+
+def test_board_up_reports_static_reason_from_detached_child(monkeypatch, capsys):
+    from agent_board import cli
+    from agent_board.web_startup import WebRuntimeStartFailed, WebStartupReason
+
+    reason = WebStartupReason.READ_CONNECTION_OPEN_FAILED
+
+    def fail(*args, **kwargs):
+        error = WebRuntimeStartFailed(reason)
+        error.args = ("private exception detail",)
+        raise error
+
+    monkeypatch.setattr(cli_lifecycle, "serve", fail)
+    status = cli_lifecycle._detached()
+    log = capsys.readouterr()
+    assert status == reason.value and log.err == f"web_runtime_start_failed: {reason.code}\n"
+
+    class Child:
+        def poll(self):
+            return status
+
+    monkeypatch.setattr(cli_lifecycle, "_reachable", lambda *_: False)
+    monkeypatch.setattr(cli_lifecycle, "_spawn", lambda *_: Child())
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    monkeypatch.setattr(sys, "argv", ["board", "up"])
+    assert cli.main() == 3
+    output = capsys.readouterr()
+    assert output.out == "" and output.err == f"web_runtime_start_failed: {reason.code}\n"
 
 
 def test_private_lifecycle_routes_order_authorization_and_shut_down(tmp_path, monkeypatch):

@@ -14,6 +14,7 @@ from .errors import InvalidInput, MigrationFailed, SchemaNew, SchemaOld
 from .states import closed_states_json
 from .store_identity import ensure_channel
 from .store_schema import (
+    ATTACHMENT_TABLES,
     BOARD_CONTROL_TABLE,
     CHANNEL_TABLES,
     EVENT_BOARD_TRIGGERS,
@@ -27,6 +28,7 @@ from .store_schema import (
     V7_TABLES,
     V8_INDEXES,
     V10_SLOTS,
+    WAKE_TARGET_V12,
     THREAD_TABLE_V7,
     TASK_TABLE,
     THREAD_INDEXES,
@@ -66,6 +68,8 @@ def _counts(db: sqlite3.Connection, version: int) -> dict[str, int]:
         tables += ("docs", "doc_versions", "doc_comments")
     if version >= 10:
         tables += ("slot_tickets", "slot_requests")
+    if version >= 13:
+        tables += ("attachments", "attachment_board_usage")
     return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
 
 
@@ -419,7 +423,24 @@ def _v10_to_v11(db: sqlite3.Connection, now: float) -> None:
                   SELECT 1,0,max(rowid) FROM inbox HAVING max(rowid) IS NOT NULL""")
 
 
-_STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11}
+def _v11_to_v12(db: sqlite3.Connection, now: float) -> None:
+    db.execute("ALTER TABLE wake_targets RENAME TO wake_targets_v11")
+    db.execute(WAKE_TARGET_V12)
+    db.execute("""
+        INSERT INTO wake_targets(rowid, agent, method, thread_uuid, state, session_handle,
+                                 approved_by, nonce_hash, nonce_until, set_at)
+        SELECT rowid, agent, method, thread_uuid, state, session_handle,
+               approved_by, nonce_hash, nonce_until, set_at FROM wake_targets_v11
+    """)
+    db.execute("DROP TABLE wake_targets_v11")
+
+
+def _v12_to_v13(db: sqlite3.Connection, now: float) -> None:
+    for ddl in ATTACHMENT_TABLES:
+        db.execute(ddl)
+
+
+_STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11, 11: _v11_to_v12, 12: _v12_to_v13}
 
 
 def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:

@@ -11,6 +11,23 @@ def test_checked_in_openapi_matches_offline_export():
     assert OPENAPI.read_bytes() == expected
 
 
+def test_presence_schema_exposes_only_public_wake_state_and_reason():
+    import json
+
+    models = json.loads(openapi_bytes())["components"]["schemas"]
+    item = models["PresenceItem"]
+    assert "wake" not in item["required"]
+    assert item["properties"]["wake"]["anyOf"] == [
+        {"$ref": "#/components/schemas/PresenceWake"}, {"type": "null"},
+    ]
+    wake = models["PresenceWake"]["properties"]
+    assert set(wake) == {"state", "unavailable_reason"}
+    assert set(wake["state"]["enum"]) == {"pending", "approved", "verified", "off", "stale", "failed", "unavailable"}
+    assert set(wake["unavailable_reason"]["anyOf"][0]["enum"]) == {
+        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable",
+    }
+
+
 def test_docs_schema_exposes_raw_media_json_errors_and_typed_fields():
     import json
 
@@ -24,3 +41,23 @@ def test_docs_schema_exposes_raw_media_json_errors_and_typed_fields():
     assert models["DocVersion"]["properties"]["cause"]["anyOf"] == [{"$ref": "#/components/schemas/Run"}, {"type": "null"}]
     assert set(models["DocDiff"]["properties"]) == {"from", "to", "status", "from_raw", "to_raw", "hunks"}
     assert set(models["DocBody"]["properties"]) == {"version", "status", "blocks", "raw"}
+
+
+def test_attachment_schema_describes_optional_metadata_and_byte_responses():
+    import json
+
+    schema = json.loads(openapi_bytes())
+    operation = schema["paths"]["/api/v1/attachments/{attachment_id}"]["get"]
+    assert operation["operationId"] == "getAttachment"
+    responses = operation["responses"]
+    assert set(responses["200"]["content"]) == {
+        "application/octet-stream", "application/pdf", "text/plain",
+        "image/png", "image/jpeg", "image/webp", "image/gif",
+    }
+    assert responses["410"]["content"]["application/json"]["schema"]["$ref"].endswith("/ErrorResponse")
+    models = schema["components"]["schemas"]
+    assert set(models["EventAttachment"]["properties"]) == {"id", "filename", "media_type", "byte_size", "availability"}
+    for name in ("VerdictEvent", "TextEvent", "QuestionAskEvent", "QuestionAnswerEvent"):
+        model = models[name]
+        assert "attachments" not in model["required"]
+        assert model["properties"]["attachments"]["maxItems"] == 5

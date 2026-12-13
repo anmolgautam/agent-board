@@ -1,4 +1,5 @@
 import type { components } from "../../api/schema";
+import type { EventAttachment } from "../../data/types";
 
 /**
  * The slice of the T81 contract (4ef660f web-v2/src/api/schema.d.ts) that the task screen reads.
@@ -8,6 +9,7 @@ import type { components } from "../../api/schema";
 export type TaskState = "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
 
 interface Base {
+  attachments?: EventAttachment[];
   author: string | null;
   board: string;
   cause_id: string | null;

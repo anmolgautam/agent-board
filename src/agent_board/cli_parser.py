@@ -6,6 +6,7 @@ import argparse
 from importlib.metadata import PackageNotFoundError, version
 from collections.abc import Iterable
 import math
+from pathlib import Path
 import re
 import sys
 from typing import Any, NoReturn, cast
@@ -52,7 +53,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("review accept", "accept a delta a pool member reviewed"),
         ("task pr", "record the pull request for the passing review"),
         ("task close", "close after a verified merge, or with --no-merge"),
-        ("wake approve", "approve a Codex window's wake request"),
+        ("wake approve", "approve a window's wake request"),
     )),
     ("Helper:", (
         ("wake parent-route", "copies of a helper's requests to its parent"),
@@ -62,8 +63,15 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
 _HELP_TRAILER = """Codex window (owner opt-in):
   wake enable | confirm | show | disable
 
+Claude Code terminal (owner opt-in):
+  wake channel-setup | enable | confirm | show | disable
+
 Owner only (agents never run these):
   init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
+  attachments prune
+
+Files:
+  attachment get
 
 Documents (not in the agent skill):
   doc create | update | read | diff | versions | restore | list |
@@ -282,6 +290,32 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     answer.add_argument("text")
     answer.add_argument("--cause")
 
+    for discussion in (post, question, answer, verdict):
+        discussion.add_argument("--attach", action="append", type=Path, metavar="PATH",
+                                help="attach a local file (repeatable)")
+
+
+def _prune_cursor(text: str) -> list[int]:
+    from .store_attachments import MAX_FILES
+
+    match = re.fullmatch(r"([0-9]{1,19}):([0-9])", text)
+    if match is None or int(match[1]) >= 2**63 or int(match[2]) > MAX_FILES:
+        raise argparse.ArgumentTypeError("expected an event number and ordinal")
+    return [int(match[1]), int(match[2])]
+
+
+def _attachment_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
+    attachment = _group(commands, "attachment", "retrieve a private copy of a file")
+    get = _command(attachment, "get", "save a private copy of an attachment")
+    get.add_argument("id", metavar="ATTACHMENT")
+    get.add_argument("--out", type=Path, metavar="DIR", help="save to this existing directory")
+
+    attachments = _group(commands, "attachments", "manage stored files from the owner terminal")
+    prune = _command(attachments, "prune", "preview or confirm removal of aged attachments from a completed task")
+    prune.add_argument("task")
+    prune.add_argument("--cursor", type=_prune_cursor, metavar="EVENT_NUMBER:ORDINAL", help="continue from the previous prune window")
+    prune.add_argument("--confirm", metavar="PLAN", help="confirm a previously previewed plan")
+
 
 def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     pickup = _command(commands, "pickup", _HIDDEN)
@@ -289,9 +323,13 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     pickup.add_argument("--commit")
 
     wake = _group(commands, "wake", "manage wake and parent routing")
-    enable = _command(wake, "enable", "request approval for this Codex window")
-    enable.add_argument("--codex-thread", required=True, metavar="UUID")
-    _command(wake, "approve", "approve a Codex wake binding").add_argument("name")
+    enable = _command(wake, "enable", "request approval for this window")
+    method = enable.add_mutually_exclusive_group(required=True)
+    method.add_argument("--codex-thread", metavar="UUID")
+    method.add_argument("--claude-channel", metavar="UUID")
+    _command(wake, "channel-setup", "print the Claude terminal launch and MCP config")
+    _command(wake, "channel", "serve the Claude terminal channel over stdio").add_argument("--binding", required=True, metavar="UUID")
+    _command(wake, "approve", "approve a wake binding").add_argument("name")
     _command(wake, "confirm", "confirm this window's wake handshake").add_argument("nonce")
     _command(wake, "disable", "turn off wake").add_argument("name", nargs="?")
     _command(wake, "show", "show wake state").add_argument("name", nargs="?")
@@ -397,6 +435,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
 
     _discussion_commands(commands)
+    _attachment_commands(commands)
     _pickup_commands(commands)
 
     wait = _command(commands, "wait", "wait for actions and acknowledge returned informational entries")

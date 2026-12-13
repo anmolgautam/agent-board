@@ -148,7 +148,7 @@ def test_slow_migration_outlives_cli_probe_and_unix_waits_for_web_and_worker(asg
             def poll(self):
                 return None if not serving.done() else 1
 
-        monkeypatch.setattr(cli_lifecycle, "_spawn", lambda _: Child())
+        monkeypatch.setattr(cli_lifecycle, "_spawn", lambda *_: Child())
         try:
             assert migrating.wait(5)
             assert not paths.socket.exists()
@@ -186,7 +186,7 @@ def test_slow_migration_outlives_cli_probe_and_unix_waits_for_web_and_worker(asg
                 assert _http(connections, servers[0].port, "/health").read() == b'{"status":"ok"}'
 
             # The retry observes the same service via the established Unix probe.
-            monkeypatch.setattr(cli_lifecycle, "_spawn", lambda _: pytest.fail("unexpected second spawn"))
+            monkeypatch.setattr(cli_lifecycle, "_spawn", lambda *_: pytest.fail("unexpected second spawn"))
             cli_lifecycle.start(paths)
             with pytest.raises(Unauthorized):
                 Client(paths.socket).request("GET", "/whoami")
@@ -330,6 +330,7 @@ def test_down_replies_and_releases_four_streams_and_unix_wait_before_wake_drain(
 
 
 def test_asgi_and_unix_admission_are_independent(asgi_paths, monkeypatch):
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "2")
     paths = asgi_paths
     ready = Event()
     _web_factory(monkeypatch, with_streams=True)
@@ -347,24 +348,14 @@ def test_asgi_and_unix_admission_are_independent(asgi_paths, monkeypatch):
                     Client(paths.socket).request("GET", "/whoami")
 
             with ExitStack() as unix_connections:
-                admitted = []
-
-                def open_unix_connection():
-                    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                clients = []
+                # The third connection observes the first refusal at this configured cap.
+                for _ in range(3):
+                    connection = unix_connections.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                     connection.settimeout(3)
-                    try:
-                        connection.connect(str(paths.socket))
-                    except (BlockingIOError, ConnectionRefusedError):
-                        # The listen backlog is smaller than the request limit.
-                        connection.close()
-                        return False
-                    unix_connections.enter_context(connection)
-                    admitted.append(connection)
-                    return True
-
-                for _ in range(65):
-                    _wait_for(open_unix_connection, timeout=2)
-                with admitted[-1].makefile("rb") as reply:
+                    connection.connect(str(paths.socket))
+                    clients.append(connection)
+                with clients[-1].makefile("rb") as reply:
                     assert reply.readline().startswith(b"HTTP/1.0 503")
                 with ExitStack() as web_connections:
                     _http(web_connections, board.port, "/health").read()

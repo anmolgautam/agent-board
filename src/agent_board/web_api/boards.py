@@ -17,7 +17,7 @@ from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOP
 from ..store_pickup_read import _RESOLVE_TARGETS
 from ..store_presence import ISSUED_AT_SQL, NotListening, PresenceActivity, _status, flag_not_listening, idle_agents
 from ..store_threads import AllBoards, BoardScope, scoped_channels
-from .context import ApiContext, OwnerContext
+from .context import ApiContext, ChannelConnected, OwnerContext
 from .errors import ApiError
 from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
 from .scope import board_scope_clause, require_board
@@ -85,6 +85,15 @@ class NotListeningItem(_Projection):
     reason: Literal["action", "inbox_backlog"]
 
 
+class PresenceWake(_Projection):
+    """An agent's public direct wake state and optional recovery reason."""
+
+    state: Literal["pending", "approved", "verified", "off", "stale", "failed", "unavailable"]
+    unavailable_reason: Literal[
+        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable",
+    ] | None = None
+
+
 class PresenceItem(_Projection):
     """One agent's authorized role, status and open work."""
 
@@ -103,6 +112,7 @@ class PresenceItem(_Projection):
     unread: PresenceCount
     pickup: PresenceCount
     not_listening: NotListeningItem | None = None
+    wake: PresenceWake | None = None
 
 
 class TaskCounts(_Projection):
@@ -179,8 +189,10 @@ async def list_presence(context: OwnerContext, query: Annotated[BoardPageQuery, 
         scope=context.scope, endpoint="presence", filters={"board": query.board},
         direction="desc", before=query.before, key_type=str,
     )
+    codex_available, channel_connected = context.wake_runtime()
     items = await context.read(lambda db: read_presence(
         db, context.scope, board=query.board, before=key, limit=query.limit + 1, now=context.now, activity=context.activity(),
+        codex_available=codex_available, channel_connected=channel_connected,
     ))
     return _page([(item.name, item) for item in items], query.limit, sign, PresencePage.from_rows)
 
@@ -324,10 +336,15 @@ def _presence_members(
             GROUP BY m.agent ORDER BY m.agent COLLATE BINARY DESC LIMIT :limit
         )
         SELECT page.*, a.kind, a.tool_name, a.joined_by IS NOT NULL AS helper, s.handle, s.last_seen,
+               w.method AS wake_method, w.state AS wake_state,
+               CASE WHEN a.kind='claude' AND w.method='claude_channel'
+                         AND w.state IN ('pending','approved','verified') AND w.session_handle=s.handle
+                    THEN w.thread_uuid END AS wake_binding,
                CASE WHEN s.handle IS NULL THEN (SELECT max(ended_at) FROM sessions WHERE name=page.agent) END AS ended_at,
                CASE WHEN s.handle IS NOT NULL THEN """ + ISSUED_AT_SQL.format(name="page.agent") + """ END AS issued_at
         FROM page JOIN agents a ON a.name=page.agent
         LEFT JOIN sessions s ON s.name=page.agent AND s.ended_at IS NULL
+        LEFT JOIN wake_targets w ON w.agent=page.agent
         ORDER BY page.agent COLLATE BINARY DESC
         """,
         {**bound, "before": before, "limit": limit},
@@ -451,9 +468,31 @@ def _utc(value: float | None) -> datetime | None:
     return datetime.fromtimestamp(value, UTC) if value is not None else None
 
 
+def _presence_wake(
+    row: sqlite3.Row, codex_available: bool, channel_connected: ChannelConnected | None,
+) -> PresenceWake | None:
+    method, state, kind = row["wake_method"], row["wake_state"], row["kind"]
+    if method == "parent":
+        return None
+    if state in ("off", "stale", "failed"):
+        return PresenceWake(state=state)
+    if kind not in ("claude", "codex"):
+        return PresenceWake(state="unavailable", unavailable_reason="unsupported_tool")
+    if kind == "claude":
+        binding = row["wake_binding"]
+        if binding is None:
+            return PresenceWake(state="unavailable", unavailable_reason="terminal_channel_required")
+        if channel_connected is None or not channel_connected(row["agent"], row["handle"], binding):
+            return PresenceWake(state="unavailable", unavailable_reason="channel_disconnected")
+    elif not codex_available and state in ("approved", "verified"):
+        return PresenceWake(state="unavailable", unavailable_reason="codex_unavailable")
+    return PresenceWake(state=state or "off")
+
+
 def read_presence(
     db: sqlite3.Connection, scope: BoardScope, *, board: str | None, before: str | None, limit: int,
     now: float, activity: PresenceActivity | None = None,
+    codex_available: bool = False, channel_connected: ChannelConnected | None = None,
 ) -> list[PresenceItem]:
     """Page authorized agent names and read their bounded visible work and status."""
     require_board(db, scope, board)
@@ -490,6 +529,7 @@ def read_presence(
                 idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
                 oldest_at=cast(datetime, _utc(alert.oldest_at)), reason=alert.reason,
             ),
+            wake=_presence_wake(row, codex_available, channel_connected),
         ))
     return result
 

@@ -108,7 +108,10 @@ def test_four_processes_compete_for_one_slot_and_slot_is_reusable(single_slot, h
         for _, status, data, retry in replies:
             if status == 503:
                 assert (data, retry) == ({"error": "too_many_waiters"}, "1")
-        assert page(http_board, REVIEWER)["entries"] == []
+        refused = [actor for actor, status, _, _ in replies if status == 503]
+        # The first previously refused identity in the server's queue has priority.
+        assert any(http_board.call("GET", "/wait/stream?after=0&timeout=0", as_agent=actor).status == 200
+                   for actor in refused)
     finally:
         for worker in workers:
             worker.join(timeout=5)
@@ -119,7 +122,7 @@ def test_four_processes_compete_for_one_slot_and_slot_is_reusable(single_slot, h
         results.close()
 
 
-@pytest.mark.parametrize("setting", ["0", "64", "100000000000000000000", "broken"])
+@pytest.mark.parametrize("setting", ["0", "1025", "100000000000000000000", "broken"])
 def test_bad_cap_refused_before_opening_a_listener(tmp_path, monkeypatch, setting):
     from agent_board.errors import InvalidInput
     from agent_board.server import create_server
@@ -129,12 +132,18 @@ def test_bad_cap_refused_before_opening_a_listener(tmp_path, monkeypatch, settin
         pass
 
 
-@pytest.fixture
-def forty_slots(monkeypatch):
-    monkeypatch.setenv("BOARD_MAX_WAITERS", "40")
+@pytest.fixture(params=[40, 100], ids=["two-request-slots", "hundred-defaults"])
+def parked_agents(request, monkeypatch):
+    if request.param == 40:
+        monkeypatch.setenv("BOARD_MAX_WAITERS", "40")
+        monkeypatch.setenv("BOARD_MAX_REQUESTS", "2")
+    else:
+        monkeypatch.delenv("BOARD_MAX_WAITERS", raising=False)
+        monkeypatch.delenv("BOARD_MAX_REQUESTS", raising=False)
+    return request.param
 
 
-def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slots, http_board, monkeypatch):
+def test_parked_agents_receive_one_post_without_blocking_writer(parked_agents, http_board, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
 
@@ -142,13 +151,23 @@ def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slot
     from helpers_server import CHANNEL
 
     task = http_board.create()["task_id"]
-    names = [f"watcher-{i}" for i in range(40)]
+    names = [f"watcher-{i}" for i in range(parked_agents)]
     with closing(Store(http_board.database)) as store:
         for name in names:
             proof = store.join(name, "claude", channels=[CHANNEL], team="claude")
             http_board.tokens[name] = f"{name}@{proof.handle}.{proof.secret}"
 
     checked = Queue()
+    peak = 0
+    admit = server.BoardService._admit_wait
+
+    def count_admissions(service, actor):
+        nonlocal peak
+        admit(service, actor)
+        # Under _changed, immediately before the new ticket is installed.
+        peak = max(peak, len(service._waits) + 1)
+
+    monkeypatch.setattr(server.BoardService, "_admit_wait", count_admissions)
     read = StreamPage.read
 
     def observe(self, store, session):
@@ -162,11 +181,14 @@ def test_forty_parked_agents_receive_one_post_without_blocking_writer(forty_slot
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         futures = []
         for name in names:
-            futures.append(pool.submit(http_board.ok, "GET", "/wait/stream?timeout=4&after=0", as_agent=name))
+            futures.append(pool.submit(http_board.ok, "GET", "/wait/stream?timeout=20&after=0", as_agent=name))
             assert checked.get(timeout=2) == name
-        refused = http_board.call("GET", "/wait?timeout=1", as_agent=REVIEWER)
+        assert peak == parked_agents
+        assert all(not future.done() for future in futures)
+        if parked_agents == 40:
+            refused = http_board.call("GET", "/wait?timeout=1", as_agent=REVIEWER)
+            assert refused.data == {"error": "too_many_waiters"}
         post = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": " ".join("@"+name for name in names)})
-        assert refused.data == {"error": "too_many_waiters"}
         for future in futures:
             assert [entry["id"] for entry in future.result(timeout=2)["entries"]] == [post["id"]]
 
@@ -204,6 +226,80 @@ def test_stopped_follower_releases_capacity_while_idle(single_slot, http_board, 
         assert parked.wait(2)
     assert released.wait(1), "the vanished consumer still occupies the only wait slot"
     assert page(http_board, BUILDER)["entries"] == []
+
+
+@pytest.mark.parametrize("hold_permit_during_retry", [False, True], ids=["queue-head", "physical-permit"])
+def test_refused_waiter_keeps_priority_over_newcomer(single_slot, request, monkeypatch, hold_permit_during_retry):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+
+    from agent_board import server
+    from agent_board.client import UnixConnection
+    from agent_board.paths import Paths
+
+    monkeypatch.setenv("BOARD_MAX_REQUESTS", "1")
+    monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 0.01)
+    board = request.getfixturevalue("http_board")
+    parked, finishing, released = Event(), Event(), Event()
+    short_reply_started, finish_short_reply, release_waiter = Event(), Event(), Event()
+    read, send, release = StreamPage.read, server._Handler._send, server._BoundedThreads._release_request
+    waiter_thread = None
+
+    def observe(self, store, session):
+        nonlocal waiter_thread
+        result = read(self, store, session)
+        if session.name == OBSERVER and result is None:
+            waiter_thread = current_thread()
+            parked.set()
+        return result
+
+    def hold_short_reply(handler, status, payload=None, **headers):
+        if handler.path == "/whoami":
+            short_reply_started.set()
+            assert finish_short_reply.wait(5)
+        return send(handler, status, payload, **headers)
+
+    def hold_waiter_release(self):
+        if current_thread() is not waiter_thread:
+            return release(self)
+        finishing.set()
+        try:
+            assert release_waiter.wait(5)
+        finally:
+            release(self)
+            released.set()
+
+    def poll(actor):
+        reply = board.call("GET", "/wait/stream?after=0&timeout=0", as_agent=actor)
+        return reply.status, reply.data
+
+    monkeypatch.setattr(StreamPage, "read", observe)
+    monkeypatch.setattr(server._Handler, "_send", hold_short_reply)
+    monkeypatch.setattr(server._BoundedThreads, "_release_request", hold_waiter_release)
+    refusal = (503, {"error": "too_many_waiters"})
+    with ThreadPoolExecutor(1) as executor, closing(UnixConnection(Paths().socket, timeout=5)) as listener:
+        try:
+            listener.request("GET", "/wait/stream?after=0&timeout=10", headers={"Authorization": "Bearer " + board.tokens[OBSERVER]})
+            assert parked.wait(2)
+            assert poll(REVIEWER) == refusal
+            if hold_permit_during_retry:
+                short = executor.submit(board.call, "GET", "/whoami", as_agent=COORDINATOR)
+                assert short_reply_started.wait(2)
+            listener.close()
+            assert finishing.wait(2)
+            if hold_permit_during_retry:
+                # The logical wait ended while the short request held the only short
+                # permit. Its socket still holds the physical wait permit at teardown.
+                finish_short_reply.set()
+                assert short.result(timeout=2).status == 200
+                assert poll(REVIEWER) == refusal
+            release_waiter.set()
+            assert released.wait(2)
+            assert poll(BUILDER) == refusal, "the newcomer bypassed the previously refused queue head"
+            assert poll(REVIEWER)[0] == 200
+        finally:
+            finish_short_reply.set()
+            release_waiter.set()
 
 
 def test_replaced_session_cannot_receive_next_page_after_parking(http_board, monkeypatch):
@@ -355,3 +451,22 @@ def test_returning_lead_receives_only_open_pickups_through_follow(http_board, se
     entries = page(board, COORDINATOR, cursor).get("entries", [])
     assert [row["id"] for row in entries].count(question.id) == (1 if settled is None else 0)
     assert question.id not in [row["id"] for row in page(board, REPLACEMENT, untouched).get("entries", [])]
+
+
+def test_answered_question_can_return_as_a_notice_until_its_ack_arrives(http_board):
+    task = http_board.create()["task_id"]
+    ask = http_board.ok("POST", f"/tasks/{task}/ask", as_agent=BUILDER,
+                        body={"target": REVIEWER, "text": "Can I proceed?"})
+    fields = {"mode": "all", "timeout": 0, "show_once": True}
+    first = http_board.ok("POST", "/wait", as_agent=REVIEWER, body=fields)
+    assert [event["delivery"] for event in first["entries"] if event["id"] == ask["id"]] == ["action"]
+    route = f"/questions/{ask['data']['question_id']}/answer"
+    http_board.ok("POST", route, as_agent=REVIEWER, body={"text": "Yes"})
+    # The answer committed; the first wait's separate acknowledgment never arrived.
+    repeated = http_board.ok("POST", "/wait", as_agent=REVIEWER, body=fields)
+    assert [event["delivery"] for event in repeated["entries"] if event["id"] == ask["id"]] == ["info"]
+    again = http_board.call("POST", route, as_agent=REVIEWER, body={"text": "Yes"})
+    assert again.data["error"] == "invalid_transition"
+    assert http_board.ack(REVIEWER, ask["id"]) == 0  # Info delivery already acknowledged it.
+    last = http_board.ok("POST", "/wait", as_agent=REVIEWER, body=fields)
+    assert ask["id"] not in [event["id"] for event in last.get("entries", [])]

@@ -13,7 +13,8 @@ from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ..doc_reads import InconsistentDocument, InvalidCursor
-from ..errors import Busy, InvalidInput, NotFound
+from ..errors import AttachmentUnavailable, Busy, InvalidInput, NotFound
+from ..web_runtime import AttachmentSendDeadline
 
 from .context import ApiState, OwnerContext, owner_context, reject_query
 from .errors import ApiError, ErrorCode, ErrorResponse
@@ -40,6 +41,7 @@ _STATUS_CODES: dict[int, ErrorCode] = {
     404: "not_found",
     405: "method_not_allowed",
     406: "not_acceptable",
+    410: "attachment_unavailable",
     413: "response_too_large",
     503: "unavailable",
 }
@@ -57,6 +59,8 @@ async def _error(request: Request, error: Exception) -> JSONResponse:
         public = ApiError("busy")
     elif isinstance(error, InvalidCursor):
         public = ApiError("invalid_cursor")
+    elif isinstance(error, AttachmentUnavailable):
+        public = ApiError("attachment_unavailable")
     elif isinstance(error, NotFound):
         public = ApiError("not_found")
     elif isinstance(error, InvalidInput):
@@ -66,7 +70,7 @@ async def _error(request: Request, error: Exception) -> JSONResponse:
         public = ApiError(_STATUS_CODES.get(error.status_code, fallback))
     else:
         public = ApiError("internal_error")
-    if public.code == "internal_error":
+    if public.code == "internal_error" and type(error) is not AttachmentSendDeadline:
         logging.getLogger(__name__).error("internal_error")
     headers = {"Cache-Control": "no-store"}
     if public.status == 503:
@@ -99,7 +103,7 @@ def dispatch(legacy: ASGIApp, api: ASGIApp) -> ASGIApp:
 
 def create_api_app(state: ApiState | None = None) -> FastAPI:
     """Build the public API, with its schema available to the offline generator."""
-    from . import boards, docs, live, tasks
+    from . import attachments, boards, docs, live, tasks
 
     app = FastAPI(
         telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
@@ -112,7 +116,7 @@ def create_api_app(state: ApiState | None = None) -> FastAPI:
         redirect_slashes=False,
     )
     app.state.read_api = state
-    for error in (ApiError, Busy, InconsistentDocument, InvalidCursor, InvalidInput, NotFound, RequestValidationError, HTTPException, Exception):
+    for error in (ApiError, AttachmentUnavailable, Busy, InconsistentDocument, InvalidCursor, InvalidInput, NotFound, RequestValidationError, HTTPException, Exception):
         app.add_exception_handler(error, _error)
     router = APIRouter(
         dependencies=[Depends(owner_context), Depends(_reject_repeated_keys)],
@@ -131,5 +135,6 @@ def create_api_app(state: ApiState | None = None) -> FastAPI:
     router.include_router(boards.router)
     router.include_router(tasks.router)
     router.include_router(docs.router)
+    router.include_router(attachments.router)
     app.include_router(router)
     return app

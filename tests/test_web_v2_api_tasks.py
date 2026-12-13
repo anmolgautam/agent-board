@@ -107,8 +107,10 @@ def test_thread_page_and_activity_have_exclusive_descending_keys(scope_fixture):
     assert rows[0][0] == recent
     assert rows[0][1].cause_id is None
     activity, sql = _traced(db, lambda: tasks.read_activity(db, scope, limit=3))
-    assert len(sql) == 1
-    assert any("INTEGER PRIMARY KEY" in step for step in _plan(db, sql))
+    activity_sql, attachments_sql = sql
+    assert any("INTEGER PRIMARY KEY" in step for step in _plan(db, [activity_sql]))
+    assert f"json_each('{json.dumps([key for key, _ in activity])}')" in attachments_sql
+    assert any("INDEX" in step and "event_id=?" in step for step in _plan(db, [attachments_sql]))
     assert [key for key, _ in activity] == [key for key, _ in rows]
     next_activity = tasks.read_activity(db, scope, before=activity[-1][0], limit=3)
     assert all(key < activity[-1][0] for key, _ in next_activity)
@@ -188,8 +190,10 @@ def test_activity_interleaves_visible_board_ranges(scope_fixture):
     _insert_event(db, hidden, "post", {"text": "Outside scope"})
     scope = Boards(frozenset({"#ctx-fix", "#extra"}))
     rows, sql = _traced(db, lambda: tasks.read_activity(db, scope, limit=3))
-    assert len(sql) == 1
-    assert any("events_by_board" in step for step in _plan(db, sql))
+    activity_sql, attachments_sql = sql
+    assert any("events_by_board" in step for step in _plan(db, [activity_sql]))
+    assert f"json_each('{json.dumps([newest, recent])}')" in attachments_sql
+    assert any("INDEX" in step and "event_id=?" in step for step in _plan(db, [attachments_sql]))
     assert [key for key, _ in rows] == [newest, middle, recent]
     assert rows[1][1].task_id is None
     assert rows[1][1].board == "#extra"

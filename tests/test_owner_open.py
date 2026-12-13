@@ -22,11 +22,18 @@ def _owner_headers(token):
     return {"Authorization": f"Owner {token}"}
 
 
-def test_owner_open_uses_the_owner_token_on_the_unix_listener(http_board):
+@pytest.mark.parametrize("override", [None, 32_000_000])
+def test_owner_open_uses_the_owner_token_on_the_unix_listener(request, monkeypatch, override):
+    if override is None:
+        monkeypatch.delenv("BOARD_ATTACHMENT_QUOTA_BYTES", raising=False)
+    else:
+        monkeypatch.setenv("BOARD_ATTACHMENT_QUOTA_BYTES", str(override))
+    http_board = request.getfixturevalue("http_board")
     headers = _owner_headers(http_board.tokens[OWNER])
     reply = http_board.call("POST", "/owner/open", headers=headers, unix=True)
     assert reply.status == 200
-    assert set(reply.data) == {"origin", "code"}
+    assert set(reply.data) == {"origin", "code", "attachment_quota_bytes"}
+    assert reply.data["attachment_quota_bytes"] == (override if override is not None else 1_000_000_000)
     assert reply.data["code"]
     assert reply.data["origin"] == http_board.origin
 

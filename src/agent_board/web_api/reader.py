@@ -12,13 +12,23 @@ from time import monotonic
 
 from ..errors import BoardError
 from ..store import open_read_connection
+from ..web_startup import WEB_START_SECONDS, WebStartupReason
 from .errors import ApiError
 
 _WORKERS = 4
 _WAITERS = 8
 _ADMIT_SECONDS = 0.25
-_READ_SECONDS = 1.0
+_READ_SECONDS = 2.0
+_CLOSE_SECONDS = 0.1
 _Job = Callable[[sqlite3.Connection], None]
+
+
+class ReadPoolStartFailed(ApiError):
+    """A startup refusal with a safe phase code."""
+
+    def __init__(self, reason: WebStartupReason) -> None:
+        self.reason = reason
+        super().__init__("unavailable")
 
 
 def _snapshot[T](
@@ -67,21 +77,21 @@ class ReadPool:
         try:
             db = open_read_connection(self._path, busy_timeout=0.2)
         except (BoardError, OSError, sqlite3.Error):
-            ready.set_exception(ApiError("unavailable"))
+            ready.set_exception(ReadPoolStartFailed(WebStartupReason.READ_CONNECTION_OPEN_FAILED))
             return
         with closing(db):
             ready.set_result(None)
             while (job := self._queue.get()) is not None:
                 job(db)
 
-    def start(self, *, timeout: float = 3.0) -> None:
+    def start(self, *, timeout: float = WEB_START_SECONDS) -> None:
         """Wait for every read connection before the supervisor can report ready."""
         deadline = monotonic() + timeout
         pending = []
         try:
             with self._lock:
                 if self._closed or self._threads:
-                    raise ApiError("unavailable")
+                    raise ReadPoolStartFailed(WebStartupReason.WEB_START_FAILED)
                 for i in range(self._workers):
                     ready: Future[None] = Future()
                     pending.append(ready)
@@ -89,14 +99,20 @@ class ReadPool:
                     thread.start()
                     self._threads.append(thread)
             for future in pending:
-                future.result(timeout=max(0.0, deadline - monotonic()))
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                future.result(timeout=remaining)
             with self._lock:
                 if self._closed:
-                    raise ApiError("unavailable")
+                    raise ReadPoolStartFailed(WebStartupReason.WEB_START_FAILED)
                 self._ready = True
-        except (TimeoutError, RuntimeError, ApiError):
+        except (TimeoutError, RuntimeError, ReadPoolStartFailed) as error:
             self.close()
-            raise ApiError("unavailable") from None
+            if isinstance(error, ReadPoolStartFailed):
+                raise
+            reason = WebStartupReason.READ_POOL_START_TIMEOUT if isinstance(error, TimeoutError) else WebStartupReason.READ_WORKER_START_FAILED
+            raise ReadPoolStartFailed(reason) from None
 
     async def _acquire(self) -> None:
         if not self._ready:
@@ -147,15 +163,15 @@ class ReadPool:
         finally:
             stopped.set()
 
-    def close(self) -> bool:
-        """Stop admission and ask every worker to close its connection on its thread."""
+    def close(self, *, timeout: float = _CLOSE_SECONDS) -> bool:
+        """Stop admission and wait up to the timeout for workers to close."""
         with self._lock:
             if not self._closed:
                 self._ready = False
                 self._closed = True
                 for _ in self._threads:
                     self._queue.put_nowait(None)
-        deadline = monotonic() + 0.1
+        deadline = monotonic() + timeout
         for thread in self._threads:
             thread.join(max(0, deadline - monotonic()))
         return not any(thread.is_alive() for thread in self._threads)
