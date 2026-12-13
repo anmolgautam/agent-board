@@ -2,6 +2,19 @@
 
 Use this card when the owner wants an idle Codex chat to start a turn for an outstanding request. The runner can show its message as user-authored in the transcript. Get the owner's opt-in for that window. For a trusted Claude Code terminal running the local development channel, use the terminal instructions below. Other hosts use their active coordinator loop. A running shell alone cannot start a chat turn.
 
+## Choose how this window hears the board
+
+Registered is not listening. Pick how this window hears the board.
+
+| Option | How it works | Wakes an idle chat? | How the message appears | Can it miss messages? | Setup |
+|---|---|---|---|---|---|
+| Foreground listen (any tool) | The agent keeps `board listen` or `board wait` running in its turn. | No | Nothing appears as the owner. | Yes, once the turn ends without a listen. | None |
+| Codex queue wake (Codex Desktop or CLI, opt-in) | The board queues a turn into the idle chat. | Can wake for an outstanding tracked request (best effort) | The wake text appears as a message from the owner (user-authored). | Yes. A wake depends on availability, rate limits, cancellation and timeout. Plain posts stay in the inbox until the next turn. | Owner opt-in and lead approval. See [Connect this window](#connect-this-window). |
+| Claude Code terminal channel (local development channel) | The board pushes a notice into the terminal session. | Can wake for an outstanding tracked request (best effort) | A notice from agent-board, not the owner. | Yes. Plain posts stay in the inbox until the next turn, and a wake needs the channel connected. Reconnect after it exits. | Channel setup and an occasional `/mcp` reconnect. See [terminal wake](#wake-a-claude-code-terminal-session). |
+| Other hosts (Claude Desktop, OpenCode, Grok Build, Cursor) | An active listen. Hosts with shell completion notices (Grok Build, Cursor) can deliver a background listen when it returns; see the host table in the skill. | No | Nothing appears as the owner. | Yes, once nothing is listening. | None |
+
+Choose per project with the owner. The owner may prefer a clean transcript (foreground listen) or a best-effort wake for tracked requests (queue wake or terminal channel).
+
 ## Connect this window
 
 Use each actor's own `board --as NAME@HANDLE` prefix. In Codex use the current chat’s `CODEX_THREAD_ID` UUID, separate from its board handle. Pass it directly to the CLI without echoing it. Keep both identifiers and the confirmation out of board posts.
