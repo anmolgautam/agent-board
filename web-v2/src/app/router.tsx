@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore, type AnchorHTMLAttributes, type ReactElement, type ReactNode } from "react";
 import type { ViewRoute, ViewTarget } from "./view-route";
 
-export type View = "workspace" | "dashboard" | "agents" | "docs";
+export type View = "workspace" | "activity" | "all" | "dashboard" | "agents" | "docs";
 export type Panel = "tasks" | "board";
 
 export type Route = {
@@ -41,6 +41,8 @@ export function matchPath(pathname: string): Subject | null {
   const one = id !== undefined && parts.length === 2 && ID.test(id);
   if (parts.length === 0) return { ...none, view: "workspace" };
   if (head === "tasks" && one) return { ...none, view: "workspace", taskId: id };
+  if (head === "activity" && parts.length === 1) return { ...none, view: "activity" };
+  if (head === "all" && parts.length === 1) return { ...none, view: "all" };
   if (head === "dashboard" && parts.length === 1) return { ...none, view: "dashboard" };
   if (head === "agents" && parts.length === 1) return { ...none, view: "agents" };
   if (head === "agents" && one) return { ...none, view: "agents", agent: id };
@@ -104,7 +106,9 @@ export function parseRoute(pathname: string, search: string, hash = ""): Route {
 
 export function routeUrl(route: Partial<Route> & { view: View }): string {
   let path = "/";
-  if (route.view === "dashboard") path = "/dashboard";
+  if (route.view === "activity") path = "/activity";
+  else if (route.view === "all") path = "/all";
+  else if (route.view === "dashboard") path = "/dashboard";
   else if (route.view === "agents") path = route.agent ? `/agents/${route.agent}` : "/agents";
   else if (route.view === "docs") path = route.docId ? `/docs/${route.docId}` : "/docs";
   else if (route.taskId) path = `/tasks/${route.taskId}`;

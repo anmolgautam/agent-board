@@ -1,4 +1,6 @@
 // STUB (T90, S4). The other three screens are mounted for real in `../app.tsx` (S4). What remains:
+//   ActivityStub  -> ActivityView from features/activity  (owner page v2, U5). Mounted at /activity.
+//   AllTasksStub  -> AllTasksView from features/all-tasks (owner page v2, U6). Mounted at /all.
 //   DocsStub      -> DocsTab      from features/docs/docs-page   (T93, e-2620). It must take `{ route }`
 //                    (../view-route.ts) and stop writing history itself; that adapter lands in S4 part 2
 //                    inside features/docs/, after T90 and T93 merge.
@@ -25,4 +27,15 @@ export function DocsStub({ route }: { route: ViewRoute }): ReactElement {
       {docId ? <p className="mt-1 text-t2">Doc: {docId}</p> : null}
     </Stub>
   );
+}
+
+/** Stands in for `<ActivityView board />` until it lands. */
+export function ActivityStub({ board }: { board: string }): ReactElement {
+  return <Stub name="Activity" data={{ board }} />;
+}
+
+/** Stands in for `<AllTasksView board />` until it lands. Shows the view-owned filter it would receive. */
+export function AllTasksStub({ board, route }: { board: string; route: ViewRoute }): ReactElement {
+  const search = route.search.toString();
+  return <Stub name="All tasks" data={{ board, search: search || undefined }} />;
 }

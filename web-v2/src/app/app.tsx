@@ -11,7 +11,7 @@ import { TaskView } from "../features/task";
 import { phonePane } from "./panes";
 import { navigate, routeUrl, useRoute, viewRouteOf } from "./router";
 import { useWorkspace } from "./shim/use-workspace";
-import { DocsStub } from "./stubs/stubs";
+import { ActivityStub, AllTasksStub, DocsStub } from "./stubs/stubs";
 import { Centre } from "./centre";
 import { CentreEmpty, FoldedIssues, IssueStrip, Notice, TaskPane } from "./states";
 import { TaskData } from "./task-source";
@@ -29,9 +29,12 @@ export type Views = {
   DashboardTab: ComponentType<TabProps & Mounted>;
   AgentsTab: ComponentType<TabProps & { selectedAgent?: string | null } & Mounted>;
   DocsTab: ComponentType<Mounted>;
+  /** Owner page v2: the board timeline at `/activity` and the task list at `/all`. */
+  ActivityView: ComponentType<{ board: string } & Mounted>;
+  AllTasksView: ComponentType<{ board: string } & Mounted>;
 };
 
-const DEFAULTS: Views = { TaskView, DashboardTab, AgentsTab, DocsTab: DocsStub };
+const DEFAULTS: Views = { TaskView, DashboardTab, AgentsTab, DocsTab: DocsStub, ActivityView: ActivityStub, AllTasksView: AllTasksStub };
 export function App({ views }: { views?: Partial<Views> }): ReactElement {
   const mounted = { ...DEFAULTS, ...views };
   const route = useRoute();
@@ -70,9 +73,13 @@ export function App({ views }: { views?: Partial<Views> }): ReactElement {
   const sharedNotice = overview ? [{ ...overview, label: "Board overview" }] : [];
   const ready = status === "ready";
   const waiting = status === "loading" ? <Notice kind="status" text="Loading the board…" /> : <Notice kind="alert" text={`Could not load the board. ${error?.message ?? ""}`} onRetry={retry} retrying={retrying} />;
-  const { DashboardTab: Dashboard, AgentsTab: Agents, DocsTab: Docs, TaskView: Task } = mounted;
+  const { DashboardTab: Dashboard, AgentsTab: Agents, DocsTab: Docs, TaskView: Task, ActivityView: Activity, AllTasksView: AllTasks } = mounted;
   const right =
-    route.view === "dashboard" ? (
+    route.view === "activity" ? (
+      ready ? <Activity board={boardId} route={viewRoute} /> : waiting
+    ) : route.view === "all" ? (
+      ready ? <AllTasks board={boardId} route={viewRoute} /> : waiting
+    ) : route.view === "dashboard" ? (
       ready ? (
         <>
           {overviewPane === "workspace" && <IssueStrip issues={sharedNotice} />}

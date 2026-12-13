@@ -28,6 +28,13 @@ function mount(adapter: ReadAdapter = createFixtureAdapter(), onUnauthorized?: (
     </DataProvider>,
   );
 }
+function mountViews(views: Parameters<typeof App>[0]["views"]) {
+  return render(
+    <DataProvider adapter={createFixtureAdapter()}>
+      <App views={views} />
+    </DataProvider>,
+  );
+}
 const fail = (status: number): ApiError => new ApiError(status, status === 401 ? "unauthorized" : "internal_error", "The read request failed.");
 const taskTitle = (name: RegExp) => screen.findByRole("heading", { level: 2, name });
 /** Share the mounted app's read so the test can refresh it independently of other cached reads. */
@@ -364,6 +371,38 @@ it("hands the mounted task view its id and route, and the docs tab its route", a
   expect(seen.at(-1)).toEqual({ docs: { id: "DOC-1" }, search: "diff=1..2&v=2", hash: "overview" });
   back("/docs/DOC-7");
   expect(seen.at(-1)).toEqual({ docs: { id: "DOC-7" }, search: "", hash: "" });
+});
+
+it("mounts Activity at /activity and All tasks at /all with the resolved board and the view's own query", async () => {
+  const seen: Record<string, unknown>[] = [];
+  const ActivityView = ({ board }: { board: string }): ReactElement => {
+    seen.push({ activity: board });
+    return <p>activity view</p>;
+  };
+  const AllTasksView = ({ board, route }: { board: string; route: ViewRoute }): ReactElement => {
+    seen.push({ all: board, group: route.search.get("group") });
+    return <p>all tasks view</p>;
+  };
+  start("/activity?board=board");
+  const { unmount } = mountViews({ ActivityView, AllTasksView });
+  await screen.findByText("activity view");
+  expect(seen.at(-1)).toEqual({ activity: "board" });
+  unmount();
+  start("/all?board=board&group=stuck");
+  mountViews({ ActivityView, AllTasksView });
+  await screen.findByText("all tasks view");
+  expect(seen.at(-1)).toEqual({ all: "board", group: "stuck" });
+});
+
+it("until Activity and All tasks land, their routes show marked placeholders, never the task pane", async () => {
+  start("/activity?board=board");
+  const { unmount } = mount();
+  expect((await screen.findByText(/Placeholder for Activity/)).closest("[data-stub]")).toBeTruthy();
+  unmount();
+  start("/all?board=board");
+  mount();
+  expect((await screen.findByText(/Placeholder for All tasks/)).closest("[data-stub]")).toBeTruthy();
+  expect(screen.queryByText(/Select a task/)).toBeNull();
 });
 
 it("never reads task text as markup", async () => {
