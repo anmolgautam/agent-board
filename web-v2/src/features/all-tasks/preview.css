@@ -1,0 +1,25 @@
+/* Preview only: a stand-in frame (lane and header belong to U3) and a stand-in five-dot glyph (U4). */
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.pv-app { display: grid; grid-template-columns: 288px minmax(0, 1fr); min-height: 100dvh; }
+.pv-lane { background: var(--s1); border-right: 1px solid var(--hair); }
+.pv-lane-head { height: 52px; border-bottom: 1px solid var(--hair); display: flex; align-items: center; padding: 0 20px; color: var(--t3); font-size: var(--fs-12); }
+.pv-main { min-width: 0; }
+.pv-head { position: sticky; top: 0; z-index: 5; height: 52px; display: flex; align-items: baseline; gap: 10px; padding: 17px 48px 0; border-bottom: 1px solid var(--hair); background: var(--canvas); }
+.pv-head b { font-weight: 600; }
+.pv-head span { font: 400 var(--fs-12) var(--font-mono); color: var(--t3); }
+@media (max-width: 1023px) {
+  .pv-app { grid-template-columns: minmax(0, 1fr); }
+  .pv-lane { display: none; }
+  .pv-head { padding: 17px 20px 0; }
+}
+
+.pv-mini { display: inline-flex; align-items: center; gap: 2px; width: 16px; height: 16px; }
+.pv-mini i { width: 2px; height: 2px; border-radius: var(--radius-row); background: var(--hair-2); }
+.pv-mini i.d { background: var(--t3); }
+.pv-mini i.c { height: 8px; background: var(--t1); }
+.pv-mini i.o { height: 8px; background: var(--owner); }
+.pv-mini.full i { background: var(--t3); }
+.pv-mini.muted i { background: var(--hair-2); }
