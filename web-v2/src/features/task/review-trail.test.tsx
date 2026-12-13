@@ -29,7 +29,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-async function open(trail: unknown, extra: BoardEvent[] = []) {
+async function open(trail: ReviewTrail | null | undefined, extra: BoardEvent[] = []) {
   const detail = { ...snapshot.detail, review_trail: trail };
   render(<TaskView source={createFixtureSource({ ...snapshot, detail, events: [...snapshot.events, ...extra] })} taskId="T71" anchor={null} nowMs={NOW} timeZone="UTC" />);
   await screen.findByRole("heading", { level: 2, name: /Bind the window/ });
