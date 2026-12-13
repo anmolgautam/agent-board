@@ -616,3 +616,65 @@ it("one theme control per layout: the lane on a desktop, More on a phone", async
   expect(screen.getAllByRole("group", { name: "Theme" })).toHaveLength(1);
   expect(within(lane()).queryByRole("group", { name: "Theme" })).toBeNull();
 });
+
+it("opening a task on the board already shown keeps the lane and repeats no board read", async () => {
+  const base = createFixtureAdapter();
+  const calls = { lane: 0, overview: 0, presence: 0 };
+  let release = () => undefined as void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const asked = withLane(ASKED, base);
+  mount({
+    ...base,
+    lane: async (query, signal) => ((calls.lane += 1), asked.lane(query, signal)),
+    overview: async (board, signal) => ((calls.overview += 1), base.overview(board, signal)),
+    presence: async (query, signal) => ((calls.presence += 1), base.presence(query, signal)),
+    taskDetail: async (id, signal) => (await held, base.taskDetail(id, signal)),
+  });
+  // A desktop opens the first Needs you task itself, with no board in the URL.
+  await vi.waitFor(() => expect(here()).toBe("/tasks/T71"));
+  await within(lane()).findByRole("region", { name: "Needs you" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(within(lane()).queryByRole("status", { name: "Loading tasks" })).toBeNull();
+  expect(within(lane()).getByRole("region", { name: "Needs you" })).toBeTruthy();
+  expect(calls).toEqual({ lane: 1, overview: 1, presence: 1 });
+  release();
+  await taskTitle(/Bind the window/);
+  expect(calls).toEqual({ lane: 1, overview: 1, presence: 1 });
+});
+
+it("a failed Refresh on No boards says so and offers Retry", async () => {
+  const user = userEvent.setup();
+  const base = createFixtureAdapter();
+  let down = false;
+  mount({ ...base, boards: async () => (down ? Promise.reject(fail(400)) : { items: [], next_cursor: null }) });
+  await within(content()).findByRole("heading", { level: 1, name: "No boards available" });
+  down = true;
+  await user.click(within(content()).getByRole("button", { name: "Refresh" }));
+  const note = await within(content()).findByText("Could not refresh the board list.");
+  expect(within(note.closest("[role='status']") as HTMLElement).getByRole("button", { name: "Retry" })).toBeTruthy();
+});
+
+it("a slow task count does not hold back an all-clear the lane already proves", async () => {
+  const base = createFixtureAdapter();
+  const busy: LaneView["groups"] = [
+    { key: "needs_you", count: 0, preview: [] },
+    { key: "in_motion", count: 1, preview: [summary("T73", "Group results in the palette", { builder: "codex-a" })] },
+  ];
+  mount({ ...withLane(busy, base), overview: () => new Promise(() => undefined) });
+  expect(await within(content()).findByRole("heading", { level: 1, name: "You're caught up." })).toBeTruthy();
+});
+
+it("a board id longer than 64 characters stays in the URL for the next view", async () => {
+  const user = userEvent.setup();
+  const id = "b".repeat(65);
+  const base = createFixtureAdapter();
+  const lanes: (string | undefined)[] = [];
+  start(`/activity?board=${id}`);
+  mount({ ...base, lane: async (query, signal) => (lanes.push(query?.board), base.lane({ ...query, board: "board" }, signal)) });
+  await screen.findByText(/Placeholder for Activity/);
+  await user.click(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: /All tasks/ }));
+  expect(here()).toBe(`/all?board=${id}`);
+  expect(lanes.every((board) => board === id)).toBe(true);
+});

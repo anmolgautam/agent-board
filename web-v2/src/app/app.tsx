@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { useTaskDetail } from "../data";
 import { LaneShell } from "../components/app-shell";
 import { CommandMenu, type CommandItem } from "../components/command-menu";
@@ -87,8 +87,9 @@ function WorkspaceHome({ shell, route, narrow, now, glyph }: HomeProps): ReactEl
   if (shell.status === "none") return <NoBoards onRefresh={shell.refreshBoards} />;
   if (home.show === "loading" || home.show === "open") return <ContentSkeleton slow />;
   if (shell.allCount === 0 && shell.board !== null) return <EmptyBoard board={shell.board.id} />;
-  // An empty board and a caught-up one look alike in the lane: wait for the count before saying either.
-  if (home.show === "all_clear" && shell.overview.status === "loading") return <ContentSkeleton slow />;
+  // An empty board and a caught-up one look alike in an all-zero lane: only then wait for the count.
+  const silent = groups !== null && groups.every((group) => group.count === 0);
+  if (home.show === "all_clear" && silent && shell.overview.status === "loading") return <ContentSkeleton slow />;
   if (home.show === "all_clear") return <AllClear {...mergesOf(groups)} now={now} />;
   return (
     <div className="ab-phone-lane">
@@ -119,21 +120,27 @@ type Place = { route: Route; views: Views; narrow: boolean; now: Date };
 
 /**
  * The board the shell shows: the URL's; else, on a task, the task's own board; else the first visible one.
- * `waiting`: a task link with no board, whose task has not answered yet (read nothing for a guessed board).
+ * `waiting`: a cold task link with no board, whose task has not answered yet (read nothing for a guessed board).
+ * Opening a task while a board is already shown keeps that board until the task answers, so the lane and its
+ * reads stay put; a task on another board then moves the shell there.
  */
 function useBoardTarget(route: Route, list: BoardList): { board: string | undefined; waiting: boolean } {
   const taskId = route.view === "workspace" ? route.taskId : null;
   const implicit = useTaskDetail(taskId !== null && route.board === null ? taskId : undefined);
   const own = implicit.data?.board;
   const first = list.boards[0]?.id;
-  const waiting = taskId !== null && route.board === null && own === undefined && implicit.status !== "error";
+  const unknown = taskId !== null && route.board === null && own === undefined && implicit.status !== "error";
+  const shown = useRef<string | undefined>(undefined);
+  const waiting = unknown && shown.current === undefined;
   useEffect(() => {
     // Carry a task's own board into the URL, so the lane, its links and every tab stay on it. Only when it is
     // not the default, so a plain task link keeps its URL. A replace: Back skips the bare link.
     if (taskId === null || route.board !== null || own === undefined || list.status === "loading" || own === first) return;
     navigate({ view: "workspace", taskId, board: own, viewQuery: route.viewQuery, hash: route.hash }, { replace: true });
   }, [taskId, route.board, route.viewQuery, route.hash, own, first, list.status]);
-  return { board: route.board ?? (waiting ? undefined : (own ?? first)), waiting };
+  const board = route.board ?? (unknown ? shown.current : (own ?? first));
+  shown.current = board;
+  return { board, waiting };
 }
 
 export function App({ views }: { views?: Partial<Views> }): ReactElement {
@@ -181,16 +188,20 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
   return <Agents board={board.id} taskHref={taskHref} selectedAgent={route.agent} route={viewRoute} />;
 }
 
-/** The board-level notices: a lane that failed or is catching up, and a task count that could not load. */
+/** The board-level notices: a lane that failed or is catching up; a task count or board list that could not load. */
 function notices(shell: ShellRead): { lane: ReactNode; count: ReactNode } {
   const { lane } = shell;
   let laneNote: ReactNode = null;
   if (lane.stale && !lane.failed) laneNote = <StaleNotice offline={false} catchingUp updatedAt={lane.updatedAt} onRetry={lane.refresh} retrying={false} />;
   else if (lane.failed) laneNote = <StaleNotice offline={lane.offline} updatedAt={lane.updatedAt} onRetry={lane.retry} retrying={lane.retrying} />;
   else if (shell.status === "none") laneNote = <p className="ab-note" data-compact="">No boards</p>;
-  const count = shell.overview.status === "error"
-    ? <Notice kind="status" compact text="Could not load the board's task count." onRetry={shell.overview.retry} retrying={shell.overview.retrying} />
-    : null;
+  let count: ReactNode = null;
+  // A failed Refresh on No boards keeps the empty answer it had: say the refresh failed, with Retry.
+  if (shell.status === "none" && shell.boardsFailed) {
+    count = <Notice kind="status" compact text="Could not refresh the board list." onRetry={shell.retry} retrying={shell.retrying} />;
+  } else if (shell.overview.status === "error") {
+    count = <Notice kind="status" compact text="Could not load the board's task count." onRetry={shell.overview.retry} retrying={shell.overview.retrying} />;
+  }
   return { lane: laneNote, count };
 }
 

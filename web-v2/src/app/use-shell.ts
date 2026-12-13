@@ -18,6 +18,8 @@ export type BoardList = {
   status: "loading" | "ready" | "error";
   /** The board list failed because the board did not answer at all. */
   offline: boolean;
+  /** The latest board-list read failed, even if an earlier answer is kept. */
+  failed: boolean;
   boards: ShellBoard[];
   /** Reads the board list again, also after a good answer (the "No boards" Refresh). */
   refresh: () => void;
@@ -54,6 +56,8 @@ export type ShellRead = {
   status: "loading" | "ready" | "error" | "none";
   /** The board list failed because the board did not answer at all. */
   offline: boolean;
+  /** The latest board-list read failed, even if an earlier answer is kept. */
+  boardsFailed: boolean;
   boards: ShellBoard[];
   /** The resolved board: the URL's, else the open task's, else the first the board list names. `null` until known. */
   board: ShellBoard | null;
@@ -78,6 +82,8 @@ export type ShellRead = {
 };
 
 const PRESENCE_PAGE = 50;
+/** The server's largest page. Boards past it are not reachable from the pickers yet. */
+const BOARD_PAGE = 50;
 const idle = (): void => undefined;
 const IDLE_SIDE: SideRead = { status: "loading", retry: idle, retrying: false };
 
@@ -89,13 +95,14 @@ function total(counts: TaskCounts | undefined): number | null {
 
 /** The boards the owner can see. Always mounted. */
 export function useBoardList(): BoardList {
-  const boards = useBoards();
+  const boards = useBoards({ limit: BOARD_PAGE });
   const gate = useRetry();
   const items = boards.data?.items;
   const list = useMemo(() => (items ?? []).map((entry) => ({ id: entry.id, label: entry.label, lead: entry.lead ?? "nobody" })), [items]);
   return {
     status: items !== undefined ? "ready" : boards.status === "error" ? "error" : "loading",
     offline: boards.status === "error" && boards.error?.status === 0,
+    failed: boards.status === "error",
     boards: list,
     refresh: boards.refresh,
     retry: () => gate.retry([boards]),
@@ -138,6 +145,7 @@ export function boardlessShell(list: BoardList, waiting: boolean): ShellRead {
   return {
     status,
     offline: list.offline,
+    boardsFailed: list.failed,
     boards: list.boards,
     board: null,
     lane: { groups: null, failed: false, offline: false, stale: false, updatedAt: null, retry: idle, retrying: false, refresh: idle },
@@ -192,6 +200,7 @@ export function useShell(boardId: string, list: BoardList, reads: BoardReads | n
   return {
     status,
     offline: list.offline,
+    boardsFailed: list.failed,
     boards: list.boards,
     board: boardOf(boardId, list),
     lane: {
