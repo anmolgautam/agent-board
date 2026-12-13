@@ -2,7 +2,8 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { ContentSkeleton, EmptyBoard, ErrorPage, quoteArg, StaleNotice } from "./states";
+import { act } from "@testing-library/react";
+import { ContentSkeleton, EmptyBoard, ErrorPage, NoBoards, quoteArg, StaleNotice } from "./states";
 
 afterEach(cleanup);
 
@@ -73,4 +74,35 @@ it("an error says what happened and what to do, with Retry", async () => {
 it("never reads a board name as markup", () => {
   render(<EmptyBoard board="<b>x</b>" />);
   expect(document.querySelector("b")).toBeNull();
+});
+
+it("a load that hangs offers a reload after 15 seconds, still with no spinner", async () => {
+  vi.useFakeTimers();
+  const onReload = vi.fn();
+  render(<ContentSkeleton slow onReload={onReload} />);
+  expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
+  act(() => vi.advanceTimersByTime(15_000));
+  expect(screen.getByText("Still loading.")).toBeTruthy();
+  vi.useRealTimers();
+  await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+  expect(onReload).toHaveBeenCalledTimes(1);
+});
+
+it("no boards: says so and refreshes the board list", async () => {
+  const onRefresh = vi.fn();
+  render(<NoBoards onRefresh={onRefresh} />);
+  expect(screen.getByRole("heading", { level: 1, name: "No boards available" })).toBeTruthy();
+  expect(screen.queryByText(/board task create/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(onRefresh).toHaveBeenCalledTimes(1);
+});
+
+it("data the board marked as stale says it is catching up, with the last good time and Refresh", async () => {
+  const onRetry = vi.fn();
+  render(<StaleNotice offline={false} catchingUp updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={onRetry} retrying={false} />);
+  const note = screen.getByRole("status");
+  expect(note.textContent).toContain("Catching up with the board.");
+  expect(note.textContent).toContain("Updated 12:31");
+  await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(onRetry).toHaveBeenCalledTimes(1);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const MINUTE = 60_000;
 
@@ -10,4 +10,17 @@ export function useNow(): Date {
     return () => window.clearInterval(timer);
   }, []);
   return now;
+}
+
+/** Calls `onChange` once each time the local date of `now` changes (not on the first render). */
+export function useDayChange(now: Date, onChange: () => void): void {
+  const day = now.toDateString();
+  const seen = useRef(day);
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    if (seen.current === day) return;
+    seen.current = day;
+    latest.current();
+  }, [day]);
 }

@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from "react";
+import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { BoardText } from "../components/ui/board-text";
 import { TaskSourceProvider } from "../features/task";
 import type { TaskState } from "./task-source";
@@ -22,7 +22,7 @@ export function Notice({ kind, text, onRetry, retrying = false, compact = false 
 export function TaskPane({ state, taskId, children }: { state: TaskState; taskId: string; children: ReactNode }): ReactElement {
   switch (state.phase) {
     case "loading":
-      return <ContentSkeleton label={`Loading ${taskId}`} />;
+      return <ContentSkeleton label={`Loading ${taskId}`} slow />;
     case "missing":
       return <Notice kind="alert" text={`Task ${taskId} was not found, or you cannot see it.`} />;
     case "unauthorized":
@@ -41,22 +41,57 @@ export function TaskPane({ state, taskId, children }: { state: TaskState; taskId
 
 /* Owner page v2 states. Styles: features/lane/lane.css (loaded by the shell). */
 
-function Retry({ onRetry, retrying }: { onRetry: () => void; retrying: boolean }): ReactElement {
+function Retry({ onRetry, retrying, label = "Retry" }: { onRetry: () => void; retrying: boolean; label?: string }): ReactElement {
   return (
     <button type="button" className="ab-retry" onClick={retrying ? undefined : onRetry} aria-disabled={retrying || undefined}>
-      {retrying ? "Retrying…" : "Retry"}
+      {retrying ? "Retrying…" : label}
     </button>
   );
 }
 
 /** The content area while its read loads: skeleton rows in the page's shape. No spinner, no sentence. */
-export function ContentSkeleton({ label = "Loading" }: { label?: string }): ReactElement {
+export function ContentSkeleton({ label = "Loading", slow = false, onReload = () => window.location.reload() }: { label?: string; slow?: boolean; onReload?: () => void }): ReactElement {
+  const late = useLate(slow ? SLOW_MS : null);
   return (
     <div role="status" aria-label={label} className="ab-skeleton">
       {Array.from({ length: 6 }, (_, index) => (
         <span key={index} data-skeleton="" className="ln-bone" />
       ))}
+      {late ? (
+        <p className="ab-slow">
+          Still loading.
+          <button type="button" className="ab-retry" onClick={onReload}>
+            Reload
+          </button>
+        </p>
+      ) : null}
     </div>
+  );
+}
+
+/** A read in flight cannot be restarted from here, so a load this slow offers a page reload. */
+const SLOW_MS = 15_000;
+
+function useLate(ms: number | null): boolean {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (ms === null) return;
+    const timer = window.setTimeout(() => setLate(true), ms);
+    return () => window.clearTimeout(timer);
+  }, [ms]);
+  return late;
+}
+
+/** The owner can see no boards: say so, and read the board list again on request. */
+export function NoBoards({ onRefresh }: { onRefresh: () => void }): ReactElement {
+  return (
+    <section className="ab-page" aria-labelledby="ab-noboards-h">
+      <h1 id="ab-noboards-h">No boards available</h1>
+      <p className="ab-lede">This sign-in can see no boards yet. When a lead adds you to one, refresh.</p>
+      <button type="button" className="ab-retry" onClick={onRefresh}>
+        Refresh
+      </button>
+    </section>
   );
 }
 
@@ -66,12 +101,13 @@ const clock = (date: Date) => date.toLocaleTimeString("en-GB", { hour: "2-digit"
  * The feed is stale or the board is offline: what is shown is kept, with the time of the last successful read
  * (never the time of the latest work event) and a Retry. With no successful read yet it says nothing loaded.
  */
-export function StaleNotice({ offline, updatedAt, onRetry, retrying }: { offline: boolean; updatedAt: Date | null; onRetry: () => void; retrying: boolean }): ReactElement {
+export function StaleNotice({ offline, catchingUp = false, updatedAt, onRetry, retrying }: { offline: boolean; catchingUp?: boolean; updatedAt: Date | null; onRetry: () => void; retrying: boolean }): ReactElement {
+  const text = catchingUp ? "Catching up with the board." : offline ? "Board offline." : updatedAt === null ? "Could not load tasks." : "Could not refresh.";
   return (
     <div role="status" className="ab-stale">
-      <span>{offline ? "Board offline." : updatedAt === null ? "Could not load tasks." : "Could not refresh."}</span>
+      <span>{text}</span>
       {updatedAt !== null ? <span className="ln-mono">Updated {clock(updatedAt)}</span> : null}
-      <Retry onRetry={onRetry} retrying={retrying} />
+      <Retry onRetry={onRetry} retrying={retrying} label={catchingUp ? "Refresh" : "Retry"} />
     </div>
   );
 }
