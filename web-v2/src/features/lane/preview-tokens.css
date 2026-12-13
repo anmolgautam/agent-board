@@ -1,0 +1,46 @@
+/* PREVIEW ONLY (Phase A). The concept's token values under their frozen names, so the shell preview can be
+   compared with the mock before the token task lands. Loaded by preview.tsx only; deleted in Phase B.
+   Assumed mapping (for the token task to confirm): --s1 lane, --s2 card, --s3 hover, --s4 selected. */
+:root {
+  --canvas: #f7f6f2;
+  --s1: #efede7;
+  --s2: #ffffff;
+  --s3: #e7e4dc;
+  --s4: #e2dfd6;
+  --hair: rgb(40 36 28 / .10);
+  --hair-2: rgb(40 36 28 / .17);
+  --t1: #1a1c20;
+  --t2: #4c5159;
+  --t3: #5b6068;
+  --owner: #2f4fc4;
+  --owner-tint: rgb(47 79 196 / .07);
+  --pass: #1d7048;
+  --stuck: #7f5a12;
+  --fs-12: 12px; --fs-13: 13px; --fs-15: 15px; --fs-18: 18px; --fs-28: 28px;
+  --radius-ctl: 8px;
+  --radius-row: 6px;
+  --radius-card: 10px;
+}
+.dark {
+  --canvas: #101318;
+  --s1: #0c0f13;
+  --s2: #161a20;
+  --s3: #171c22;
+  --s4: #1c222a;
+  --hair: rgb(255 255 255 / .07);
+  --hair-2: rgb(255 255 255 / .12);
+  --t1: #e8ecf0;
+  --t2: #a7b0ba;
+  --t3: #808a96;
+  --owner: #8fa7ff;
+  --owner-tint: rgb(143 167 255 / .08);
+  --pass: #6cc49a;
+  --stuck: #d9b36c;
+}
+body { font: 400 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+.pv-mini { display: inline-flex; align-items: center; gap: 2px; width: 16px; height: 16px; }
+.pv-mini i { width: 2px; height: 2px; border-radius: 1px; background: var(--hair-2); }
+.pv-mini i[data-d] { background: var(--t3); }
+.pv-mini i[data-c] { height: 8px; background: var(--t1); }
+.pv-mini[data-done] i { background: var(--t2); }
+.pv-slot { margin: 40px 48px; padding: 24px; border-radius: 14px; border: 1px dashed var(--hair-2); color: var(--t3); font: 400 12px/1.5 var(--font-mono); }

@@ -150,6 +150,14 @@ describe("AllClear", () => {
     expect(mergeMarks(close, NOW).items.map((mark) => mark.label)).toEqual([true, false, true]);
   });
 
+  it("on a narrow line the gap grows, and a label beside the right-aligned latest one gives way", () => {
+    const five = [9 * 60 + 47, 10 * 60 + 31, 11 * 60 + 22, 12 * 60 + 8, 12 * 60 + 58].map((minutes, index) => ({
+      id: `T${index}`, title: "t", sha: null, at: new Date(2026, 11, 13, 0, minutes).toISOString(),
+    }));
+    expect(mergeMarks(five, NOW).items.map((mark) => mark.label)).toEqual([true, true, true, true, true]);
+    expect(mergeMarks(five, NOW, 17).items.map((mark) => mark.label)).toEqual([true, true, true, false, true]);
+  });
+
   it("writes positions through the CSSOM, never a style attribute", () => {
     const { container } = render(<AllClear merges={merges} now={NOW} />);
     const dot = container.querySelector(".ab-day-dot") as HTMLElement;

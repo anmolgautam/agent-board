@@ -83,6 +83,7 @@ it("all clear: Needs you says nothing is waiting, Stuck is gone, and nothing off
   const needs = section("Needs you");
   expect(within(needs).getByText("Nothing waiting")).toBeTruthy();
   expect(within(needs).queryByRole("link")).toBeNull();
+  expect(within(needs).queryByText("0")).toBeNull();
   expect(screen.queryByRole("region", { name: "Stuck" })).toBeNull();
 });
 
@@ -153,4 +154,11 @@ it("LaneGroups alone draws the groups for the phone Workspace page", () => {
   render(<LaneGroups groups={LANE} selectedTaskId={null} lead="claude-lead" now={NOW} />);
   expect(screen.getAllByRole("region")).toHaveLength(6);
   expect(screen.queryByRole("navigation", { name: "Views" })).toBeNull();
+});
+
+it("a folded group with nothing in it is a plain label, not a toggle that opens nothing", () => {
+  setup({ groups: [{ key: "ready", count: 0, preview: [] }] });
+  const ready = section("Ready to claim");
+  expect(within(ready).queryByRole("button")).toBeNull();
+  expect(within(ready).getByText("Ready to claim")).toBeTruthy();
 });

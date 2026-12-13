@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { Link } from "../../app/router";
 import "./lane.css";
 
@@ -9,8 +9,10 @@ export type MergeMark = Merge & { time: string; x: number; latest: boolean; labe
 
 /** The day line holds at most this many merges (the Merged today preview is 5). */
 const MAX_MARKS = 12;
-/** Two labels closer than this, in percent of the line, would overlap. */
-const GAP = 9;
+/** A label's width in px (time over a 7-character SHA): the gap two labels need. */
+const LABEL_PX = 60;
+/** The gap on a desktop-width line (about 660 px), in percent. */
+const DEFAULT_GAP = 9;
 const HOUR = 3_600_000;
 
 const clock = (date: Date) => date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -18,8 +20,9 @@ const clock = (date: Date) => date.toLocaleTimeString("en-GB", { hour: "2-digit"
 /**
  * Places today's merges on a line from the hour of the first merge to now. The latest merge is the large dot
  * and always keeps its label; an earlier label that would overlap the next shown one is dropped (its dot stays).
+ * `gap` is a label's width in percent of the line; a right-aligned end label needs one and a half of it.
  */
-export function mergeMarks(merges: readonly Merge[], now: Date): { start: string; end: string; items: MergeMark[] } {
+export function mergeMarks(merges: readonly Merge[], now: Date, gap = DEFAULT_GAP): { start: string; end: string; items: MergeMark[] } {
   const dated = merges
     .map((merge) => ({ merge, t: Date.parse(merge.at) }))
     .filter((entry) => !Number.isNaN(entry.t))
@@ -35,11 +38,11 @@ export function mergeMarks(merges: readonly Merge[], now: Date): { start: string
     const x = Math.min(100, Math.max(0, ((t - start) / span) * 100));
     return { ...merge, time: clock(new Date(t)), x, latest: index === dated.length - 1, label: true, end: x > 88 };
   });
-  let next = Number.POSITIVE_INFINITY;
+  let next: MergeMark | null = null;
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
-    item.label = item.latest || next - item.x >= GAP;
-    if (item.label) next = item.x;
+    item.label = next === null || next.x - item.x >= (next.end ? gap * 1.5 : gap);
+    if (item.label) next = item;
   }
   return { start: clock(new Date(start)), end: clock(now), items };
 }
@@ -61,14 +64,36 @@ function place(x: number, index: number) {
 }
 
 /** The Workspace when nothing needs the owner: one line, and today's merges as a time line. */
+/** The label gap for the line's drawn width, so a phone drops labels a desktop can keep. */
+function useGap(): [(node: HTMLDivElement | null) => void, number] {
+  const [node, setNode] = useState<HTMLDivElement | null>(null);
+  const [gap, setGap] = useState(DEFAULT_GAP);
+  const seen = useRef(0);
+  useLayoutEffect(() => {
+    if (node === null || typeof ResizeObserver !== "function") return;
+    const measure = () => {
+      const width = node.getBoundingClientRect().width;
+      if (width <= 0 || width === seen.current) return;
+      seen.current = width;
+      setGap(Math.max(DEFAULT_GAP, (LABEL_PX / width) * 100));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [node]);
+  return [setNode, gap];
+}
+
 export function AllClear({ merges, now }: { merges: readonly Merge[]; now: Date }): ReactElement {
-  const marks = mergeMarks(merges, now);
+  const [measure, gap] = useGap();
+  const marks = mergeMarks(merges, now, gap);
   return (
     <section className="ab-page" aria-labelledby="ab-clear-h">
       <h1 id="ab-clear-h">You're caught up.</h1>
       <p className="ab-lede">{lede(marks.items.length)}</p>
       {marks.items.length > 0 ? (
-        <div className="ab-day">
+        <div className="ab-day" ref={measure}>
           <span className="ab-day-track" aria-hidden="true" />
           {marks.items.map((mark, index) => (
             <span key={`dot-${mark.id}`} ref={place(mark.x, index)} className="ab-day-dot" data-latest={mark.latest ? "" : undefined} aria-hidden="true" />

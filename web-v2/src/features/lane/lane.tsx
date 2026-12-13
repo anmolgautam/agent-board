@@ -91,11 +91,14 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
     setOpen(!open);
     storeChoice(storeKey, open ? "closed" : "open");
   };
-  const count = <span className="ln-n">{section.count}</span>;
+  // At zero the count says nothing the empty line does not; a folded group has nothing to unfold.
+  const count = section.count > 0 ? <span className="ln-n">{section.count}</span> : null;
+  const toggles = section.folded && section.count > 0;
+  const shown = open && (!section.folded || toggles);
   return (
     <section className="ln-sec" data-key={section.key} aria-label={section.label}>
       <h2 className="ln-h">
-        {section.folded ? (
+        {toggles ? (
           <button type="button" className="ln-toggle" aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
             <span className="ln-name">{section.label}</span>
             {count}
@@ -113,8 +116,8 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
           </Link>
         ) : null}
       </h2>
-      <div id={bodyId} hidden={!open}>
-        {!open ? null : section.rows.length === 0 ? (
+      <div id={bodyId} hidden={!shown}>
+        {!shown ? null : section.rows.length === 0 ? (
           <Empty section={section} />
         ) : (
           <ul className="ln-rows">
@@ -195,7 +198,7 @@ export function Lane(props: LaneProps): ReactElement {
     <div className="ln">
       <div className="ln-head">
         {switcher}
-        {search}
+        <span className="ln-search">{search}</span>
       </div>
       <nav aria-label="Views" className="ln-views">
         {VIEWS.map((item) => (
