@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_QUERY, MAX_QUERY_LENGTH, allTasksHref, cleanQ, parseAllTasksSearch, tasksRead } from "./query";
+import { DEFAULT_QUERY, MAX_QUERY_LENGTH, allTasksHref, allTasksSearch, cleanQ, parseAllTasksSearch, tasksRead } from "./query";
 
 describe("parseAllTasksSearch", () => {
   it("reads group, q and sort from the URL", () => {
@@ -41,6 +41,11 @@ describe("allTasksHref", () => {
     expect(allTasksHref({ group: "needs_you", q: "", sort: "updated" })).toBe("/all?group=needs_you");
     expect(allTasksHref({ group: "all", q: "fold brief", sort: "id" })).toBe("/all?q=fold+brief&sort=id");
     expect(allTasksHref({ group: "done", q: "a&b=c", sort: "created" })).toBe("/all?group=done&q=a%26b%3Dc&sort=created");
+  });
+
+  it("gives the bare view-owned query for route.navigate", () => {
+    expect(allTasksSearch(DEFAULT_QUERY)).toBe("");
+    expect(allTasksSearch({ group: "stuck", q: "", sort: "created" })).toBe("group=stuck&sort=created");
   });
 
   it("round-trips through the parser", () => {

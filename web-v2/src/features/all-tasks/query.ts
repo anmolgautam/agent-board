@@ -38,14 +38,19 @@ export function parseAllTasksSearch(search: string): AllTasksQuery {
   };
 }
 
-/** The view's URL. Defaults are left out, so the plain view is bare `/all`. */
-export function allTasksHref(query: AllTasksQuery): string {
+/** The view-owned query, without `?`, for `route.navigate({ search })`. Defaults are left out. */
+export function allTasksSearch(query: AllTasksQuery): string {
   const params = new URLSearchParams();
   if (query.group !== DEFAULT_QUERY.group) params.set("group", query.group);
   const q = cleanQ(query.q);
   if (q !== "") params.set("q", q);
   if (query.sort !== DEFAULT_QUERY.sort) params.set("sort", query.sort);
-  const search = params.toString();
+  return params.toString();
+}
+
+/** The view's URL, so the plain view is bare `/all`. */
+export function allTasksHref(query: AllTasksQuery): string {
+  const search = allTasksSearch(query);
   return search === "" ? "/all" : `/all?${search}`;
 }
 

@@ -1,0 +1,307 @@
+// All tasks (`/all`): search, group chips with counts, sort, dense rows and "Show more".
+// Presentational: the rows, counts and paging state come in as props; changes go out through
+// `onQueryChange` (search replaces the URL entry, chips, sort and Clear filter push one).
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { Link } from "../../app/router";
+import { Avatar } from "../../components/ui/avatar";
+import { AtIcon } from "./icons";
+import { footerLabel, formatCount } from "./paging";
+import { DEFAULT_QUERY, GROUPS, MAX_QUERY_LENGTH, SORTS, cleanQ, type AllTasksQuery, type GroupFilter, type SortKey } from "./query";
+import { ageLabel, isDiscussion, people, rowKind, shortSha, stateWord, type TaskRow } from "./rows";
+import "./all-tasks.css";
+
+export type QueryChange = "push" | "replace";
+
+export type AllTasksProps = {
+  query: AllTasksQuery;
+  onQueryChange: (next: AllTasksQuery, how: QueryChange) => void;
+  /** The loaded rows, in server order. */
+  rows: readonly TaskRow[];
+  /** The read's `group_counts` (key `all` plus the group keys), or null until known. */
+  counts: Readonly<Record<string, number>> | null;
+  /** The first page: loading shows skeleton rows, error shows what failed and Retry. */
+  status: "loading" | "ready" | "error";
+  now: Date;
+  hasMore?: boolean;
+  /** The page after the last one: idle, loading, or failed (with Retry). */
+  more?: "idle" | "loading" | "error";
+  /** The page cap is reached while the group has more rows. */
+  capped?: boolean;
+  onShowMore?: () => void;
+  onRetry?: () => void;
+  /** The five-dot story glyph for a row (U4's StoryGlyph). Discussions get the speech mark instead. */
+  glyph?: (task: TaskRow) => ReactNode;
+  /** How long typing pauses before the search runs, in ms. */
+  searchDelay?: number;
+};
+
+const LABELS: Record<GroupFilter, string> = {
+  all: "All",
+  needs_you: "Needs you",
+  in_motion: "In motion",
+  stuck: "Stuck",
+  discussions: "Discussions",
+  ready: "Ready",
+  done: "Done",
+  cancelled: "Cancelled",
+};
+const CHIPS: readonly GroupFilter[] = ["all", ...GROUPS];
+const SORT_LABELS: Record<SortKey, string> = { updated: "Updated", created: "Created", id: "ID" };
+const SKELETON_ROWS = 8;
+
+/** The search box's text, committed to the query after a pause, on Enter, or at once when cleared. */
+function useSearchText(q: string, commit: (q: string) => void, delay: number) {
+  const [text, setText] = useState(q);
+  const committed = useRef(q);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // The URL changed from outside (back, Clear filter, a lane link): show what it says.
+  useEffect(() => {
+    if (q === committed.current) return;
+    committed.current = q;
+    setText(q);
+  }, [q]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const flush = useCallback(
+    (raw: string) => {
+      clearTimeout(timer.current);
+      const next = cleanQ(raw);
+      if (next === committed.current) return;
+      committed.current = next;
+      commit(next);
+    },
+    [commit],
+  );
+  const change = useCallback(
+    (raw: string) => {
+      setText(raw);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => flush(raw), delay);
+    },
+    [delay, flush],
+  );
+  const reset = useCallback((value: string) => {
+    clearTimeout(timer.current);
+    committed.current = value;
+    setText(value);
+  }, []);
+  return { text, change, flush, reset };
+}
+
+export function AllTasks(props: AllTasksProps): ReactElement {
+  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
+  const latest = useRef(query);
+  latest.current = query;
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+
+  const commitSearch = useCallback((q: string) => onQueryChange({ ...latest.current, q }, "replace"), [onQueryChange]);
+  const search = useSearchText(query.q, commitSearch, searchDelay);
+
+  const onSearchKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      search.flush(search.text);
+    } else if (event.key === "Escape" && search.text !== "") {
+      event.preventDefault();
+      search.change("");
+      search.flush("");
+    }
+  };
+
+  const pick = (group: GroupFilter) => {
+    if (group !== query.group) onQueryChange({ ...query, group }, "push");
+  };
+  const clearFilter = () => {
+    search.reset("");
+    onQueryChange({ ...DEFAULT_QUERY, sort: query.sort }, "push");
+    inputRef.current?.focus();
+  };
+
+  // After "Show more", focus moves to the first new row, unless the owner has moved focus elsewhere.
+  const pendingFocus = useRef<number | null>(null);
+  const showMore = () => {
+    if (more === "loading") return;
+    pendingFocus.current = rows.length;
+    onShowMore?.();
+  };
+  useLayoutEffect(() => {
+    const from = pendingFocus.current;
+    if (from === null) return;
+    if (rows.length < from) pendingFocus.current = null;
+    if (rows.length <= from) return;
+    pendingFocus.current = null;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active !== moreRef.current) return;
+    listRef.current?.querySelectorAll<HTMLElement>("[data-nav-row]")[from]?.focus();
+  }, [rows.length]);
+
+  const total = counts?.[query.group] ?? null;
+  const filtered = query.group !== "all" || query.q !== "";
+
+  return (
+    <section className="at-page" aria-label="All tasks">
+      <div className="at-tools">
+        <label className="at-search">
+          <AtIcon name="search" />
+          <span className="sr-only">Filter tasks</span>
+          <input
+            ref={inputRef}
+            type="search"
+            data-search-input
+            placeholder="Filter by title, ID, agent or SHA"
+            maxLength={MAX_QUERY_LENGTH}
+            autoComplete="off"
+            spellCheck={false}
+            value={search.text}
+            onChange={(event) => search.change(event.target.value)}
+            onKeyDown={onSearchKey}
+          />
+          <kbd aria-hidden="true">/</kbd>
+        </label>
+        <div className="at-chips" role="group" aria-label="Status">
+          {CHIPS.map((group) => (
+            <button key={group} type="button" className="at-chip" aria-pressed={group === query.group} onClick={() => pick(group)}>
+              {group === "stuck" ? <AtIcon name="stuck" className="at-ico at-ico-sm at-stuck-ico" /> : null}
+              {LABELS[group]}
+              {counts?.[group] !== undefined ? <span className="at-n">{formatCount(counts[group])}</span> : null}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="at-table">
+        <div className="at-row at-head">
+          <span aria-hidden="true" />
+          <span aria-hidden="true" className="at-head-task">Task</span>
+          <span aria-hidden="true">State</span>
+          <span aria-hidden="true">People</span>
+          <span aria-hidden="true">Commit</span>
+          <SortControl value={query.sort} onChange={(sort) => onQueryChange({ ...query, sort }, "push")} />
+        </div>
+        <ul ref={listRef} className="at-list" aria-label="Tasks" aria-busy={status === "loading" || undefined}>
+          {status === "loading"
+            ? Array.from({ length: SKELETON_ROWS }, (_, i) => <SkeletonRow key={i} index={i} />)
+            : status === "ready"
+              ? rows.map((task) => <Row key={task.id} task={task} now={now} glyph={glyph} />)
+              : null}
+        </ul>
+        {status === "loading" ? <p className="sr-only" role="status">Loading tasks</p> : null}
+        {status === "error" ? (
+          <p className="at-note" role="alert">
+            Tasks did not load. <button type="button" className="at-linkbtn" onClick={onRetry}>Retry</button>
+          </p>
+        ) : null}
+        {status === "ready" && rows.length === 0 ? (
+          filtered ? (
+            <p className="at-note">
+              No tasks match. <button type="button" className="at-linkbtn" onClick={clearFilter}>Clear filter</button>
+            </p>
+          ) : (
+            <p className="at-note">No tasks yet.</p>
+          )
+        ) : null}
+      </div>
+
+      {status === "ready" && rows.length > 0 ? (
+        <div className="at-foot">
+          <span className="at-count" role="status">{footerLabel(rows.length, total)}</span>
+          {more === "error" ? (
+            <span className="at-more-err">
+              More tasks did not load. <button type="button" className="at-linkbtn" onClick={showMore}>Retry</button>
+            </span>
+          ) : hasMore ? (
+            <button ref={moreRef} type="button" className="at-more" aria-disabled={more === "loading" || undefined} onClick={showMore}>
+              {more === "loading" ? "Loading…" : "Show more"}
+            </button>
+          ) : capped ? (
+            <span className="at-cap">Search to narrow the list.</span>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function SortControl({ value, onChange }: { value: SortKey; onChange: (sort: SortKey) => void }): ReactElement {
+  return (
+    <label className="at-sort">
+      <select
+        aria-label="Sort"
+        value={value}
+        onChange={(event) => {
+          const next = SORTS.find((sort) => sort === event.target.value);
+          if (next !== undefined && next !== value) onChange(next);
+        }}
+      >
+        {SORTS.map((sort) => (
+          <option key={sort} value={sort}>{SORT_LABELS[sort]}</option>
+        ))}
+      </select>
+      <AtIcon name="down" className="at-ico at-ico-sm" />
+    </label>
+  );
+}
+
+function withNames(names: readonly string[]): string {
+  if (names.length === 0) return "";
+  if (names.length === 1) return `with ${names[0]}`;
+  return `with ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+function fullTime(iso: string): string | undefined {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? undefined : at.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+}
+
+function Row({ task, now, glyph }: { task: TaskRow; now: Date; glyph?: (task: TaskRow) => ReactNode }): ReactElement {
+  const { word, tone } = stateWord(task);
+  const names = people(task);
+  return (
+    <li>
+      <Link to={{ view: "workspace", taskId: task.id }} className="at-row" data-nav-row="" data-kind={rowKind(task)}>
+        <span className="at-mark" aria-hidden="true">
+          {isDiscussion(task) ? <span data-mark="discussion"><AtIcon name="talk" /></span> : glyph?.(task)}
+        </span>
+        <span className="at-id">{task.id}</span>
+        <span className="at-title">{task.title}</span>
+        <span className="at-state">
+          <span className="at-word" data-tone={tone}>
+            {tone === "stuck" ? <AtIcon name="stuck" className="at-ico at-ico-sm" /> : null}
+            {word}
+          </span>
+        </span>
+        <span className="at-people">
+          <span className="at-stack" aria-hidden="true">
+            {names.map((name) => <Avatar key={name} name={name} className="at-av" />)}
+          </span>
+          {names.length > 0 ? <span className="sr-only">{withNames(names)}</span> : null}
+        </span>
+        <span className="at-sha">{shortSha(task.merged_commit)}</span>
+        {task.latest_event_at === null ? (
+          <span className="at-age" />
+        ) : (
+          <time className="at-age" dateTime={task.latest_event_at} title={fullTime(task.latest_event_at)}>
+            {ageLabel(task.latest_event_at, now)}
+          </time>
+        )}
+      </Link>
+    </li>
+  );
+}
+
+function SkeletonRow({ index }: { index: number }): ReactElement {
+  return (
+    <li className="at-row at-skel" data-skeleton="" data-w={index % 4} aria-hidden="true">
+      <span className="at-bar at-bar-dot" />
+      <span className="at-bar at-bar-id" />
+      <span className="at-bar at-bar-title" />
+      <span className="at-bar at-bar-state" />
+      <span className="at-bar at-bar-av" />
+      <span />
+      <span className="at-bar at-bar-age" />
+    </li>
+  );
+}

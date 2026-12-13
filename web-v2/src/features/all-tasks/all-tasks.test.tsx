@@ -1,0 +1,272 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AllTasks, type AllTasksProps } from "./all-tasks";
+import { FIXTURE_NOW, MOCK_COUNTS, MOCK_ROWS } from "./fixtures";
+import { DEFAULT_QUERY } from "./query";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+function setup(extra: Partial<AllTasksProps> = {}) {
+  const onQueryChange = vi.fn();
+  const onShowMore = vi.fn();
+  const onRetry = vi.fn();
+  const props: AllTasksProps = {
+    query: DEFAULT_QUERY,
+    onQueryChange,
+    rows: MOCK_ROWS,
+    counts: MOCK_COUNTS,
+    status: "ready",
+    now: FIXTURE_NOW,
+    hasMore: true,
+    more: "idle",
+    onShowMore,
+    onRetry,
+    ...extra,
+  };
+  const view = render(<AllTasks {...props} />);
+  return { ...view, props, onQueryChange, onShowMore, onRetry };
+}
+
+const rowLinks = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>("[data-nav-row]")];
+
+describe("search", () => {
+  it("is the / target, with the mock's placeholder", () => {
+    setup();
+    const input = screen.getByRole("searchbox", { name: "Filter tasks" });
+    expect(input.hasAttribute("data-search-input")).toBe(true);
+    expect(input.getAttribute("placeholder")).toBe("Filter by title, ID, agent or SHA");
+    expect(input.getAttribute("maxlength")).toBe("256");
+  });
+
+  it("waits for typing to pause before searching, then replaces the URL entry", () => {
+    vi.useFakeTimers();
+    const { onQueryChange } = setup();
+    const input = screen.getByRole("searchbox", { name: "Filter tasks" });
+    fireEvent.change(input, { target: { value: "fo" } });
+    act(() => void vi.advanceTimersByTime(100));
+    fireEvent.change(input, { target: { value: "fold" } });
+    act(() => void vi.advanceTimersByTime(249));
+    expect(onQueryChange).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(1));
+    expect(onQueryChange).toHaveBeenCalledTimes(1);
+    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, q: "fold" }, "replace");
+  });
+
+  it("searches at once on Enter", () => {
+    vi.useFakeTimers();
+    const { onQueryChange } = setup();
+    const input = screen.getByRole("searchbox", { name: "Filter tasks" });
+    fireEvent.change(input, { target: { value: "T251" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, q: "T251" }, "replace");
+    act(() => void vi.advanceTimersByTime(500));
+    expect(onQueryChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not search again for the same words", () => {
+    vi.useFakeTimers();
+    const { onQueryChange } = setup({ query: { ...DEFAULT_QUERY, q: "fold" } });
+    const input = screen.getByRole("searchbox", { name: "Filter tasks" });
+    fireEvent.change(input, { target: { value: "fold " } });
+    act(() => void vi.advanceTimersByTime(500));
+    expect(onQueryChange).not.toHaveBeenCalled();
+  });
+
+  it("Escape clears the box and the search", () => {
+    const { onQueryChange } = setup({ query: { ...DEFAULT_QUERY, q: "fold" } });
+    const input = screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter tasks" });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input.value).toBe("");
+    expect(onQueryChange).toHaveBeenCalledWith(DEFAULT_QUERY, "replace");
+  });
+
+  it("follows the URL when the search changes from outside (back, Clear filter)", () => {
+    const { rerender, props } = setup({ query: { ...DEFAULT_QUERY, q: "fold" } });
+    const input = screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter tasks" });
+    expect(input.value).toBe("fold");
+    rerender(<AllTasks {...props} query={DEFAULT_QUERY} />);
+    expect(input.value).toBe("");
+  });
+});
+
+describe("group chips", () => {
+  it("shows every group in the mock's order with its count", () => {
+    setup();
+    const chips = within(screen.getByRole("group", { name: "Status" })).getAllByRole("button");
+    expect(chips.map((chip) => chip.textContent)).toEqual([
+      "All98", "Needs you2", "In motion6", "Stuck1", "Discussions1", "Ready9", "Done54", "Cancelled28",
+    ]);
+  });
+
+  it("marks the current group and pushes a new one", () => {
+    const { onQueryChange } = setup({ query: { ...DEFAULT_QUERY, q: "x", group: "stuck" } });
+    const group = screen.getByRole("group", { name: "Status" });
+    expect(within(group).getByRole("button", { name: /^Stuck/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(group).getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(within(group).getByRole("button", { name: /^Done/ }));
+    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, q: "x", group: "done" }, "push");
+  });
+
+  it("leaves the counts out until they are known", () => {
+    setup({ counts: null });
+    expect(within(screen.getByRole("group", { name: "Status" })).getAllByRole("button")[0]?.textContent).toBe("All");
+  });
+
+  it("does not push the group that is already on", () => {
+    const { onQueryChange } = setup();
+    fireEvent.click(within(screen.getByRole("group", { name: "Status" })).getByRole("button", { name: /^All/ }));
+    expect(onQueryChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("sort", () => {
+  it("shows the current sort and pushes a new one", () => {
+    const { onQueryChange } = setup();
+    const sort = screen.getAllByRole<HTMLSelectElement>("combobox", { name: "Sort" })[0];
+    expect(sort?.value).toBe("updated");
+    expect([...(sort?.options ?? [])].map((o) => o.textContent)).toEqual(["Updated", "Created", "ID"]);
+    fireEvent.change(sort!, { target: { value: "created" } });
+    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, sort: "created" }, "push");
+  });
+});
+
+describe("rows", () => {
+  it("links every row to its task and marks it for j/k", () => {
+    setup();
+    const links = rowLinks();
+    expect(links).toHaveLength(14);
+    expect(links[0]?.tagName).toBe("A");
+    expect(links[0]?.getAttribute("href")).toBe("/tasks/T256");
+  });
+
+  it("shows T-number, title, state word, people, merge SHA and age", () => {
+    setup();
+    const merged = rowLinks()[7]!;
+    expect(within(merged).getByText("T250")).toBeTruthy();
+    expect(within(merged).getByText("Keyboard shortcuts in the search palette")).toBeTruthy();
+    expect(within(merged).getByText("Merged")).toBeTruthy();
+    expect(within(merged).getByText("9b31e06")).toBeTruthy();
+    expect(within(merged).getByText("52m")).toBeTruthy();
+    expect(within(merged).getByText("GB")).toBeTruthy();
+    expect(within(merged).getByText("CC")).toBeTruthy();
+    expect(within(merged).getByText("with grok-builder and codex-coordinator")).toBeTruthy();
+  });
+
+  it("gives the age its full time", () => {
+    setup();
+    const time = rowLinks()[0]!.querySelector("time");
+    expect(time?.getAttribute("dateTime")).toBe(MOCK_ROWS[0]?.latest_event_at);
+  });
+
+  it("mutes done rows, strikes cancelled ones and colours only owner-next and stuck words", () => {
+    setup();
+    const links = rowLinks();
+    expect(links[7]?.dataset.kind).toBe("done");
+    expect(links[13]?.dataset.kind).toBe("cancelled");
+    expect(links[0]?.dataset.kind).toBe("open");
+    expect(within(links[1]!).getByText("Asks you").dataset.tone).toBe("owner");
+    expect(within(links[10]!).getByText("Stuck").closest("[data-tone]")?.getAttribute("data-tone")).toBe("stuck");
+    expect(within(links[0]!).getByText("Build").dataset.tone).toBe("plain");
+  });
+
+  it("draws the five-dot glyph through the slot, and the speech mark for a discussion", () => {
+    const glyph = vi.fn((task: { id: string }) => <i data-testid={`glyph-${task.id}`} />);
+    setup({ glyph });
+    expect(screen.getByTestId("glyph-T256")).toBeTruthy();
+    expect(screen.queryByTestId("glyph-T232")).toBeNull();
+    expect(rowLinks()[4]?.querySelector("[data-mark='discussion']")).not.toBeNull();
+    expect(within(rowLinks()[4]!).getByText("Discussion")).toBeTruthy();
+  });
+});
+
+describe("paging", () => {
+  it("shows how many of the group are listed and asks for more", () => {
+    const { onShowMore } = setup();
+    expect(screen.getByText("14 of 98")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(onShowMore).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts against the selected group", () => {
+    setup({ query: { ...DEFAULT_QUERY, group: "done" }, rows: MOCK_ROWS.filter((t) => t.state === "done"), hasMore: false });
+    expect(screen.getByText("5 of 54")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("holds the button while a page loads", () => {
+    const { onShowMore } = setup({ more: "loading" });
+    const button = screen.getByRole("button", { name: "Loading…" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button);
+    expect(onShowMore).not.toHaveBeenCalled();
+  });
+
+  it("says when a page did not load and retries it", () => {
+    const { onShowMore } = setup({ more: "error" });
+    expect(screen.getByText("More tasks did not load.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onShowMore).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves focus to the first new row when the page lands", () => {
+    const { rerender, props } = setup({ rows: MOCK_ROWS.slice(0, 10) });
+    const more = screen.getByRole("button", { name: "Show more" });
+    more.focus();
+    fireEvent.click(more);
+    rerender(<AllTasks {...props} rows={MOCK_ROWS.slice(0, 10)} more="loading" />);
+    rerender(<AllTasks {...props} rows={MOCK_ROWS} more="idle" hasMore={false} />);
+    expect(document.activeElement).toBe(rowLinks()[10]);
+  });
+
+  it("leaves focus alone when the owner moved on", () => {
+    const { rerender, props } = setup({ rows: MOCK_ROWS.slice(0, 10) });
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    const input = screen.getByRole("searchbox", { name: "Filter tasks" });
+    input.focus();
+    rerender(<AllTasks {...props} rows={MOCK_ROWS} />);
+    expect(document.activeElement).toBe(input);
+  });
+});
+
+describe("states", () => {
+  it("asks the owner to narrow the search at the page cap", () => {
+    setup({ hasMore: false, capped: true });
+    expect(screen.getByText("Search to narrow the list.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("shows skeleton rows while the first page loads, without a spinner", () => {
+    setup({ status: "loading", rows: [], counts: null });
+    const table = screen.getByRole("list", { name: "Tasks" });
+    expect(table.getAttribute("aria-busy")).toBe("true");
+    expect(document.querySelectorAll("[data-skeleton]").length).toBeGreaterThan(5);
+    expect(rowLinks()).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("says what failed and offers Retry", () => {
+    const { onRetry } = setup({ status: "error", rows: [] });
+    expect(screen.getByText("Tasks did not load.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("says no tasks match a filter and clears it, keeping the sort", () => {
+    const { onQueryChange } = setup({ rows: [], hasMore: false, query: { group: "stuck", q: "zzz", sort: "id" } });
+    expect(screen.getByText("No tasks match.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(onQueryChange).toHaveBeenCalledWith({ group: "all", q: "", sort: "id" }, "push");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Filter tasks" }));
+  });
+
+  it("says the board has no tasks yet when nothing is filtered", () => {
+    setup({ rows: [], hasMore: false, counts: { all: 0 } });
+    expect(screen.getByText("No tasks yet.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clear filter" })).toBeNull();
+    expect(screen.queryByText(/of 0/)).toBeNull();
+  });
+});

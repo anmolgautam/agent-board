@@ -45,10 +45,11 @@ export function hasMore(pages: readonly (PageLike | undefined)[]): boolean {
   return pages[pages.length - 1]?.next_cursor !== null;
 }
 
-const count = (n: number): string => n.toLocaleString("en-GB");
+/** A count with thousands separators, the same in every locale. */
+export const formatCount = (n: number): string => n.toLocaleString("en-GB");
 
 /** "14 of 167", or "14 tasks" while the total is unknown. */
 export function footerLabel(shown: number, total: number | null): string {
-  if (total === null) return `${count(shown)} ${shown === 1 ? "task" : "tasks"}`;
-  return `${count(shown)} of ${count(total)}`;
+  if (total === null) return `${formatCount(shown)} ${shown === 1 ? "task" : "tasks"}`;
+  return `${formatCount(shown)} of ${formatCount(total)}`;
 }
