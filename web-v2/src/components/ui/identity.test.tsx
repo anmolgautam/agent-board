@@ -169,18 +169,25 @@ it.each(["system", "owner", "unknown", "board"])(
   },
 );
 it.each([0, 1])(
-  "meets the contrast target for initials on tinted circles in theme %d",
+  "mutes the initials on a pale tile and meets the contrast target in theme %d",
   (i) => {
-    expect(css).toMatch(/\.av\[data-slot\][^}]*color: var\(--c\)/);
+    // As in the mock: muted initials (the hue mixed toward the text colour) on a pale tile of the hue.
+    const share = Number(/\.av\[data-slot\][^}]*color: color-mix\(in srgb, var\(--c\) (\d+)%, var\(--t1\)\)/.exec(css)?.[1]) / 100;
+    expect(share).toBeGreaterThan(0);
+    expect(share).toBeLessThan(1);
     expect(css).toContain(
       "color-mix(in srgb, var(--c) var(--av-tint), var(--s2))",
     );
     const tint = Number([...css.matchAll(/--av-tint:\s*(\d+)%/g)][i][1]) / 100;
     const base = rgb(values(css, "s2")[i]);
+    const text = rgb(values(css, "t1")[i]);
+    const chroma = (color: number[]) => Math.max(...color) - Math.min(...color);
     for (let n = 0; n < 16; n++) {
       const hue = rgb(values(css, "ac-" + n)[i]);
       const fill = base.map((b, j) => b * (1 - tint) + tint * hue[j]);
-      expect(contrast(hue, fill), "ac-" + n).toBeGreaterThanOrEqual(4.5);
+      const initials = hue.map((h, j) => h * share + text[j] * (1 - share));
+      expect(chroma(initials), "muted ac-" + n).toBeLessThan(chroma(hue));
+      expect(contrast(initials, fill), "ac-" + n).toBeGreaterThanOrEqual(4.5);
     }
   },
 );

@@ -131,9 +131,11 @@ html { background: var(--canvas); }
   background: color-mix(in oklab, color-mix(in oklab, var(--c, var(--neutral)) 45%, var(--neutral)) var(--av-tint), var(--s3));
   box-shadow: var(--inset-hairline);
 }
+/* Muted initials (the hue toward the text colour) on a pale tile of the hue, as in the mock: a saturated
+   initial would read as a status colour. */
 .av[data-slot] {
   font-weight: 600;
-  color: var(--c);
+  color: color-mix(in srgb, var(--c) 55%, var(--t1));
   background: color-mix(in srgb, var(--c) var(--av-tint), var(--s2));
 }
 .stack .av { box-shadow: var(--inset-hairline), 0 0 0 1.5px var(--s1); }
