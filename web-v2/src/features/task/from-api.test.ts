@@ -1,6 +1,6 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { PublicEvent, TaskDetail } from "./api-types";
-import { eventsFromApi, summaryFromDetail } from "./from-api";
+import { eventsFromApi, reviewTrailFromApi, summaryFromDetail } from "./from-api";
 import { buildStory } from "./story-model";
 
 const at = (n: number) => `2026-12-04T00:0${n}:00Z`;
@@ -79,4 +79,49 @@ it("renders a close without merge, with the reason when present", () => {
   const [why] = eventsFromApi([done({ merged_commit: null, reason: "Already resolved" })]);
   expect(why.text).toBe("Closed without merge: Already resolved");
   expect(why.reason).toBe("Already resolved");
+});
+
+const FULL_A = "a".repeat(40);
+const FULL_B = "b".repeat(40);
+const trailRound = {
+  request_event_id: "e-5", requested_commit: FULL_A, reviewer: "rev", outcome: "findings", outcome_event_id: "e-6",
+  findings_excerpt: "P1 bug.", fix_request_event_id: "e-7", fix_commit: FULL_B,
+};
+const trailLanding = { status: "exact", pass_event_id: "e-8", close_event_id: "e-20", reviewed_commit: FULL_B, merged_commit: "c".repeat(40) };
+
+describe("reviewTrailFromApi", () => {
+  it("keeps a well-formed trail as served", () => {
+    const raw = { rounds: [trailRound], truncated: true, landing: trailLanding };
+    expect(reviewTrailFromApi(raw)).toEqual(raw);
+  });
+
+  it("reads a missing or malformed trail as no trail", () => {
+    for (const raw of [undefined, null, "trail", 3, [], {}, { rounds: "x", truncated: false, landing: trailLanding }]) {
+      expect(reviewTrailFromApi(raw)).toBeNull();
+    }
+  });
+
+  it("reads an unknown outcome as pending and an unknown landing status as unknown", () => {
+    const trail = reviewTrailFromApi({ rounds: [{ ...trailRound, outcome: "rejected" }], truncated: false, landing: { ...trailLanding, status: "maybe" } });
+    expect(trail?.rounds[0].outcome).toBe("pending");
+    expect(trail?.landing.status).toBe("unknown");
+  });
+
+  it("drops rounds it cannot link and nulls fields of the wrong type", () => {
+    const trail = reviewTrailFromApi({
+      rounds: [null, { ...trailRound, request_event_id: 4 }, { ...trailRound, reviewer: 7, outcome_event_id: {}, findings_excerpt: ["x"], fix_commit: "" }],
+      truncated: "yes",
+    });
+    expect(trail?.rounds).toEqual([{ ...trailRound, reviewer: null, outcome_event_id: null, findings_excerpt: null, fix_commit: null }]);
+    expect(trail?.truncated).toBe(false);
+    expect(trail?.landing).toEqual({ status: "unknown", pass_event_id: null, close_event_id: null, reviewed_commit: null, merged_commit: null });
+  });
+
+  it("caps the excerpt at 240 characters and keeps only the newest 12 rounds, marking the rest as older", () => {
+    const rounds = Array.from({ length: 14 }, (_, n) => ({ ...trailRound, request_event_id: `e-${n}`, findings_excerpt: "x".repeat(300) }));
+    const trail = reviewTrailFromApi({ rounds, truncated: false, landing: trailLanding });
+    expect(trail?.rounds.map((round) => round.request_event_id)).toEqual(rounds.slice(2).map((round) => round.request_event_id));
+    expect(trail?.rounds[0].findings_excerpt?.length).toBe(240);
+    expect(trail?.truncated).toBe(true);
+  });
 });

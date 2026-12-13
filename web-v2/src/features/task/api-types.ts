@@ -56,4 +56,41 @@ type ServedDetail = components["schemas"]["TaskDetail"];
  * yet. They are optional so a detail from an older fixture still reads: `owner_next` (an open owner
  * decision, the only source for the owner colour), `merged_commit`, `close_basis` and `task_group`.
  */
-export type TaskDetail = DataTaskDetail & Partial<Pick<ServedDetail, "owner_next" | "merged_commit" | "close_basis" | "task_group">>;
+export type TaskDetail = DataTaskDetail &
+  Partial<Pick<ServedDetail, "owner_next" | "merged_commit" | "close_basis" | "task_group">> & {
+    /** The served review trail, read only through `reviewTrailFromApi`, which never trusts its shape. */
+    review_trail?: unknown;
+  };
+
+export type ReviewOutcome = "pending" | "superseded" | "findings" | "pass" | "accepted";
+export type LandingStatus = "exact" | "equivalent" | "unknown" | "not_recorded";
+
+/** One review request and what came of it, as served on task detail. Ids are board event ids. */
+export interface ReviewTrailRound {
+  request_event_id: string;
+  requested_commit: string;
+  reviewer: string | null;
+  outcome: ReviewOutcome;
+  outcome_event_id: string | null;
+  /** Plain text, at most 240 characters. */
+  findings_excerpt: string | null;
+  /** The request that submitted the fix for these findings. */
+  fix_request_event_id: string | null;
+  fix_commit: string | null;
+}
+
+/** What links the passed commit to the recorded merge. */
+export interface ReviewTrailLanding {
+  status: LandingStatus;
+  pass_event_id: string | null;
+  close_event_id: string | null;
+  reviewed_commit: string | null;
+  merged_commit: string | null;
+}
+
+/** The newest rounds (at most 12) in board order; `truncated` when older rounds exist. */
+export interface ReviewTrail {
+  rounds: ReviewTrailRound[];
+  truncated: boolean;
+  landing: ReviewTrailLanding;
+}
