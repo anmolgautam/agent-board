@@ -281,3 +281,10 @@ it("the content scroller tells views how far below the sticky header their own s
   const main = /\.ab-main\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(main).toMatch(/--sticky-top:\s*var\(--head-h\)/);
 });
+
+it("Activity's sticky chapter headings stop at the shell's --sticky-top, below the context header", () => {
+  const css = readFileSync("src/features/activity/activity.css", "utf8");
+  const heading = /\.a-h\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(heading).toMatch(/position:\s*sticky/);
+  expect(heading).toMatch(/top:\s*var\(--sticky-top,\s*0\)/);
+});
