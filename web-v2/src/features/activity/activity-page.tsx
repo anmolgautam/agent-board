@@ -7,14 +7,19 @@
 // reader asked for, and the list on screen changes only when every link of the new chain is in. So a single insert
 // or a burst of any size never leaves a gap, and nothing on screen is repeated.
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
-import { useActivity, type EventPage, type PublicEvent, type ReadResult } from "../../data";
+import { useActivity, type ApiError, type EventPage, type PublicEvent, type ReadResult } from "../../data";
 import { ActivityTimeline, FEED_CAP } from "./activity-view";
 import { mergePages } from "./timeline";
 
 const PAGE = 50;
-/** Older pages the feed reads at most, after the newest page: 1,000 events in all. */
-const MAX_OLDER = FEED_CAP / PAGE - 1;
+/**
+ * The cap is in events (FEED_CAP): the API's byte budget can shorten a page and still give a cursor, so pages keep
+ * coming while fewer than FEED_CAP events are shown. This bounds the pages behind it as a backstop, since every
+ * loaded page is read again on each refresh.
+ */
+const MAX_OLDER = 99;
 const TICK = 60_000;
+const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 type PageRead = Pick<ReadResult<EventPage>, "data" | "status" | "error" | "refresh">;
 type Report = (before: string, read: PageRead | undefined) => void;
@@ -55,22 +60,42 @@ function walk(head: EventPage, reports: ReadonlyMap<string, PageRead>, want: num
 /** The last complete list: the newest page and every older page read so far, merged newest first. */
 interface Shown {
   pages: readonly EventPage[];
+  /** At most FEED_CAP events. */
   events: PublicEvent[];
-  /** The cursor after the oldest page shown, or null at the start of the board. */
-  cursor: string | null;
+  /** Older events exist beyond the list: the oldest page has a cursor, or the cap cut the list. */
+  more: boolean;
+  /** The list stopped at the cap (in events, or the page backstop) with older events left. */
+  capped: boolean;
 }
 
 const samePages = (a: readonly EventPage[], b: readonly EventPage[]) => a.length === b.length && a.every((page, i) => page === b[i]);
 
+function shownOf(pages: readonly EventPage[]): Shown {
+  const merged = mergePages(pages.map((page) => page.items));
+  const cursor = pages.at(-1)?.next_cursor ?? null;
+  const more = cursor !== null || merged.length > FEED_CAP;
+  return { pages, events: merged.slice(0, FEED_CAP), more, capped: more && (merged.length >= FEED_CAP || pages.length > MAX_OLDER) };
+}
+
+/**
+ * The list on screen. It changes only when the newest page and its whole cursor chain are in; it is dropped as soon
+ * as the newest page has no data, so a read the cache withdrew (a 403 or 404, a discard, a sign-out) is never shown.
+ */
 function useShown(head: EventPage | undefined, older: EventPage[] | null): Shown | null {
   const held = useRef<Shown | null>(null);
-  if (head !== undefined && older !== null) {
+  if (head === undefined) held.current = null;
+  else if (older !== null) {
     const pages = [head, ...older];
-    if (held.current === null || !samePages(held.current.pages, pages)) {
-      held.current = { pages, events: mergePages(pages.map((page) => page.items)), cursor: pages.at(-1)?.next_cursor ?? null };
-    }
+    if (held.current === null || !samePages(held.current.pages, pages)) held.current = shownOf(pages);
   }
   return held.current;
+}
+
+/** When the newest page last changed, for the stale line. */
+function useUpdatedAt(head: EventPage | undefined): number | null {
+  const last = useRef<{ page: EventPage | undefined; at: number | null }>({ page: undefined, at: null });
+  if (head !== last.current.page) last.current = { page: head, at: head === undefined ? null : Date.now() };
+  return last.current.at;
 }
 
 /** The clock for chapters and ages, moved on once a minute. */
@@ -97,16 +122,25 @@ function Feed({ board }: { board: string }): ReactElement {
 
   const chain = head.data === undefined ? null : walk(head.data, reports.current, want);
   const shown = useShown(head.data, chain?.pages ?? null);
+  const updatedAt = useUpdatedAt(head.data);
   const olderShown = shown === null ? 0 : shown.pages.length - 1;
-  const capped = shown !== null && shown.cursor !== null && olderShown >= MAX_OLDER;
-  const hasMore = shown !== null && shown.cursor !== null && !capped;
+  const capped = shown?.capped ?? false;
+  const hasMore = shown !== null && shown.more && !capped;
   const blocker = chain?.blocker ?? null;
+  // A Retry of a failed page is pending until its read settles: the chain completes, or a new error arrives.
+  const [retried, setRetried] = useState<ApiError | null>(null);
+  const retrying = retried !== null && chain !== null && chain.pages === null && (blocker === null || blocker.error === retried);
+  useEffect(() => {
+    if (retried !== null && !retrying) setRetried(null);
+  }, [retried, retrying]);
   // A chain that ended early (the board has fewer pages than asked for) is not loading.
-  const loadingOlder = want > olderShown && blocker === null && shown?.cursor !== null;
+  const loadingOlder = retrying || (want > olderShown && blocker === null && shown !== null && shown.more);
 
   const onLoadOlder = useCallback(() => {
-    if (blocker !== null) blocker.refresh();
-    else if (hasMore && want <= olderShown) setWant(olderShown + 1);
+    if (blocker !== null) {
+      setRetried(blocker.error ?? null);
+      blocker.refresh();
+    } else if (hasMore && want <= olderShown) setWant(olderShown + 1);
   }, [blocker, hasMore, want, olderShown]);
 
   if (shown === null && head.status === "error") {
@@ -120,6 +154,14 @@ function Feed({ board }: { board: string }): ReactElement {
     );
   }
 
+  // The newest page failed behind a list that is still valid: keep it, say how old it is, and offer Retry.
+  const stale = shown !== null && head.status === "error" && updatedAt !== null ? (
+    <p className="a-stale" aria-live="polite">
+      Activity could not refresh. Last updated {clock.format(new Date(updatedAt))}.{" "}
+      <button type="button" className="a-link" onClick={head.refresh}>Retry</button>
+    </p>
+  ) : null;
+
   return (
     <>
       <ActivityTimeline
@@ -128,8 +170,9 @@ function Feed({ board }: { board: string }): ReactElement {
         hasMore={hasMore}
         capped={capped}
         loadingOlder={loadingOlder}
-        olderFailed={blocker !== null}
+        olderFailed={blocker !== null && !retrying}
         onLoadOlder={onLoadOlder}
+        notice={stale}
       />
       {head.data?.next_cursor && want > 0 ? (
         <OlderPage board={board} before={head.data.next_cursor} depth={0} want={want} report={report} />

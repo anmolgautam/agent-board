@@ -71,6 +71,7 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 .a-link:hover { color: var(--t1); }
 .a-sentinel { height: 1px; }
 .a-show { display: block; margin: 10px 0 0 58px; font-size: var(--fs-12); }
+.a-stale { margin: 0 0 16px; font-size: var(--fs-12); color: var(--t2); }
 .a-empty { margin: 0; padding: 12px 0; color: var(--t3); }
 
 /* Loading: quiet bars, no spinner. */

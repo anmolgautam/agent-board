@@ -20,11 +20,12 @@ type Gate = (query: ScopeQuery) => Promise<void> | undefined;
  * An activity read over events e-1..e-N, newest first, with keyset cursors as the API pages: a page before `c:<n>`
  * holds events numbered below n. Each event is its own task unless `sameTask`, so every event is a row on screen.
  */
-function server(count: number, { sameTask = false } = {}) {
+function server(count: number, { sameTask = false, pageSize = Infinity } = {}) {
   let newest = 0;
   const calls: ScopeQuery[] = [];
   let gate: Gate = () => undefined;
   let fail: ((query: ScopeQuery) => boolean) = () => false;
+  let failure = new ApiError(400, "invalid_input", "The read request failed.");
   const base = Date.now() - 50 * 60_000;
   const event = (n: number) => {
     const task = sameTask ? "T1" : `T${n}`;
@@ -39,9 +40,10 @@ function server(count: number, { sameTask = false } = {}) {
     calls.push(query);
     await gate(query);
     // A 400 is not retried by the cache on its own, so only the reader's Retry can read the page again.
-    if (fail(query)) throw new ApiError(400, "invalid_input", "The read request failed.");
+    if (fail(query)) throw failure;
     const below = query.before === undefined ? newest + 1 : Number(query.before.slice(2));
-    const limit = query.limit ?? 20;
+    // The API's byte budget can return a short page with a valid cursor; `pageSize` stands in for it.
+    const limit = Math.min(query.limit ?? 20, pageSize);
     const top = Math.min(below - 1, newest);
     const items = [];
     for (let n = top; n >= 1 && items.length < limit; n -= 1) items.push(event(n));
@@ -53,7 +55,10 @@ function server(count: number, { sameTask = false } = {}) {
   return {
     adapter, calls, add,
     gate: (next: Gate) => { gate = next; },
-    fail: (next: (query: ScopeQuery) => boolean) => { fail = next; },
+    fail: (next: (query: ScopeQuery) => boolean, error?: ApiError) => {
+      fail = next;
+      if (error !== undefined) failure = error;
+    },
   };
 }
 
@@ -212,6 +217,60 @@ describe("ActivityView over the activity read", () => {
     expect(screen.queryByText("Loading older activity…")).toBeNull();
     expect(screen.getByText("No older activity.")).toBeTruthy();
   });
+
+  it("stops showing a board's events when the cache withdraws them (a refresh answers 404)", async () => {
+    const api = server(60);
+    mount(api.adapter);
+    await waitFor(() => expect(shown()).toHaveLength(50));
+    api.fail(() => true, new ApiError(404, "not_found", "Board not found."));
+    refreshAll();
+    await waitFor(() => expect(shown()).toEqual([]), WAIT);
+    expect(screen.getByRole("alert").textContent).toContain("Activity did not load.");
+  }, 15_000);
+
+  it("counts the 1,000 cap in events, so short pages keep the feed going", async () => {
+    const api = server(1200, { sameTask: true, pageSize: 25 });
+    mount(api.adapter);
+    await waitFor(() => expect(document.querySelector("[data-anchor]")).not.toBeNull());
+    for (let loaded = 25; loaded < 1000; loaded += 25) {
+      await loadOlder();
+      await waitFor(() => expect(screen.getByRole("button", { name: /updates/ }).textContent).toContain(`${loaded + 25} updates`));
+    }
+    expect(screen.getByText("Showing the newest 1,000 events.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load older activity" })).toBeNull();
+  }, 30_000);
+
+  it("says when a refresh failed behind the shown list, with the last update time and Retry", async () => {
+    const api = server(60);
+    mount(api.adapter);
+    await waitFor(() => expect(shown()).toHaveLength(50));
+    api.fail((query) => query.before === undefined);
+    refreshAll();
+    const notice = await screen.findByText(/Activity could not refresh\./, {}, WAIT);
+    expect(notice.textContent).toMatch(/Last updated \d{2}:\d{2}\./);
+    expect(shown()).toEqual(range(60, 11));
+    api.fail(() => false);
+    api.add(1);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(shown()[0]).toBe(61), WAIT);
+    expect(screen.queryByText(/Activity could not refresh/)).toBeNull();
+  }, 15_000);
+
+  it("announces the outcome when Retry repairs a page of an existing chain", async () => {
+    const api = server(120);
+    mount(api.adapter);
+    await waitFor(() => expect(shown()).toHaveLength(50));
+    await loadOlder();
+    await waitFor(() => expect(shown()).toHaveLength(100));
+    api.fail((query) => query.before === "c:72");
+    api.add(1);
+    refreshAll();
+    await screen.findByText("Older activity did not load.", {}, WAIT);
+    api.fail(() => false);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(shown()).toEqual(range(121, 22)), WAIT);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Older activity loaded."));
+  }, 15_000);
 
   it("moves ages on as the clock ticks, once a minute", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });

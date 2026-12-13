@@ -27,6 +27,8 @@ export interface ActivityTimelineProps {
    * into view, or the button. A page that arrives with the end still on screen does not chain another request.
    */
   onLoadOlder: () => void;
+  /** A line above the chapters, such as the stale-feed notice. */
+  notice?: ReactNode;
   /** The row glyph (the five-dot story line) for an ordinary task. Discussions, Stuck, owner-next and cancelled tasks use their own icon. */
   leading?: (task: ActivityTask) => ReactNode;
 }
@@ -326,7 +328,7 @@ function End({ events, hasMore, capped, loadingOlder, olderFailed, onLoadOlder }
  * snippets render as Markdown, two lines. The row glyph plugs in through `leading`.
  */
 export function ActivityTimeline({
-  events, now, hasMore, capped = false, loadingOlder = false, olderFailed = false, onLoadOlder, leading,
+  events, now, hasMore, capped = false, loadingOlder = false, olderFailed = false, onLoadOlder, notice, leading,
 }: ActivityTimelineProps): ReactElement {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   // Group keys carried across renders, so a run that grows at either end keeps its DOM (and the reader's focus).
@@ -371,6 +373,7 @@ export function ActivityTimeline({
 
   return (
     <section className="act" aria-label="Activity" aria-busy={events === null}>
+      {notice}
       {body}
     </section>
   );
