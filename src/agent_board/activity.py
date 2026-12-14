@@ -131,14 +131,12 @@ class _TaskFacts:
 
 
 def _task_facts(db: sqlite3.Connection, ids: str) -> Mapping[int, _TaskFacts]:
-    """One indexed lookup per task: lease end, review commit, newest claim time, newest review pickup time."""
+    """One indexed lookup per task: lease end, review commit, newest claim time, and when the reviewer picked up the open request."""
     rows = db.execute("""
         SELECT t.id, c.lease_until, t.review_commit,
                (SELECT MAX(e.created_at) FROM events e WHERE e.thread_id = t.id AND e.type = 'claim') AS claimed_at,
-               (SELECT p.closed_at FROM pickups p WHERE p.thread_id = t.id AND p.kind = 'review' AND p.slot = 0
-                  AND p.closed_reason = 'picked' AND p.id = (
-                    SELECT MAX(q.id) FROM pickups q WHERE q.thread_id = t.id AND q.kind = 'review' AND q.slot = 0
-                  )) AS picked_at
+               (SELECT e.created_at FROM events e WHERE e.thread_id = t.id AND e.type = 'pickup'
+                  AND e.cause = t.review_request_id ORDER BY e.id DESC LIMIT 1) AS picked_at
         FROM tasks t LEFT JOIN claims c ON c.task_id = t.id AND c.superseded = 0
         WHERE t.id IN (SELECT value FROM json_each(?))
     """, (ids,))

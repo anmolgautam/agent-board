@@ -302,6 +302,11 @@ def test_cancel_reasons_drives_task_lookups_from_selected_ids(tmp_path):
         assert any("SEARCH tasks" in step and "id=?" in step for step in plan), plan
 
 
+def _plan_args(sql: str) -> tuple[str, ...]:
+    """The activity statements bind one JSON list; a plan needs a value of the right shape, not the page's own."""
+    return ("[]",) * sql.count("?") if sql.count("?") else ()
+
+
 def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_board):
     from agent_board.web_api.task_catalog import TaskQuery, _read_catalog, read_lane
 
@@ -324,10 +329,22 @@ def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_b
     groups = {group.key: group for group in lane.groups}
     assert groups["needs_you"].count == 20 and len(groups["needs_you"].preview) == 5
     assert groups["stuck"].count == 40 and len(groups["stuck"].preview) == 3
-    assert len(statements) == 3
-    plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql)] for sql in statements]
+    # The catalog read, the lane read, and the two batched live-activity reads for the lane's preview rows.
+    assert len(statements) == 5
+    live = [sql for sql in statements if "slot_tickets" in sql or "FROM tasks t LEFT JOIN claims" in sql]
+    assert len(live) == 2
+    plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))]
+             for sql in statements if sql not in live]
     for plan in plans:
         assert any("tasks_by_channel" in step for step in plan)
         assert any("events_by_thread" in step for step in plan)
         assert any("decisions_open" in step for step in plan)
-    print(f"10k task query and lane: {elapsed_ms:.1f} ms; scoped plans: {plans}")
+    live_plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))] for sql in live]
+    for plan in live_plans:
+        # Bounded by the page's ids or agent names: every table is reached by a search, never a scan.
+        assert not any(step.startswith("SCAN") and "json_each" not in step for step in plan), plan
+    assert any("SEARCH t USING INTEGER PRIMARY KEY" in step for step in live_plans[0]), live_plans[0]
+    assert any("events_by_thread" in step for step in live_plans[0]), live_plans[0]
+    assert not any("pickups" in step for step in live_plans[0]), live_plans[0]
+    assert any("slot_agent_tickets" in step for plan in live_plans for step in plan), live_plans
+    print(f"10k task query and lane: {elapsed_ms:.1f} ms; scoped plans: {plans}; live activity plans: {live_plans}")
