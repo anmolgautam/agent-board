@@ -1,7 +1,7 @@
 import { TaskLink } from "../../components/ui/task-link";
 import { BoardText } from "../../components/ui/board-text";
 import { AgentName } from "../../components/ui/agent-name";
-import { useId, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { Avatar } from "../../components/ui/avatar";
 import type { PresenceItem, PresenceWake } from "../../data";
 import { PresencePages, presencePageLimit } from "./presence-pages";
@@ -72,10 +72,20 @@ const wakeLabels: Record<Exclude<PresenceWake["state"], "off">, string> = {
 function WakeHint({ reason }: { reason: NonNullable<PresenceWake["unavailable_reason"]> }): ReactElement {
   const tipId = useId();
   const { short, full } = wakeReasons[reason];
+  const [active, setActive] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const engage = (): void => { setActive(true); setDismissed(false); };
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: KeyboardEvent): void => { if (event.key === "Escape") setDismissed(true); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [active]);
   return (
-    <span className="agent-wake">
-      <button type="button" className="agent-wake-label" aria-describedby={tipId}
-        onKeyDown={(event) => { if (event.key === "Escape") event.currentTarget.blur(); }}>
+    <span className="agent-wake" data-dismissed={dismissed ? "" : undefined}
+      onPointerEnter={engage} onPointerLeave={() => setActive(false)}
+      onFocus={engage} onBlur={() => setActive(false)}>
+      <button type="button" className="agent-wake-label" aria-describedby={tipId}>
         {short}
         <svg className="agent-wake-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
           <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.3" />

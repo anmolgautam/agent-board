@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentsTab } from "./index";
@@ -194,18 +194,44 @@ it("shows a short muted wake label with the full reason in a tooltip, not an ora
   }
 });
 
-it("opens the wake tooltip on focus or tap (CSS) and closes it with Escape", async () => {
+it("opens the wake tooltip on focus or tap (CSS) and the pointer can reach it", () => {
+  expect(css).toMatch(/\.agent-wake:hover \.agent-wake-tip[^{]*\{[^}]*display:\s*block/s);
+  expect(css).toMatch(/\.agent-wake:focus-within \.agent-wake-tip[^{]*\{[^}]*display:\s*block/s);
+  const tip = /\.agent-wake-tip\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(tip).toMatch(/pointer-events:\s*auto/);
+  expect(tip).not.toMatch(/margin-block-start:\s*[.1-9]/);
+  expect(css).toMatch(/\.agent-wake-tip::before\s*\{[^}]*content:/s);
+  expect(css).toMatch(/\.agent-wake\[data-dismissed\] \.agent-wake-tip[^{]*\{[^}]*display:\s*none/s);
+});
+
+it("Escape dismisses the tooltip and keeps focus on the trigger", async () => {
   wakeRoster.value = true;
   const user = userEvent.setup();
   render(<AgentsTab />);
   const hint = screen.getAllByRole("button", { name: /No idle wake/ })[0] as HTMLElement;
-  await user.tab();
-  hint.focus();
-  expect(document.activeElement).toBe(hint);
+  const wrap = hint.closest(".agent-wake") as HTMLElement;
+  act(() => { hint.focus(); });
+  expect(wrap.hasAttribute("data-dismissed")).toBe(false);
   await user.keyboard("{Escape}");
-  expect(document.activeElement).not.toBe(hint);
-  expect(css).toMatch(/\.agent-wake:hover \.agent-wake-tip[^{]*\{[^}]*display:\s*block/s);
-  expect(css).toMatch(/\.agent-wake:focus-within \.agent-wake-tip[^{]*\{[^}]*display:\s*block/s);
+  expect(document.activeElement).toBe(hint);
+  expect(wrap.hasAttribute("data-dismissed")).toBe(true);
+  act(() => { hint.blur(); });
+  act(() => { hint.focus(); });
+  expect(wrap.hasAttribute("data-dismissed")).toBe(false);
+});
+
+it("Escape dismisses a tooltip that is only hovered", async () => {
+  wakeRoster.value = true;
+  const user = userEvent.setup();
+  render(<AgentsTab />);
+  const hint = screen.getAllByRole("button", { name: /No idle wake/ })[0] as HTMLElement;
+  const wrap = hint.closest(".agent-wake") as HTMLElement;
+  await user.hover(hint);
+  await user.keyboard("{Escape}");
+  expect(wrap.hasAttribute("data-dismissed")).toBe(true);
+  await user.unhover(hint);
+  await user.hover(hint);
+  expect(wrap.hasAttribute("data-dismissed")).toBe(false);
 });
 
 it("keeps the oldest pending action inline and clickable", () => {

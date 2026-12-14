@@ -124,13 +124,12 @@
 
 .agent-wake-tip {
   position: absolute;
-  inset-block-start: 100%;
+  inset-block-start: calc(100% + .3rem);
   inset-inline-start: 0;
   z-index: 10;
   display: none;
   inline-size: max-content;
   max-inline-size: min(20rem, 80vw);
-  margin-block-start: .25rem;
   padding: .4rem .6rem;
   background: var(--s2);
   border: 1px solid var(--hair-2);
@@ -138,12 +137,24 @@
   box-shadow: var(--shadow);
   color: var(--t1);
   font-weight: 400;
-  pointer-events: none;
+  pointer-events: auto;
+}
+
+.agent-wake-tip::before {
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline: 0;
+  block-size: .35rem;
+  content: "";
 }
 
 .agent-wake:hover .agent-wake-tip,
 .agent-wake:focus-within .agent-wake-tip {
   display: block;
+}
+
+.agent-wake[data-dismissed] .agent-wake-tip {
+  display: none;
 }
 
 .agent-unread {
