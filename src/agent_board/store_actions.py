@@ -182,6 +182,7 @@ notices AS (
     CROSS JOIN threads th ON th.id=e.thread_id
     WHERE i.agent=:actor AND i.acked_at IS NULL {candidate} {notice_filter}
       AND th.channel IN (SELECT channel FROM visible)
+      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=th.id AND t.state='backlog')
       AND ({match})
     ORDER BY i.event_id LIMIT :size
 )
@@ -308,6 +309,7 @@ _INFO = (
 SELECT i.event_id FROM inbox i INDEXED BY inbox_unacked
 CROSS JOIN events e ON e.id=i.event_id CROSS JOIN threads th ON th.id=e.thread_id
 WHERE i.agent=:actor AND i.acked_at IS NULL AND th.channel IN (SELECT channel FROM visible)
+AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=th.id AND t.state='backlog')
 AND i.event_id NOT IN (SELECT value FROM json_each(:ids))
 ORDER BY i.event_id LIMIT :remaining
 """

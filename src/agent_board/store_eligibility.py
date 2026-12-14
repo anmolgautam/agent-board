@@ -311,7 +311,7 @@ def _reservations(
         """
         SELECT id, owned_files FROM tasks AS t
         WHERE channel = :channel AND id IS NOT :exclude
-          AND state NOT IN (SELECT value FROM json_each(:closed))
+          AND state != 'backlog' AND state NOT IN (SELECT value FROM json_each(:closed))
           AND owned_files != '[]'
           AND (NOT :reservations_only OR state != 'ready' OR EXISTS (
               SELECT 1 FROM claims WHERE task_id = t.id AND superseded = 0

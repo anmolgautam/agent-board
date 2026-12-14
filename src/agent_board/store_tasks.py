@@ -88,7 +88,10 @@ def create(
     team: str | None,
     group: str | None,
     brief_path: str | None,
+    initial_state: str,
 ) -> Event:
+    if initial_state not in ("ready", "backlog"):
+        raise InvalidInput("A task must start in Ready or Backlog")
     _check_text(channel, brief_path or "")
     _check_text(brief, limit=MAX_BRIEF_BYTES)
     _check_sequence(owned_files)
@@ -108,16 +111,17 @@ def create(
             reviewer = _reviewer(store, channel, reviewer)
         if builder is not None:
             builder = _checked_builder(store, builder, channel, team, reviewer)
-        eligibility.check_files(store._db, channel, owned)
+        if initial_state == "ready":
+            eligibility.check_files(store._db, channel, owned)
         number = _new_id(
             store._db.execute("INSERT INTO threads(channel,kind) VALUES (?, 'task')", (channel,))
         )
         store._db.execute(
             """
             INSERT INTO tasks(id,channel,builder,reviewer,owned_files,state,team,task_group,brief_path)
-            VALUES(?,?,?,?,?,'ready',?,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?)
         """,
-            (number, channel, builder, reviewer, json.dumps(owned), team, group, brief_path),
+            (number, channel, builder, reviewer, json.dumps(owned), initial_state, team, group, brief_path),
         )
         return store._append(
             store._task(number),
@@ -135,6 +139,38 @@ def create(
             },
             text=(brief,),
         )
+
+
+def set_queue_state(store: "Store", actor: str, task_id: str, state: str, cause: str | None) -> Event:
+    """Persist a lead-only park or promotion along with its activity and assignment effects."""
+    if state not in ("ready", "backlog"):
+        raise InvalidInput("The queue state must be Ready or Backlog")
+    parking = state == "backlog"
+    action, kind = ("park", "task.parked") if parking else ("promote", "task.promoted")
+    with store._thread_write(actor, task_id) as (task, now):
+        store._require_coordinator(actor, task["channel"])
+        cause_id, saved = store._cause(task, actor, kind, cause, {})
+        if saved is not None:
+            return saved
+        previous = task["state"]
+        next_state = transition(previous, action)
+        if parking:
+            if store._current_claim(task) is not None:
+                raise InvalidTransition("Release the claim before parking the task", state=previous, action=action)
+            if store._db.execute(
+                "SELECT 1 FROM questions WHERE thread_id=? AND answer_event_id IS NULL LIMIT 1", (task["id"],),
+            ).fetchone():
+                raise InvalidTransition("Close open questions before parking the task", state=previous, action=action)
+        else:
+            if task["builder"] is not None:
+                _checked_builder(store, task["builder"], task["channel"], task["team"], task["reviewer"])
+            eligibility.check_files(store._db, task["channel"], json.loads(task["owned_files"]), exclude=task["id"])
+        updated = store._set_state(task, next_state)
+        event = store._append(
+            updated, kind, actor, now, {"from_state": previous, "to_state": next_state}, cause=cause_id,
+            targets=() if parking else roles.task_targets(store._db, updated),
+        )
+        return store._record_result(actor, event, cause_id)
 
 
 # Why a builder change is refused while the task is past ready, by state.

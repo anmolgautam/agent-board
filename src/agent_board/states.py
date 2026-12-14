@@ -5,9 +5,11 @@ import json
 from .errors import InvalidTransition
 
 CLOSED_STATES = ("done", "cancelled")
-STATES = ("ready", "building", "blocked_owner", "in_review", "fixing", "stale", "passed_review", *CLOSED_STATES)
+STATES = ("ready", "backlog", "building", "blocked_owner", "in_review", "fixing", "stale", "passed_review", *CLOSED_STATES)
 
 _TRANSITIONS = {
+    ("ready", "park"): "backlog",
+    ("backlog", "promote"): "ready",
     ("ready", "claim"): "building",
     ("ready", "decision_ask"): "blocked_owner",
     ("building", "review_request"): "in_review",

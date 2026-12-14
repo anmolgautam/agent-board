@@ -144,6 +144,8 @@ class Store(IdentityStore):
             recipients = store_threads.room_recipients(self._db, task["channel"], text)
             recipients.update(targets or ())
             addressed = store_actions.room_mentions(self._db, task["channel"], text) if kind == "post" else set()
+        elif task["state"] == "backlog":
+            recipients, addressed, resolved = set(), set(), {}
         else:
             recipients = set(targets) if targets is not None else self._recipients(task, kind)
             resolved = store_threads.resolve_mentions(self, task, author, text)
@@ -311,9 +313,14 @@ class Store(IdentityStore):
 
     def create_task(self, actor: str, channel: str, brief: str, *, builder: str | None = None,
                     reviewer: str | None = None, owned_files: Sequence[str] = (), team: str | None = None,
-                    group: str | None = None, brief_path: str | None = None) -> Event:
+                    group: str | None = None, brief_path: str | None = None, initial_state: str = "ready") -> Event:
         """Create a task in a team the caller manages."""
-        return store_tasks.create(self, actor, channel, brief, builder, reviewer, owned_files, team, group, brief_path)
+        return store_tasks.create(self, actor, channel, brief, builder, reviewer, owned_files, team, group,
+                                  brief_path, initial_state)
+
+    def task_set_state(self, actor: str, task_id: str, state: str, *, cause: str | None = None) -> Event:
+        """Park an unclaimed task or move a backlog task to Ready as the channel lead."""
+        return store_tasks.set_queue_state(self, actor, task_id, state, cause)
 
     def task_cancel(self, actor: str, task_id: str, reason: str, *, cause: str | None = None) -> Event:
         """Close an unfinished task managed by the caller and record the reason."""
