@@ -6,6 +6,7 @@ import { ThemeToggle } from "../components/theme-toggle";
 import { ActivityView, type ActivityTask } from "../features/activity";
 import { AgentsTab } from "../features/agents";
 import { AllTasksView } from "../features/all-tasks";
+import { allTasksSearch, DEFAULT_QUERY, type GroupFilter } from "../features/all-tasks/query";
 import { DashboardTab } from "../features/dashboard";
 import { AllClear, type Merge } from "../features/lane/all-clear";
 import { ContextHeader } from "../features/lane/context-header";
@@ -229,8 +230,8 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
   const board = shell.board;
   const groups = shell.lane.groups;
 
-  const openSearch = useCallback(() => document.querySelector<HTMLButtonElement>(".ab-shell button[aria-haspopup='dialog']")?.click(), []);
-  useRowKeys({ onSearch: openSearch });
+  const openSearch = useCallback(() => document.querySelector<HTMLButtonElement>(".ab-shell [data-command-trigger]")?.click(), []);
+  useRowKeys({ onSearch: openSearch, preferPalette: true });
 
   const items: CommandItem[] = [
     ...shell.tasks.map((task) => ({ id: task.id, title: task.title, kind: "task" as const })),
@@ -240,15 +241,19 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
     if (item.kind === "task") navigate({ view: "workspace", taskId: item.id });
     else navigate({ view: "agents", agent: item.id });
   };
-  // One search menu: in the lane on a desktop, in the header on a phone (the lane is hidden there).
-  const search = <CommandMenu items={items} onChoose={choose} label="Search tasks and agents" triggerText="Search" />;
+  const taskId = route.view === "workspace" ? route.taskId : null;
+  const filter = (group: GroupFilter, q = "") => {
+    navigate({ view: "all", viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group, q }) });
+  };
+  // One palette in the lane on desktop and in the header on phone.
+  const search = <CommandMenu items={items} board={board?.id} taskId={taskId ?? undefined} onChoose={choose}
+    onFilter={filter} label="Search tasks and agents" triggerText="Search" />;
   const onBoard = (id: string) => {
     if (id !== board?.id) navigate({ view: route.view, board: id });
   };
   const taskHref = (taskId: string) => routeUrl({ view: "workspace", taskId, space: route.space, board: route.board });
   // One theme control per layout, so two copies never disagree: the lane's footer on a desktop, More on a phone.
   const theme = <ThemeToggle />;
-  const taskId = route.view === "workspace" ? route.taskId : null;
   // One view route per URL: views may key effects on it.
   const viewRoute = useMemo(() => viewRouteOf(route), [route]);
   // All tasks and Activity keep the same glyph functions for as long as the lane's slot and the board are the same.

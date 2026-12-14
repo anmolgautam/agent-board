@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { paletteKeys } from "../palette/shortcuts";
 
 function typing(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -17,17 +18,17 @@ function visibleRows(): HTMLElement[] {
 /**
  * List keys for the owner page. `j` and `k` move focus through the visible rows (`[data-nav-row]`: lane rows,
  * All tasks rows), starting from the open task's row; Enter on a focused row opens it, as on any link. `/`
- * focuses the view's own search field (`[data-search-input]`) when it has one, else calls `onSearch`.
+ * opens the command palette in the owner shell or focuses the view's search field.
  * Ignored while typing, with a modifier held, and while a dialog or menu is open.
  */
-export function useRowKeys({ onSearch }: { onSearch?: () => void } = {}): void {
+export function useRowKeys({ onSearch, preferPalette = false }: { onSearch?: () => void; preferPalette?: boolean } = {}): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "j" && event.key !== "k" && event.key !== "/") return;
+      if (event.key !== "j" && event.key !== "k" && event.key !== paletteKeys.open.key) return;
       if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return;
       if (document.querySelector("[role='dialog'], [role='menu']") !== null) return;
-      if (event.key === "/") {
-        const field = document.querySelector<HTMLElement>("[data-search-input]");
+      if (event.key === paletteKeys.open.key) {
+        const field = preferPalette ? null : document.querySelector<HTMLElement>("[data-search-input]");
         if (field === null && onSearch === undefined) return;
         event.preventDefault();
         if (field !== null) field.focus();
@@ -46,5 +47,5 @@ export function useRowKeys({ onSearch }: { onSearch?: () => void } = {}): void {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onSearch]);
+  }, [onSearch, preferPalette]);
 }

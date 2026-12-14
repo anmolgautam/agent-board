@@ -1,3 +1,4 @@
+import { paletteKeys } from "../palette/shortcuts";
 import type { ReactElement, ReactNode } from "react";
 import { Link } from "../../app/router";
 import { Glyph } from "./glyphs";
@@ -48,7 +49,7 @@ export function ContextHeader({ title, detail, mono = false, back = false, onPre
           </span>
         ) : null}
         <span className="ab-hint" aria-hidden="true">
-          <kbd className="ln-kbd">⌘K</kbd> for more
+          <kbd className="ln-kbd">{paletteKeys.toggle.label}</kbd> for more
         </span>
         {actions ? <span className="ab-phone">{actions}</span> : null}
       </div>
