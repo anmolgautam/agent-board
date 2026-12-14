@@ -1,17 +1,10 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { agentHue, slotOf } from "../lib/agent-colour";
+import type { LiveActivity } from "../data/types";
 import "./live-pill.css";
 
-export type Freshness = "active" | "waiting" | "quiet";
-
-/** What an agent is doing now on a task, as the board serves it. */
-export type LiveActivity = {
-  agent: string;
-  phrase: string;
-  source: "slot" | "review" | "run" | "claim";
-  freshness: Freshness;
-  since: string | null;
-};
+export type { LiveActivity };
+export type Freshness = LiveActivity["freshness"];
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;

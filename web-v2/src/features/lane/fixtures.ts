@@ -15,7 +15,7 @@ export function task(id: string, title: string, state: TaskSummary["state"], ago
 const secondsAgo = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
 
 /** A task as the API will serve it once it carries an activity list. */
-const withLive = (row: TaskSummary, activity: LiveActivity[]): TaskSummary => ({ ...row, activity } as TaskSummary);
+const withLive = (row: TaskSummary, activity: LiveActivity[]): TaskSummary => ({ ...row, activity });
 
 /** Live activity for the In motion fixtures, timed against the real clock because the preview shows it live. */
 const live = (agent: string, phrase: string, source: LiveActivity["source"], freshness: LiveActivity["freshness"], ago: number | null): LiveActivity[] =>

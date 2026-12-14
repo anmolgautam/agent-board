@@ -1,6 +1,6 @@
 // Which live activity a row or a person shows. Pure: the API serves `activity` (at most one entry for the
 // builder and one for the reviewer) on a task summary and on task detail.
-import type { LiveActivity } from "../../components/live-pill";
+import type { LiveActivity } from "../../data/types";
 
 /** The `activity` field of a task summary or detail, as the API will serve it. Absent while the board has none. */
 export type WithActivity = { activity?: readonly LiveActivity[] };

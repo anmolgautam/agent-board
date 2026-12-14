@@ -4,6 +4,8 @@
 import type { components } from "../api/schema";
 
 export type EventAttachment = components["schemas"]["EventAttachment"];
+/** What one agent is doing now on a task, as the board serves it. */
+export type LiveActivity = components["schemas"]["LiveActivity"];
 
 export interface AssignmentPayload {
   builder: string | null;
@@ -269,6 +271,7 @@ export interface TaskDetail {
   reviewer: string | null;
   state: "ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
   title: string;
+  activity?: LiveActivity[];
 }
 
 export interface TaskDoneEvent {
@@ -304,6 +307,8 @@ export interface TaskSummary {
   task_group?: string | null;
   merged_commit?: string | null;
   owner_next?: boolean;
+  /** At most one entry for the builder and one for the reviewer; empty when nothing is live. */
+  activity?: LiveActivity[];
 }
 
 export interface TextEvent {
