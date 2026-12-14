@@ -37,6 +37,7 @@ async function writeClipboard(text: string): Promise<boolean> {
 export function CommandMenu({ items = DEMO, onChoose, board, taskId, onFilter, label = "Jump", triggerText = label }: Props): ReactElement {
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [opened, setOpened] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -44,8 +45,12 @@ export function CommandMenu({ items = DEMO, onChoose, board, taskId, onFilter, l
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === paletteKeys.toggle.key) {
+        const target = event.target;
+        if (!event.metaKey && target instanceof HTMLElement &&
+          (target.matches("input, textarea") || target.isContentEditable)) return;
         event.preventDefault();
         setToast(null);
+        setQuery("");
         setOpen((value) => !value);
       }
     };
@@ -97,7 +102,7 @@ export function CommandMenu({ items = DEMO, onChoose, board, taskId, onFilter, l
     return true;
   };
 
-  const dialog = { id, label, items, close, execute, copyAnswer };
+  const dialog = { id, label, items, query, setQuery, close, execute, copyAnswer };
   return (
     <div>
       <button
@@ -109,14 +114,16 @@ export function CommandMenu({ items = DEMO, onChoose, board, taskId, onFilter, l
         aria-controls={id}
         data-command-trigger=""
         className="btn flex h-8 items-center gap-2 px-2.5 text-[12.5px] text-t3"
-        onClick={() => { setToast(null); setOpen(true); }}
+        onClick={() => { setToast(null); setQuery(""); setOpen(true); }}
       >
         <Icon name="search" className="h-3.5 w-3.5" />
         <span aria-hidden="true" className="hidden sm:inline">{triggerText}</span>
         <kbd className="k ml-auto hidden sm:inline" aria-hidden="true">{paletteKeys.toggle.label}</kbd>
       </button>
       {open && (board === undefined ? <PaletteDialog {...dialog} /> : <BoardPalette {...dialog} board={board} taskId={taskId} />)}
-      {toast !== null && <p className="pop palette-toast" role="status">{toast}</p>}
+      <div role="status" aria-atomic="true">
+        {toast !== null && <p className="pop palette-toast">{toast}</p>}
+      </div>
       {onChoose === undefined && opened !== null ? <p>Opened {opened}</p> : null}
     </div>
   );

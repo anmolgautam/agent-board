@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PendingItem } from "../../data";
+import { allTasksSearch, DEFAULT_QUERY, parseAllTasksSearch } from "../all-tasks/query";
 import { commandGroups, makeCommands, matchedRanges, type PaletteCommand } from "./actions";
 
 const sha = "a".repeat(40);
@@ -41,8 +42,19 @@ describe("palette actions", () => {
   it("only creates a SHA action for a full Git hash", () => {
     expect(makeCommands({ items: [], task: { id: "T7", state: "in_review", reviewed: "aaaaaaa" }, pending: [] })
       .some(({ kind }) => kind === "copy")).toBe(false);
-    expect(makeCommands({ items: [], task: { id: "T7", state: "in_review", reviewed: sha }, pending: [] })
-      .find(({ kind }) => kind === "copy")).toMatchObject({ text: sha, context: "Review commit" });
+    const choices = makeCommands({ items: [], task: { id: "T7", state: "in_review", reviewed: sha }, pending: [] });
+    expect(choices.find(({ kind }) => kind === "copy")).toMatchObject({ text: sha, context: "Review commit" });
+    expect(choices.some(({ label }) => label === "Open diff")).toBe(false);
+  });
+
+  it("round-trips each status filter and an agent through All tasks URLs", () => {
+    const commands = makeCommands({ items: [{ id: "codex-a", title: "Codex A", kind: "agent" }], pending: [], board: true });
+    const filters = commands.filter((command) => command.kind === "filter");
+    expect(filters).toHaveLength(11);
+    for (const filter of filters) {
+      const query = { ...DEFAULT_QUERY, group: filter.groupFilter, q: filter.query ?? "" };
+      expect(parseAllTasksSearch(allTasksSearch(query))).toEqual(query);
+    }
   });
 
   it("keeps the existing agent jump and exposes a separate task filter for the same agent", () => {

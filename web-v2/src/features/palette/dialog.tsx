@@ -12,6 +12,8 @@ type DialogProps = {
   id: string;
   label: string;
   items: readonly PaletteItem[];
+  query: string;
+  setQuery: (query: string) => void;
   close: () => void;
   execute: (command: Exclude<PaletteCommand, { kind: "answer" }>) => Promise<boolean>;
   copyAnswer: (text: string) => Promise<boolean>;
@@ -69,14 +71,14 @@ function trapTab(event: KeyboardEvent, root: HTMLElement): void {
   }
 }
 
-export function PaletteDialog({ id, label, items, close, execute, copyAnswer, pending = [], task, board }: DialogProps & {
+export function PaletteDialog({ id, label, items, query, setQuery, close, execute, copyAnswer, pending = [], task, board }: DialogProps & {
   pending?: readonly PendingItem[];
   task?: TaskCommits;
   board?: string;
 }): ReactElement {
-  const [query, setQuery] = useState("");
   const [active, setActive] = useState<string | null>(null);
   const [answer, setAnswer] = useState<PendingItem | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [failed, setFailed] = useState(false);
   const list = useId();
   const groups = commandGroups(makeCommands({ items, pending, task, board: board !== undefined }), query);
@@ -104,7 +106,8 @@ export function PaletteDialog({ id, label, items, close, execute, copyAnswer, pe
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === paletteKeys.close.key) {
       event.preventDefault();
-      close();
+      if (answer !== null) setAnswer(null);
+      else close();
     } else if (event.key === "Tab") {
       trapTab(event, event.currentTarget);
     } else if (answer === null && !event.nativeEvent.isComposing) {
@@ -124,7 +127,13 @@ export function PaletteDialog({ id, label, items, close, execute, copyAnswer, pe
     <div className="scrim palette-overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}>
       <div className="pop palette-dialog" id={id} role="dialog" aria-modal="true" aria-label={label} onKeyDown={key}>
         {answer !== null ? (
-          <PaletteAnswer item={answer} copy={copyAnswer} back={() => setAnswer(null)} />
+          <PaletteAnswer
+            item={answer}
+            answer={drafts[answer.event_id] ?? ""}
+            setAnswer={(text) => setDrafts((current) => ({ ...current, [answer.event_id]: text }))}
+            copy={copyAnswer}
+            back={() => setAnswer(null)}
+          />
         ) : (
           <>
             <header className="palette-search">
@@ -146,37 +155,40 @@ export function PaletteDialog({ id, label, items, close, execute, copyAnswer, pe
               </button>
             </header>
             <div className="palette-body">
-              <div id={list} role="listbox" aria-label="Results" className="palette-results">
-                {groups.map((group) => (
-                  <div key={group.id} role="group" aria-label={group.label} className="palette-group">
-                    <h3>{group.label}</h3>
-                    {group.items.map((command) => {
-                      const at = position++;
-                      return (
-                        <button
-                          key={command.key}
-                          ref={at === index ? selectedRow : undefined}
-                          id={`${list}-${at}`}
-                          role="option"
-                          aria-selected={at === index}
-                          type="button"
-                          tabIndex={-1}
-                          className="palette-row"
-                          data-kind={command.kind}
-                          onPointerMove={() => setActive(command.key)}
-                          onClick={() => void choose(command)}
-                        >
-                          <Icon name={ACTION_ICONS[command.kind]} />
-                          <span className="palette-row-text">
-                            <span className="palette-label">{markedLabel(command.label, query)}</span>
-                            <span className="palette-context">{command.context}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
-                {matches.length === 0 && <p role="status" className="palette-empty">No matching commands.</p>}
+              <div className="palette-results">
+                <div id={list} role={matches.length > 0 ? "listbox" : undefined} aria-label={matches.length > 0 ? "Results" : undefined}>
+                  {groups.map((group) => (
+                    <div key={group.id} role="group" aria-label={group.label} className="palette-group">
+                      <h3 aria-hidden="true">{group.label}</h3>
+                      {group.items.map((command) => {
+                        const at = position++;
+                        return (
+                          <button
+                            key={command.key}
+                            ref={at === index ? selectedRow : undefined}
+                            id={`${list}-${at}`}
+                            role="option"
+                            aria-selected={at === index}
+                            type="button"
+                            tabIndex={-1}
+                            className="palette-row"
+                            data-kind={command.kind}
+                            onPointerMove={() => setActive(command.key)}
+                            onClick={() => void choose(command)}
+                          >
+                            <Icon name={ACTION_ICONS[command.kind]} />
+                            <span className="palette-row-text">
+                              <span className="palette-label">{markedLabel(command.label, query)}</span>
+                              <span className="palette-context">{command.context}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+                {matches.length === 0 && <p className="palette-empty">No matching commands.</p>}
+                <p role="status" aria-atomic="true" className="sr-only">{matches.length === 1 ? "1 match" : `${matches.length} matches`}</p>
               </div>
               {selected !== undefined && <Preview command={selected} />}
             </div>

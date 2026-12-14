@@ -4,8 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useRowKeys } from "./use-row-keys";
 
-function Rows({ onSearch, current = null, input = false, preferPalette = false }: { onSearch?: () => void; current?: string | null; input?: boolean; preferPalette?: boolean }) {
-  useRowKeys({ onSearch, preferPalette });
+function Rows({ onSearch, current = null, input = false }: { onSearch?: () => void; current?: string | null; input?: boolean }) {
+  useRowKeys({ onSearch });
   return (
     <div>
       {input ? <input aria-label="Filter" data-search-input="" /> : null}
@@ -86,16 +86,13 @@ it("/ focuses the view's search field when there is one, else opens search", asy
   expect(onSearch).toHaveBeenCalledTimes(1);
 });
 
-
-it("opens the command palette on slash when the owner shell reserves that key", async () => {
+it("types slash into a focused search field", async () => {
   const user = userEvent.setup();
   const onSearch = vi.fn();
-  render(<Rows input preferPalette onSearch={onSearch} />);
-  await user.keyboard("/");
-  expect(onSearch).toHaveBeenCalledOnce();
+  render(<Rows input onSearch={onSearch} />);
   const field = screen.getByRole("textbox", { name: "Filter" });
   await user.click(field);
   await user.keyboard("/");
-  expect(onSearch).toHaveBeenCalledOnce();
+  expect(onSearch).not.toHaveBeenCalled();
   expect((field as HTMLInputElement).value).toBe("/");
 });

@@ -8,17 +8,18 @@ import { paletteKeys } from "./shortcuts";
 
 type Props = {
   item: PendingItem;
+  answer: string;
+  setAnswer: (text: string) => void;
   copy: (text: string) => Promise<boolean>;
   back: () => void;
 };
 
-export function PaletteAnswer({ item, copy, back }: Props): ReactElement {
+export function PaletteAnswer({ item, answer, setAnswer, copy, back }: Props): ReactElement {
   const deciding = item.kind === "decision.ask";
   const renderBody = useBody();
   const detail = useTaskDetail(deciding ? item.thread_id : undefined);
   const decision = detail.data?.open_decisions.find(({ decision_id, event_id }) => decision_id === item.id && event_id === item.event_id);
   const options = [...new Set(decision?.options ?? [])];
-  const [answer, setAnswer] = useState("");
   const [failed, setFailed] = useState(false);
   const [copying, setCopying] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -47,7 +48,7 @@ export function PaletteAnswer({ item, copy, back }: Props): ReactElement {
     event?.preventDefault();
     if (!valid || copying) return;
     setCopying(true);
-    setFailed(!(await copy(deciding ? answer : answer.trim())));
+    setFailed(!(await copy(`Answer ${item.id}: ${deciding ? answer : answer.trim()}`)));
     setCopying(false);
   }
 

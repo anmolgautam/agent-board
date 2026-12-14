@@ -2,9 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { App } from "../../app/app";
 import { CommandMenu, type CommandItem } from "../../components/command-menu";
 import { ThemeToggle } from "../../components/theme-toggle";
 import { createFixtureAdapter, DataProvider, type PendingItem, type PendingPage } from "../../data";
+import { parseAllTasksSearch } from "../all-tasks/query";
 
 const sha = "b".repeat(40);
 const decision: PendingItem = {
@@ -38,6 +40,7 @@ afterEach(() => {
   delete document.documentElement.dataset.theme;
   document.documentElement.classList.remove("dark");
   localStorage.clear();
+  window.history.replaceState(null, "", "/");
 });
 
 async function search(user: ReturnType<typeof userEvent.setup>, term: string) {
@@ -67,15 +70,89 @@ it("uses the new Backlog scope when the filter action runs", async () => {
   expect(filter).toHaveBeenCalledWith("backlog", undefined);
 });
 
-it("focuses search when the board finishes loading with the palette open", async () => {
+it("retains the search and focus when the board finishes loading with the palette open", async () => {
   const user = userEvent.setup();
   const adapter = createFixtureAdapter();
   const menu = (board?: string) => <DataProvider adapter={adapter}><CommandMenu items={[]} board={board} /></DataProvider>;
   const { rerender } = render(menu());
-  await user.click(screen.getByRole("button", { name: "Jump" }));
+  await search(user, "backlog");
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Filter tasks" }));
   rerender(menu("web"));
-  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Filter tasks" }));
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Filter tasks" });
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("backlog");
+  expect(screen.getByRole("option", { name: /Backlog/ })).toBeTruthy();
+});
+
+it("keeps slash on the All tasks field", async () => {
+  const user = userEvent.setup();
+  window.history.replaceState(null, "", "/all?board=web#old-row");
+  render(<DataProvider adapter={createFixtureAdapter()}><App /></DataProvider>);
+  const field = await screen.findByRole("searchbox", { name: "Filter tasks" });
+  await user.keyboard("/");
+  expect(document.activeElement).toBe(field);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("clears a stale anchor when opening a scoped task list from the palette", async () => {
+  const user = userEvent.setup();
+  window.history.replaceState(null, "", "/all?board=web#old-row");
+  render(<DataProvider adapter={createFixtureAdapter()}><App /></DataProvider>);
+  await screen.findByRole("searchbox", { name: "Filter tasks" });
+  await user.keyboard("{Meta>}k{/Meta}");
+  await user.type(screen.getByRole("textbox", { name: "Filter tasks" }), "backlog");
+  await user.keyboard("{Enter}");
+  expect(window.location.hash).toBe("");
+  expect(new URLSearchParams(window.location.search).get("board")).toBe("web");
+  expect(parseAllTasksSearch(window.location.search)).toEqual({ group: "backlog", q: "", sort: "updated" });
+});
+
+it("leaves Ctrl-K to the reply field", async () => {
+  const user = userEvent.setup();
+  mount();
+  await search(user, "suggest");
+  await screen.findByRole("option", { name: /suggest/ });
+  await user.keyboard("{Enter}");
+  await user.type(screen.getByRole("textbox", { name: "Reply" }), "Use the smaller change");
+  await user.keyboard("{Control>}k{/Control}");
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value).toBe("Use the smaller change");
+});
+
+it("takes Escape back to the commands first and keeps the reply", async () => {
+  const user = userEvent.setup();
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  mount();
+  await search(user, "suggest");
+  await screen.findByRole("option", { name: /suggest/ });
+  await user.keyboard("{Enter}");
+  await user.type(screen.getByRole("textbox", { name: "Reply" }), "Use the smaller change");
+  await user.keyboard("{Escape}");
+  const searchBox = screen.getByRole<HTMLInputElement>("textbox", { name: "Filter tasks" });
+  expect(searchBox.value).toBe("suggest");
+  expect(document.activeElement).toBe(searchBox);
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value).toBe("Use the smaller change");
+  await user.click(screen.getByRole("button", { name: "Copy answer" }));
+  expect(write).toHaveBeenCalledWith("Answer Q-2: Use the smaller change");
+});
+
+it("announces match counts and copy results from existing live regions", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  mount();
+  const toast = screen.getByRole("status");
+  await search(user, "no such command");
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("status").textContent).toBe("0 matches");
+  expect(dialog.querySelector("[role=listbox] [role=status]")).toBeNull();
+  const field = screen.getByRole("textbox", { name: "Filter tasks" });
+  await user.clear(field);
+  await user.type(field, "copy full");
+  await screen.findByRole("option", { name: /Copy full SHA/ });
+  expect(within(dialog).getByRole("status").textContent).toBe("1 match");
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("status")).toBe(toast);
+  expect(toast.textContent).toBe("Full SHA copied");
 });
 
 it("opens a fresh relay with the question expandable and its Markdown rendered", async () => {
@@ -110,7 +187,7 @@ it("copies a decision option for relay only after selection and confirmation", a
   await user.click(await screen.findByRole("radio", { name: "Ship it" }));
   expect(write).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Copy answer" }));
-  expect(write).toHaveBeenCalledWith("Ship it");
+  expect(write).toHaveBeenCalledWith("Answer D-1: Ship it");
   expect(await screen.findByText("Copied to relay to the coordinator")).toBeTruthy();
 
   await search(user, "ship");
@@ -128,7 +205,7 @@ it("keeps a typed question reply when clipboard permission is denied", async () 
   await user.type(input, "Use the smaller change");
   await user.click(screen.getByRole("button", { name: "Copy answer" }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not copy"));
-  expect(write).toHaveBeenCalledWith("Use the smaller change");
+  expect(write).toHaveBeenCalledWith("Answer Q-2: Use the smaller change");
   expect(input.value).toBe("Use the smaller change");
 });
 

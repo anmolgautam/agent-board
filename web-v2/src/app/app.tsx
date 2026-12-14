@@ -231,7 +231,7 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
   const groups = shell.lane.groups;
 
   const openSearch = useCallback(() => document.querySelector<HTMLButtonElement>(".ab-shell [data-command-trigger]")?.click(), []);
-  useRowKeys({ onSearch: openSearch, preferPalette: true });
+  useRowKeys({ onSearch: openSearch });
 
   const items: CommandItem[] = [
     ...shell.tasks.map((task) => ({ id: task.id, title: task.title, kind: "task" as const })),
@@ -243,7 +243,7 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
   };
   const taskId = route.view === "workspace" ? route.taskId : null;
   const filter = (group: GroupFilter, q = "") => {
-    navigate({ view: "all", viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group, q }) });
+    navigate({ view: "all", viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group, q }), hash: "" });
   };
   // One palette in the lane on desktop and in the header on phone.
   const search = <CommandMenu items={items} board={board?.id} taskId={taskId ?? undefined} onChoose={choose}
