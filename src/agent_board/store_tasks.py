@@ -167,7 +167,8 @@ def set_queue_state(store: "Store", actor: str, task_id: str, state: str, cause:
             eligibility.check_files(store._db, task["channel"], json.loads(task["owned_files"]), exclude=task["id"])
         updated = store._set_state(task, next_state)
         event = store._append(
-            updated, kind, actor, now, {"from_state": previous, "to_state": next_state}, cause=cause_id,
+            updated, kind, actor, now,
+            {"from_state": previous, "to_state": next_state, "builder": updated["builder"]}, cause=cause_id,
             targets=() if parking else roles.task_targets(store._db, updated),
         )
         return store._record_result(actor, event, cause_id)

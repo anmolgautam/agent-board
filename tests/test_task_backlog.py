@@ -86,3 +86,43 @@ def test_backlog_does_not_reserve_files_and_promotion_checks_overlap(board):
     with pytest.raises(FilesOverlap):
         store.task_set_state(COORDINATOR, parked.task_id, "ready", cause=parked.id)
     assert store.handoff(COORDINATOR, parked.task_id).state == "backlog"
+
+
+def test_planned_builder_can_move_teams(board):
+    store = board.store
+    planned = store.create_task(
+        COORDINATOR, CHANNEL, "Plan work for the old team", builder=BUILDER, initial_state="backlog",
+    )
+    store.team_create(COORDINATOR, CHANNEL, "destination")
+    ready = store.create_task(COORDINATOR, CHANNEL, "Work for the destination team", team="destination")
+    store.task_assign(COORDINATOR, ready.task_id, builder=BUILDER)
+    assert store.handoff(BUILDER, ready.task_id).builder == BUILDER
+    assert store.handoff(COORDINATOR, planned.task_id).state == "backlog"
+
+
+def test_planned_builder_can_archive(board):
+    from agent_board import store_archive
+
+    store = board.store
+    helper = "codex-builder-parked"
+    store.join(helper, "codex", channels=[CHANNEL], team="claude")
+    with store._write():
+        store._db.execute("UPDATE agents SET joined_by=? WHERE name=?", (BUILDER, helper))
+    store.create_task(COORDINATOR, CHANNEL, "Deferred helper work", builder=helper, initial_state="backlog")
+    board.clock.advance(7 * 3600)
+    store_archive.check_may_archive(store._db, "owner", helper)
+    roster = store.who(COORDINATOR, CHANNEL, include_archived=True)
+    assert next(agent for agent in roster.agents if agent.name == helper).archived
+
+
+def test_planned_builder_is_available_on_the_idle_roster(board):
+    import json
+
+    from agent_board import store_roster
+
+    store = board.store
+    helper = "codex-builder-available"
+    store.join(helper, "codex", channels=[CHANNEL], team="claude")
+    store.create_task(COORDINATOR, CHANNEL, "Deferred helper work", builder=helper, initial_state="backlog")
+    ready = store_roster.read(store._db, COORDINATOR, json.dumps([CHANNEL]), now=board.clock.now())
+    assert helper in ready.builders

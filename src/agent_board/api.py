@@ -259,11 +259,14 @@ def dispatch(
             return {"channel": channel, "coordinator": actor, **asdict(slot)}
         case ("POST", "tasks"):
             fields = _Fields(values, required=("channel", "brief"),
-                             optional=("builder", "reviewer", "owned_files", "team", "group", "brief_path"), arrays=("owned_files",))
+                             optional=("builder", "reviewer", "owned_files", "team", "group", "brief_path", "initial_state"),
+                             arrays=("owned_files",))
+            initial_state = fields.optional("initial_state")
             return asdict(store.create_task(
                 actor, fields.text("channel"), fields.text("brief"), builder=fields.optional("builder"),
                 reviewer=fields.optional("reviewer"), owned_files=fields.array("owned_files"),
                 team=fields.optional("team"), group=fields.optional("group"), brief_path=fields.optional("brief_path"),
+                initial_state="ready" if initial_state is None else initial_state,
             ))
         case ("GET", "tasks", "next"):
             fields = _Fields(values, optional=("channel",))
@@ -370,6 +373,9 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
                                          from_claim=fields.optional("from_claim"), base=fields.optional("base"),
                                          target_head=fields.optional("target_head"), public=True,
                                          generated=generated, proof=proof))
+        case ("POST", "tasks", task, "state"):
+            fields = _Fields(values, required=("state", "cause"))
+            return asdict(store.task_set_state(actor, task, fields.text("state"), cause=fields.text("cause")))
         case ("POST", "tasks", task, "cancel"):
             fields = _Fields(values, required=("reason",), optional=("cause",))
             return asdict(store.task_cancel(actor, task, fields.text("reason"), cause=fields.optional("cause")))
