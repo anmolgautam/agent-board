@@ -109,6 +109,12 @@ describe("buildReplay", () => {
     expect(cancelled).toMatchObject({ word: "Cancelled", tone: "done" });
   });
 
+  it("names a beat label where each of the five beats is first reached", () => {
+    const steps = buildReplay(story(), null).steps;
+    const beats = steps.map((step, index) => [index, step.beat]).filter(([, beat]) => beat !== undefined);
+    expect(beats).toEqual([[0, "brief"], [1, "claim"], [2, "build"], [3, "review"], [9, "merge"]]);
+  });
+
   it("is empty for a history with no story events", () => {
     expect(buildReplay([], null).steps).toEqual([]);
   });

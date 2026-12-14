@@ -1,4 +1,5 @@
 import type { ReviewTrail } from "../api-types";
+import type { Beat } from "../beats";
 import { reviewRounds } from "../review-rounds";
 import type { BoardEvent } from "../types";
 
@@ -32,6 +33,8 @@ export interface Step {
   outcomes: ("find" | "pass")[];
   /** The commit on main, once merged. */
   main: string | null;
+  /** Set on the step where one of the five story beats is first reached; it labels the scrubber. */
+  beat?: Beat;
 }
 
 /** A review round on the scrubber, as inclusive step indexes. */
@@ -80,6 +83,33 @@ function clipExcerpt(text: string): string {
 const text = (value: string): Segment => ({ text: value });
 const mono = (value: string): Segment => ({ text: value, mono: true });
 
+/** Work after the claim and before the first review request. */
+const buildWork = (state: Running, tone: Tone): boolean => state.round === 0 && state.word === "Building" && tone !== "you";
+
+/** The beat this event first reaches, if any: Brief, Claim, Build (first work note after the claim), Review, Merge (a PR, an owner decision after a pass, or the close). */
+function beatOf(event: BoardEvent, tone: Tone, state: Running, reach: (beat: Beat) => Beat | undefined): Beat | undefined {
+  switch (event.type) {
+    case "created":
+      return reach("brief");
+    case "claim":
+      return event.namedAgents === undefined ? reach("claim") : undefined;
+    case "ask":
+      if (tone === "you" && state.outcomes.includes("pass")) return reach("merge");
+      return buildWork(state, tone) ? reach("build") : undefined;
+    case "post":
+    case "answer":
+      return buildWork(state, tone) ? reach("build") : undefined;
+    case "review_request":
+    case "fix_ready":
+      return reach("review");
+    case "pr":
+    case "merge":
+      return reach("merge");
+    default:
+      return undefined;
+  }
+}
+
 /**
  * Builds the replay from the task's events, in board order, and its review trail. Every step is
  * derived from events alone: the state word, the one-line summary and the counters. Status chatter
@@ -98,6 +128,9 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
   const state: Running = { word: "Ready", wordTone: "n", round: 0, head: null, found: 0, fixed: 0, outcomes: [], main: null };
   let band = -1;
   let lastRoundOf: number | undefined;
+  const reached = new Set<Beat>();
+  /** A beat is labelled once, on the first step that reaches it. */
+  const reach = (beat: Beat): Beat | undefined => (reached.has(beat) ? undefined : (reached.add(beat), beat));
   const bandOfStep: number[] = [];
   const bandStarts: number[] = [];
   const bandLast: number[] = [];
@@ -215,6 +248,7 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
         line = [text(`${who} posted an update`)];
     }
     all.push({
+      beat: beatOf(event, tone, state, reach),
       eventId: event.id, eventIndex: indexOf.get(event.id) ?? eventIndex, at: event.at, tone,
       word: state.word, wordTone: state.wordTone, line,
       round: state.round, head: state.head, found: state.found, fixed: state.fixed, outcomes: [...state.outcomes], main: state.main,
