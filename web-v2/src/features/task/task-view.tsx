@@ -173,9 +173,9 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
   const ownerNext = isOwnerNext(detail);
   const beats = pageBeats({ detail, story, events, timeZone });
   const pr = replaying ? prAsOf(shown) : [...events].reverse().find((event) => event.type === "pr");
-  const railDetail = replaying ? detailAsOf(detail, shown) : detail;
-  const railFacts = replaying ? historyFacts(railDetail, shown) : facts;
   const trail = reviewTrailFromApi(detail.review_trail);
+  const railDetail = replaying ? detailAsOf(detail, shown, trail) : detail;
+  const railFacts = replaying ? historyFacts(railDetail, shown) : facts;
   return (
     <main className="task-view" aria-labelledby="task-title-heading">
       <div className="task-page">
