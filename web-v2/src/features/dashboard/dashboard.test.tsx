@@ -23,6 +23,7 @@ vi.mock("../../data", () => ({
         in_review: { count: 1, capped: cappedCounts.value },
         passed_review: { count: 2, capped: cappedCounts.value },
         stale: { count: 7, capped: false },
+        backlog: { count: 900, capped: true },
         cancelled: { count: 5, capped: cappedCounts.value },
       },
       pending: { items: [{ id: "D-3", kind: "decision.ask", thread_id: "T8", question: "<b>Release now?</b>" }], next_cursor: null },

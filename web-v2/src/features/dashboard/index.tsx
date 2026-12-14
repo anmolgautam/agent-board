@@ -82,7 +82,7 @@ export function DashboardTab({ board, taskHref }: DashboardProps = {}): ReactEle
   const counts = overview.data?.counts;
   const count = (state: TaskState) => counts?.[state] ?? { count: 0, capped: false };
   const total = combineCounts(Object.entries(counts ?? {})
-    .filter(([state]) => state !== "cancelled")
+    .filter(([state]) => state !== "cancelled" && state !== "backlog")
     .map(([, value]) => value));
   const done = count("done");
   const toMerge = count("passed_review");
