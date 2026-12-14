@@ -15,6 +15,7 @@ import { ReviewTrailBlock } from "./review-trail";
 import type { TaskSource } from "./source";
 import { buildStory, workingNow, type Story } from "./story-model";
 import type { ActivitySignal } from "./types";
+import { detailAsOf, prAsOf } from "./replay/as-of";
 import { buildReplay } from "./replay/model";
 import { ReplayBar } from "./replay/replay-bar";
 import { ReplayRail } from "./replay/replay-rail";
@@ -171,7 +172,9 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
   const next = deriveNext(detail, facts);
   const ownerNext = isOwnerNext(detail);
   const beats = pageBeats({ detail, story, events, timeZone });
-  const pr = [...events].reverse().find((event) => event.type === "pr");
+  const pr = replaying ? prAsOf(shown) : [...events].reverse().find((event) => event.type === "pr");
+  const railDetail = replaying ? detailAsOf(detail, shown) : detail;
+  const railFacts = replaying ? historyFacts(railDetail, shown) : facts;
   const trail = reviewTrailFromApi(detail.review_trail);
   return (
     <main className="task-view" aria-labelledby="task-title-heading">
@@ -193,7 +196,7 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
         {replaySteps !== null && step !== undefined ? (
           <div className="task-rail-stack">
             <ReplayRail step={step} totalRounds={replaySteps.bands.length} />
-            <Properties taskId={taskId} detail={detail} requestedCommit={facts.commit} pr={pr} files={files} onOpenFile={openFile} />
+            <Properties taskId={taskId} detail={railDetail} requestedCommit={railFacts.commit} pr={pr} files={files} onOpenFile={openFile} />
           </div>
         ) : (
           <Properties taskId={taskId} detail={detail} requestedCommit={facts.commit} pr={pr} files={files} onOpenFile={openFile} />

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
 import { BEAT_LABEL } from "../beats";
+import { Var } from "./css-var";
 import { dayClock, sinceBrief } from "./format";
 import type { Replay } from "./model";
 import type { ReplayControl } from "./use-replay";
@@ -128,14 +129,18 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
         }}
       >
         {bands.map((band) => (
-          <div key={band.round} className="task-replay-band" style={{ "--from": pos(band.from, count), "--to": pos(band.to, count) } as React.CSSProperties}>
-            <span>Round {band.round}</span>
-          </div>
+          <Var key={band.round} className="task-replay-band" vars={{ "--from": pos(band.from, count), "--to": pos(band.to, count) }}>
+            <span>
+              <span className="task-replay-band-long">Round {band.round}</span>
+              <span className="task-replay-band-short" aria-hidden="true">R{band.round}</span>
+            </span>
+          </Var>
         ))}
         <div className="task-replay-track" aria-hidden="true" />
-        <div className="task-replay-fill" aria-hidden="true" style={{ "--at": pos(control.index, count) } as React.CSSProperties} />
+        <Var className="task-replay-fill" aria-hidden="true" vars={{ "--at": pos(control.index, count) }} />
         {steps.map((item, index) => (
-          <span
+          <Var
+            as="span"
             key={item.eventId}
             className="task-replay-tick"
             data-tick={index}
@@ -143,23 +148,24 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
             data-on={index <= control.index}
             data-cur={index === control.index}
             aria-hidden="true"
-            style={{ "--at": pos(index, count) } as React.CSSProperties}
+            vars={{ "--at": pos(index, count) }}
           />
         ))}
       </div>
       <div className="task-replay-beats" aria-hidden="true">
         {steps.map((item, index) =>
           item.beat === undefined ? null : (
-            <span
+            <Var
+              as="span"
               key={item.beat}
               data-beat={item.beat}
               data-edge={index === 0 ? "first" : index === count - 1 ? "last" : undefined}
               data-on={index <= control.index}
               data-cur={index === currentBeat}
-              style={{ "--at": pos(index, count) } as React.CSSProperties}
+              vars={{ "--at": pos(index, count) }}
             >
               {BEAT_LABEL[item.beat]}
-            </span>
+            </Var>
           ),
         )}
       </div>

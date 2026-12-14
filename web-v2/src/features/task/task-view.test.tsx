@@ -1032,6 +1032,7 @@ describe("the next step follows the task detail, not the events", () => {
     expect(within(line).queryByRole("link", { name: /^Build/ })).toBeNull();
     expect(within(line).queryByRole("link", { name: /^Brief/ })).toBeNull();
   });
+
 });
 
 it("highlights mentions in a task message without replacing its author label", async () => {
@@ -1119,5 +1120,28 @@ describe("task replay", () => {
     slider().focus();
     await user.keyboard("{ArrowLeft}");
     expect(screen.queryByRole("list", { name: "Review rounds" })).toBeNull();
+  });
+  it("shows nothing from the future mid-replay: no later commit, verdict, PR or person", async () => {
+    const verdict = { author: "reviewer-claude-1", board: "agent-board", cause_id: "e-2124", created_at: "2026-12-04T02:00:00Z", id: "e-2130", task_id: "T71", type: "verdict", payload: { commit: "feedbee1234567", result: "pass", text: "ok" } };
+    await open(finished({ current_verdict: verdict as never }));
+    const rail = () => screen.getByRole("complementary", { name: "Properties" });
+    expect(rail().textContent).toContain("feedbee");
+    const user = userEvent.setup();
+    slider().focus();
+    await user.keyboard("{Home}");
+    expect(document.body.textContent).not.toContain("feedbee");
+    expect(within(rail()).queryByRole("group", { name: /^Builder:/ })).toBeNull();
+    expect(within(rail()).queryByRole("group", { name: /^Reviewer:/ })).toBeNull();
+    expect(rail().textContent).not.toMatch(/passed|requested|Pull request/);
+    await user.keyboard("{End}");
+    expect(rail().textContent).toContain("feedbee");
+    expect(within(rail()).getByRole("group", { name: /^Builder:/ })).toBeTruthy();
+  });
+
+  it("labels the round bands on a phone as R1, R2, R3", async () => {
+    await open(finished());
+    const bands = [...document.querySelectorAll(".task-replay-band-short")];
+    expect(bands.map((band) => band.textContent)).toEqual(expect.arrayContaining(["R1"]));
+    for (const band of bands) expect(band.textContent).toMatch(/^R\d$/);
   });
 });
