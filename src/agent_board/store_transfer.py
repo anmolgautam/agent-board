@@ -32,7 +32,7 @@ class Continuation:
 
 def pending_move(store: "Store", task: sqlite3.Row) -> Continuation | None:
     """Read the latest move until the task has acquired its first new claim."""
-    if task["state"] != "ready":
+    if task["state"] not in {"ready", "backlog"}:
         return None
     row = store._db.execute(
         "SELECT id,type,data FROM events WHERE thread_id=? AND type IN ('task.move','claim') ORDER BY id DESC LIMIT 1",
@@ -68,7 +68,7 @@ def prepare_continuation(
     """Do the potentially slow ancestor walk before opening the claim writer."""
     with store._read():
         task = store._select_thread(actor, task_id, ready_channel, None, None, False)
-        pending = pending_move(store, task)
+        pending = pending_move(store, task) if task["state"] == "ready" else None
     if pending is None:
         return None
     try:

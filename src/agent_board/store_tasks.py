@@ -227,7 +227,7 @@ def assign(
     expected_state: str | None = None,
     expected_claim: str | None = None,
 ) -> Event:
-    """Route a task by its visible state: assign when ready, reset, hand over or move when stale.
+    """Route a ready or parked task, or recover or transfer a stale claim.
 
     ``expected_state`` and ``expected_claim`` are the state and claim id the caller observed; any
     difference refuses with ``claim_changed`` before anything is written. ``claim_id`` is the older
@@ -292,7 +292,9 @@ def _bind(
     bound = task["builder"]
     assigned = task["reviewer"]
     target = task["team"]
-    if builder is not None and task["state"] != "ready" and not recovery and not (claim_id is not None and builder == bound):
+    parked = task["state"] == "backlog"
+    unstarted = task["state"] in {"ready", "backlog"}
+    if builder is not None and not unstarted and not recovery and not (claim_id is not None and builder == bound):
         raise _busy(task["state"])
     if team is not None:
         store._require_coordinator(actor, channel)
@@ -306,7 +308,7 @@ def _bind(
                 or claim_id != f"c-{claim['id']}"
             ):
                 raise ClaimChanged()
-        elif task["state"] != "ready" or claim is not None:
+        elif not unstarted or claim is not None:
             raise _busy(task["state"])
         elif bound and roles.membership(store._db, channel, bound) != team:
             bound = None
@@ -330,7 +332,7 @@ def _bind(
         raise NotAllowed()
     if not recovery and not changes and (bound, assigned, target) == (task["builder"], task["reviewer"], task["team"]):
         raise InvalidInput("Nothing would change", why="noop_assign")
-    if builder is not None or team is not None:
+    if not parked and (builder is not None or team is not None):
         eligibility.check_files(
             store._db, channel, json.loads(task["owned_files"]),
             exclude=task["id"], reservations_only=claim_id is not None or recovery,
@@ -397,7 +399,7 @@ def _relocate(
     store: "Store", actor: str, task: sqlite3.Row, now: float, team: str, builder: str | None,
     reviewer: str | None, payload: dict[str, EventValue], cause_id: int | None, *, restart: bool,
 ) -> Event:
-    """Retire any stale claim, capture its head and set the task ready on the destination team."""
+    """Transfer the team, retaining Backlog or retiring a stale claim with its head."""
     channel = task["channel"]
     old = store._current_claim(task)
     claim_id = f"c-{old['id']}" if old else None
@@ -409,7 +411,7 @@ def _relocate(
             raise InvalidInput("--restart is for the same builder", why="restart_same_builder")
         if not stale:
             raise InvalidTransition("Only a stale task can restart", why="restart_not_stale")
-    if not ((task["state"] == "ready" and old is None) or stale):
+    if not ((task["state"] in {"ready", "backlog"} and old is None) or stale):
         raise InvalidTransition()
     roles.team_slot(store._db, channel, team)
     if team == task["team"]:
@@ -428,7 +430,9 @@ def _relocate(
             bound = _checked_builder(store, task["builder"], channel, team, assigned)
         except (LeadCannotBuild, NotInTeam, NotAllowed):
             bound = None
-    eligibility.check_files(store._db, channel, json.loads(task["owned_files"]), exclude=task["id"])
+    state = "backlog" if task["state"] == "backlog" else "ready"
+    if state == "ready":
+        eligibility.check_files(store._db, channel, json.loads(task["owned_files"]), exclude=task["id"])
     pending = store_transfer.pending_move(store, task)
     head = pending.head if pending else None
     source_claim = pending.source_claim if pending else None
@@ -442,8 +446,8 @@ def _relocate(
     payload.update(old_team=task["team"], old_builder=task["builder"], old_reviewer=task["reviewer"],
                    builder=bound, reviewer=assigned, retired_claim=claim_id, head=head, source_claim=source_claim)
     store._db.execute(
-        "UPDATE tasks SET state='ready',resume_state=NULL,worktree=NULL,team=?,builder=?,reviewer=? WHERE id=?",
-        (team, bound, assigned, task["id"]),
+        "UPDATE tasks SET state=?,resume_state=NULL,worktree=NULL,team=?,builder=?,reviewer=? WHERE id=?",
+        (state, team, bound, assigned, task["id"]),
     )
     updated = store._task(task["id"])
     event = store._append(updated, "task.move", actor, now, payload, cause=cause_id, targets=roles.task_targets(store._db, updated))

@@ -157,14 +157,9 @@ def _thread(db: sqlite3.Connection, tid: int, events: list[sqlite3.Row], now: fl
             return
         cancel_task_reserved(db, tid)
         db.execute(
-            """UPDATE inbox SET acked_at=? WHERE acked_at IS NULL AND event_id IN (
-                   SELECT e.id FROM events e WHERE e.thread_id=?
-                     AND e.type IN ('task.create','task.assign','task.move','task.promoted')
-                   UNION
-                   SELECT n.event_id FROM pickup_nudges n JOIN pickups p ON p.id=n.pickup_id
-                   WHERE p.thread_id=? AND p.kind='assignment'
-               )""",
-            (now, tid, tid),
+            """UPDATE inbox SET acked_at=? WHERE acked_at IS NULL
+               AND event_id IN (SELECT id FROM events WHERE thread_id=?)""",
+            (now, tid),
         )
         db.execute(
             """UPDATE pickups SET closed_at=?,closed_reason='superseded',next_due=NULL,wake_due=NULL
