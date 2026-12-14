@@ -9,6 +9,7 @@ description = "Claude Code and Codex hand off tasks and review each other's code
 readme = "README.md"
 authors = [{name = "Anmol Gautam", email = "anmolgautam2428@gmail.com"}]
 license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
