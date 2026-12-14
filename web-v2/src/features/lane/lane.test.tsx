@@ -276,17 +276,10 @@ it("every View all and folded group link is All tasks' own URL for that group; M
   expect(within(groups).getByRole("link", { name: /Discussions/ }).getAttribute("href")).toBe(href("discussions"));
 });
 
-it("the content scroller tells views how far below the sticky header their own sticky headings must sit", () => {
+it("the content scroller keeps scrolled rows below the sticky header", () => {
   const css = readFileSync("src/features/lane/lane.css", "utf8");
   const main = /\.ab-main\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(main).toMatch(/--sticky-top:\s*var\(--head-h\)/);
-});
-
-it("Activity's sticky chapter headings stop at the shell's --sticky-top, below the context header", () => {
-  const css = readFileSync("src/features/activity/activity.css", "utf8");
-  const heading = /\.a-h\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(heading).toMatch(/position:\s*sticky/);
-  expect(heading).toMatch(/top:\s*var\(--sticky-top,\s*0\)/);
+  expect(main).toMatch(/scroll-padding-top:\s*var\(--head-h\)/);
 });
 
 it("a note in the lane (No boards) starts where the view labels start, past their icon", () => {

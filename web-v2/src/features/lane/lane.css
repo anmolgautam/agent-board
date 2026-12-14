@@ -6,8 +6,7 @@
 /* ---------- Shell: lane + content ---------- */
 .ab-shell { --lane-w: 288px; --head-h: 52px; --tabbar-h: 60px; display: grid; grid-template-columns: var(--lane-w) minmax(0, 1fr); height: 100dvh; background: var(--canvas); color: var(--t1); }
 .ab-lane { height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--hair-2) transparent; background: var(--s1); border-right: 1px solid var(--hair); }
-/* `--sticky-top`: where a view's own sticky heading must stop, below the sticky context header. */
-.ab-main { --sticky-top: var(--head-h); position: relative; min-width: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: var(--head-h); }
+.ab-main { position: relative; min-width: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: var(--head-h); }
 .ab-phone-lane { display: none; }
 
 /* ---------- Lane ---------- */
@@ -76,7 +75,7 @@
 .ln-foot { position: sticky; bottom: 0; margin: auto -12px 0; padding: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--s1); border-top: 1px solid var(--hair); }
 .ln-working { display: flex; align-items: center; gap: 8px; padding-left: 8px; color: var(--t3); font-size: var(--fs-12); }
 .ln-stack { display: flex; gap: 4px; }
-.ln .av.ln-av { width: 22px; height: 22px; border-radius: var(--radius-row); font-weight: 600; font-size: var(--fs-12); line-height: 1; letter-spacing: -.04em; box-shadow: none; }
+.ln .av.ln-av { box-shadow: none; }
 
 /* Board switcher and the search trigger in the lane head */
 .ln-switch { position: relative; flex: 1; min-width: 0; }

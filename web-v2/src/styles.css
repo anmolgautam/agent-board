@@ -50,6 +50,8 @@
   --av-tint: 12%;
   --feed-mention-tint: 24%;
   --feed-list-width: 776px;
+  --feed-avatar-size: 24px;
+  --feed-avatar-font-size: 11px;
   --dot-sat: 70%;
   --ac-0: #b80149; --ac-1: #b71e00; --ac-2: #984906; --ac-3: #65620b;
   --ac-4: #49690b; --ac-5: #036e2a; --ac-6: #036c51; --ac-7: #0a6a65;
@@ -141,6 +143,10 @@ html { background: var(--canvas); }
   color: color-mix(in srgb, var(--c) 55%, var(--t1));
   background: color-mix(in srgb, var(--c) var(--av-tint), var(--s2));
 }
+.av:is(.task-av, .a-av, .ln-av) {
+  width: var(--feed-avatar-size); height: var(--feed-avatar-size);
+  font: 600 var(--feed-avatar-font-size)/1 var(--font-sans); letter-spacing: normal;
+}
 .stack .av { box-shadow: var(--inset-hairline), 0 0 0 1.5px var(--s1); }
 .adot { width: 6px; height: 6px; border-radius: 9999px; flex: none; background: color-mix(in oklab, var(--c, var(--neutral)) var(--dot-sat), var(--neutral)); }
 .pres { position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 9999px; box-shadow: 0 0 0 1.5px var(--canvas); }
@@ -224,13 +230,13 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
   background: var(--s3);
 }
 .agent-name.mention-pill.feed-mention {
+  display: inline-block;
+  max-inline-size: 100%;
   padding-inline: 4px;
   color: var(--t1);
   font-weight: 600;
   background: color-mix(in srgb, var(--c, var(--t2)) var(--feed-mention-tint), var(--s3));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c, var(--t2)) 24%, transparent);
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
 }
 .agent-name.mention-pill.feed-mention.feed-mention-owner {
   background: color-mix(in srgb, var(--owner) 30%, var(--s3));

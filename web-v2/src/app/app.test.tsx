@@ -36,10 +36,20 @@ function mountViews(views: Parameters<typeof App>[0]["views"], adapter: ReadAdap
 const fail = (status: number): ApiError => new ApiError(status, status === 401 ? "unauthorized" : status === 0 ? "connection_error" : "internal_error", "The read request failed.");
 const taskTitle = (name: RegExp) => screen.findByRole("heading", { level: 2, name });
 const lane = () => document.querySelector("[data-column='lane']") as HTMLElement;
-/** The real Activity view's first chapter heading, once its read answers. */
-const activityChapter = () => within(document.querySelector("[data-column='content']") as HTMLElement).findByRole("heading", { level: 2 }, { timeout: 3000 });
+/** The real Activity view's first group, once its read answers. */
+const activityGroup = () => within(document.querySelector("[data-column='content']") as HTMLElement).findAllByRole("article", {}, { timeout: 3000 }).then(([first]) => first);
 const content = () => document.querySelector("[data-column='content']") as HTMLElement;
 const group = (name: string) => within(lane()).getByRole("region", { name });
+
+it("builds an All tasks link for the agent name in the current board", async () => {
+  start("/agents?board=web");
+  mountViews({ AgentsTab: ({ agentHref }) => <a href={agentHref?.("codex-coordinator")}>Agent tasks</a> });
+  const link = await screen.findByRole("link", { name: "Agent tasks" });
+  const target = new URL(link.getAttribute("href") ?? "", window.location.origin);
+  expect(target.pathname).toBe("/all");
+  expect([...target.searchParams]).toEqual(expect.arrayContaining([["q", "codex-coordinator"], ["board", "web"]]));
+  expect(target.searchParams.has("group")).toBe(false);
+});
 
 const summary = (id: string, title: string, extra: Partial<TaskSummary> = {}): TaskSummary => ({
   id, board: "board", title, state: "building", builder: null, reviewer: null, latest_event_id: null, latest_event_at: "2026-08-01T00:00:12Z", ...extra,
@@ -560,7 +570,7 @@ it("on a phone, More holds the board choices: switching boards pushes a new entr
   const user = userEvent.setup();
   start("/activity");
   mount();
-  await activityChapter();
+  await activityGroup();
   const before = window.history.length;
   await user.click(within(screen.getByRole("navigation", { name: "Tabs" })).getByRole("button", { name: "More" }));
   const choices = screen.getByRole("group", { name: "Boards" });
@@ -665,7 +675,7 @@ it("a board id longer than 64 characters stays in the URL for the next view", as
   const lanes: (string | undefined)[] = [];
   start(`/activity?board=${id}`);
   mount({ ...base, lane: async (query, signal) => (lanes.push(query?.board), base.lane({ ...query, board: "board" }, signal)) });
-  // No activity on this made-up board: wait for the lane's views instead of a chapter.
+  // No activity on this made-up board: wait for the lane's views instead of a group.
   await within(lane()).findByRole("navigation", { name: "Views" });
   await user.click(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: /All tasks/ }));
   expect(here()).toBe(`/all?board=${id}`);
@@ -677,7 +687,7 @@ it("a board id longer than 64 characters stays in the URL for the next view", as
 it("/activity and /all mount the real views in the shell, scoped to the resolved board", async () => {
   start("/activity?board=board");
   const { unmount } = mount();
-  expect(await activityChapter()).toBeTruthy();
+  expect(await activityGroup()).toBeTruthy();
   expect(content().querySelector(".act")).not.toBeNull();
   expect(content().querySelector("[data-stub]")).toBeNull();
   unmount();
@@ -691,14 +701,14 @@ it("/activity and /all mount the real views in the shell, scoped to the resolved
 it("says what Activity lists beside its title, as the mock's header does", async () => {
   start("/activity?board=board");
   mount();
-  expect(await activityChapter()).toBeTruthy();
+  expect(await activityGroup()).toBeTruthy();
   expect(content().querySelector(".ab-ctx .ab-detail")?.textContent).toBe("All tasks, newest first");
 });
 
 it("centres the Activity and All tasks titles on phones, as the mock does; Workspace stays at the left", async () => {
   start("/activity?board=board");
   const { unmount } = mount();
-  expect(await activityChapter()).toBeTruthy();
+  expect(await activityGroup()).toBeTruthy();
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(true);
   unmount();
@@ -726,7 +736,7 @@ it("draws the story glyph on Activity rows, a merged task's line complete as in 
   };
   start("/activity?board=board");
   mount(merged);
-  expect(await activityChapter()).toBeTruthy();
+  expect(await activityGroup()).toBeTruthy();
   await vi.waitFor(() => expect(content().querySelector(".a-lead .story-glyph")).not.toBeNull());
   expect(content().querySelector(".a-lead .story-glyph")?.getAttribute("data-tone")).toBe("complete");
   expect(content().querySelector(".a-blank")).toBeNull();

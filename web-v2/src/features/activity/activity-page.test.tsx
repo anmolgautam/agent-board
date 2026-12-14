@@ -439,7 +439,7 @@ describe("ActivityView over the activity read", () => {
     retry.focus();
     await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByText(/Activity could not refresh/)).toBeNull(), WAIT);
-    expect(document.activeElement).toBe(screen.getAllByRole("heading", { level: 2 })[0]);
+    expect(document.activeElement).toBe(screen.getAllByRole("article")[0]?.querySelector("a.a-title, [data-anchor]"));
   }, 15_000);
 
   it("settles a Retry that fails again with the same error, and lets the reader retry once more", async () => {
@@ -517,7 +517,7 @@ describe("ActivityView over the activity read", () => {
       if (moveAway) await userEvent.click(outside);
       await act(async () => page.release());
       await waitFor(() => expect(shown()).toEqual(range(80, 31)));
-      expect(document.activeElement).toBe(moveAway ? document.body : screen.getAllByRole("heading")[0]);
+      expect(document.activeElement).toBe(moveAway ? document.body : screen.getAllByRole("article")[0]?.querySelector("a.a-title, [data-anchor]"));
     } finally {
       outside.remove();
     }
@@ -548,16 +548,16 @@ describe("ActivityView over the activity read", () => {
     expect(activity).toHaveBeenCalledTimes(1);
   });
 
-  it("moves ages on as the clock ticks, once a minute", async () => {
+  it("updates the date label at midnight without changing the clock time", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-    const start = new Date(2026, 11, 13, 12, 0).getTime();
+    const start = new Date(2026, 11, 13, 23, 59).getTime();
     vi.setSystemTime(start);
     const page: EventPage = { items: [ev("claim", "T1", new Date(start - 2 * 60_000), {}, "codex-builder", "e-1")], next_cursor: null };
     const adapter: ReadAdapter = { ...createFixtureAdapter(), activity: async () => page };
     mount(adapter);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
-    expect(screen.getByText("2m")).toBeTruthy();
+    expect(screen.getByText("23:57")).toBeTruthy();
     act(() => { vi.advanceTimersByTime(60_000); });
-    expect(screen.getByText("3m")).toBeTruthy();
+    expect(screen.getByText("Yesterday 23:57")).toBeTruthy();
   });
 });

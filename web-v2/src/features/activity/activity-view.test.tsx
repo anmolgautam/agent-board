@@ -22,19 +22,21 @@ function view(extra: Partial<ActivityTimelineProps> = {}) {
   return { props, ...render(<ActivityTimeline {...props} />) };
 }
 
-/** The first (newest) group with this title: a task can have a group in more than one chapter. */
+/** The first (newest) group with this title: a task can have multiple runs. */
 const group = (title: string) => screen.getAllByRole("link", { name: title })[0]?.closest("article") as HTMLElement;
 
-describe("chapters", () => {
-  it("shows Now, Earlier today, Yesterday and older dates as headings with their range", () => {
-    view();
-    const headings = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
-    expect(headings).toEqual([
-      "Now12:40 to 12:58",
-      "Earlier today09:40 to 11:52",
-      "YesterdaySaturday 12 December",
-      "Thursday 10 December",
-    ]);
+describe("continuous activity", () => {
+  it("keeps one task run together across midnight and shows local timestamps on each update", async () => {
+    const recent = ev("post", "T1", at(0, 7), { text: "New post" });
+    const earlier = ev("post", "T1", at(23, 59, 12), { text: "Older post" });
+    view({ events: [recent, earlier] });
+    expect(screen.queryAllByRole("heading", { level: 2 })).toHaveLength(0);
+    const run = screen.getByRole("article");
+    await userEvent.click(within(run).getByRole("button", { name: "2 updates" }));
+    const timestamps = [...run.querySelectorAll("time")];
+    expect(timestamps.map((stamp) => stamp.textContent)).toEqual(["00:07", "Yesterday 23:59"]);
+    expect(timestamps[1]?.dateTime).toBe(earlier.created_at);
+    expect(timestamps[1]?.title).toMatch(/12 December 2026.*23:59:00/);
   });
 });
 
@@ -67,12 +69,12 @@ describe("task groups", () => {
     expect(within(group("Compact rows on the agent roster")).queryByRole("button")).toBeNull();
   });
 
-  it("says who did what and how long ago", () => {
+  it("says who did what and at what time", () => {
     view();
     const t256 = group("Compact rows on the agent roster");
     expect(within(t256).getByText("grok-designer")).toBeTruthy();
     expect(within(t256).getByText(/claimed it/)).toBeTruthy();
-    expect(within(t256).getByText("2m")).toBeTruthy();
+    expect(within(t256).getByText("12:58")).toBeTruthy();
   });
 
   it("shows a merge with its SHA", () => {
@@ -82,9 +84,9 @@ describe("task groups", () => {
     expect(within(t248).getByText("5d0e3b8").className).toContain("mono");
   });
 
-  it("uses clock times before today", () => {
+  it("shows the date and time before today", () => {
     view();
-    expect(within(group("Agents join from the CLI")).getByText("18:40")).toBeTruthy();
+    expect(within(group("Agents join from the CLI")).getByText("Yesterday 18:40")).toBeTruthy();
   });
 
   it("falls back to the T-number when the title is not known yet", () => {
@@ -104,14 +106,15 @@ describe("task groups", () => {
 });
 
 describe("review round 1", () => {
-  it("never marks owner-next from an old ask when the task's facts are missing", () => {
+  it("never marks owner-next from an old ask when the task's facts are missing", async () => {
     const events = [
       ev("decision.answer", "T9", at(10, 0, 12), { decision_id: "D-1", answer: "Yes" }, "claude-lead"),
       ev("decision.ask", "T9", at(10, 0, 11), { decision_id: "D-1", question: "Ship?", options: [], recommendation: "" }, "claude-lead"),
     ];
     view({ events });
     const marks = [...document.querySelectorAll("[data-mark]")].map((node) => node.getAttribute("data-mark"));
-    expect(marks).toEqual(["glyph", "glyph"]);
+    expect(marks).toEqual(["glyph"]);
+    await userEvent.click(screen.getByRole("button", { name: "2 updates" }));
     expect(screen.getByText(/asked you/)).toBeTruthy();
   });
 

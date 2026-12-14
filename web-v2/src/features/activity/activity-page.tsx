@@ -98,7 +98,7 @@ function useUpdatedAt(head: EventPage | undefined): number | null {
   return last.current.at;
 }
 
-/** The clock for chapters and ages, moved on once a minute. */
+/** Refresh local date labels once a minute. */
 function useMinuteClock(): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -185,7 +185,7 @@ function Feed({ board, glyph }: { board: string; glyph?: Glyph }): ReactElement 
   return <>{content}{pages}</>;
 }
 
-/** The board-wide Activity view at `/activity`: time chapters of task groups, newest first, 50 events a page. */
+/** The board-wide Activity view at `/activity`: task runs, newest first, 50 events a page. */
 export function ActivityView({ board, glyph }: { board: string; glyph?: Glyph }): ReactElement {
   return <Feed key={board} board={board} glyph={glyph} />;
 }

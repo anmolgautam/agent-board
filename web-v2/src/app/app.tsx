@@ -35,7 +35,7 @@ type TabProps = { board?: string; taskHref?: (taskId: string) => string };
 export type Views = {
   TaskView: ComponentType<{ taskId: string } & Mounted>;
   DashboardTab: ComponentType<TabProps & Mounted>;
-  AgentsTab: ComponentType<TabProps & { selectedAgent?: string | null } & Mounted>;
+  AgentsTab: ComponentType<TabProps & { selectedAgent?: string | null; agentHref?: (name: string) => string } & Mounted>;
   DocsTab: ComponentType<Mounted>;
   /** Owner page v2: the board timeline at `/activity` and the task list at `/all`. */
   ActivityView: ComponentType<{ board: string; glyph?: (task: ActivityTask) => ReactNode } & Mounted>;
@@ -201,7 +201,10 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
   if (route.view === "activity") return <Activity board={board.id} route={viewRoute} glyph={glyphs.activity} />;
   if (route.view === "all") return <AllTasks board={board.id} route={viewRoute} glyph={glyphs.list} />;
   if (route.view === "dashboard") return <Dashboard board={board.id} taskHref={taskHref} route={viewRoute} />;
-  return <Agents board={board.id} taskHref={taskHref} selectedAgent={route.agent} route={viewRoute} />;
+  const agentHref = (name: string) => routeUrl({
+    view: "all", viewQuery: new URLSearchParams({ q: name }).toString(), space: route.space, board: route.board,
+  });
+  return <Agents board={board.id} taskHref={taskHref} agentHref={agentHref} selectedAgent={route.agent} route={viewRoute} />;
 }
 
 /** The board-level notices: a lane that failed or is catching up; a task count or board list that could not load. */

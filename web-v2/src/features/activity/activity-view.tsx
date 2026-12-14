@@ -9,8 +9,8 @@ import { ActivityRegion } from "./activity-region";
 import { ActivityIcon, type ActivityIconName } from "./icons";
 import { KeepScroll, scrollerOf } from "./keep-scroll";
 import {
-  ageLabel, buildTimeline, eventLine, factsOf, isOpen, keepKeys, toggleGroup,
-  type ActivityChapter, type ActivityGroup, type ActivityTask,
+  activityTimestamp, buildTimeline, eventLine, factsOf, isOpen, keepKeys, toggleGroup,
+  type ActivityGroup, type ActivityTask,
 } from "./timeline";
 import "./activity.css";
 
@@ -19,7 +19,7 @@ export interface ActivityTimelineProps {
   events: readonly PublicEvent[] | null;
   /** Retry the failed read that prevented the first window from loading. */
   onRetryInitial?: () => void;
-  /** The clock for chapters and ages, in ms. The caller ticks it. */
+  /** The viewer's clock in ms. The caller ticks it so date labels stay current. */
   now: number;
   /** The server has an older page (a next cursor). */
   hasMore: boolean;
@@ -32,7 +32,7 @@ export interface ActivityTimelineProps {
    * into view, or the button. A page that arrives with the end still on screen does not chain another request.
    */
   onLoadOlder: () => void;
-  /** A line above the chapters, such as the stale-feed notice. */
+  /** A line above the feed, such as the stale-feed notice. */
   notice?: ReactNode;
   /** The row glyph (the five-dot story line) for an ordinary task. Discussions, Stuck, owner-next and cancelled tasks use their own icon. */
   leading?: (task: ActivityTask) => ReactNode;
@@ -78,6 +78,7 @@ interface EventRowProps {
 
 function EventRow({ event, now, discussion }: EventRowProps): ReactElement {
   const line = eventLine(event, { discussion });
+  const timestamp = activityTimestamp(event.created_at, now);
   const verb = event.author === null ? line.verb.charAt(0).toUpperCase() + line.verb.slice(1) : line.verb;
   return (
     <li className="a-ev" data-anchor={event.id} tabIndex={-1}>
@@ -91,7 +92,9 @@ function EventRow({ event, now, discussion }: EventRowProps): ReactElement {
         {verb}
         {line.sha === null ? null : <> <span className="a-sha mono">{line.sha}</span></>}
       </span>
-      <time className="a-age mono" dateTime={event.created_at}>{ageLabel(event.created_at, now)}</time>
+      {timestamp === null ? null : (
+        <time className="a-age mono" dateTime={event.created_at} title={timestamp.title}>{timestamp.label}</time>
+      )}
       {line.text === null ? null : <div className="a-snip"><Markdown text={line.text} clamp={2} mentions /></div>}
     </li>
   );
@@ -186,23 +189,9 @@ function Group({ group, task, open, onToggle, now, leading }: GroupProps): React
   );
 }
 
-function Chapter({ chapter, children }: { chapter: ActivityChapter; children: ReactNode }): ReactElement {
-  const headingId = useId();
-  return (
-    <section className="a-chapter" aria-labelledby={headingId}>
-      <h2 className="a-h" id={headingId} tabIndex={-1}>
-        {chapter.label}
-        {chapter.detail === null ? null : <span className="a-h-detail mono">{chapter.detail}</span>}
-      </h2>
-      {children}
-    </section>
-  );
-}
-
 function Skeleton(): ReactElement {
   return (
-    <div className="a-chapter" aria-hidden="true">
-      <div className="a-skel a-skel-h" />
+    <div aria-hidden="true">
       {[0, 1, 2, 3].map((row) => (
         <div key={row} className="a-group">
           <div className="a-skel a-skel-title" />
@@ -330,7 +319,7 @@ function End({ events, hasMore, capped, loadingOlder, olderFailed, onLoadOlder }
 }
 
 /**
- * The board's story, newest first: time chapters, then one group per run of a task's events. Presentational: the
+ * The board's story, newest first, with one group per run of a task's events. Presentational: the
  * caller loads pages and passes them merged. Task titles and marks come from the facts on the events; message
  * snippets render as Markdown, two lines. The row glyph plugs in through `leading`.
  */
@@ -340,12 +329,12 @@ export function ActivityTimeline({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   // Group keys carried across renders, so a run that grows at either end keeps its DOM (and the reader's focus).
   const keys = useRef<ReadonlyMap<string, string>>(new Map());
-  const chapters = useMemo(() => {
+  const groups = useMemo(() => {
     if (events === null) return [];
-    const kept = keepKeys(buildTimeline(events, now), keys.current);
+    const kept = keepKeys(buildTimeline(events), keys.current);
     keys.current = kept.memory;
-    return kept.chapters;
-  }, [events, now]);
+    return kept.groups;
+  }, [events]);
   // Each event carries its task's current facts; the newest loaded event speaks for the task.
   const tasks = useMemo(() => factsOf(events ?? []), [events]);
   const onToggle = (group: ActivityGroup) => setExpanded((current) => toggleGroup(group, current));
@@ -364,20 +353,16 @@ export function ActivityTimeline({
     body = (
       <>
         <KeepScroll version={events}>
-          {chapters.map((chapter) => (
-            <Chapter key={chapter.key} chapter={chapter}>
-              {chapter.groups.map((group) => (
-                <Group
-                  key={group.key}
-                  group={group}
-                  task={group.taskId === null ? undefined : tasks.get(group.taskId)}
-                  open={isOpen(group, expanded)}
-                  onToggle={onToggle}
-                  now={now}
-                  leading={leading}
-                />
-              ))}
-            </Chapter>
+          {groups.map((group) => (
+            <Group
+              key={group.key}
+              group={group}
+              task={group.taskId === null ? undefined : tasks.get(group.taskId)}
+              open={isOpen(group, expanded)}
+              onToggle={onToggle}
+              now={now}
+              leading={leading}
+            />
           ))}
         </KeepScroll>
         <End events={events} hasMore={hasMore} capped={capped} loadingOlder={loadingOlder} olderFailed={olderFailed} onLoadOlder={onLoadOlder} />

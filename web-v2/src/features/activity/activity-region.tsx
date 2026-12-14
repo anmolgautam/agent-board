@@ -5,6 +5,8 @@ interface Props {
   children: ReactNode;
 }
 
+const feedFocusTarget = '[role="alert"] button, a.a-title, [data-anchor]';
+
 interface FocusSnapshot {
   element: Element;
   group: string | undefined;
@@ -25,14 +27,14 @@ export class ActivityRegion extends Component<Props> {
     if (!snapshot || !root) return;
     if (snapshot.element === root && document.activeElement === root && previous.busy && !this.props.busy) {
       // The region held focus while the first window was loading.
-      root.querySelector<HTMLElement>('[role="alert"] button, .a-h')?.focus();
+      root.querySelector<HTMLElement>(feedFocusTarget)?.focus();
       return;
     }
     if (snapshot.element.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
     const group = snapshot.group === undefined ? undefined : [...root.querySelectorAll<HTMLElement>("[data-anchor-group]")]
       .find((node) => node.dataset.anchorGroup === snapshot.group);
     const target = group?.querySelector<HTMLElement>(".a-more") ?? group?.querySelector<HTMLElement>("a.a-title, [data-anchor]")
-      ?? root.querySelector<HTMLElement>('[role="alert"] button, .a-h') ?? root;
+      ?? root.querySelector<HTMLElement>(feedFocusTarget) ?? root;
     target.focus();
   }
 

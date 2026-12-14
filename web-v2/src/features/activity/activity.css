@@ -9,20 +9,9 @@
 }
 .act .mono { font-size: var(--fs-12); font-variant-numeric: tabular-nums; letter-spacing: 0; }
 
-/* Chapters */
-.a-chapter + .a-chapter { margin-top: 40px; }
-.a-h {
-  position: sticky; top: var(--sticky-top, 0); z-index: 2;
-  display: flex; align-items: baseline; gap: 10px;
-  margin: 0; padding: 12px 0 8px;
-  background: var(--canvas);
-  font-size: var(--fs-18); line-height: 1.25; font-weight: 600; letter-spacing: -0.012em;
-}
-.a-h-detail { font-weight: 400; color: var(--t3); }
-
 /* Groups */
 .a-group { padding: 14px 0; border-top: 1px solid var(--hair); }
-.a-h + .a-group { border-top: 0; }
+.a-group:first-child { border-top: 0; }
 .a-head { display: grid; grid-template-columns: 16px minmax(0, auto) auto 1fr; align-items: center; column-gap: 10px; min-height: 24px; }
 .a-lead { display: inline-grid; place-items: center; width: 16px; height: 16px; color: var(--t3); }
 .a-blank { width: 4px; height: 4px; border-radius: var(--radius-row); background: var(--hair-2); }
@@ -46,17 +35,13 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 
 /* Events */
 .a-evs { margin: 0; padding: 0; list-style: none; }
-.a-ev { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; margin: 8px 0 0 26px; }
-.act .a-av {
-  width: 20px; height: 20px; border-radius: var(--radius-row);
-  font-family: inherit; font-size: var(--fs-12); font-weight: 600; letter-spacing: -0.04em;
-}
+.a-ev { display: grid; grid-template-columns: var(--feed-avatar-size) minmax(0, 1fr) auto; column-gap: 10px; align-items: center; margin: 8px 0 0 26px; }
 .a-av-sys { color: var(--t3); }
 .a-av-sys .a-ico { width: 12px; height: 12px; }
 .a-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t2); }
 .a-line b { color: var(--t1); font-weight: 600; }
 .a-sha { color: var(--t2); }
-.a-age { color: var(--t3); text-align: right; }
+.a-age { color: var(--t3); text-align: right; white-space: nowrap; }
 /* The snippet is the shared Markdown renderer, clamped to two lines; inside a muted snippet every block reads at
    the snippet's size, so a heading cannot break the clamp height or outshout the row. */
 .a-snip { grid-column: 2 / 4; max-width: 64ch; margin-top: 4px; font-size: var(--fs-13); line-height: 1.5; color: var(--t2); }
@@ -71,22 +56,21 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 .a-link { border: 0; padding: 0; background: none; font: inherit; color: var(--t2); cursor: pointer; text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
 .a-link:hover { color: var(--t1); }
 .a-sentinel { height: 1px; }
-.a-show { display: block; margin: 10px 0 0 58px; font-size: var(--fs-12); }
+.a-show { display: block; margin: 10px 0 0 60px; font-size: var(--fs-12); }
 .a-stale { margin: 0 0 16px; font-size: var(--fs-12); color: var(--t2); }
 .a-empty { margin: 0; padding: 12px 0; color: var(--t3); }
 
 /* Loading: quiet bars, no spinner. */
 .a-skel { border-radius: var(--radius-row); background: var(--s3); }
-.a-skel-h { width: 120px; height: 18px; margin: 12px 0 16px; }
 .a-skel-title { width: 46%; height: 12px; margin-left: 26px; }
-.a-skel-line { width: 64%; height: 12px; margin: 12px 0 0 58px; }
+.a-skel-line { width: 64%; height: 12px; margin: 12px 0 0 60px; }
 
 @media (max-width: 1023px) {
   .act { margin-inline: 0; padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
   .a-head { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .a-head .a-id { display: none; }
   .a-ev { margin-left: 0; }
-  .a-show { margin-left: 32px; }
+  .a-show { margin-left: 34px; }
   .a-skel-title, .a-skel-line { margin-left: 0; }
 }
 

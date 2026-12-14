@@ -1,67 +1,38 @@
 import { describe, expect, it } from "vitest";
 import { at, ev, mockStory, NOW, withFacts } from "./fixtures";
 import {
-  ageLabel, buildTimeline, chapterOf, eventLine, factsOf, isOpen, keepKeys, mergePages, toggleGroup,
+  activityTimestamp, buildTimeline, eventLine, factsOf, isOpen, keepKeys, mergePages, toggleGroup,
 } from "./timeline";
 
 const iso = (date: Date) => date.toISOString();
 
-describe("chapterOf", () => {
-  it("puts the last 60 minutes in Now", () => {
-    expect(chapterOf(iso(at(12, 1)), NOW).kind).toBe("now");
-    expect(chapterOf(iso(at(13, 0)), NOW).kind).toBe("now");
-    expect(chapterOf(iso(at(12, 0)), NOW).kind).toBe("today");
+describe("activityTimestamp", () => {
+  it("shows exact local time today, even at midnight", () => {
+    expect(activityTimestamp(iso(at(12, 59)), NOW)?.label).toBe("12:59");
+    expect(activityTimestamp(iso(at(0, 0)), NOW)?.label).toBe("00:00");
   });
 
-  it("treats a timestamp from the future as Now", () => {
-    expect(chapterOf(iso(at(13, 5)), NOW).kind).toBe("now");
+  it("names yesterday across midnight and gives older updates a date", () => {
+    expect(activityTimestamp(iso(at(23, 59, 12)), at(0, 20).getTime())?.label).toBe("Yesterday 23:59");
+    expect(activityTimestamp(iso(at(23, 59, 11)), NOW)?.label).toBe("11 Dec 23:59");
   });
 
-  it("names Earlier today, Yesterday and then the date", () => {
-    expect(chapterOf(iso(at(0, 1)), NOW)).toMatchObject({ kind: "today", label: "Earlier today" });
-    expect(chapterOf(iso(at(23, 59, 12)), NOW)).toMatchObject({ kind: "yesterday", label: "Yesterday" });
-    expect(chapterOf(iso(at(0, 0, 12)), NOW)).toMatchObject({ kind: "yesterday" });
-    expect(chapterOf(iso(at(23, 59, 11)), NOW)).toMatchObject({ kind: "date", label: "Friday 11 December" });
+  it("includes the year when needed and the full date, seconds and zone in the title", () => {
+    const stamp = activityTimestamp(iso(new Date(2025, 11, 31, 9, 0)), NOW);
+    expect(stamp?.label).toBe("31 Dec 2025 09:00");
+    expect(stamp?.title).toMatch(/^31 December 2025.*09:00:00 .+$/);
   });
 
-  it("adds the year only for another year", () => {
-    expect(chapterOf(iso(new Date(2025, 11, 31, 9, 0)), NOW).label).toBe("Wednesday 31 December 2025");
-  });
-
-  it("keeps Now across midnight, then falls back to Yesterday", () => {
-    const justAfterMidnight = at(0, 20).getTime();
-    expect(chapterOf(iso(at(23, 50, 12)), justAfterMidnight).kind).toBe("now");
-    expect(chapterOf(iso(at(23, 10, 12)), justAfterMidnight).kind).toBe("yesterday");
-  });
-
-  it("gives each chapter a stable key", () => {
-    expect(chapterOf(iso(at(9, 0)), NOW).key).toBe("today");
-    expect(chapterOf(iso(at(9, 0, 10)), NOW).key).toBe("2026-12-10");
+  it("does not manufacture a time when the event date is invalid", () => {
+    expect(activityTimestamp("invalid", NOW)).toBeNull();
   });
 });
 
 describe("buildTimeline", () => {
-  it("builds the mock's chapters in order", () => {
-    const chapters = buildTimeline(mockStory(), NOW);
-    expect(chapters.map((chapter) => chapter.label)).toEqual(["Now", "Earlier today", "Yesterday", "Thursday 10 December"]);
-  });
-
-  it("shows a time range for Now and Earlier today, and the date for Yesterday", () => {
-    const [now, today, yesterday, older] = buildTimeline(mockStory(), NOW);
-    expect(now?.detail).toBe("12:40 to 12:58");
-    expect(today?.detail).toBe("09:40 to 11:52");
-    expect(yesterday?.detail).toBe("Saturday 12 December");
-    expect(older?.detail).toBeNull();
-  });
-
-  it("shows one time when a chapter has a single moment", () => {
-    const [chapter] = buildTimeline([ev("post", "T1", at(12, 30), { text: "x" })], NOW);
-    expect(chapter?.detail).toBe("12:30");
-  });
-
-  it("groups consecutive events of one task under one header", () => {
-    const [now] = buildTimeline(mockStory(), NOW);
-    expect(now?.groups.map((group) => [group.taskId, group.events.length])).toEqual([
+  it("preserves the feed order across all runs", () => {
+    const events = mockStory();
+    expect(buildTimeline(events).flatMap((group) => group.events)).toEqual(events);
+    expect(buildTimeline(events).slice(0, 4).map((group) => [group.taskId, group.events.length])).toEqual([
       ["T256", 1], ["T251", 3], ["T254", 1], ["T232", 3],
     ]);
   });
@@ -72,8 +43,7 @@ describe("buildTimeline", () => {
       ev("post", "T2", at(12, 40), { text: "b" }),
       ev("post", "T1", at(12, 30), { text: "c" }),
     ];
-    const [chapter] = buildTimeline(events, NOW);
-    expect(chapter?.groups.map((group) => group.taskId)).toEqual(["T1", "T2", "T1"]);
+    expect(buildTimeline(events).map((group) => group.taskId)).toEqual(["T1", "T2", "T1"]);
   });
 
   it("keeps room events (no task) together under the board", () => {
@@ -82,30 +52,27 @@ describe("buildTimeline", () => {
       ev("post", null, at(12, 40), { text: "b" }),
       ev("post", "T1", at(12, 30), { text: "c" }),
     ];
-    const [chapter] = buildTimeline(events, NOW);
-    expect(chapter?.groups.map((group) => [group.taskId, group.events.length])).toEqual([[null, 2], ["T1", 1]]);
+    expect(buildTimeline(events).map((group) => [group.taskId, group.events.length])).toEqual([[null, 2], ["T1", 1]]);
   });
 
-  it("splits one task's run where the chapter changes", () => {
-    const events = [ev("post", "T1", at(12, 30), { text: "a" }), ev("post", "T1", at(11, 30), { text: "b" })];
-    const chapters = buildTimeline(events, NOW);
-    expect(chapters.map((chapter) => chapter.groups.length)).toEqual([1, 1]);
+  it("keeps one task's consecutive updates together across days", () => {
+    const events = [ev("post", "T1", at(12, 30), { text: "a" }), ev("post", "T1", at(11, 30, 12), { text: "b" })];
+    expect(buildTimeline(events).map((group) => group.events)).toEqual([events]);
   });
 
   it("keeps the newest event first inside a group", () => {
-    const [now] = buildTimeline(mockStory(), NOW);
-    const t251 = now?.groups[1];
+    const t251 = buildTimeline(mockStory())[1];
     expect(t251?.events.map((event) => event.type)).toEqual(["verdict", "review.request", "post"]);
   });
 
-  it("gives chapters unique keys even when the feed's times step backwards", () => {
+  it("gives runs unique keys even when the feed's times step backwards", () => {
     const events = [ev("post", "T1", at(12, 50), { text: "a" }), ev("post", "T2", at(11, 0), { text: "b" }), ev("post", "T3", at(12, 55), { text: "c" })];
-    const keys = buildTimeline(events, NOW).map((chapter) => chapter.key);
+    const keys = buildTimeline(events).map((group) => group.key);
     expect(new Set(keys).size).toBe(keys.length);
   });
 
-  it("returns no chapters for no events", () => {
-    expect(buildTimeline([], NOW)).toEqual([]);
+  it("returns no groups for no events", () => {
+    expect(buildTimeline([])).toEqual([]);
   });
 });
 
@@ -113,21 +80,19 @@ describe("grouping across a page boundary", () => {
   const page1 = [ev("post", "T9", at(12, 50), { text: "a" }), ev("post", "T7", at(12, 45), { text: "b" })];
   const page2 = [ev("post", "T7", at(12, 40), { text: "c" }), ev("post", "T7", at(12, 35), { text: "d" })];
 
-  it("joins the run when the next page continues the same task and chapter", () => {
-    const [chapter] = buildTimeline(mergePages([page1, page2]), NOW);
-    expect(chapter?.groups.map((group) => [group.taskId, group.events.length])).toEqual([["T9", 1], ["T7", 3]]);
+  it("joins the run when the next page continues the same task", () => {
+    expect(buildTimeline(mergePages([page1, page2])).map((group) => [group.taskId, group.events.length])).toEqual([["T9", 1], ["T7", 3]]);
   });
 
-  it("does not join across a chapter change at the boundary", () => {
-    const older = [ev("post", "T7", at(11, 40), { text: "c" })];
-    const chapters = buildTimeline(mergePages([page1, older]), NOW);
-    expect(chapters.map((chapter) => chapter.groups.at(-1)?.events.length)).toEqual([1, 1]);
+  it("joins the run across both a day and a page boundary", () => {
+    const older = [ev("post", "T7", at(11, 40, 12), { text: "c" })];
+    expect(buildTimeline(mergePages([page1, older])).map((group) => group.events.length)).toEqual([1, 2]);
   });
 
   it("keeps a group's key when newer events arrive on top", () => {
-    const before = buildTimeline(mergePages([page1, page2]), NOW)[0]?.groups[1]?.key;
+    const before = buildTimeline(mergePages([page1, page2]))[1]?.key;
     const fresh = [ev("post", "T9", at(12, 55), { text: "new" })];
-    const after = buildTimeline(mergePages([fresh, page1, page2]), NOW)[0]?.groups[1]?.key;
+    const after = buildTimeline(mergePages([fresh, page1, page2]))[1]?.key;
     expect(before).toBeDefined();
     expect(after).toBe(before);
   });
@@ -136,37 +101,38 @@ describe("grouping across a page boundary", () => {
 describe("keepKeys", () => {
   const page1 = [ev("post", "T9", at(12, 50), { text: "a" }), ev("post", "T7", at(12, 45), { text: "b" })];
   const page2 = [ev("post", "T7", at(12, 40), { text: "c" }), ev("post", "T7", at(12, 35), { text: "d" })];
-  const keysOf = (chapters: ReturnType<typeof buildTimeline>) => chapters.flatMap((chapter) => chapter.groups.map((group) => group.key));
+  const keysOf = (groups: ReturnType<typeof buildTimeline>) => groups.map((group) => group.key);
 
   it("keeps the key of a group that grows on top", () => {
-    const first = keepKeys(buildTimeline(page1, NOW), new Map());
+    const first = keepKeys(buildTimeline(page1), new Map());
     const fresh = [ev("post", "T9", at(12, 55), { text: "new" })];
-    const next = keepKeys(buildTimeline(mergePages([fresh, page1]), NOW), first.memory);
-    expect(next.chapters[0]?.groups[0]?.events).toHaveLength(2);
-    expect(keysOf(next.chapters)).toEqual(keysOf(first.chapters));
+    const next = keepKeys(buildTimeline(mergePages([fresh, page1])), first.memory);
+    expect(next.groups[0]?.events).toHaveLength(2);
+    expect(keysOf(next.groups)).toEqual(keysOf(first.groups));
   });
 
   it("keeps the key of a group that grows from an older page", () => {
-    const first = keepKeys(buildTimeline(page1, NOW), new Map());
-    const next = keepKeys(buildTimeline(mergePages([page1, page2]), NOW), first.memory);
-    expect(next.chapters[0]?.groups[1]?.events).toHaveLength(3);
-    expect(keysOf(next.chapters)).toEqual(keysOf(first.chapters));
+    const first = keepKeys(buildTimeline(page1), new Map());
+    const next = keepKeys(buildTimeline(mergePages([page1, page2])), first.memory);
+    expect(next.groups[1]?.events).toHaveLength(3);
+    expect(keysOf(next.groups)).toEqual(keysOf(first.groups));
   });
 
   it("gives a fresh key to the second half of a run that split", () => {
     const run = [ev("post", "T7", at(12, 20), { text: "a" }), ev("post", "T7", at(11, 50), { text: "b" })];
-    const first = keepKeys(buildTimeline(run, at(12, 30).getTime()), new Map());
-    expect(keysOf(first.chapters)).toHaveLength(1);
-    const later = keepKeys(buildTimeline(run, NOW), first.memory);
-    const keys = keysOf(later.chapters);
-    expect(keys).toHaveLength(2);
-    expect(new Set(keys).size).toBe(2);
-    expect(keys).toContain(keysOf(first.chapters)[0]);
+    const first = keepKeys(buildTimeline(run), new Map());
+    expect(keysOf(first.groups)).toHaveLength(1);
+    const between = ev("post", "T5", at(12, 10), { text: "another task" });
+    const later = keepKeys(buildTimeline([run[0]!, between, run[1]!]), first.memory);
+    const keys = keysOf(later.groups);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(3);
+    expect(keys).toContain(keysOf(first.groups)[0]);
   });
 
   it("remembers only the events it was given", () => {
-    const first = keepKeys(buildTimeline(mergePages([page1, page2]), NOW), new Map());
-    const next = keepKeys(buildTimeline(page1, NOW), first.memory);
+    const first = keepKeys(buildTimeline(mergePages([page1, page2])), new Map());
+    const next = keepKeys(buildTimeline(page1), first.memory);
     expect(next.memory.size).toBe(page1.length);
   });
 });
@@ -183,26 +149,14 @@ describe("mergePages", () => {
 describe("isOpen and toggleGroup", () => {
   it("opens a group and keeps it open when it grows on either end", () => {
     const events = [ev("post", "T1", at(12, 50), { text: "a" }), ev("post", "T1", at(12, 40), { text: "b" })];
-    const [group] = buildTimeline(events, NOW)[0]?.groups ?? [];
+    const [group] = buildTimeline(events);
     if (group === undefined) throw new Error("no group");
     const opened = toggleGroup(group, new Set());
     expect(isOpen(group, opened)).toBe(true);
-    const grown = buildTimeline([ev("post", "T1", at(12, 55), { text: "new" }), ...events, ev("post", "T1", at(12, 30), { text: "old" })], NOW)[0]?.groups[0];
+    const grown = buildTimeline([ev("post", "T1", at(12, 55), { text: "new" }), ...events, ev("post", "T1", at(12, 30), { text: "old" })])[0];
     if (grown === undefined) throw new Error("no group");
     expect(isOpen(grown, opened)).toBe(true);
     expect(isOpen(grown, toggleGroup(grown, opened))).toBe(false);
-  });
-});
-
-describe("ageLabel", () => {
-  it("is relative today and a clock time before today", () => {
-    expect(ageLabel(iso(at(12, 59, 13)), NOW)).toBe("1m");
-    expect(ageLabel(iso(new Date(NOW - 20_000)), NOW)).toBe("now");
-    expect(ageLabel(iso(at(12, 58)), NOW)).toBe("2m");
-    expect(ageLabel(iso(at(11, 52)), NOW)).toBe("1h");
-    expect(ageLabel(iso(at(9, 58)), NOW)).toBe("3h");
-    expect(ageLabel(iso(at(18, 40, 12)), NOW)).toBe("18:40");
-    expect(ageLabel(iso(at(13, 5)), NOW)).toBe("now");
   });
 });
 
