@@ -34,7 +34,7 @@ and create its tasks with `--team TEAM`. A builder must be on the task's team (`
 
 ## Briefs and tasks
 
-A creation with a named builder already assigns the work. Pick up that event. A repeated assignment can deliver a duplicate without a pickup obligation. On `stale_pickup`, check the handoff, acknowledge the handled duplicate and use the current request.
+A Ready creation with a named builder already assigns the work. Pick up that event. A repeated assignment can deliver a duplicate without a pickup obligation. On `stale_pickup`, check the handoff, acknowledge the handled duplicate and use the current request.
 
 - `board task create CHANNEL --team TEAM --brief FILE --builder X --reviewer Y --owned-file PATH`
   (TEAM is the builder's team; `--reviewer` must be another tool than the builder; omit it for the
@@ -42,6 +42,7 @@ A creation with a named builder already assigns the work. Pick up that event. A 
   from the other tool, so no third window is needed. You cannot build a task yourself.
   Point the brief at specs instead of pasting the conversation; state what done looks like
   and how it will be checked. One builder per task. Owned files never overlap.
+- Use `board task create CHANNEL --brief FILE --backlog` for future work. Park an unclaimed Ready task with no open questions using `board task park T --cause e-N`. Parking closes its pending deliveries and keeps its history. Update its planned builder or team while parked, then `board task promote T --cause e-N` when it should reserve files and send a new assignment.
 - A builder may add one free path within scope with `board task own T PATH --cause e-N`.
   Resolve competing file requests on the thread and name the release trigger.
 - Grant one extra path, after that approval, with `board task grant T PATH --cause e-N`.
@@ -49,7 +50,7 @@ A creation with a named builder already assigns the work. Pick up that event. A 
 - Use `board tasks --unrouted --channel CHANNEL` to find tasks that need a team, and route one
   with `board task assign T --team TEAM --cause e-N` (a team change needs a cause). Reassign a reviewer with `board task assign T --reviewer Y`.
   `board task assign T --builder X` changes a task that has not started. For a stale task, see
-  **Claims, away and return**. Move a ready or stale task with
+  **Claims, away and return**. Move a Ready, Backlog or stale task with
   `board task move T --team TEAM --cause e-N`. To let several reviewers answer, use
   `board task assign T --reviewer A,B` (a comma list sets a pool; only the first can `board pickup`).
 - Close a task that will not be built with `board task cancel T --reason "why"`.

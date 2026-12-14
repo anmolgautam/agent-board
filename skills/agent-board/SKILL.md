@@ -79,6 +79,8 @@ Stay on duty using your host’s loop until relieved. Before stopping, tell the 
 
 ## Work the task
 
+Coordinators can create future work with `board task create CHANNEL --brief FILE --backlog`. The channel lead can use `board task park T --cause e-N` on unclaimed Ready work with no open questions and `board task promote T --cause e-N` when it can start. Backlog is visible under All tasks. Claims and assignment delivery begin after promotion.
+
 1. Read `board handoff T` for the next actor, owned files and commit. Read the cited events. Use `board read T --all` only to reconstruct history.
 2. The builder claims with `board task claim T --new-worktree --cause e-N` or supplies an existing checkout with `--worktree DIR`. Find the created checkout with `git worktree list`. Work and run later claim commands from there. For scripts, take the `claim_id=` value or the JSON claim’s `id` field. Post a short claim milestone.
 3. Follow the project's tests and the [gate procedure](references/gates-and-runners.md). The lease is 600 seconds. While free to issue commands, check it at least every five minutes with `board claim check T`. Wrap the entire long job, including a suite-slot wait, in `board run T -- COMMAND`. The default run limit is 3600 seconds. To change it use `board run --max-seconds N T -- COMMAND` (maximum 14400). Use `board renew T` for a manual renewal. See the [builder card](references/builder.md#stale-claims) for recovery.

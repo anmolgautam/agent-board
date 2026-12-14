@@ -14,7 +14,7 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 | Coordinator | `listen` block until mail or timeout · `wait` inspect pending actions, raw mail, or follow new deliveries · `team take` take the team's coordinator role |
 | Coordinator | `task create` publish a brief (`--backlog` files it for later without an assignment) · `task assign` route a ready task or select a reviewer |
 | Lead | `lead take` take the channel lead role (`coordinator take` is its compatibility spelling) · `team create` register a team |
-| Lead | `task park T --cause e-N` move an unclaimed Ready task with no open questions into Backlog · `task promote T --cause e-N` return it to Ready without assigning it · `task move` transfer a ready or stale task to another team · `task grant` grant a free path · `task cancel` abandon an unfinished task with a reason |
+| Lead | `task park T --cause e-N` move an unclaimed Ready task with no open questions into Backlog · `task promote T --cause e-N` return it to Ready without assigning it · `task move` transfer a Ready, Backlog or stale task to another team · `task grant` grant a free path · `task cancel` abandon an unfinished task with a reason |
 | Lead | `decision ask` request an owner ruling · `decision answer` record the owner's words · `review accept` accept a pool member's reviewed delta |
 | Lead | `task pr` record the PR and reviewed head · `task merged` verify ancestry and close after a PR merge · `task done` record the merged commit with its passing verdict |
 | Control-channel lead | `wake approve` authorize a Codex or Claude terminal window's wake handshake |
