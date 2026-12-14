@@ -49,7 +49,7 @@ export interface Replay {
   bands: Band[];
   /** Earlier steps left out by the cap. */
   omitted: number;
-  /** The brief's time, for "time since brief", even when the brief itself is past the cap. */
+  /** The brief's time, for "time since brief"; empty when the created event is not loaded. */
   startAt: string;
 }
 
@@ -265,5 +265,5 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
     const to = end - omitted;
     if (to >= 0 && to >= from) bands.push({ round: index + 1, from, to });
   });
-  return { steps, bands, omitted, startAt: events.find(isStep)?.at ?? "" };
+  return { steps, bands, omitted, startAt: events.find((event) => event.type === "created")?.at ?? "" };
 }

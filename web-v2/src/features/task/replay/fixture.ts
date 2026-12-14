@@ -20,4 +20,3 @@ export function story(): BoardEvent[] {
     { id: "e-12", type: "merge", at: at(262), author: "claude-lead", sha: "9d1e6a0dddd", text: "Merged." },
   ];
 }
-

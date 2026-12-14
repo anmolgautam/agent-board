@@ -12,8 +12,9 @@ export function dayClock(iso: string, nowMs: number, timeZone?: string): string 
   return `${label} ${clock}`;
 }
 
-/** Time since the brief: "start", "9m in", "4h 22m in", "2d 3h in". */
+/** Time since the brief: "start", "9m in", "4h 22m in", "2d 3h in". Empty when the brief's time is unknown. */
 export function sinceBrief(startIso: string, atIso: string): string {
+  if (startIso === "") return "";
   const minutes = Math.round((Date.parse(atIso) - Date.parse(startIso)) / 60_000);
   if (!Number.isFinite(minutes) || minutes <= 0) return "start";
   if (minutes < 60) return `${minutes}m in`;

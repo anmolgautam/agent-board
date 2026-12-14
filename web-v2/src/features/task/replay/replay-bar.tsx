@@ -25,7 +25,7 @@ function Glyph({ kind }: { kind: "play" | "pause" | "prev" | "next" }): ReactEle
   );
 }
 
-/** Keys the replay owns: only while focus is inside it or nowhere, and never a modified key or a typed one. */
+/** Keys the replay owns: only while focus is inside it, so the page keeps its own scrolling; never a modified key or a typed one. */
 function useReplayKeys(root: React.RefObject<HTMLElement | null>, control: ReplayControl): void {
   const held = useRef(control);
   held.current = control;
@@ -33,7 +33,7 @@ function useReplayKeys(root: React.RefObject<HTMLElement | null>, control: Repla
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
-      if (target !== null && target !== document.body && !root.current?.contains(target)) return;
+      if (target === null || !root.current?.contains(target)) return;
       if (target?.closest("input, textarea, select, [contenteditable]") != null) return;
       const live = held.current;
       if (event.key === "ArrowRight") live.next();
@@ -98,7 +98,7 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
         </div>
         <div className="task-replay-when">
           <span className="task-mono task-replay-clock">{clock}</span>
-          <span className="task-mono">{elapsed}</span>
+          {elapsed !== "" && <span className="task-mono">{elapsed}</span>}
         </div>
       </div>
       <div

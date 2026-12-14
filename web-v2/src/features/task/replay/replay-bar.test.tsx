@@ -83,13 +83,17 @@ describe("ReplayBar", () => {
     expect(now()).toBe(12);
   });
 
-  it("also answers the arrow keys while nothing is focused, but not a key with a modifier or typed into a field", () => {
+  it("answers keys only while focus is inside the replay, so the page still scrolls", () => {
     render(<><Harness /><input aria-label="note" /></>);
-    fireEvent.keyDown(document.body, { key: "ArrowLeft" });
-    expect(now()).toBe(11);
-    fireEvent.keyDown(document.body, { key: "ArrowLeft", metaKey: true });
-    expect(now()).toBe(11);
-    fireEvent.keyDown(screen.getByLabelText("note"), { key: "ArrowLeft" });
+    for (const key of [" ", "Home", "End", "ArrowLeft"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      expect(event.defaultPrevented, key).toBe(false);
+    }
+    expect(now()).toBe(12);
+    fireEvent.keyDown(slider(), { key: "ArrowLeft", metaKey: true });
+    expect(now()).toBe(12);
+    fireEvent.keyDown(slider(), { key: "ArrowLeft" });
     expect(now()).toBe(11);
   });
 
@@ -146,6 +150,16 @@ describe("ReplayBar", () => {
     expect(now()).toBe(6);
     fireEvent.pointerDown(scrub, { clientX: 5000, pointerId: 1 });
     expect(now()).toBe(12);
+  });
+
+  it("measures time since the brief from the created event, and omits it when the brief is past the cap", () => {
+    const events = story();
+    const many = [events[0], ...Array.from({ length: 510 }, (_, index) => ({ id: `p-${index}`, type: "post" as const, at: at(index + 1), author: "a", text: "x" }))];
+    const { unmount } = render(<Harness events={many} />);
+    expect(screen.getByText("8h 30m in")).toBeTruthy();
+    unmount();
+    render(<Harness events={many.slice(1)} />);
+    expect(screen.queryByText(/ in$/)).toBeNull();
   });
 
   it("says when the cap left earlier steps out", () => {
