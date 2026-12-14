@@ -86,12 +86,10 @@ afterEach(() => {
   wakeRoster.value = false;
 });
 
-it("lists active and inactive agents with visible work, identity, last seen and capped unread", () => {
+it("lists active and inactive agents with identity, last seen and capped unread", () => {
   render(<AgentsTab />);
   const inactive = screen.getByRole("region", { name: "Inactive" });
   expect(within(inactive).getByText("eli")).toBeTruthy();
-  expect(screen.getByText(/Release layout/)).toBeTruthy();
-  expect(screen.getByText("T8")).toBeTruthy();
   expect(screen.getByText("99+")).toBeTruthy();
   expect(screen.getByText("bea").closest("li")?.querySelector("time")?.dateTime).toBe("2026-12-06T08:30:00Z");
 });
@@ -286,4 +284,15 @@ it("shares the header's left edge: 48 px on desktop, 16 px on a phone, never cen
   expect(base).toMatch(/padding-inline:\s*48px/);
   expect(base).not.toMatch(/margin-inline:\s*auto/);
   expect(css).toMatch(/@media \(max-width: 1023px\)\s*\{\s*\.agents-tab\s*\{[^}]*padding-inline:\s*16px/);
+});
+
+it("shows no per-row claims or reviews list and leaves no empty column", () => {
+  render(<AgentsTab />);
+  expect(screen.queryByText(/Release layout/)).toBeNull();
+  expect(screen.queryByText(/Claim\s/)).toBeNull();
+  expect(screen.queryByText("No open claims or reviews")).toBeNull();
+  expect(document.querySelector(".agent-work")).toBeNull();
+  expect(css).not.toMatch(/agent-work/);
+  const wide = /@container agents \(min-width: 47rem\)\s*\{[^}]*grid-template-columns:\s*([^;]*);/s.exec(css)?.[1] ?? "";
+  expect(wide.trim().split(/\)\s+/).length).toBe(3);
 });

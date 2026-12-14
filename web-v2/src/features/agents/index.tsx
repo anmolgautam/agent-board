@@ -1,5 +1,4 @@
 import { TaskLink } from "../../components/ui/task-link";
-import { BoardText } from "../../components/ui/board-text";
 import { AgentName } from "../../components/ui/agent-name";
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { Avatar } from "../../components/ui/avatar";
@@ -139,18 +138,6 @@ function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["t
             : "—"}
         </p>
         <AgentWake wake={agent.wake} />
-      </div>
-      <div className="agent-work">
-        {agent.claims.map(({ task, title }) => (
-          <p key={task}>Claim <TaskId id={task} taskHref={taskHref} /> · <BoardText text={title} /></p>
-        ))}
-        {agent.reviews_owed.map(({ task, request_event }) => (
-          <p key={request_event}>Review <TaskId id={task} taskHref={taskHref} /></p>
-        ))}
-        {agent.claims_more && <p className="agent-meta">More claims</p>}
-        {agent.reviews_more && <p className="agent-meta">More reviews</p>}
-        {!agent.claims.length && !agent.reviews_owed.length && !agent.claims_more && !agent.reviews_more
-          && <p className="agent-meta">No open claims or reviews</p>}
       </div>
       <p className="agent-unread">
         <span className="font-mono" data-unread={agent.unread.count > 0}>
