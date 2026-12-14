@@ -1,10 +1,12 @@
 import { useId, useState, type ReactElement, type ReactNode } from "react";
 import { Link, type View } from "../../app/router";
+import { LivePill } from "../../components/live-pill";
 import { Avatar } from "../../components/ui/avatar";
 import type { TaskSummary } from "../../data";
 import { readStored, storeChoice } from "../../shell-size";
 import { allTasksSearch, DEFAULT_QUERY } from "../all-tasks/query";
 import { Glyph, type GlyphName } from "./glyphs";
+import { rowActivity } from "./live";
 import { laneSections, rowFacts, type LaneGroup, type LaneSection, type TaskFilter } from "./model";
 import "./lane.css";
 
@@ -56,6 +58,7 @@ export const viewLink = (view: View) => ({ view, viewQuery: null, hash: "" });
 function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSummary; ctx: RowContext }): ReactElement {
   const facts = rowFacts(section.key, task, ctx);
   const selected = task.id === ctx.selectedTaskId;
+  const live = section.key === "in_motion" ? rowActivity(task) : null;
   const lead =
     facts.kind === "glyph" || facts.kind === "merged" ? (
       <span className="ln-lead" aria-hidden="true">{ctx.glyph?.(task, facts.kind === "merged")}</span>
@@ -67,8 +70,8 @@ function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSumma
       <Link to={{ view: "workspace", taskId: task.id }} className="ln-row" data-nav-row="" data-task={task.id} data-group={section.key} data-owner={facts.kind === "ask" ? "" : undefined} aria-current={selected ? "true" : undefined}>
         {lead}
         <span className="ln-title">{task.title}</span>
-        <span className="ln-sub">
-          {facts.meta ? <span className="ln-meta">{facts.meta}</span> : null}
+        <span className="ln-sub" data-pill={live ? "" : undefined}>
+          {live ? <LivePill activity={live} now={ctx.now} /> : facts.meta ? <span className="ln-meta">{facts.meta}</span> : null}
           {facts.id ? <span className="ln-mono">{facts.id}</span> : null}
           {facts.age ? <span className="ln-mono ln-age">{facts.age}</span> : null}
         </span>

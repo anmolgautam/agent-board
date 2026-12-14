@@ -1,8 +1,10 @@
 import { SafeLink } from "../../components/markdown";
+import { LivePill, type LiveActivity } from "../../components/live-pill";
 import { AgentName } from "../../components/ui/agent-name";
 import type { ReactElement } from "react";
 import type { EventAttachment } from "../../data/types";
 import type { TaskDetail } from "./api-types";
+import { personActivity, type WithActivity } from "../lane/live";
 import { useMilestoneHref } from "./entries";
 import { CommitIcon, FileIcon, ImageIcon, MergeIcon } from "./icons";
 import { Person } from "./message";
@@ -48,7 +50,7 @@ export function filesOf(story: Story): FileRef[] {
 
 export interface PropertiesProps {
   taskId: string;
-  detail: TaskDetail;
+  detail: TaskDetail & WithActivity;
   /** The commit of the current review request, when it is loaded. */
   requestedCommit?: string;
   /** The newest pull request event, when it is loaded. */
@@ -58,17 +60,18 @@ export interface PropertiesProps {
   onOpenFile?: (file: FileRef) => void;
 }
 
-function PersonRow({ name, role }: { name: string; role: string }): ReactElement {
+function PersonRow({ name, role, live }: { name: string; role: string; live: LiveActivity | null }): ReactElement {
   return (
     <li className="task-prop-row" role="group" aria-label={`${role}: ${name}`}>
       <Person name={name} size="sm" />
       <AgentName name={name} />
       <span className="task-prop-note">{role}</span>
+      {live ? <LivePill activity={live} showName={false} /> : null}
     </li>
   );
 }
 
-function People({ detail }: { detail: TaskDetail }): ReactElement | null {
+function People({ detail }: { detail: TaskDetail & WithActivity }): ReactElement | null {
   const people = [
     { role: "Lead", name: detail.coordinator },
     { role: "Builder", name: detail.builder },
@@ -80,7 +83,7 @@ function People({ detail }: { detail: TaskDetail }): ReactElement | null {
       <h4>People</h4>
       <ul>
         {people.map((person) => (
-          <PersonRow key={person.role} name={person.name} role={person.role} />
+          <PersonRow key={person.role} name={person.name} role={person.role} live={personActivity(detail.activity, person.name)} />
         ))}
       </ul>
     </section>

@@ -4,11 +4,16 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { LiveActivity } from "../../components/live-pill";
+import type { TaskSummary } from "../../data";
 import { allTasksHref, DEFAULT_QUERY } from "../all-tasks/query";
 import { BUSY, CLEAR, LANE, NOW, task } from "./fixtures";
 import { Lane, LaneGroups } from "./lane";
 
 type Props = ComponentProps<typeof Lane>;
+
+/** A task as the API will serve it once it carries an activity list. */
+const withActivity = (row: TaskSummary, activity: readonly LiveActivity[]): TaskSummary => ({ ...row, activity } as TaskSummary);
 
 function setup(over: Partial<Props> = {}) {
   const props: Props = {
@@ -311,4 +316,34 @@ it("a phone header hides a view's count, as the mock does", () => {
   const css = readFileSync("src/features/lane/lane.css", "utf8");
   const phone = css.slice(css.indexOf("@media (max-width: 1023px)"));
   expect(phone).toMatch(/\.ab-ctx \.ab-detail \.ln-mono\s*\{[^}]*display:\s*none/);
+});
+
+it("shows the live pill on an In motion row, in place of the muted line, and keeps the age", () => {
+  const live = { agent: "codex-builder", phrase: "running the suite", source: "slot", freshness: "active", since: new Date(NOW.getTime() - 120_000).toISOString() } as const;
+  setup({ groups: [{ key: "in_motion", count: 2, preview: [
+    withActivity(task("T9", "Group results", "building", 3, { builder: "codex-builder" }), [live]),
+    task("T8", "No report yet", "building", 3, { builder: "codex-builder" }),
+  ] }] });
+  const rows = within(section("In motion")).getAllByRole("link").filter((link) => link.hasAttribute("data-task"));
+  const withPill = rows.find((row) => row.getAttribute("data-task") === "T9") as HTMLElement;
+  expect(within(withPill).getByLabelText("codex-builder: running the suite, 2 minutes")).toBeTruthy();
+  expect(within(withPill).getByText("3m")).toBeTruthy();
+  expect(withPill.querySelector(".ln-meta")).toBeNull();
+  const without = rows.find((row) => row.getAttribute("data-task") === "T8") as HTMLElement;
+  expect(without.querySelector(".live-pill")).toBeNull();
+  expect(within(without).getByText("codex-builder building")).toBeTruthy();
+});
+
+it("shows the pill only on In motion rows", () => {
+  const live = { agent: "codex-builder", phrase: "building", source: "claim", freshness: "active", since: null } as const;
+  setup({ groups: [{ key: "stuck", count: 1, preview: [withActivity(task("T7", "Stale claim", "stale", 90, { builder: "codex-builder" }), [live])] }] });
+  expect(document.querySelector(".live-pill")).toBeNull();
+});
+
+it("picks the reviewer's activity for a task in review", () => {
+  const builder = { agent: "codex-builder", phrase: "building", source: "claim", freshness: "active", since: null } as const;
+  const reviewer = { agent: "claude-lead", phrase: "reviewing 4e1c2a9", source: "review", freshness: "active", since: null } as const;
+  setup({ groups: [{ key: "in_motion", count: 1, preview: [withActivity(task("T6", "Review me", "in_review", 3, { builder: "codex-builder", reviewer: "claude-lead" }), [builder, reviewer])] }] });
+  expect(screen.getByLabelText("claude-lead: reviewing 4e1c2a9")).toBeTruthy();
+  expect(screen.queryByLabelText("codex-builder: building")).toBeNull();
 });

@@ -66,10 +66,16 @@ function useHidden(): boolean {
 }
 
 /** The soft pill for one agent's live work: sweep and breathing only while active and visible. */
-export function LivePill({ activity }: { activity: LiveActivity }): ReactElement {
+export function LivePill({ activity, showName = true, now: given }: {
+  activity: LiveActivity;
+  showName?: boolean;
+  /** A clock the caller already keeps (the lane's); without it the pill ticks by itself. */
+  now?: Date;
+}): ReactElement {
   const { agent, phrase, freshness, since } = activity;
   const timed = freshness !== "quiet" && since !== null;
-  const now = useTick(timed);
+  const ticked = useTick(timed && given === undefined);
+  const now = given ?? ticked;
   const hidden = useHidden();
   const time = timed ? elapsed(since, now) : "";
   const offset = (slotOf(agent) * STAGGER_MS) % 3600;
@@ -84,7 +90,7 @@ export function LivePill({ activity }: { activity: LiveActivity }): ReactElement
       aria-label={label}
     >
       <span className="live-pill-dot" aria-hidden="true" />
-      <span className="live-pill-name" aria-hidden="true">{agent}</span>
+      {showName ? <span className="live-pill-name" aria-hidden="true">{agent}</span> : null}
       <span className="live-pill-phrase" aria-hidden="true">{phrase}</span>
       {time ? <span className="live-pill-time" aria-hidden="true">{time}</span> : null}
     </span>

@@ -5,6 +5,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Properties } from "../features/task/properties";
+import type { TaskDetail } from "../features/task/api-types";
 import { elapsed, LivePill, type LiveActivity } from "./live-pill";
 
 const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "live-pill.css"), "utf8");
@@ -83,4 +85,25 @@ it("formats elapsed time", () => {
   expect([elapsed(ago(5), now), elapsed(ago(95), now), elapsed(ago(3700), now), elapsed(ago(2 * 86_400), now)]).toEqual(["5s", "1m", "1h", "2d"]);
   expect(elapsed(null, now)).toBe("");
   expect(elapsed("nonsense", now)).toBe("");
+});
+
+it("hides the name when asked, for places that already show it", () => {
+  render(<LivePill activity={running} showName={false} />);
+  expect(document.querySelector(".live-pill-name")).toBeNull();
+  expect(screen.getByLabelText("codex-builder: running the suite, 2 minutes")).toBeTruthy();
+});
+
+it("puts a pill beside each person in the task rail who has an activity", () => {
+  const detail = {
+    coordinator: "claude-lead", builder: "codex-builder", reviewer: "claude-reviewer", current_verdict: null,
+    activity: [running, { ...running, agent: "claude-reviewer", phrase: "reviewing 4e1c2a9", source: "review" }],
+  } as unknown as TaskDetail;
+  render(<Properties taskId="T9" detail={detail} files={[]} />);
+  const people = screen.getByRole("region", { name: "People" });
+  const builder = screen.getByRole("group", { name: "Builder: codex-builder" });
+  expect(builder.querySelector(".live-pill")?.getAttribute("aria-label")).toBe("codex-builder: running the suite, 2 minutes");
+  expect(builder.querySelector(".live-pill-name")).toBeNull();
+  expect(screen.getByRole("group", { name: "Reviewer: claude-reviewer" }).querySelector(".live-pill")).toBeTruthy();
+  expect(screen.getByRole("group", { name: "Lead: claude-lead" }).querySelector(".live-pill")).toBeNull();
+  expect(people).toBeTruthy();
 });
