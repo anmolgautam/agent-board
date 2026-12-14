@@ -72,8 +72,8 @@ function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSumma
         <span className="ln-title">{task.title}</span>
         <span className="ln-sub" data-pill={live ? "" : undefined}>
           {live ? <LivePill activity={live} now={ctx.now} /> : facts.meta ? <span className="ln-meta">{facts.meta}</span> : null}
-          {facts.id ? <span className="ln-mono">{facts.id}</span> : null}
-          {facts.age ? <span className="ln-mono ln-age">{facts.age}</span> : null}
+          {facts.id && !live ? <span className="ln-mono">{facts.id}</span> : null}
+          {facts.age && !live ? <span className="ln-mono ln-age">{facts.age}</span> : null}
         </span>
       </Link>
     </li>

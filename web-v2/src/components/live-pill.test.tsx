@@ -100,10 +100,11 @@ it("puts a pill beside each person in the task rail who has an activity", () => 
   } as unknown as TaskDetail;
   render(<Properties taskId="T9" detail={detail} files={[]} />);
   const people = screen.getByRole("region", { name: "People" });
-  const builder = screen.getByRole("group", { name: "Builder: codex-builder" });
-  expect(builder.querySelector(".live-pill")?.getAttribute("aria-label")).toBe("codex-builder: running the suite, 2 minutes");
-  expect(builder.querySelector(".live-pill-name")).toBeNull();
-  expect(screen.getByRole("group", { name: "Reviewer: claude-reviewer" }).querySelector(".live-pill")).toBeTruthy();
-  expect(screen.getByRole("group", { name: "Lead: claude-lead" }).querySelector(".live-pill")).toBeNull();
+  const after = (name: string) => screen.getByRole("group", { name }).nextElementSibling;
+  const builder = after("Builder: codex-builder")?.querySelector(".live-pill");
+  expect(builder?.getAttribute("aria-label")).toBe("codex-builder: running the suite, 2 minutes");
+  expect(builder?.querySelector(".live-pill-name")).toBeNull();
+  expect(after("Reviewer: claude-reviewer")?.querySelector(".live-pill")).toBeTruthy();
+  expect(after("Lead: claude-lead")?.querySelector(".live-pill")).toBeNull();
   expect(people).toBeTruthy();
 });

@@ -318,7 +318,7 @@ it("a phone header hides a view's count, as the mock does", () => {
   expect(phone).toMatch(/\.ab-ctx \.ab-detail \.ln-mono\s*\{[^}]*display:\s*none/);
 });
 
-it("shows the live pill on an In motion row, in place of the muted line, and keeps the age", () => {
+it("shows the live pill on an In motion row, in place of the muted line and age, with the pill's own time", () => {
   const live = { agent: "codex-builder", phrase: "running the suite", source: "slot", freshness: "active", since: new Date(NOW.getTime() - 120_000).toISOString() } as const;
   setup({ groups: [{ key: "in_motion", count: 2, preview: [
     withActivity(task("T9", "Group results", "building", 3, { builder: "codex-builder" }), [live]),
@@ -327,11 +327,13 @@ it("shows the live pill on an In motion row, in place of the muted line, and kee
   const rows = within(section("In motion")).getAllByRole("link").filter((link) => link.hasAttribute("data-task"));
   const withPill = rows.find((row) => row.getAttribute("data-task") === "T9") as HTMLElement;
   expect(within(withPill).getByLabelText("codex-builder: running the suite, 2 minutes")).toBeTruthy();
-  expect(within(withPill).getByText("3m")).toBeTruthy();
+  expect(within(withPill).getByText("2m")).toBeTruthy();
   expect(withPill.querySelector(".ln-meta")).toBeNull();
+  expect(withPill.querySelector(".ln-age")).toBeNull();
   const without = rows.find((row) => row.getAttribute("data-task") === "T8") as HTMLElement;
   expect(without.querySelector(".live-pill")).toBeNull();
   expect(within(without).getByText("codex-builder building")).toBeTruthy();
+  expect(without.querySelector(".ln-age")).toBeTruthy();
 });
 
 it("shows the pill only on In motion rows", () => {

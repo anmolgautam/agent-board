@@ -133,3 +133,10 @@
     transform: none;
   }
 }
+
+/* In the task rail the pill sits under its person, in line with the name (avatar width plus gap). */
+.live-pill-row {
+  display: flex;
+  min-inline-size: 0;
+  padding-inline-start: 34px;
+}

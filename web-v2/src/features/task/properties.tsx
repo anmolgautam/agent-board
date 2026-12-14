@@ -62,12 +62,14 @@ export interface PropertiesProps {
 
 function PersonRow({ name, role, live }: { name: string; role: string; live: LiveActivity | null }): ReactElement {
   return (
-    <li className="task-prop-row" role="group" aria-label={`${role}: ${name}`}>
-      <Person name={name} size="sm" />
-      <AgentName name={name} />
-      <span className="task-prop-note">{role}</span>
-      {live ? <LivePill activity={live} showName={false} /> : null}
-    </li>
+    <>
+      <li className="task-prop-row" role="group" aria-label={`${role}: ${name}`}>
+        <Person name={name} size="sm" />
+        <AgentName name={name} />
+        <span className="task-prop-note">{role}</span>
+      </li>
+      {live ? <li className="live-pill-row"><LivePill activity={live} showName={false} /></li> : null}
+    </>
   );
 }
 

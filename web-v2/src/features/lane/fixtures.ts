@@ -1,5 +1,6 @@
 // Lane fixtures for the lane tests and the preview page. Never imported by production code.
 import type { TaskSummary } from "../../data";
+import type { LiveActivity } from "../../components/live-pill";
 import type { LaneGroup } from "./model";
 
 /** 13 Dec 2026, 13:00 local: every fixture age is measured from here. */
@@ -10,6 +11,15 @@ const minutesAgo = (minutes: number): string => new Date(NOW.getTime() - minutes
 export function task(id: string, title: string, state: TaskSummary["state"], ago: number, extra: Partial<TaskSummary> = {}): TaskSummary {
   return { board: "agent-board", id, title, state, builder: null, reviewer: null, latest_event_at: minutesAgo(ago), latest_event_id: `e-${id}`, ...extra };
 }
+
+const secondsAgo = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+
+/** A task as the API will serve it once it carries an activity list. */
+const withLive = (row: TaskSummary, activity: LiveActivity[]): TaskSummary => ({ ...row, activity } as TaskSummary);
+
+/** Live activity for the In motion fixtures, timed against the real clock because the preview shows it live. */
+const live = (agent: string, phrase: string, source: LiveActivity["source"], freshness: LiveActivity["freshness"], ago: number | null): LiveActivity[] =>
+  [{ agent, phrase, source, freshness, since: ago === null ? null : secondsAgo(ago) }];
 
 /** The mock's default lane: two owner decisions, one stuck claim, three in motion, one discussion. */
 export const LANE: LaneGroup[] = [
@@ -26,9 +36,9 @@ export const LANE: LaneGroup[] = [
     key: "in_motion",
     count: 3,
     preview: [
-      task("T253", "Render Markdown in the file preview", "in_review", 9, { builder: "codex-builder", reviewer: "claude-lead" }),
-      task("T252", "Group results in the search palette", "building", 21, { builder: "codex-builder" }),
-      task("T256", "Compact rows on the agent roster", "building", 2, { builder: "grok-designer" }),
+      withLive(task("T253", "Render Markdown in the file preview", "in_review", 9, { builder: "codex-builder", reviewer: "claude-lead" }), live("claude-lead", "reviewing 4e1c2a9", "review", "active", 190)),
+      withLive(task("T252", "Group results in the search palette", "building", 21, { builder: "codex-builder" }), live("codex-builder", "waiting for suite", "slot", "waiting", null)),
+      withLive(task("T256", "Compact rows on the agent roster", "building", 2, { builder: "grok-designer" }), live("grok-designer", "running the suite", "slot", "active", 125)),
     ],
   },
   { key: "discussions", count: 1, preview: [task("T232", "Shared project memory", "building", 10)] },

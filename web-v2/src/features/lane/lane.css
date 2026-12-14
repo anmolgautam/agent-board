@@ -208,4 +208,4 @@
   .ln-chev, .ln-bone, .ab-day-track, .ab-day-dot, .ab-day-lab { animation: none !important; transition: none !important; }
 }
 .ln-sub[data-pill] { margin-top: 6px; gap: 6px; overflow: visible; }
-.ln-sub[data-pill] .live-pill { flex: 0 1 auto; min-inline-size: 0; }
+.ln-sub[data-pill] .live-pill { flex: 0 1 auto; min-inline-size: 0; max-inline-size: 100%; }
