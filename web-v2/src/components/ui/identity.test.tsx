@@ -210,3 +210,12 @@ it.each([0, 1])("keeps every feed mention tint at 4.5:1 or higher in theme %d", 
     expect(contrast(text, fill(rgb(values(css, slot)[theme]), tint)), slot).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+it("sets a task-thread mention at the author label's size, not the body's", () => {
+  const taskCss = readFileSync("src/features/task/task.css", "utf8");
+  const base = taskCss.match(/\.task-view\s*\{[^}]*?font-size:\s*(var\(--fs-\d+\))/)?.[1];
+  const chip = taskCss.match(/\.task-view \.agent-name\.mention-pill\.feed-mention\s*\{([^}]*)\}/)?.[1] ?? "";
+  expect(base).toBe("var(--fs-13)");
+  expect(chip).toContain(`font-size: ${base}`);
+  expect(chip).toMatch(/line-height:\s*1\.4/);
+});

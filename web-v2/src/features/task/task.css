@@ -24,6 +24,8 @@
 }
 .task-view .agent-name { color: var(--t1); font-family: inherit; }
 .task-view .agent-name-header { font-weight: 600; }
+/* A mention reads at the author label's size (the view's base), so it never outgrows the 15px body line. */
+.task-view .agent-name.mention-pill.feed-mention { font-size: var(--fs-13); line-height: 1.4; }
 .task-view .agent-name.mention-pill:not(.feed-mention) { background: var(--task-code-bg); }
 .task-note { padding: 1.25rem; color: var(--t2); }
 .task-mono { font-family: var(--font-mono); font-size: var(--fs-12); font-variant-numeric: tabular-nums; letter-spacing: 0; }
