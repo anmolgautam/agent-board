@@ -11,6 +11,7 @@ export const GROUPS: readonly { key: TaskState; label: string; icon: IconName; t
   { key: "in_review", label: "In review", icon: "eye", tone: "muted", collapsed: false },
   { key: "passed_review", label: "Passed review", icon: "check", tone: "pass", collapsed: false },
   { key: "ready", label: "Ready", icon: "circle", tone: "muted", collapsed: true },
+  { key: "backlog", label: "Backlog", icon: "circle", tone: "muted", collapsed: true },
   { key: "stale", label: "Stale", icon: "clock", tone: "muted", collapsed: true },
   { key: "done", label: "Done", icon: "check", tone: "muted", collapsed: true },
   { key: "cancelled", label: "Cancelled", icon: "circle", tone: "muted", collapsed: true },

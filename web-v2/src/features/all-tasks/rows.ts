@@ -6,6 +6,7 @@ export type Tone = "plain" | "owner" | "stuck" | "muted";
 
 const WORDS: Record<TaskSummary["state"], string> = {
   ready: "Ready",
+  backlog: "Backlog",
   building: "Build",
   fixing: "Fixing",
   in_review: "Review",
@@ -24,6 +25,7 @@ export const isDiscussion = (task: TaskSummary): boolean => task.task_group === 
  * task says how it ended.
  */
 export function stateWord(task: TaskSummary): { word: string; tone: Tone } {
+  if (task.state === "backlog") return { word: WORDS.backlog, tone: "muted" };
   if (task.owner_next === true && task.state !== "done" && task.state !== "cancelled") return { word: "Asks you", tone: "owner" };
   switch (task.state) {
     case "stale":

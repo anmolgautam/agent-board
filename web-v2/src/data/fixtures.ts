@@ -59,7 +59,7 @@ const agents: { boards: string[]; item: PresenceItem }[] = [
 ];
 
 const states: readonly TaskState[] = [
-  "ready", "building", "blocked_owner", "in_review", "fixing", "stale", "passed_review", "done", "cancelled",
+  "ready", "backlog", "building", "blocked_owner", "in_review", "fixing", "stale", "passed_review", "done", "cancelled",
 ];
 
 function page<T>(items: readonly T[], scope: string, query: PageQuery = {}) {
@@ -108,7 +108,7 @@ const laneLimits: Record<LaneKey, number> = {
 };
 
 function laneKey(item: TaskSummary): LaneKey | null {
-  if (item.state === "done" || item.state === "cancelled") return null;
+  if (item.state === "backlog" || item.state === "done" || item.state === "cancelled") return null;
   if (pending.some((ask) => ask.thread_id === item.id && ask.kind === "decision.ask")) return "needs_you";
   if (item.state === "stale") return "stuck";
   if (item.task_group === "discussion") return "discussions";
@@ -137,8 +137,8 @@ export function createFixtureAdapter(): ReadAdapter {
       }) : visible;
       const groupMatches = (item: TaskSummary, group: NonNullable<typeof query>["group"]) => {
         if (group === undefined) return true;
-        if (group === "discussions") return item.task_group === "discussion";
-        if (group === "done" || group === "cancelled") return item.state === group;
+        if (group === "discussions") return item.state !== "backlog" && item.task_group === "discussion";
+        if (group === "backlog" || group === "done" || group === "cancelled") return item.state === group;
         return laneKey(item) === group;
       };
       const filtered = candidates.filter((item) => (query?.state === undefined || item.state === query.state)
@@ -158,7 +158,7 @@ export function createFixtureAdapter(): ReadAdapter {
         group_counts: {
           all: candidates.length, needs_you: count("needs_you"), ready: count("ready"),
           in_motion: count("in_motion"), stuck: count("stuck"), discussions: count("discussions"),
-          done: count("done"), cancelled: count("cancelled"),
+          backlog: count("backlog"), done: count("done"), cancelled: count("cancelled"),
         },
       };
     },

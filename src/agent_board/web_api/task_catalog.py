@@ -27,7 +27,7 @@ from .tasks import (
     read_tasks,
 )
 
-TaskGroup = Literal["needs_you", "ready", "in_motion", "stuck", "discussions", "done", "cancelled"]
+TaskGroup = Literal["needs_you", "ready", "in_motion", "stuck", "discussions", "backlog", "done", "cancelled"]
 TaskSort = Literal["updated", "created", "id"]
 LaneKey = Literal["needs_you", "stuck", "in_motion", "discussions", "ready", "merged_today"]
 _LANE_LIMITS: dict[LaneKey, int] = {
@@ -113,9 +113,10 @@ async def get_lane(context: OwnerContext, query: Annotated[LaneQuery, Query()]) 
 _GROUP_WHERE: dict[TaskGroup, str] = {
     "needs_you": "lane='needs_you'",
     "ready": "lane='ready'",
+    "backlog": "visible_state='backlog'",
     "in_motion": "lane='in_motion'",
     "stuck": "lane='stuck'",
-    "discussions": "task_group='discussion'",
+    "discussions": "task_group='discussion' AND visible_state!='backlog'",
     "done": "visible_state='done'",
     "cancelled": "visible_state='cancelled'",
 }
@@ -155,6 +156,7 @@ def _catalog(scope: BoardScope, board: str | None, now: float) -> tuple[str, tup
             WHERE {visible}
         ), catalog AS (
             SELECT *, CASE
+                WHEN visible_state='backlog' THEN NULL
                 WHEN owner_next THEN 'needs_you'
                 WHEN visible_state='stale' THEN 'stuck'
                 WHEN visible_state NOT IN ('done','cancelled') AND task_group='discussion' THEN 'discussions'

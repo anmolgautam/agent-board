@@ -44,7 +44,7 @@ export const MOCK_ROWS: TaskSummary[] = (
 ).map(seed);
 
 /** Group counts of the mock's #tasks state. */
-export const MOCK_COUNTS = { all: 98, needs_you: 2, in_motion: 6, stuck: 1, discussions: 1, ready: 9, done: 54, cancelled: 28 };
+export const MOCK_COUNTS = { all: 98, needs_you: 2, in_motion: 6, stuck: 1, discussions: 1, ready: 9, backlog: 0, done: 54, cancelled: 28 };
 
 const TITLES = [
   "Trim the event payload on the wire",
@@ -89,6 +89,7 @@ export function busyBoard(total = 167): TaskSummary[] {
 
 /** The lane a task sits in, as the catalog projects it: owner-next first, then stuck, open discussions, the rest. */
 function laneOf(task: TaskSummary): TaskGroup | null {
+  if (task.state === "backlog") return null;
   if (task.owner_next === true) return "needs_you";
   if (task.state === "stale") return "stuck";
   if (task.state === "done" || task.state === "cancelled") return null;
@@ -98,12 +99,12 @@ function laneOf(task: TaskSummary): TaskGroup | null {
 
 /** The read's group filter. Discussions and the finished groups are their own predicates, so they overlap. */
 export function inGroup(task: TaskSummary, group: TaskGroup): boolean {
-  if (group === "discussions") return task.task_group === "discussion";
-  if (group === "done" || group === "cancelled") return task.state === group;
+  if (group === "discussions") return task.state !== "backlog" && task.task_group === "discussion";
+  if (group === "backlog" || group === "done" || group === "cancelled") return task.state === group;
   return laneOf(task) === group;
 }
 
-const GROUP_KEYS: TaskGroup[] = ["needs_you", "ready", "in_motion", "stuck", "discussions", "done", "cancelled"];
+const GROUP_KEYS: TaskGroup[] = ["needs_you", "ready", "in_motion", "stuck", "discussions", "backlog", "done", "cancelled"];
 const idNumber = (task: TaskSummary): number => Number(task.id.slice(1));
 const sortValue = (task: TaskSummary, sort: TasksQuery["sort"]): string =>
   sort === "updated" ? task.latest_event_at ?? "" : String(idNumber(task)).padStart(9, "0");

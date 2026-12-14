@@ -3,7 +3,7 @@
 import type { TaskGroup, TaskSort, TasksQuery } from "../../data";
 
 /** The group chips, in the order the page shows them. Keys match the task-list read's `group`. */
-export const GROUPS = ["needs_you", "in_motion", "stuck", "discussions", "ready", "done", "cancelled"] as const satisfies readonly TaskGroup[];
+export const GROUPS = ["needs_you", "in_motion", "stuck", "discussions", "ready", "backlog", "done", "cancelled"] as const satisfies readonly TaskGroup[];
 export type GroupFilter = "all" | TaskGroup;
 
 export const SORTS = ["updated", "created", "id"] as const satisfies readonly TaskSort[];

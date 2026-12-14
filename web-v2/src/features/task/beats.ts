@@ -57,6 +57,7 @@ function beatOfState(state: TaskState): number | null {
     case "in_review":
     case "passed_review":
       return 3;
+    case "backlog":
     case "done":
     case "cancelled":
       return null;

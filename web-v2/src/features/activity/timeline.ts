@@ -134,6 +134,8 @@ const SYSTEM_VERBS: Readonly<Record<string, string>> = {
   "lead.replaced": "replaced the lead",
   "team.replaced": "replaced the team",
   "task.assign": "assigned the task",
+  "task.parked": "moved it to Backlog",
+  "task.promoted": "moved it to Ready",
   "task.grant": "granted a file",
   "team.member": "changed the team",
   "review.pool": "set the review pool",

@@ -119,6 +119,7 @@ class TaskCounts(_Projection):
     """Exact counts for every public task state, including zero counts."""
 
     ready: PresenceCount
+    backlog: PresenceCount
     building: PresenceCount
     blocked_owner: PresenceCount
     in_review: PresenceCount
@@ -270,7 +271,7 @@ def _pending_page(
             CROSS JOIN threads th ON th.id=q.thread_id
             WHERE {TASK_ROOM_SCOPE} AND q.answer_event_id IS NULL AND q.ask_event_id IS NOT NULL
             AND th.channel IN (SELECT channel FROM visible)
-            AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=th.id AND state='cancelled')
+            AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=th.id AND state IN ('backlog','cancelled'))
         """  # noqa: S608 - Static thread predicate and bound board filters.
         + cursor + """
             ORDER BY ask_event_id DESC LIMIT :limit
@@ -280,7 +281,7 @@ def _pending_page(
                    CASE WHEN length(CAST(d.question AS BLOB)) <= :decision_bytes THEN d.question END AS question
             FROM decisions d
             CROSS JOIN tasks t ON t.id=d.task_id
-            WHERE d.answer_event_id IS NULL AND d.ask_event_id IS NOT NULL AND t.state!='cancelled'
+            WHERE d.answer_event_id IS NULL AND d.ask_event_id IS NOT NULL AND t.state NOT IN ('backlog','cancelled')
             AND t.channel IN (SELECT channel FROM visible)
         """ + cursor + """
             ORDER BY ask_event_id DESC LIMIT :limit

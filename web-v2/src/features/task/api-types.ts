@@ -23,6 +23,8 @@ export type SystemEventType =
   | "pickup.nudge"
   | "state.stale"
   | "takeover"
+  | "task.parked"
+  | "task.promoted"
   | "team.replaced"
   | "unknown";
 

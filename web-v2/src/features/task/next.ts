@@ -61,6 +61,7 @@ export function currentStage(detail: TaskDetail): Stage | null {
       return "fix";
     case "passed_review":
       return "pr";
+    case "backlog":
     case "done":
     case "cancelled":
       return null;
@@ -72,6 +73,7 @@ export function currentStage(detail: TaskDetail): Stage | null {
  * A detail that does not carry the flag falls back to the same rule over its open decisions.
  */
 export function ownerNext(detail: TaskDetail): boolean {
+  if (detail.state === "backlog") return false;
   if (detail.owner_next !== undefined) return detail.owner_next;
   return detail.state !== "done" && detail.state !== "cancelled" && detail.open_decisions.length > 0;
 }
@@ -88,6 +90,8 @@ function stateStep(detail: TaskDetail, facts: HistoryFacts): { lead: string; det
   const actor = detail.next_to_act;
   const verdict = detail.current_verdict;
   switch (detail.state) {
+    case "backlog":
+      return { lead: "In Backlog. The lead can move it to Ready." };
     case "ready":
       return { lead: actor === null ? "Next: a builder is assigned." : `Next: ${actor} claims it and starts building.` };
     case "building":

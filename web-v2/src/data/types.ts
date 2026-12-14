@@ -228,7 +228,7 @@ export interface SystemEvent {
   id: string;
   payload: PublicPayload;
   task_id: string | null;
-  type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "team.replaced" | "unknown";
+  type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown";
 }
 
 export interface TaskAssignEvent {
@@ -267,7 +267,7 @@ export interface TaskDetail {
   open_findings: Array<VerdictEvent>;
   review_request_id: string | null;
   reviewer: string | null;
-  state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+  state: "ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
   title: string;
 }
 
@@ -299,7 +299,7 @@ export interface TaskSummary {
   latest_event_id: string | null;
   latest_event_at: string | null;
   reviewer: string | null;
-  state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+  state: "ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
   title: string;
   task_group?: string | null;
   merged_commit?: string | null;
@@ -353,9 +353,9 @@ export interface ScopeQuery extends PageQuery {
   board?: string;
 }
 
-export type TaskGroup = "needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "done" | "cancelled";
+export type TaskGroup = "needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "backlog" | "done" | "cancelled";
 export type TaskSort = "updated" | "created" | "id";
-export type LaneKey = Exclude<TaskGroup, "done" | "cancelled"> | "merged_today";
+export type LaneKey = Exclude<TaskGroup, "backlog" | "done" | "cancelled"> | "merged_today";
 
 export interface LaneView {
   groups: Array<{ key: LaneKey; count: number; preview: TaskSummary[] }>;

@@ -13,6 +13,7 @@
 
 .at-ico { width: 16px; height: 16px; flex: none; }
 .at-ico-sm { width: 14px; height: 14px; }
+.at-filter-icon { width: 13px; height: 13px; flex: none; }
 
 /* ---------- Tools: search and group chips ---------- */
 .at-tools { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
@@ -38,9 +39,9 @@
   padding: 2px 5px; border: 1px solid var(--hair-2); border-radius: var(--radius-row);
 }
 
-.at-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.at-chips { display: flex; gap: 4px; max-inline-size: 100%; overflow-x: auto; scrollbar-width: thin; }
 .at-chip {
-  display: inline-flex; align-items: center; gap: 6px;
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
   height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius-row);
   background: transparent; color: var(--t2);
   font: inherit; font-weight: 500; white-space: nowrap; cursor: pointer;
@@ -53,7 +54,7 @@
 
 @media (min-width: 1024px) {
   .at-chips { gap: 2px; }
-  .at-chip { padding-inline: 8px; }
+  .at-chip { padding-inline: 4px; gap: 4px; font-size: var(--fs-12); }
 }
 
 /* ---------- Table ---------- */
@@ -148,7 +149,7 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
   .at-page { padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
   .at-tools { gap: 12px; }
   .at-search { width: 100%; }
-  .at-chips { flex-wrap: nowrap; overflow-x: auto; margin: 0 -20px; padding: 0 20px; scrollbar-width: none; }
+  .at-chips { max-inline-size: none; margin: 0 -20px; padding: 0 20px; scrollbar-width: none; }
   .at-chips::-webkit-scrollbar { display: none; }
   .at-table { margin-top: 12px; }
 

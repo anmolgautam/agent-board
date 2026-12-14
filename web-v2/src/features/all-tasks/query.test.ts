@@ -18,7 +18,7 @@ describe("parseAllTasksSearch", () => {
   });
 
   it("accepts every group key the API takes", () => {
-    for (const group of ["needs_you", "ready", "in_motion", "stuck", "discussions", "done", "cancelled"] as const)
+    for (const group of ["needs_you", "ready", "in_motion", "stuck", "discussions", "backlog", "done", "cancelled"] as const)
       expect(parseAllTasksSearch(`?group=${group}`).group).toBe(group);
   });
 
@@ -80,6 +80,6 @@ describe("the data contract", () => {
     expectTypeOf<(typeof GROUPS)[number]>().toEqualTypeOf<TaskGroup>();
     expectTypeOf<(typeof SORTS)[number]>().toEqualTypeOf<TaskSort>();
     expectTypeOf(tasksRead).returns.toExtend<TasksQuery>();
-    expect([...GROUPS].sort()).toEqual(["cancelled", "discussions", "done", "in_motion", "needs_you", "ready", "stuck"]);
+    expect([...GROUPS].sort()).toEqual(["backlog", "cancelled", "discussions", "done", "in_motion", "needs_you", "ready", "stuck"]);
   });
 });

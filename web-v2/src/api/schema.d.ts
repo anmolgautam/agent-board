@@ -540,7 +540,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -587,7 +587,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1130,7 +1130,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+            state: "ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
             /** Task */
             task: string;
             /** Title */
@@ -1268,7 +1268,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1315,7 +1315,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1362,7 +1362,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1446,7 +1446,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1502,7 +1502,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1549,7 +1549,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1670,14 +1670,14 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "team.replaced" | "unknown";
+            type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown";
         };
         /**
          * Table
@@ -1727,7 +1727,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1764,7 +1764,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1778,6 +1778,7 @@ export interface components {
          * @description Exact counts for every public task state, including zero counts.
          */
         TaskCounts: {
+            backlog: components["schemas"]["PresenceCount"];
             blocked_owner: components["schemas"]["PresenceCount"];
             building: components["schemas"]["PresenceCount"];
             cancelled: components["schemas"]["PresenceCount"];
@@ -1834,7 +1835,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+            state: "ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
             /** Task Group */
             task_group?: string | null;
             /** Title */
@@ -1868,7 +1869,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1913,7 +1914,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -1964,7 +1965,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+            state: "ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
             /** Task Group */
             task_group?: string | null;
             /** Title */
@@ -1998,7 +1999,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -2059,7 +2060,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -2115,7 +2116,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
             /** Task State */
-            task_state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
             /** Task Title */
             task_title?: string | null;
             /**
@@ -4196,9 +4197,9 @@ export interface operations {
                 before?: string | null;
                 limit?: number;
                 board?: string | null;
-                state?: ("ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+                state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
                 q?: string | null;
-                group?: ("needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "done" | "cancelled") | null;
+                group?: ("needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "backlog" | "done" | "cancelled") | null;
                 sort?: ("updated" | "created" | "id") | null;
             };
             header?: never;

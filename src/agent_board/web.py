@@ -31,10 +31,10 @@ _RECENT_EVENTS = 20
 _TITLE_LIMIT = 80
 _NEEDS_SHOWN = 4
 _AGENTS_SHOWN = 30
-_STATE_ORDER = ("blocked_owner", "fixing", "in_review", "building", "ready", "stale", "passed_review", "done", "cancelled")
+_STATE_ORDER = ("blocked_owner", "fixing", "in_review", "building", "ready", "backlog", "stale", "passed_review", "done", "cancelled")
 _STATE_LABELS = {
     "blocked_owner": "Needs owner", "fixing": "Fixing", "in_review": "In review", "building": "Building",
-    "ready": "Ready", "stale": "Stale", "passed_review": "Passed review", "done": "Done", "cancelled": "Cancelled",
+    "ready": "Ready", "backlog": "Backlog", "stale": "Stale", "passed_review": "Passed review", "done": "Done", "cancelled": "Cancelled",
 }
 _BUSY_BUILDER = frozenset({"building", "fixing", "stale", "blocked_owner"})
 _HEADING_MARK = re.compile(r"^#{1,6}[ \t]+")
@@ -111,12 +111,13 @@ def _icon(name: str, css: str = "ic") -> str:
 
 
 def _shape(state: str) -> str:
-    return escape(state if state in STATE_ICONS or state == "cancelled" else "ready")
+    return escape(state if state in STATE_ICONS or state in {"backlog", "cancelled"} else "ready")
 
 
 def _state_icon(state: str, css: str = "ic") -> str:
     shape = _shape(state)
-    return _icon("u-lock" if shape == "cancelled" else f"i-{shape}", f"{css} s-{shape}")
+    icon = {"backlog": "i-blocked_owner", "cancelled": "u-lock"}.get(shape, f"i-{shape}")
+    return _icon(icon, f"{css} s-{shape}")
 
 
 def _state_label(state: str) -> str:

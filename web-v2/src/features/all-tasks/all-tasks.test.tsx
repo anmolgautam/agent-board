@@ -148,11 +148,22 @@ describe("search", () => {
 });
 
 describe("group chips", () => {
+  it("puts Backlog between Ready and Done and gives every chip a decorative icon", () => {
+    const { onQueryChange } = setup({ counts: { ...MOCK_COUNTS, backlog: 3 } });
+    const chips = within(screen.getByRole("group", { name: "Status" })).getAllByRole("button");
+    const backlog = screen.getByRole("button", { name: "Backlog 3" });
+    expect(chips[chips.indexOf(backlog) - 1]?.textContent).toContain("Ready");
+    expect(chips[chips.indexOf(backlog) + 1]?.textContent).toContain("Done");
+    expect(chips.every((chip) => chip.querySelector('svg[aria-hidden="true"]'))).toBe(true);
+    fireEvent.click(backlog);
+    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, group: "backlog" }, "push");
+  });
+
   it("shows every group in the mock's order with its count", () => {
     setup();
     const chips = within(screen.getByRole("group", { name: "Status" })).getAllByRole("button");
     expect(chips.map((chip) => chip.textContent)).toEqual([
-      "All98", "Needs you2", "In motion6", "Stuck1", "Discussions1", "Ready9", "Done54", "Cancelled28",
+      "All98", "Needs you2", "In motion6", "Stuck1", "Discussions1", "Ready9", "Backlog0", "Done54", "Cancelled28",
     ]);
   });
 

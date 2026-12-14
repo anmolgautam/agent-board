@@ -25,7 +25,7 @@ from .review_trail import ReviewTrail, read_review_trail
 from .scope import board_scope_clause, require_board
 
 TaskState = Literal[
-    "ready", "building", "blocked_owner", "in_review", "fixing", "stale",
+    "ready", "backlog", "building", "blocked_owner", "in_review", "fixing", "stale",
     "passed_review", "done", "cancelled",
 ]
 
@@ -294,7 +294,7 @@ class TaskDoneEvent(EventFields):
 
 SystemKind = Literal[
     "claim", "claim.lost", "claim.reclaimed", "coordinator.replaced", "lead.replaced",
-    "pickup", "pickup.nudge", "state.stale", "takeover", "team.replaced", "unknown",
+    "pickup", "pickup.nudge", "state.stale", "takeover", "task.parked", "task.promoted", "team.replaced", "unknown",
 ]
 
 
@@ -434,7 +434,7 @@ _TASK_STATE = """
          THEN 'stale' ELSE t.state END
 """
 _OPEN_DECISION = """
-    t.state NOT IN ('done', 'cancelled') AND EXISTS (
+    t.state NOT IN ('backlog', 'done', 'cancelled') AND EXISTS (
         SELECT 1 FROM decisions AS d
         WHERE d.task_id=t.id AND d.answer_event_id IS NULL AND d.ask_event_id IS NOT NULL
     )
@@ -621,7 +621,7 @@ def _read_task_detail(
     summary = _task_fields(row)
     verdict = _read_verdict(db, summary.board, task, row["request"])
     findings = [verdict] if verdict is not None and verdict.payload.result == "findings" and not is_closed(summary.state) else []
-    decisions = _read_decisions(db, task) if summary.state != "cancelled" else []
+    decisions = _read_decisions(db, task) if summary.state not in {"backlog", "cancelled"} else []
     coordinator: str | None = row["coordinator"]
     next_to_act = {
         "ready": summary.builder, "building": summary.builder, "fixing": summary.builder,

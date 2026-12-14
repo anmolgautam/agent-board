@@ -4,6 +4,7 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Link } from "../../app/router";
 import { Avatar } from "../../components/ui/avatar";
+import { Glyph, type GlyphName } from "../lane/glyphs";
 import { AtIcon } from "./icons";
 import { footerLabel, formatCount } from "./paging";
 import { DEFAULT_QUERY, GROUPS, MAX_QUERY_LENGTH, SORTS, cleanQ, type AllTasksQuery, type GroupFilter } from "./query";
@@ -51,9 +52,22 @@ const LABELS: Record<GroupFilter, string> = {
   stuck: "Stuck",
   discussions: "Discussions",
   ready: "Ready",
+  backlog: "Backlog",
   done: "Done",
   cancelled: "Cancelled",
 };
+const FILTER_ICONS: Record<GroupFilter, GlyphName> = {
+  all: "list",
+  needs_you: "ask",
+  in_motion: "pulse",
+  stuck: "stuck",
+  discussions: "talk",
+  ready: "ready",
+  backlog: "inbox",
+  done: "clear",
+  cancelled: "cancelled",
+};
+
 const CHIPS: readonly GroupFilter[] = ["all", ...GROUPS];
 const SORT_LABELS: Record<TaskSort, string> = { updated: "Updated", created: "Created", id: "ID" };
 const SKELETON_ROWS = 8;
@@ -201,7 +215,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
         <div className="at-chips" role="group" aria-label="Status">
           {CHIPS.map((group) => (
             <button key={group} type="button" className="at-chip" aria-pressed={group === query.group} onClick={() => pick(group)}>
-              {group === "stuck" ? <AtIcon name="stuck" className="at-ico at-ico-sm at-stuck-ico" /> : null}
+              <Glyph name={FILTER_ICONS[group]} className={group === "stuck" ? "at-filter-icon at-stuck-ico" : "at-filter-icon"} />
               {LABELS[group]}
               {counts?.[group] !== undefined ? <span className="at-n">{formatCount(counts[group])}</span> : null}
             </button>
@@ -317,7 +331,8 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
     <li>
       <Link to={{ view: "workspace", taskId: task.id }} className="at-row" data-nav-row="" data-kind={rowKind(task)}>
         <span className="at-mark" aria-hidden="true">
-          {isDiscussion(task) ? <span data-mark="discussion"><AtIcon name="talk" /></span> : glyph?.(task)}
+          {task.state === "backlog" ? <Glyph name="inbox" className="at-filter-icon" />
+            : isDiscussion(task) ? <span data-mark="discussion"><AtIcon name="talk" /></span> : glyph?.(task)}
         </span>
         <span className="at-id">{task.id}</span>
         <span className="at-title">{rowTitle(task)}</span>

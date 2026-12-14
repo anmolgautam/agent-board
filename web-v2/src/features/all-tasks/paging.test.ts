@@ -214,7 +214,7 @@ describe("footerLabel", () => {
 });
 
 it("renews a head ask for changed ordered IDs or counts and ignores content-only changes", () => {
-  const counts = { all: 5, ready: 2, done: 1, cancelled: 0, in_motion: 2, discussions: 0, needs_you: 0, stuck: 0 };
+  const counts = { all: 5, ready: 2, backlog: 0, done: 1, cancelled: 0, in_motion: 2, discussions: 0, needs_you: 0, stuck: 0 };
   const head = { items: [task(5), task(4)], next_cursor: "cursor", group_counts: counts };
   expect(sameHeadMembership(head, { ...head, items: [task(5), task(3)] })).toBe(false);
   expect(sameHeadMembership(head, { ...head, items: [task(4), task(5)] })).toBe(false);

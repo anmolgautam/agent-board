@@ -20,7 +20,7 @@ const OWN = ["theme", "state"];
 /** The stand-in five-dot glyph (U4's StoryGlyph goes in this slot when the shell mounts the view). */
 function Glyph({ task }: { task: TaskSummary }): ReactElement {
   if (task.state === "done") return <span className="pv-mini full"><i /><i /><i /><i /><i /></span>;
-  if (task.state === "cancelled") return <span className="pv-mini muted"><i /><i /><i /><i /><i /></span>;
+  if (task.state === "cancelled" || task.state === "backlog") return <span className="pv-mini muted"><i /><i /><i /><i /><i /></span>;
   const at = { ready: 0, building: 2, fixing: 2, stale: 2, blocked_owner: 1, in_review: 3, passed_review: 3 }[task.state];
   const owner = task.owner_next === true;
   return (
