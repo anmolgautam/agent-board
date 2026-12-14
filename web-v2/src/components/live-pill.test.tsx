@@ -66,9 +66,10 @@ it("pauses the animation while the tab is hidden", () => {
 
 it("staggers each agent's sweep so pills never pulse together", () => {
   render(<><LivePill activity={running} /><LivePill activity={{ ...running, agent: "claude-reviewer" }} /></>);
-  const [a, b] = Array.from(document.querySelectorAll<HTMLElement>(".live-pill")).map((el) => el.getAttribute("data-offset"));
+  const [a, b] = Array.from(document.querySelectorAll<HTMLElement>(".live-pill")).map((el) => el.getAttribute("data-stagger"));
   expect(a).toBeTruthy();
   expect(a).not.toBe(b);
+  expect(css).toMatch(new RegExp(`data-stagger="${a}"\\] \\{ --live-delay: ${Number(a) * 230}ms`));
 });
 
 it("animates only the active state and gives reduced motion a static ring", () => {

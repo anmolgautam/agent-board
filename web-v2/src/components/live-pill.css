@@ -110,6 +110,24 @@
   font-weight: 400;
 }
 
+/* Each agent colour slot starts its sweep a little later, so pills never pulse in step. No inline style: the page forbids it. */
+.live-pill[data-stagger="0"] { --live-delay: 0ms; }
+.live-pill[data-stagger="1"] { --live-delay: 230ms; }
+.live-pill[data-stagger="2"] { --live-delay: 460ms; }
+.live-pill[data-stagger="3"] { --live-delay: 690ms; }
+.live-pill[data-stagger="4"] { --live-delay: 920ms; }
+.live-pill[data-stagger="5"] { --live-delay: 1150ms; }
+.live-pill[data-stagger="6"] { --live-delay: 1380ms; }
+.live-pill[data-stagger="7"] { --live-delay: 1610ms; }
+.live-pill[data-stagger="8"] { --live-delay: 1840ms; }
+.live-pill[data-stagger="9"] { --live-delay: 2070ms; }
+.live-pill[data-stagger="10"] { --live-delay: 2300ms; }
+.live-pill[data-stagger="11"] { --live-delay: 2530ms; }
+.live-pill[data-stagger="12"] { --live-delay: 2760ms; }
+.live-pill[data-stagger="13"] { --live-delay: 2990ms; }
+.live-pill[data-stagger="14"] { --live-delay: 3220ms; }
+.live-pill[data-stagger="15"] { --live-delay: 3450ms; }
+
 @keyframes live-sweep {
   0% { transform: translateX(-110%); }
   60%, 100% { transform: translateX(260%); }

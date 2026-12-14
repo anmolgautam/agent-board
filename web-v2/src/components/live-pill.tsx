@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { agentHue, slotOf } from "../lib/agent-colour";
 import "./live-pill.css";
 
@@ -17,8 +17,6 @@ const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-/** Each agent's sweep starts this much later per colour slot, so pills never pulse in step. */
-const STAGGER_MS = 230;
 
 /** `5s`, `2m`, `3h`, `2d`. Empty when the start is missing or unreadable. */
 export function elapsed(since: string | null, now: Date): string {
@@ -78,15 +76,13 @@ export function LivePill({ activity, showName = true, now: given }: {
   const now = given ?? ticked;
   const hidden = useHidden();
   const time = timed ? elapsed(since, now) : "";
-  const offset = (slotOf(agent) * STAGGER_MS) % 3600;
   const label = `${agent}: ${phrase}${time ? `, ${spoken(since, now)}` : ""}`;
   return (
     <span
       className={`live-pill ${agentHue(agent)}`}
       data-freshness={freshness}
-      data-offset={offset}
+      data-stagger={slotOf(agent)}
       data-paused={hidden ? "" : undefined}
-      style={{ "--live-delay": `${offset}ms` } as CSSProperties}
       aria-label={label}
     >
       <span className="live-pill-dot" aria-hidden="true" />
