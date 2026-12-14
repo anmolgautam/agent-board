@@ -22,6 +22,15 @@ describe("parseAllTasksSearch", () => {
       expect(parseAllTasksSearch(`?group=${group}`).group).toBe(group);
   });
 
+  it("restores scopes from canonical and older filter links", () => {
+    expect(parseAllTasksSearch("?state=done").group).toBe("done");
+    expect(parseAllTasksSearch("?state=fixing").group).toBe("in_motion");
+    expect(parseAllTasksSearch("?filter=backlog").group).toBe("backlog");
+    expect(parseAllTasksSearch("?group=closed").group).toBe("closed");
+    expect(parseAllTasksSearch("?scope=closed&group=cancelled").group).toBe("cancelled");
+    expect(parseAllTasksSearch("?scope=backlog&group=ready").group).toBe("backlog");
+  });
+
   it("trims the search and caps it at the API bound", () => {
     expect(parseAllTasksSearch("?q=%20%20T251%20").q).toBe("T251");
     expect(parseAllTasksSearch(`?q=${"a".repeat(400)}`).q).toHaveLength(MAX_QUERY_LENGTH);
@@ -64,8 +73,14 @@ describe("cleanQ", () => {
 });
 
 describe("tasksRead", () => {
-  it("always sends the sort and a 50-row limit, and omits All and an empty search", () => {
-    expect(tasksRead("web", DEFAULT_QUERY)).toEqual({ board: "web", sort: "updated", limit: 50 });
+  it("requests all open work by default and omits an empty search", () => {
+    expect(tasksRead("web", DEFAULT_QUERY)).toEqual({ board: "web", group: "open", sort: "updated", limit: 50 });
+  });
+
+  it("uses distinct read groups for Closed and Open discussions", () => {
+    expect(tasksRead("web", { ...DEFAULT_QUERY, group: "closed" }).group).toBe("closed");
+    expect(tasksRead("web", { ...DEFAULT_QUERY, group: "discussions" }).group).toBe("open_discussions");
+    expect(tasksRead("web", { ...DEFAULT_QUERY, group: "backlog" }).group).toBe("backlog");
   });
 
   it("passes group, search and cursor through", () => {

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import { useTasks, type ReadResult, type TaskPage } from "../../data";
 import { followChain, judgeChain, mergeRows, sameHeadMembership, type Chain, type PageAnswer, type Paging } from "./paging";
 import { createPageReports, type PageRead, type Reported } from "./page-reports";
-import { tasksRead, type AllTasksQuery } from "./query";
+import { catalogGroup, tasksRead, type AllTasksQuery } from "./query";
 
 type Report = (cursor: string, read: PageRead | undefined, gen: number) => void;
 
@@ -119,7 +119,7 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
     [target, current, answerFor, version], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const rows = useMemo(() => mergeRows(chain.pages), [chain]);
-  const counts = target.data?.group_counts ?? null;
+  const counts: Readonly<Record<string, number>> | null = target.data?.group_counts ?? null;
   const verdict = useMemo(() => {
     if (!chain.complete || target.data === undefined) return null;
     const shown = new Set(rows.map((task) => task.id));
@@ -128,7 +128,7 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
       return { seq: read?.seq ?? 0, dropped: (read?.lost ?? []).some((id) => !shown.has(id)) };
     });
     const readToEnd = chain.pages[chain.pages.length - 1]?.next_cursor === null;
-    return judgeChain(headSeq, pages, rows.length, counts?.[query.group] ?? null, readToEnd);
+    return judgeChain(headSeq, pages, rows.length, counts?.[catalogGroup(query.group)] ?? null, readToEnd);
   }, [chain, rows, target, headSeq, counts, query.group, answerFor]);
 
   const refreshDepth = useRef(1);

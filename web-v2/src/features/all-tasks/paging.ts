@@ -63,10 +63,11 @@ export function settle(paging: Paging, chain: Chain): Paging {
 
 /** A head reread confirms the same membership only when order and all group counts agree. */
 export function sameHeadMembership(left: TaskPage, right: TaskPage): boolean {
+  const earlier: Readonly<Record<string, number>> | null | undefined = left.group_counts;
+  const later: Readonly<Record<string, number>> | null | undefined = right.group_counts;
   return left.items.length === right.items.length
     && left.items.every((row, index) => row.id === right.items[index]?.id)
-    && left.group_counts?.all === right.group_counts?.all
-    && GROUPS.every(group => left.group_counts?.[group] === right.group_counts?.[group]);
+    && ["all", "open", "closed", "open_discussions", ...GROUPS].every((group) => earlier?.[group] === later?.[group]);
 }
 
 /** When a page's data arrived (a counter shared with the head), and whether it lost a task the rest of the chain lacks. */

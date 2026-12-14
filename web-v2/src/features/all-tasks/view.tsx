@@ -10,7 +10,7 @@ import { AllTasks, type QueryChange } from "./all-tasks";
 import { useTaskChain } from "./chain";
 import type { PageRead } from "./page-reports";
 import { chainState, compareTaskOrder, mergeRows, overlayHead, pagingFor, requestMore, settle, type Paging } from "./paging";
-import { allTasksSearch, parseAllTasksSearch, type AllTasksQuery } from "./query";
+import { allTasksSearch, catalogGroup, parseAllTasksSearch, type AllTasksQuery } from "./query";
 
 export type AllTasksViewProps = {
   /** The board the shell resolved. Another board starts the list again. */
@@ -101,8 +101,8 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
     (read): read is PageRead => read !== undefined && read.data !== undefined && read.status === "error",
   );
   const latest = head.data;
-  const latestCounts = latest?.group_counts ?? null;
-  const total = latestCounts?.[query.group] ?? null;
+  const latestCounts: Readonly<Record<string, number>> | null = latest?.group_counts ?? null;
+  const total = latestCounts?.[catalogGroup(query.group)] ?? null;
   const newHead = latest !== undefined && latest !== same?.head;
   // An exhausted, contradictory head still needs its bounded validation and Retry.
   const usable = latest !== undefined && (latest.next_cursor !== null || total === null || new Set(latest.items.map(row => row.id)).size === total);
@@ -114,7 +114,7 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
     const verified = same.depth > 1 ? same.rows : [];
     const tail = updating ? same.provisionalTail : undefined;
     const display = overlayHead(latest, tail ?? verified, query.sort, total, departures.ids);
-    // In unfiltered Updated order a task can move above the pinned boundary before its
+    // In Open's default Updated order a task can move above the pinned boundary before its
     // new head arrives. Keep its verified row if the provisional pass leaves a gap.
     const floor = Math.min(verified.length, total ?? Infinity);
     if (tail && query.group === "all" && !query.q && query.sort === "updated" && display.rows.length < floor) {

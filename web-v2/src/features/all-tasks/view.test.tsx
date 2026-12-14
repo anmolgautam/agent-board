@@ -61,19 +61,42 @@ describe("the read", () => {
     expect((screen.getByRole("combobox", { name: "Sort" }) as HTMLSelectElement).value).toBe("created");
   });
 
-  it("always sends the sort, and leaves out the All group and an empty search", async () => {
-    const { server } = mount(board(2));
-    await waitFor(() => expect(ids()).toEqual(["T2", "T1"]));
-    expect(server.calls[0]).toEqual({ board: "web", sort: "updated", limit: 50 });
+  it("starts with exact open results, excluding parked and closed work before paging", async () => {
+    const { server } = mount([
+      ...board(55), task(56, { state: "done" }), task(57, { state: "backlog" }), task(58, { state: "cancelled" }),
+    ]);
+    await waitFor(() => expect(ids()).toHaveLength(50));
+    expect(ids()[0]).toBe("T55");
+    expect(footer()).toBe("50 of 55");
+    expect(server.calls[0]).toEqual({ board: "web", group: "open", sort: "updated", limit: 50 });
+    fireEvent.click(showMore());
+    await waitFor(() => expect(ids()).toHaveLength(55));
+    expect(footer()).toBe("55 of 55");
+    expect(server.calls.at(-1)).toMatchObject({ group: "open", before: expect.any(String) });
   });
 
   it("shows the chip counts and the group total from the read", async () => {
     mount([...board(60), task(70, { state: "stale" }), task(71, { state: "done", merged_commit: "abcdef1234" })]);
     await waitFor(() => expect(ids()).toHaveLength(50));
-    expect(within(screen.getByRole("button", { name: /^All/ })).getByText("62")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /^All/ })).getByText("61")).toBeTruthy();
     expect(within(screen.getByRole("button", { name: /Stuck/ })).getByText("1")).toBeTruthy();
-    expect(within(screen.getByRole("button", { name: /Done/ })).getByText("1")).toBeTruthy();
-    expect(footer()).toBe("50 of 62");
+    expect(screen.getByRole("radio", { name: "Closed 1" })).toBeTruthy();
+    expect(footer()).toBe("50 of 61");
+  });
+
+  it("reads exact closed, backlog and open discussion scopes from the URL", async () => {
+    const { rerenderAt, server } = mount([
+      task(4, { state: "cancelled" }),
+      task(3, { state: "done", task_group: "discussion" }),
+      task(2, { state: "backlog", task_group: "discussion" }),
+      task(1, { state: "ready", task_group: "discussion" }),
+    ], "group=closed");
+    await waitFor(() => expect(ids()).toEqual(["T4", "T3"]));
+    rerenderAt("filter=backlog");
+    await waitFor(() => expect(ids()).toEqual(["T2"]));
+    rerenderAt("scope=open&group=discussions");
+    await waitFor(() => expect(ids()).toEqual(["T1"]));
+    expect(server.calls.map(({ group }) => group)).toEqual(["closed", "backlog", "open_discussions"]);
   });
 
   it("reads the app URL itself when the shell gives no route", async () => {
@@ -122,11 +145,11 @@ describe("the URL", () => {
     const { server, rerenderAt } = mount([...board(60), task(70, { state: "done" })]);
     await waitFor(() => expect(ids()).toHaveLength(50));
     fireEvent.click(showMore());
-    await waitFor(() => expect(ids()).toHaveLength(61));
+    await waitFor(() => expect(ids()).toHaveLength(60));
     const release = server.hold();
     rerenderAt("group=done");
     await waitFor(() => expect(server.calls.at(-1)).toEqual({ board: "web", group: "done", sort: "updated", limit: 50 }));
-    expect(ids()).toHaveLength(61);
+    expect(ids()).toHaveLength(60);
     expect(screen.getByRole("list", { name: "Tasks" }).getAttribute("aria-busy")).toBe("true");
     expect(footer()).toBe("Loading…");
     act(() => release());
@@ -155,7 +178,7 @@ describe("the URL", () => {
     const { server, rerenderAt } = mount(board(3));
     await waitFor(() => expect(ids()).toHaveLength(3));
     rerenderAt("", { board: "other" });
-    await waitFor(() => expect(server.calls.at(-1)).toEqual({ board: "other", sort: "updated", limit: 50 }));
+    await waitFor(() => expect(server.calls.at(-1)).toEqual({ board: "other", group: "open", sort: "updated", limit: 50 }));
   });
 });
 

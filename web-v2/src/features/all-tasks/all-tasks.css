@@ -1,8 +1,7 @@
 /* All tasks: the mock's #tasks state. Tokens only, by their frozen names. Focus uses the global --ring outline. */
 
 .at-page {
-  --at-gutter: 48px;
-  padding: 24px var(--at-gutter) 120px;
+  padding: 24px 48px 120px;
   font-size: var(--fs-13);
   line-height: 1.45;
   color: var(--t1);
@@ -17,7 +16,8 @@
 .at-filter-icon { width: 13px; height: 13px; flex: none; }
 
 /* ---------- Tools: search and group chips ---------- */
-.at-tools { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.at-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; }
+.at-tools > .at-search { order: 1; }
 
 .at-search {
   display: flex; align-items: center; gap: 8px;
@@ -40,10 +40,29 @@
   padding: 2px 5px; border: 1px solid var(--hair-2); border-radius: var(--radius-row);
 }
 
-.at-chips { display: flex; gap: 4px; max-inline-size: 100%; overflow-x: auto; scrollbar-width: thin; }
+.at-scopes {
+  display: flex; gap: 2px; padding: 2px;
+  border: 1px solid var(--hair); border-radius: var(--radius-ctl);
+  background: var(--s1);
+}
+.at-scope { display: block; min-width: 0; position: relative; cursor: pointer; }
+.at-scope-label {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 28px; padding-inline: 12px; border-radius: var(--radius-row);
+  font-weight: 500; white-space: nowrap; color: var(--t2);
+}
+.at-scope:hover .at-scope-label { color: var(--t1); }
+.at-scope input:checked + .at-scope-label {
+  background: var(--s2); color: var(--t1); box-shadow: var(--inset-hairline);
+}
+.dark .at-scope input:checked + .at-scope-label { background: var(--s4); }
+.at-scope input:focus-visible + .at-scope-label { outline: var(--ring); outline-offset: -1px; }
+.at-scopes .at-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.at-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin-top: 12px; }
 .at-chip {
   display: inline-flex; align-items: center; gap: 6px; flex: none;
-  height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius-row);
+  min-height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-row);
   background: transparent; color: var(--t2);
   font: inherit; font-weight: 500; white-space: nowrap; cursor: pointer;
 }
@@ -52,13 +71,6 @@
 .at-chip:focus-visible { outline-offset: -2px; }
 .at-n { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); }
 .at-stuck-ico { color: var(--stuck); }
-
-@media (min-width: 1024px) {
-  /* Keep the filters aligned with the table and let the last counts use the trailing gutter. */
-  .at-chips { gap: 2px; margin-inline-end: calc(-1 * var(--at-gutter)); max-inline-size: calc(100% + var(--at-gutter)); }
-  .at-chip { padding-inline: 2px; gap: 3px; font-size: var(--fs-12); }
-  .at-chip .at-filter-icon { width: 12px; height: 12px; }
-}
 
 /* ---------- Table ---------- */
 .at-table { margin-top: 20px; border-top: 1px solid var(--hair); }
@@ -150,11 +162,13 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 /* ---------- Phone and narrow content (the tab bar shows at 1023 px and below) ---------- */
 @media (max-width: 1023px) {
   .at-page { padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
-  .at-tools { gap: 12px; }
-  .at-search { width: 100%; }
-  .at-chips { max-inline-size: none; margin: 0 -20px; padding: 0 20px; scrollbar-width: none; }
-  .at-chips::-webkit-scrollbar { display: none; }
-  .at-table { margin-top: 12px; }
+  .at-tools { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .at-tools > .at-search { order: 0; width: 100%; }
+  .at-scopes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .at-scope-label { min-height: 32px; padding-inline: 4px; }
+  .at-chips { gap: 2px 0; margin-top: 10px; }
+  .at-chip { padding-inline: 4px; }
+  .at-table { margin-top: 16px; }
 
   .at-row { grid-template-columns: 16px minmax(0, 1fr) auto 40px; height: auto; min-height: 52px; padding: 8px; }
   .at-row > .at-id, .at-row > .at-people, .at-row > .at-sha { display: none; }

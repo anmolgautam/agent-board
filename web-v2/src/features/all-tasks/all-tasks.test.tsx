@@ -125,14 +125,14 @@ describe("search", () => {
     expect(input.value).toBe("fold b");
   });
 
-  it("carries a pending search into a chip or sort change instead of dropping it", () => {
+  it("carries a pending search into a scope change instead of dropping it", () => {
     vi.useFakeTimers();
     const { onQueryChange } = setup();
     fireEvent.change(screen.getByRole("searchbox", { name: "Filter tasks" }), { target: { value: " draft " } });
-    fireEvent.click(within(screen.getByRole("group", { name: "Status" })).getByRole("button", { name: /^Done/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /^Closed/ }));
     act(() => void vi.advanceTimersByTime(1000));
     expect(onQueryChange).toHaveBeenCalledTimes(1);
-    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, group: "done", q: "draft" }, "push");
+    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, group: "closed", q: "draft" }, "push");
   });
 
   it("does not render the rows again while the owner types", () => {
@@ -147,37 +147,45 @@ describe("search", () => {
   });
 });
 
-describe("group chips", () => {
-  it("puts Backlog between Ready and Done and gives every chip a decorative icon", () => {
-    const { onQueryChange } = setup({ counts: { ...MOCK_COUNTS, backlog: 3 } });
-    const chips = within(screen.getByRole("group", { name: "Status" })).getAllByRole("button");
-    const backlog = screen.getByRole("button", { name: "Backlog 3" });
-    expect(chips[chips.indexOf(backlog) - 1]?.textContent).toContain("Ready");
-    expect(chips[chips.indexOf(backlog) + 1]?.textContent).toContain("Done");
-    expect(chips.every((chip) => chip.querySelector('svg[aria-hidden="true"]'))).toBe(true);
-    fireEvent.click(backlog);
+describe("scope and status filters", () => {
+  it("shows the three accessible scopes without icons", () => {
+    const { onQueryChange } = setup({ counts: { ...MOCK_COUNTS, open: 16, backlog: 3, closed: 82 } });
+    const scopes = within(screen.getByRole("radiogroup", { name: "Task scope" }));
+    expect(scopes.getAllByRole("radio").map((input) => input.closest("label")?.textContent)).toEqual([
+      "Open16", "Backlog3", "Closed82",
+    ]);
+    expect(scopes.getByRole<HTMLInputElement>("radio", { name: "Open 16" }).checked).toBe(true);
+    expect(scopes.getByRole("radio", { name: "Backlog 3" }).closest("label")?.querySelector("svg")).toBeNull();
+    fireEvent.click(scopes.getByRole("radio", { name: "Backlog 3" }));
     expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, group: "backlog" }, "push");
   });
 
-  it("shows every group in the mock's order with its count", () => {
-    setup();
-    const chips = within(screen.getByRole("group", { name: "Status" })).getAllByRole("button");
-    expect(chips.map((chip) => chip.textContent)).toEqual([
-      "All98", "Needs you2", "In motion6", "Stuck1", "Discussions1", "Ready9", "Backlog0", "Done54", "Cancelled28",
+  it("shows only the selected scope's status filters", () => {
+    const { rerender, props } = setup({ counts: { ...MOCK_COUNTS, open: 16, open_discussions: 1, closed: 82 } });
+    const buttons = () => within(screen.getByRole("group", { name: "Status" })).getAllByRole("button");
+    expect(buttons().map((chip) => chip.textContent)).toEqual([
+      "All16", "Needs you2", "In motion6", "Stuck1", "Discussions1", "Ready9",
     ]);
+    expect(screen.getByRole("button", { name: "Stuck 1" }).querySelector('svg.at-stuck-ico[aria-hidden="true"]')).toBeTruthy();
+    rerender(<AllTasks {...props} query={{ ...DEFAULT_QUERY, group: "closed" }} />);
+    expect(buttons().map((chip) => chip.textContent)).toEqual(["Done54", "Cancelled28"]);
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Closed 82" }).checked).toBe(true);
+    rerender(<AllTasks {...props} query={{ ...DEFAULT_QUERY, group: "backlog" }} />);
+    expect(screen.queryByRole("group", { name: "Status" })).toBeNull();
   });
 
-  it("marks the current group and pushes a new one", () => {
+  it("marks the current status filter and pushes a new one", () => {
     const { onQueryChange } = setup({ query: { ...DEFAULT_QUERY, q: "x", group: "stuck" } });
     const group = screen.getByRole("group", { name: "Status" });
     expect(within(group).getByRole("button", { name: /^Stuck/ }).getAttribute("aria-pressed")).toBe("true");
     expect(within(group).getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(within(group).getByRole("button", { name: /^Done/ }));
-    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, q: "x", group: "done" }, "push");
+    fireEvent.click(within(group).getByRole("button", { name: /^Ready/ }));
+    expect(onQueryChange).toHaveBeenCalledWith({ ...DEFAULT_QUERY, q: "x", group: "ready" }, "push");
   });
 
   it("leaves the counts out until they are known", () => {
     setup({ counts: null });
+    expect(screen.getByRole("radio", { name: "Open" })).toBeTruthy();
     expect(within(screen.getByRole("group", { name: "Status" })).getAllByRole("button")[0]?.textContent).toBe("All");
   });
 
@@ -273,7 +281,7 @@ describe("rows", () => {
 describe("paging", () => {
   it("shows how many of the group are listed and asks for more", () => {
     const { onShowMore } = setup();
-    expect(screen.getByText("14 of 98")).toBeTruthy();
+    expect(screen.getByText("14 of 16")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show more" }));
     expect(onShowMore).toHaveBeenCalledTimes(1);
   });
@@ -332,7 +340,7 @@ describe("paging", () => {
 
 describe("states", () => {
   it("reports a temporarily empty prefix while a live repair finishes", () => {
-    setup({ updating: true, rows: [], hasMore: false, counts: { all: 0 } });
+    setup({ updating: true, rows: [], hasMore: false, counts: { all: 0, open: 0 } });
     expect(screen.queryByText("No tasks yet.")).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("0 of 0 · Updating…");
   });
@@ -341,7 +349,7 @@ describe("states", () => {
     const { onRetry } = setup({ refreshFailed: true });
     expect(rowLinks()).toHaveLength(14);
     const status = screen.getByRole("status");
-    expect(status.textContent).toContain("14 of 98");
+    expect(status.textContent).toContain("14 of 16");
     expect(status.textContent).toContain("Could not refresh.");
     fireEvent.click(within(status).getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
@@ -401,7 +409,7 @@ describe("states", () => {
   });
 
   it("says the board has no tasks yet when nothing is filtered", () => {
-    setup({ rows: [], hasMore: false, counts: { all: 0 } });
+    setup({ rows: [], hasMore: false, counts: { all: 0, open: 0 } });
     expect(screen.getByText("No tasks yet.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Clear filter" })).toBeNull();
     expect(screen.queryByText(/of 0/)).toBeNull();

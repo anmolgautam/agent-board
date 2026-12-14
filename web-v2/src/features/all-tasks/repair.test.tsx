@@ -6,6 +6,7 @@ import { DataProvider, useTasks, type TaskSummary } from "../../data";
 import * as cacheModule from "../../data/cache";
 import * as pageReports from "./page-reports";
 import { taskServer } from "./fixtures";
+import { DEFAULT_QUERY, tasksRead } from "./query";
 import { AllTasksView } from "./view";
 
 const task = (n: number): TaskSummary => ({
@@ -557,12 +558,12 @@ it("expands a second subscriber from a warm continuation", async () => {
 });
 
 function SubscribeToCursor({ cursor }: { cursor: string }) {
-  useTasks({ board: "test", sort: "id", limit: 50, before: cursor });
+  useTasks(tasksRead("test", { ...DEFAULT_QUERY, sort: "id" }, cursor));
   return null;
 }
 
 function SharedReads() {
-  const head = useTasks({ board: "test", sort: "id", limit: 50 });
+  const head = useTasks(tasksRead("test", { ...DEFAULT_QUERY, sort: "id" }));
   return <>
     <button onClick={head.refresh}>Refresh head</button>
     {head.data?.next_cursor && <SubscribeToCursor cursor={head.data.next_cursor} />}

@@ -2,9 +2,27 @@
 // Pure functions: the view and the router share them, and they never throw on a hand-edited URL.
 import type { TaskGroup, TaskSort, TasksQuery } from "../../data";
 
-/** The group chips, in the order the page shows them. Keys match the task-list read's `group`. */
+/** Status keys kept in existing All tasks links. */
 export const GROUPS = ["needs_you", "in_motion", "stuck", "discussions", "ready", "backlog", "done", "cancelled"] as const satisfies readonly TaskGroup[];
-export type GroupFilter = "all" | TaskGroup;
+export type GroupFilter = "all" | "closed" | (typeof GROUPS)[number];
+export const SCOPES = ["open", "backlog", "closed"] as const;
+export type TaskScope = (typeof SCOPES)[number];
+export const SCOPE_GROUP: Record<TaskScope, GroupFilter> = { open: "all", backlog: "backlog", closed: "closed" };
+export const STATUS_GROUPS = {
+  open: ["all", "needs_you", "in_motion", "stuck", "discussions", "ready"],
+  backlog: [],
+  closed: ["done", "cancelled"],
+} as const satisfies Record<TaskScope, readonly GroupFilter[]>;
+
+export function scopeForGroup(group: GroupFilter): TaskScope {
+  if (group === "backlog") return "backlog";
+  return group === "closed" || group === "done" || group === "cancelled" ? "closed" : "open";
+}
+
+export function catalogGroup(group: GroupFilter) {
+  if (group === "all") return "open";
+  return group === "discussions" ? "open_discussions" : group;
+}
 
 export const SORTS = ["updated", "created", "id"] as const satisfies readonly TaskSort[];
 
@@ -17,7 +35,12 @@ export const MAX_QUERY_LENGTH = 256;
 /** Rows per page: the read's cap. */
 export const PAGE_SIZE = 50;
 
-const isGroup = (value: string | null): value is TaskGroup => value !== null && (GROUPS as readonly string[]).includes(value);
+const isGroup = (value: string | null): value is GroupFilter => value === "closed" || (value !== null && (GROUPS as readonly string[]).includes(value));
+const isScope = (value: string | null): value is TaskScope => value !== null && (SCOPES as readonly string[]).includes(value);
+const LEGACY_STATE_GROUP = new Map<string, GroupFilter>([
+  ["building", "in_motion"], ["fixing", "in_motion"], ["in_review", "in_motion"],
+  ["passed_review", "in_motion"], ["stale", "stuck"], ["blocked_owner", "needs_you"],
+]);
 const isSort = (value: string | null): value is TaskSort => value !== null && (SORTS as readonly string[]).includes(value);
 
 /** Trim a search and cut it to the read's bound. */
@@ -28,10 +51,13 @@ export function cleanQ(raw: string): string {
 /** Read the view's state from a location search string (with or without `?`). Unknown values fall back. */
 export function parseAllTasksSearch(search: string): AllTasksQuery {
   const params = new URLSearchParams(search);
-  const group = params.get("group");
+  const scope = params.get("scope");
+  const state = params.get("state");
+  const requested = params.get("group") ?? params.get("filter") ?? LEGACY_STATE_GROUP.get(state ?? "") ?? state;
+  const group = isGroup(requested) ? requested : DEFAULT_QUERY.group;
   const sort = params.get("sort");
   return {
-    group: isGroup(group) ? group : DEFAULT_QUERY.group,
+    group: isScope(scope) && scope !== scopeForGroup(group) ? SCOPE_GROUP[scope] : group,
     q: cleanQ(params.get("q") ?? ""),
     sort: isSort(sort) ? sort : DEFAULT_QUERY.sort,
   };
@@ -58,7 +84,7 @@ export function tasksRead(board: string, query: AllTasksQuery, before?: string):
   const q = cleanQ(query.q);
   return {
     board,
-    ...(query.group === "all" ? {} : { group: query.group }),
+    group: catalogGroup(query.group) as TaskGroup,
     ...(q === "" ? {} : { q }),
     sort: query.sort,
     ...(before === undefined ? {} : { before }),

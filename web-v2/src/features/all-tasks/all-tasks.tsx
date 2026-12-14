@@ -1,13 +1,13 @@
 // All tasks (`/all`): search, group chips with counts, sort, dense rows and "Show more".
 // Presentational: the rows, counts and paging state come in as props; changes go out through
 // `onQueryChange` (search replaces the URL entry, chips, sort and Clear filter push one).
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Link } from "../../app/router";
 import { Avatar } from "../../components/ui/avatar";
 import { Glyph, type GlyphName } from "../lane/glyphs";
 import { AtIcon } from "./icons";
 import { footerLabel, formatCount } from "./paging";
-import { DEFAULT_QUERY, GROUPS, MAX_QUERY_LENGTH, SORTS, cleanQ, type AllTasksQuery, type GroupFilter } from "./query";
+import { DEFAULT_QUERY, MAX_QUERY_LENGTH, SCOPES, SCOPE_GROUP, SORTS, STATUS_GROUPS, catalogGroup, cleanQ, scopeForGroup, type AllTasksQuery, type GroupFilter, type TaskScope } from "./query";
 import type { TaskSort, TaskSummary } from "../../data";
 import { ageLabel, isDiscussion, people, rowKind, rowTitle, shortSha, stateWord } from "./rows";
 import "./all-tasks.css";
@@ -53,22 +53,21 @@ const LABELS: Record<GroupFilter, string> = {
   discussions: "Discussions",
   ready: "Ready",
   backlog: "Backlog",
+  closed: "Closed",
   done: "Done",
   cancelled: "Cancelled",
 };
-const FILTER_ICONS: Record<GroupFilter, GlyphName> = {
-  all: "list",
+const FILTER_ICONS: Partial<Record<GroupFilter, GlyphName>> = {
   needs_you: "ask",
   in_motion: "pulse",
   stuck: "stuck",
   discussions: "talk",
   ready: "ready",
-  backlog: "inbox",
   done: "clear",
   cancelled: "cancelled",
 };
 
-const CHIPS: readonly GroupFilter[] = ["all", ...GROUPS];
+const SCOPE_LABEL: Record<TaskScope, string> = { open: "Open", backlog: "Backlog", closed: "Closed" };
 const SORT_LABELS: Record<TaskSort, string> = { updated: "Updated", created: "Created", id: "ID" };
 const SKELETON_ROWS = 8;
 
@@ -169,6 +168,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
   const search = useRef<SearchHandle>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
+  const scopeName = useId();
 
   const commitSearch = useCallback((q: string) => latest.current.onQueryChange({ ...latest.current.query, q }, "replace"), []);
 
@@ -199,7 +199,9 @@ export function AllTasks(props: AllTasksProps): ReactElement {
     listRef.current?.querySelectorAll<HTMLElement>("[data-nav-row]")[from]?.focus();
   }, [rows.length, more]);
 
-  const total = counts?.[query.group] ?? null;
+  const scope = scopeForGroup(query.group);
+  const filters = STATUS_GROUPS[scope];
+  const total = counts?.[catalogGroup(query.group)] ?? null;
   const displayedTotal = updating && total !== null && rows.length > total ? null : total;
   const filtered = query.group !== "all" || query.q !== "";
   // Skeletons for a first load, and for a refresh with nothing on screen yet: never "No tasks match" before the answer.
@@ -212,16 +214,39 @@ export function AllTasks(props: AllTasksProps): ReactElement {
     <section className="at-page" aria-label="All tasks">
       <div className="at-tools">
         <SearchBox q={query.q} scope={`${query.group}|${query.sort}`} onCommit={commitSearch} delay={searchDelay} handle={search} />
-        <div className="at-chips" role="group" aria-label="Status">
-          {CHIPS.map((group) => (
-            <button key={group} type="button" className="at-chip" aria-pressed={group === query.group} onClick={() => pick(group)}>
-              <Glyph name={FILTER_ICONS[group]} className={group === "stuck" ? "at-filter-icon at-stuck-ico" : "at-filter-icon"} />
-              {LABELS[group]}
-              {counts?.[group] !== undefined ? <span className="at-n">{formatCount(counts[group])}</span> : null}
-            </button>
+        <div className="at-scopes" role="radiogroup" aria-label="Task scope">
+          {SCOPES.map((value) => (
+            <label key={value} className="at-scope">
+              <input
+                className="sr-only"
+                type="radio"
+                name={scopeName}
+                checked={value === scope}
+                onChange={() => pick(SCOPE_GROUP[value])}
+              />
+              <span className="at-scope-label">
+                {SCOPE_LABEL[value]}
+                {counts?.[value] !== undefined && <span className="at-n">{formatCount(counts[value])}</span>}
+              </span>
+            </label>
           ))}
         </div>
       </div>
+      {filters.length > 0 && (
+        <div className="at-chips" role="group" aria-label="Status">
+          {filters.map((group) => {
+            const icon = FILTER_ICONS[group];
+            const count = counts?.[catalogGroup(group)];
+            return (
+              <button key={group} type="button" className="at-chip" aria-pressed={group === query.group} onClick={() => pick(group)}>
+                {icon !== undefined && <Glyph name={icon} className={group === "stuck" ? "at-filter-icon at-stuck-ico" : "at-filter-icon"} />}
+                {LABELS[group]}
+                {count !== undefined && <span className="at-n">{formatCount(count)}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="at-table">
         <div className="at-row at-head">
