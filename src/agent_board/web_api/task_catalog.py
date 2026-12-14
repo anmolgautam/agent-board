@@ -24,6 +24,7 @@ from .tasks import (
     _TASK_COLUMNS,
     _first_line,
     _task_fields,
+    attach_activity,
     read_tasks,
 )
 
@@ -280,4 +281,5 @@ def read_lane(
         group = groups[row["lane_key"]]
         group.count = row["lane_count"]
         group.preview.append(_task_fields(row, title_limit=240))
+    attach_activity(db, [task for group in groups.values() for task in group.preview], now)
     return LaneView(groups=list(groups.values()))

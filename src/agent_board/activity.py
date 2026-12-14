@@ -90,19 +90,16 @@ class TaskRow:
     state: str
     builder: str | None
     reviewer: str | None
-    lease_until: float | None
-    review_commit: str | None
 
 
 def read_activity(db: sqlite3.Connection, rows: Sequence[TaskRow], now: float) -> dict[int, list[Activity]]:
-    """Derive at most one builder and one reviewer activity per task, in four reads for the whole page."""
+    """Derive at most one builder and one reviewer activity per task, in two reads for the whole page."""
     live = [row for row in rows if row.state in ("building", "fixing", "stale", "in_review")]
     if not live:
         return {}
     ids = json.dumps([row.task_id for row in live])
     agents = json.dumps(sorted({name for row in live for name in (row.builder, row.reviewer) if name}))
-    claims = _claim_times(db, ids)
-    picked = _picked_times(db, ids)
+    known = _task_facts(db, ids)
     slots = _slot_use(db, agents)
     result: dict[int, list[Activity]] = {}
     for row in live:
@@ -111,11 +108,12 @@ def read_activity(db: sqlite3.Connection, rows: Sequence[TaskRow], now: float) -
         for role, agent in pairs:
             if agent is None:
                 continue
+            fact = known.get(row.task_id, _TaskFacts(None, None, None, None))
             activity = derive(Facts(
                 agent=agent, role=role, state=row.state,
-                lease_until=row.lease_until if role == "builder" else None,
-                since=claims.get(row.task_id), slot=slots.get(agent),
-                review_commit=row.review_commit, review_picked_at=picked.get(row.task_id),
+                lease_until=fact.lease_until if role == "builder" else None,
+                since=fact.claimed_at, slot=slots.get(agent),
+                review_commit=fact.review_commit, review_picked_at=fact.picked_at,
             ), now)
             if activity is not None:
                 found.append(activity)
@@ -124,25 +122,27 @@ def read_activity(db: sqlite3.Connection, rows: Sequence[TaskRow], now: float) -
     return result
 
 
-def _claim_times(db: sqlite3.Connection, ids: str) -> Mapping[int, float]:
-    """When each task's newest claim was taken."""
-    rows = db.execute("""
-        SELECT thread_id, MAX(created_at) FROM events
-        WHERE type = 'claim' AND thread_id IN (SELECT value FROM json_each(?)) GROUP BY thread_id
-    """, (ids,))
-    return {row[0]: row[1] for row in rows}
+@dataclass(frozen=True, slots=True)
+class _TaskFacts:
+    lease_until: float | None
+    review_commit: str | None
+    claimed_at: float | None
+    picked_at: float | None
 
 
-def _picked_times(db: sqlite3.Connection, ids: str) -> Mapping[int, float]:
-    """When the reviewer picked up each task's newest review request."""
+def _task_facts(db: sqlite3.Connection, ids: str) -> Mapping[int, _TaskFacts]:
+    """One indexed lookup per task: lease end, review commit, newest claim time, newest review pickup time."""
     rows = db.execute("""
-        SELECT thread_id, closed_at FROM (
-            SELECT thread_id, closed_at, closed_reason,
-                   ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY id DESC) AS rank
-            FROM pickups WHERE kind = 'review' AND slot = 0 AND thread_id IN (SELECT value FROM json_each(?))
-        ) WHERE rank = 1 AND closed_reason = 'picked'
+        SELECT t.id, c.lease_until, t.review_commit,
+               (SELECT MAX(e.created_at) FROM events e WHERE e.thread_id = t.id AND e.type = 'claim') AS claimed_at,
+               (SELECT p.closed_at FROM pickups p WHERE p.thread_id = t.id AND p.kind = 'review' AND p.slot = 0
+                  AND p.closed_reason = 'picked' AND p.id = (
+                    SELECT MAX(q.id) FROM pickups q WHERE q.thread_id = t.id AND q.kind = 'review' AND q.slot = 0
+                  )) AS picked_at
+        FROM tasks t LEFT JOIN claims c ON c.task_id = t.id AND c.superseded = 0
+        WHERE t.id IN (SELECT value FROM json_each(?))
     """, (ids,))
-    return {row[0]: row[1] for row in rows}
+    return {row[0]: _TaskFacts(row[1], row[2], row[3], row[4]) for row in rows}
 
 
 def _slot_use(db: sqlite3.Connection, agents: str) -> Mapping[str, SlotUse]:

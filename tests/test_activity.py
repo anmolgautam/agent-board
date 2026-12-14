@@ -90,10 +90,8 @@ from conftest import BUILDER, REVIEWER, Board  # noqa: E402
 
 
 def rows(board: Board, task: str, state: str, now: float) -> list[TaskRow]:
-    row = board.store._db.execute(
-        "SELECT t.id, t.builder, t.reviewer, t.review_commit, c.lease_until FROM tasks t "
-        "LEFT JOIN claims c ON c.task_id = t.id AND c.superseded = 0 WHERE t.id = ?", (int(task[1:]),)).fetchone()
-    return [TaskRow(row["id"], state, row["builder"], row["reviewer"], row["lease_until"], row["review_commit"])]
+    row = board.store._db.execute("SELECT id, builder, reviewer FROM tasks WHERE id = ?", (int(task[1:]),)).fetchone()
+    return [TaskRow(row["id"], state, row["builder"], row["reviewer"])]
 
 
 def test_the_batched_read_follows_the_board(board: Board) -> None:
@@ -122,3 +120,54 @@ def test_the_batched_read_ignores_tasks_with_no_live_work(board: Board) -> None:
     task = board.create()
     assert read_activity(board.store._db, rows(board, task, "ready", board.clock.now()), board.clock.now()) == {}
     assert read_activity(board.store._db, [], 0.0) == {}
+
+
+# The API field: lane previews and task detail.
+
+from agent_board.store_threads import Boards  # noqa: E402
+from agent_board.web_api import task_catalog, tasks  # noqa: E402
+
+
+def lane_group(board: Board, key: str) -> task_catalog.LaneGroup:
+    scope = Boards(frozenset({"#ctx-fix"}))
+    lane = task_catalog.read_lane(board.store._db, scope, "#ctx-fix", board.clock.now(), 0, 0)
+    return next(group for group in lane.groups if group.key == key)
+
+
+def test_the_lane_preview_carries_the_activity(board: Board) -> None:
+    task, _ = board.start()
+    row = lane_group(board, "in_motion").preview[0]
+    assert row.id == task
+    assert [(a.agent, a.phrase, a.freshness, a.source) for a in row.activity] == [(BUILDER, "running a command", "active", "run")]
+    assert row.activity[0].since is not None
+
+
+def test_the_lane_reads_activity_once_however_many_rows(board: Board) -> None:
+    board.start()
+
+    def selects(count: int) -> list[str]:
+        for _ in range(count):
+            board.start()
+        seen: list[str] = []
+        board.store._db.set_trace_callback(seen.append)
+        try:
+            lane_group(board, "in_motion")
+        finally:
+            board.store._db.set_trace_callback(None)
+        return [sql for sql in seen if "slot_tickets" in sql]
+
+    assert len(selects(0)) == 1
+    assert len(selects(4)) == 1
+
+
+def test_task_detail_carries_the_activity(board: Board) -> None:
+    task, _ = board.start()
+    scope = Boards(frozenset({"#ctx-fix"}))
+    detail, _evidence = tasks._read_task_detail(board.store._db, scope, task, now=board.clock.now())
+    assert [(a.agent, a.phrase) for a in detail.activity] == [(BUILDER, "running a command")]
+
+
+def test_a_task_with_no_live_work_has_an_empty_activity_list(board: Board) -> None:
+    board.create()
+    group = lane_group(board, "ready")
+    assert group.preview[0].activity == []

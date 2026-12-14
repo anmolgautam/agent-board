@@ -1024,6 +1024,28 @@ export interface components {
             source: components["schemas"]["Source"];
         };
         /**
+         * LiveActivity
+         * @description What one agent is doing now on a task, from claims, slots and review pickups.
+         */
+        LiveActivity: {
+            /** Agent */
+            agent: string;
+            /**
+             * Freshness
+             * @enum {string}
+             */
+            freshness: "active" | "waiting" | "quiet";
+            /** Phrase */
+            phrase: string;
+            /** Since */
+            since: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "slot" | "review" | "run" | "claim";
+        };
+        /**
          * NotListeningItem
          * @description A live agent with pending actions and no open wait past the threshold.
          */
@@ -1794,6 +1816,8 @@ export interface components {
          * @description Current public handoff fields and the task brief.
          */
         TaskDetail: {
+            /** Activity */
+            activity?: components["schemas"]["LiveActivity"][];
             /** Board */
             board: string;
             /** Brief */
@@ -1942,6 +1966,8 @@ export interface components {
          * @description A visible task and its latest thread event.
          */
         TaskSummary: {
+            /** Activity */
+            activity?: components["schemas"]["LiveActivity"][];
             /** Board */
             board: string;
             /** Builder */

@@ -11,6 +11,7 @@ from typing import Annotated, Literal, cast, get_args
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ..activity import Activity, TaskRow, read_activity as read_live_activity
 from ..errors import Busy, NotFound, TooLarge
 from ..states import is_closed
 from ..store_attachments import MAX_FILES, metadata
@@ -30,6 +31,32 @@ TaskState = Literal[
 ]
 
 
+class LiveActivity(BaseModel):
+    """What one agent is doing now on a task, from claims, slots and review pickups."""
+
+    agent: str
+    phrase: str
+    source: Literal["slot", "review", "run", "claim"]
+    freshness: Literal["active", "waiting", "quiet"]
+    since: datetime | None
+
+
+def live_fields(activity: Activity) -> LiveActivity:
+    """Project one derived activity onto the wire shape."""
+    return LiveActivity(
+        agent=activity.agent, phrase=activity.phrase, source=activity.source, freshness=activity.freshness,
+        since=datetime.fromtimestamp(activity.since, UTC) if activity.since is not None else None,
+    )
+
+
+def attach_activity(db: sqlite3.Connection, summaries: list["TaskSummary"], now: float) -> None:
+    """Fill `activity` on a bounded page of summaries with one batched read."""
+    rows = [TaskRow(_id_number(task.id, "T"), task.state, task.builder, task.reviewer) for task in summaries]
+    found = read_live_activity(db, rows, now)
+    for task, row in zip(summaries, rows, strict=True):
+        task.activity = [live_fields(activity) for activity in found.get(row.task_id, [])]
+
+
 class TaskSummary(BaseModel):
     """A visible task and its latest thread event."""
 
@@ -44,6 +71,7 @@ class TaskSummary(BaseModel):
     task_group: str | None = None
     merged_commit: str | None = None
     owner_next: bool = False
+    activity: list[LiveActivity] = Field(default_factory=list, max_length=2)
 
 
 class PublicPayload(BaseModel):
@@ -619,6 +647,7 @@ def _read_task_detail(
     if row is None:
         raise NotFound("Unknown task")
     summary = _task_fields(row)
+    attach_activity(db, [summary], now)
     verdict = _read_verdict(db, summary.board, task, row["request"])
     findings = [verdict] if verdict is not None and verdict.payload.result == "findings" and not is_closed(summary.state) else []
     decisions = _read_decisions(db, task) if summary.state not in {"backlog", "cancelled"} else []

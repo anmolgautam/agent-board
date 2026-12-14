@@ -1581,6 +1581,59 @@
         "title": "Listing",
         "type": "object"
       },
+      "LiveActivity": {
+        "description": "What one agent is doing now on a task, from claims, slots and review pickups.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "freshness": {
+            "enum": [
+              "active",
+              "waiting",
+              "quiet"
+            ],
+            "title": "Freshness",
+            "type": "string"
+          },
+          "phrase": {
+            "title": "Phrase",
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "source": {
+            "enum": [
+              "slot",
+              "review",
+              "run",
+              "claim"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "phrase",
+          "source",
+          "freshness",
+          "since"
+        ],
+        "title": "LiveActivity",
+        "type": "object"
+      },
       "NotListeningItem": {
         "additionalProperties": false,
         "description": "A live agent with pending actions and no open wait past the threshold.",
@@ -3931,6 +3984,14 @@
       "TaskDetail": {
         "description": "Current public handoff fields and the task brief.",
         "properties": {
+          "activity": {
+            "items": {
+              "$ref": "#/components/schemas/LiveActivity"
+            },
+            "maxItems": 2,
+            "title": "Activity",
+            "type": "array"
+          },
           "board": {
             "title": "Board",
             "type": "string"
@@ -4492,6 +4553,14 @@
       "TaskSummary": {
         "description": "A visible task and its latest thread event.",
         "properties": {
+          "activity": {
+            "items": {
+              "$ref": "#/components/schemas/LiveActivity"
+            },
+            "maxItems": 2,
+            "title": "Activity",
+            "type": "array"
+          },
           "board": {
             "title": "Board",
             "type": "string"
