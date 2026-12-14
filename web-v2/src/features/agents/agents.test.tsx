@@ -296,3 +296,12 @@ it("shows no per-row claims or reviews list and leaves no empty column", () => {
   const wide = /@container agents \(min-width: 47rem\)\s*\{[^}]*grid-template-columns:\s*([^;]*);/s.exec(css)?.[1] ?? "";
   expect(wide.trim().split(/\)\s+/).length).toBe(3);
 });
+
+it("narrow rows anchor the wake tooltip to the full-width status line, at its start edge", () => {
+  const narrow = /@container agents \(max-width: 46\.99rem\)\s*\{(.*?)\n\}/s.exec(css)?.[1] ?? "";
+  expect(narrow).toMatch(/\.agent-status\s*\{[^}]*position:\s*relative/);
+  expect(narrow).toMatch(/\.agent-wake\s*\{[^}]*position:\s*static/);
+  const tip = /\.agent-wake-tip\s*\{([^}]*)\}/.exec(narrow)?.[1] ?? "";
+  expect(tip).toMatch(/inset-inline:\s*0 auto/);
+  expect(tip).toMatch(/max-inline-size:[^;]*100%/);
+});

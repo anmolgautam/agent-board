@@ -184,8 +184,17 @@
     grid-column: 1 / -1;
   }
 
+  .agent-status {
+    position: relative;
+  }
+
+  .agent-wake {
+    position: static;
+  }
+
   .agent-wake-tip {
-    inset-inline: auto 0;
+    inset-inline: 0 auto;
+    max-inline-size: min(20rem, 100%);
   }
 }
 
