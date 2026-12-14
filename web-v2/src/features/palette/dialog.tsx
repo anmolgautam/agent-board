@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Icon, type IconName } from "../../components/icon";
 import { usePending, useTaskDetail, type PendingItem } from "../../data";
 import type { TaskDetail } from "../task/api-types";
@@ -12,7 +12,6 @@ type DialogProps = {
   id: string;
   label: string;
   items: readonly PaletteItem[];
-  input: RefObject<HTMLInputElement | null>;
   close: () => void;
   execute: (command: Exclude<PaletteCommand, { kind: "answer" }>) => Promise<boolean>;
   copyAnswer: (text: string) => Promise<boolean>;
@@ -59,8 +58,8 @@ function Preview({ command }: { command: PaletteCommand }): ReactElement {
 }
 
 function trapTab(event: KeyboardEvent, root: HTMLElement): void {
-  const targets = [...root.querySelectorAll<HTMLElement>("button, input, textarea")].filter((item) =>
-    item.tabIndex >= 0 && !item.matches(":disabled"),
+  const targets = [...root.querySelectorAll<HTMLElement>("button, input, textarea, a[href]")].filter((item) =>
+    item.tabIndex >= 0 && !item.matches(":disabled") && item.closest("[inert]") === null,
   );
   const index = targets.findIndex((item) => item === document.activeElement);
   if (targets.length === 0) return;
@@ -70,7 +69,7 @@ function trapTab(event: KeyboardEvent, root: HTMLElement): void {
   }
 }
 
-export function PaletteDialog({ id, label, items, input, close, execute, copyAnswer, pending = [], task, board }: DialogProps & {
+export function PaletteDialog({ id, label, items, close, execute, copyAnswer, pending = [], task, board }: DialogProps & {
   pending?: readonly PendingItem[];
   task?: TaskCommits;
   board?: string;
@@ -87,7 +86,11 @@ export function PaletteDialog({ id, label, items, input, close, execute, copyAns
   const selected = matches[index];
   const rowId = selected === undefined ? undefined : `${list}-${index}`;
   const selectedRow = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLInputElement>(null);
 
+  useLayoutEffect(() => {
+    if (answer === null) input.current?.focus();
+  }, [answer]);
   useEffect(() => { selectedRow.current?.scrollIntoView?.({ block: "nearest" }); }, [rowId]);
 
   async function choose(command: PaletteCommand): Promise<void> {
@@ -121,10 +124,7 @@ export function PaletteDialog({ id, label, items, input, close, execute, copyAns
     <div className="scrim palette-overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}>
       <div className="pop palette-dialog" id={id} role="dialog" aria-modal="true" aria-label={label} onKeyDown={key}>
         {answer !== null ? (
-          <PaletteAnswer item={answer} copy={copyAnswer} back={() => {
-            setAnswer(null);
-            requestAnimationFrame(() => input.current?.focus());
-          }} />
+          <PaletteAnswer item={answer} copy={copyAnswer} back={() => setAnswer(null)} />
         ) : (
           <>
             <header className="palette-search">

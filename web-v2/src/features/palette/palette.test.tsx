@@ -8,7 +8,7 @@ import { createFixtureAdapter, DataProvider, type PendingItem, type PendingPage 
 
 const sha = "b".repeat(40);
 const decision: PendingItem = {
-  board: "web", id: "D-1", kind: "decision.ask", question: "Ship the fold?",
+  board: "web", id: "D-1", kind: "decision.ask", question: "Ship the fold?\n\n[Decision appendix](https://example.invalid/appendix)",
   thread_id: "T71", event_id: "e-12", asked_at: "2026-12-14T12:00:00Z",
 };
 const question: PendingItem = { ...decision, id: "Q-2", kind: "question.ask", question: "What do you suggest?" };
@@ -65,6 +65,38 @@ it("uses the new Backlog scope when the filter action runs", async () => {
   await search(user, "backlog");
   await user.keyboard("{Enter}");
   expect(filter).toHaveBeenCalledWith("backlog", undefined);
+});
+
+it("focuses search when the board finishes loading with the palette open", async () => {
+  const user = userEvent.setup();
+  const adapter = createFixtureAdapter();
+  const menu = (board?: string) => <DataProvider adapter={adapter}><CommandMenu items={[]} board={board} /></DataProvider>;
+  const { rerender } = render(menu());
+  await user.click(screen.getByRole("button", { name: "Jump" }));
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Filter tasks" }));
+  rerender(menu("web"));
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Filter tasks" }));
+});
+
+it("opens a fresh relay with the question expandable and its Markdown rendered", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(120);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(60);
+  mount();
+  await search(user, "copy full");
+  await screen.findByRole("option", { name: /Copy full SHA/ });
+  await user.keyboard("{Enter}");
+  await screen.findByText("Full SHA copied");
+
+  await search(user, "ship");
+  expect(screen.queryByText("Full SHA copied")).toBeNull();
+  await user.keyboard("{Enter}");
+  const expand = screen.getByRole("button", { name: "Show full question" });
+  expect(expand.getAttribute("aria-expanded")).toBe("false");
+  await user.click(expand);
+  expect(expand.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("link", { name: /Decision appendix/ }).getAttribute("href")).toBe("https://example.invalid/appendix");
 });
 
 it("copies a decision option for relay only after selection and confirmation", async () => {

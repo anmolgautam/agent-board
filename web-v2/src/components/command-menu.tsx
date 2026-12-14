@@ -40,12 +40,12 @@ export function CommandMenu({ items = DEMO, onChoose, board, taskId, onFilter, l
   const [opened, setOpened] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === paletteKeys.toggle.key) {
         event.preventDefault();
+        setToast(null);
         setOpen((value) => !value);
       }
     };
@@ -55,7 +55,6 @@ export function CommandMenu({ items = DEMO, onChoose, board, taskId, onFilter, l
 
   useEffect(() => {
     if (!open) return;
-    input.current?.focus();
     return () => trigger.current?.focus();
   }, [open]);
 
@@ -98,7 +97,7 @@ export function CommandMenu({ items = DEMO, onChoose, board, taskId, onFilter, l
     return true;
   };
 
-  const dialog = { id, label, items, input, close, execute, copyAnswer };
+  const dialog = { id, label, items, close, execute, copyAnswer };
   return (
     <div>
       <button
@@ -110,7 +109,7 @@ export function CommandMenu({ items = DEMO, onChoose, board, taskId, onFilter, l
         aria-controls={id}
         data-command-trigger=""
         className="btn flex h-8 items-center gap-2 px-2.5 text-[12.5px] text-t3"
-        onClick={() => setOpen(true)}
+        onClick={() => { setToast(null); setOpen(true); }}
       >
         <Icon name="search" className="h-3.5 w-3.5" />
         <span aria-hidden="true" className="hidden sm:inline">{triggerText}</span>
