@@ -1,6 +1,7 @@
 // The mock's All tasks rows (#tasks and #busy) as task-list read data, and a stand-in task-list read over them.
 // Tests and the preview page use them; the app never imports this file.
-import { ApiError, type ReadAdapter, type TaskGroup, type TaskPage, type TaskSummary, type TasksQuery } from "../../data";
+import { ApiError, type ReadAdapter, type TaskCatalogGroup, type TaskGroup, type TaskPage, type TaskSummary, type TasksQuery } from "../../data";
+import { CATALOG_GROUPS } from "./query";
 
 /** The moment the fixture ages are measured from. */
 export const FIXTURE_NOW = new Date("2026-12-13T13:00:00Z");
@@ -98,7 +99,7 @@ function laneOf(task: TaskSummary): TaskGroup | null {
 }
 
 /** The read's group filter. Discussions and the finished groups are their own predicates, so they overlap. */
-export function inGroup(task: TaskSummary, group: string): boolean {
+export function inGroup(task: TaskSummary, group: TaskCatalogGroup): boolean {
   const closed = task.state === "done" || task.state === "cancelled";
   const open = !closed && task.state !== "backlog";
   if (group === "open") return open;
@@ -109,7 +110,6 @@ export function inGroup(task: TaskSummary, group: string): boolean {
   return laneOf(task) === group;
 }
 
-const GROUP_KEYS = ["open", "closed", "open_discussions", "needs_you", "ready", "in_motion", "stuck", "discussions", "backlog", "done", "cancelled"];
 const idNumber = (task: TaskSummary): number => Number(task.id.slice(1));
 const sortValue = (task: TaskSummary, sort: TasksQuery["sort"]): string =>
   sort === "updated" ? task.latest_event_at ?? "" : String(idNumber(task)).padStart(9, "0");
@@ -159,7 +159,7 @@ export function taskServer(initial: TaskSummary[]) {
       const searched = server.rows.filter((task) => (query.board === undefined || task.board === query.board) && matches(task, query.q ?? ""));
       const counts = Object.fromEntries([
         ["all", searched.length + server.skew],
-        ...GROUP_KEYS.map((group) => [group, searched.filter((task) => inGroup(task, group)).length + server.skew]),
+        ...CATALOG_GROUPS.map((group) => [group, searched.filter((task) => inGroup(task, group)).length + server.skew]),
       ]);
       const key = (task: TaskSummary) => `${sortValue(task, sort)}|${String(idNumber(task)).padStart(9, "0")}`;
       const order = searched

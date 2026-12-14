@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import type { TaskGroup, TaskSort, TasksQuery } from "../../data";
-import { DEFAULT_QUERY, GROUPS, SORTS, MAX_QUERY_LENGTH, allTasksHref, allTasksSearch, cleanQ, parseAllTasksSearch, tasksRead } from "./query";
+import type { TaskCatalogGroup, TaskGroup, TaskSort, TasksQuery } from "../../data";
+import { CATALOG_GROUPS, DEFAULT_QUERY, GROUPS, SORTS, MAX_QUERY_LENGTH, allTasksHref, allTasksSearch, cleanQ, parseAllTasksSearch, tasksRead } from "./query";
 
 describe("parseAllTasksSearch", () => {
   it("reads group, q and sort from the URL", () => {
@@ -93,6 +93,7 @@ describe("tasksRead", () => {
 describe("the data contract", () => {
   it("uses the task-list read's own group, sort and query types", () => {
     expectTypeOf<(typeof GROUPS)[number]>().toEqualTypeOf<TaskGroup>();
+    expectTypeOf<(typeof CATALOG_GROUPS)[number]>().toEqualTypeOf<TaskCatalogGroup>();
     expectTypeOf<(typeof SORTS)[number]>().toEqualTypeOf<TaskSort>();
     expectTypeOf(tasksRead).returns.toExtend<TasksQuery>();
     expect([...GROUPS].sort()).toEqual(["backlog", "cancelled", "discussions", "done", "in_motion", "needs_you", "ready", "stuck"]);

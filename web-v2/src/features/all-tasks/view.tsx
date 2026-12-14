@@ -101,7 +101,7 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
     (read): read is PageRead => read !== undefined && read.data !== undefined && read.status === "error",
   );
   const latest = head.data;
-  const latestCounts: Readonly<Record<string, number>> | null = latest?.group_counts ?? null;
+  const latestCounts = latest?.group_counts ?? null;
   const total = latestCounts?.[catalogGroup(query.group)] ?? null;
   const newHead = latest !== undefined && latest !== same?.head;
   // An exhausted, contradictory head still needs its bounded validation and Retry.

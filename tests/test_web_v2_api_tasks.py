@@ -1,13 +1,17 @@
 """Scope, ordering, and query plans for the task and activity projections."""
 
+from contextlib import closing
 import json
+from urllib.parse import urlencode
 
 import pytest
 
 from agent_board.errors import NotFound
+from agent_board.store import Store
 from agent_board.store_identity import ensure_channel
 from agent_board.store_threads import AllBoards, Boards, handoff, thread
 from agent_board.web_api import task_catalog, tasks
+from helpers_server import CHANNEL, http_board  # noqa: F401
 
 
 def _insert_task(db, board, brief):
@@ -363,3 +367,60 @@ def test_lane_caps_titles_and_requires_activity_clock(scope_fixture):
     assert ready.preview[0].title == "x" * 240
     with pytest.raises(TypeError, match="now"):
         tasks.read_activity(db, scope, limit=2)
+
+
+@pytest.fixture
+def task_scopes(http_board):
+    rows = [
+        ("build", "building", None, "Pilot in progress"),
+        ("open_a", "ready", "discussion", "Pilot design discussion"),
+        ("open_b", "stale", "discussion", "Pilot follow-up discussion"),
+        ("parked", "backlog", "discussion", "Pilot parked discussion"),
+        ("done", "done", "discussion", "Pilot closed discussion"),
+        ("cancelled", "cancelled", None, "Pilot cancelled"),
+        ("other", "ready", None, "Unrelated draft"),
+    ]
+    with closing(Store(http_board.database, clock=http_board.clock)) as store, store._write():
+        ids = {}
+        for key, state, group, title in rows:
+            task_id = _insert_task(store._db, CHANNEL, title)
+            store._db.execute("UPDATE tasks SET state=?, task_group=? WHERE id=?", (state, group, task_id))
+            ids[key] = f"T{task_id}"
+    return http_board, http_board.owner_headers(), ids
+
+
+def _scope_page(case, **params):
+    http_board, headers, _ = case
+    query = urlencode({"board": CHANNEL, **params})
+    return http_board.ok("GET", f"/api/v1/tasks?{query}", headers=headers)
+
+
+@pytest.mark.parametrize(("group", "expected"), [
+    ("open", ("open_b", "open_a", "build")),
+    ("closed", ("cancelled", "done")),
+    ("open_discussions", ("open_b", "open_a")),
+])
+def test_task_scopes_filter_search_before_using_a_cursor(task_scopes, group, expected):
+    _, _, ids = task_scopes
+    first = _scope_page(task_scopes, group=group, q="pilot", sort="id", limit=1)
+    assert [row["id"] for row in first["items"]] == [ids[expected[0]]]
+    assert first["next_cursor"] is not None
+    counts = first["group_counts"]
+    assert {name: counts[name] for name in ("all", "open", "backlog", "closed", "open_discussions")} == {
+        "all": 6, "open": 3, "backlog": 1, "closed": 2, "open_discussions": 2,
+    }
+    second = _scope_page(task_scopes, group=group, q="pilot", sort="id", limit=5, before=first["next_cursor"])
+    assert [row["id"] for row in second["items"]] == [ids[key] for key in expected[1:]]
+    assert second["next_cursor"] is None
+
+
+def test_new_scope_groups_preserve_existing_reads(task_scopes):
+    _, _, ids = task_scopes
+    cases = [
+        ({}, ("other", "cancelled", "done", "parked", "open_b", "open_a", "build")),
+        ({"state": "done"}, ("done",)),
+        ({"group": "discussions", "sort": "id"}, ("done", "open_b", "open_a")),
+    ]
+    for query, expected in cases:
+        page = _scope_page(task_scopes, **query)
+        assert [row["id"] for row in page["items"]] == [ids[key] for key in expected]

@@ -28,7 +28,10 @@ from .tasks import (
     read_tasks,
 )
 
-TaskGroup = Literal["needs_you", "ready", "in_motion", "stuck", "discussions", "backlog", "done", "cancelled"]
+TaskGroup = Literal[
+    "needs_you", "ready", "in_motion", "stuck", "discussions", "backlog", "done", "cancelled",
+    "open", "closed", "open_discussions",
+]
 TaskSort = Literal["updated", "created", "id"]
 LaneKey = Literal["needs_you", "stuck", "in_motion", "discussions", "ready", "merged_today"]
 _LANE_LIMITS: dict[LaneKey, int] = {
@@ -111,6 +114,7 @@ async def get_lane(context: OwnerContext, query: Annotated[LaneQuery, Query()]) 
 
 
 # These trusted predicates apply to the scoped catalog's projected columns.
+_OPEN = "visible_state NOT IN ('backlog','done','cancelled')"
 _GROUP_WHERE: dict[TaskGroup, str] = {
     "needs_you": "lane='needs_you'",
     "ready": "lane='ready'",
@@ -120,6 +124,9 @@ _GROUP_WHERE: dict[TaskGroup, str] = {
     "discussions": "task_group='discussion' AND visible_state!='backlog'",
     "done": "visible_state='done'",
     "cancelled": "visible_state='cancelled'",
+    "open": _OPEN,
+    "closed": "visible_state IN ('done','cancelled')",
+    "open_discussions": _OPEN + " AND task_group='discussion'",
 }
 _SORT_VALUES: dict[TaskSort, str] = {
     "updated": "COALESCE(CAST(latest_at * 1000000 AS INTEGER), -9223372036854775808)",

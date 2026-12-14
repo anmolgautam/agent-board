@@ -292,7 +292,7 @@ export interface TaskDonePayload {
 export interface TaskPage {
   items: Array<TaskSummary>;
   next_cursor: string | null;
-  group_counts?: Record<"all" | TaskGroup, number> | null;
+  group_counts?: Record<"all" | TaskCatalogGroup, number> | null;
 }
 
 export interface TaskSummary {
@@ -360,6 +360,8 @@ export interface ScopeQuery extends PageQuery {
 
 export type TaskGroup = "needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "backlog" | "done" | "cancelled";
 export type TaskSort = "updated" | "created" | "id";
+export type TaskCatalogGroup = TaskGroup | "open" | "closed" | "open_discussions";
+
 export type LaneKey = Exclude<TaskGroup, "backlog" | "done" | "cancelled"> | "merged_today";
 
 export interface LaneView {
@@ -374,7 +376,7 @@ export interface LaneQuery {
 export interface TasksQuery extends ScopeQuery {
   state?: TaskState;
   q?: string;
-  group?: TaskGroup;
+  group?: TaskCatalogGroup;
   sort?: TaskSort;
 }
 

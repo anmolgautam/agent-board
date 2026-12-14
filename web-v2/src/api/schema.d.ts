@@ -4225,7 +4225,7 @@ export interface operations {
                 board?: string | null;
                 state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
                 q?: string | null;
-                group?: ("needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "backlog" | "done" | "cancelled") | null;
+                group?: ("needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "backlog" | "done" | "cancelled" | "open" | "closed" | "open_discussions") | null;
                 sort?: ("updated" | "created" | "id") | null;
             };
             header?: never;

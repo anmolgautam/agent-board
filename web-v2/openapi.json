@@ -8377,7 +8377,10 @@
                     "discussions",
                     "backlog",
                     "done",
-                    "cancelled"
+                    "cancelled",
+                    "open",
+                    "closed",
+                    "open_discussions"
                   ],
                   "type": "string"
                 },

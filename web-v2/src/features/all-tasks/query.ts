@@ -1,9 +1,10 @@
 // The All tasks view's URL state (`/all?group=&q=&sort=`) and the task-list read it asks for.
 // Pure functions: the view and the router share them, and they never throw on a hand-edited URL.
-import type { TaskGroup, TaskSort, TasksQuery } from "../../data";
+import type { TaskCatalogGroup, TaskGroup, TaskSort, TasksQuery } from "../../data";
 
 /** Status keys kept in existing All tasks links. */
 export const GROUPS = ["needs_you", "in_motion", "stuck", "discussions", "ready", "backlog", "done", "cancelled"] as const satisfies readonly TaskGroup[];
+export const CATALOG_GROUPS = [...GROUPS, "open", "closed", "open_discussions"] as const satisfies readonly TaskCatalogGroup[];
 export type GroupFilter = "all" | "closed" | (typeof GROUPS)[number];
 export const SCOPES = ["open", "backlog", "closed"] as const;
 export type TaskScope = (typeof SCOPES)[number];
@@ -19,7 +20,7 @@ export function scopeForGroup(group: GroupFilter): TaskScope {
   return group === "closed" || group === "done" || group === "cancelled" ? "closed" : "open";
 }
 
-export function catalogGroup(group: GroupFilter) {
+export function catalogGroup(group: GroupFilter): TaskCatalogGroup {
   if (group === "all") return "open";
   return group === "discussions" ? "open_discussions" : group;
 }
@@ -84,7 +85,7 @@ export function tasksRead(board: string, query: AllTasksQuery, before?: string):
   const q = cleanQ(query.q);
   return {
     board,
-    group: catalogGroup(query.group) as TaskGroup,
+    group: catalogGroup(query.group),
     ...(q === "" ? {} : { q }),
     sort: query.sort,
     ...(before === undefined ? {} : { before }),

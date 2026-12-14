@@ -135,7 +135,7 @@ export function createFixtureAdapter(): ReadAdapter {
           (event) => event.task_id === item.id && event.type === "review.request" && event.payload.commit.toLowerCase().startsWith(q),
         );
       }) : visible;
-      const groupMatches = (item: TaskSummary, group: string | undefined) => {
+      const groupMatches = (item: TaskSummary, group: NonNullable<typeof query>["group"]) => {
         if (group === undefined) return true;
         const closed = item.state === "done" || item.state === "cancelled";
         const open = !closed && item.state !== "backlog";
@@ -157,7 +157,7 @@ export function createFixtureAdapter(): ReadAdapter {
         : filtered;
       const result = page(sorted, JSON.stringify(["tasks", query?.board, query?.state, q, query?.group, sort]), query);
       if (q === undefined && query?.sort === undefined && query?.group === undefined) return result;
-      const count = (group: string) => candidates.filter((item) => groupMatches(item, group)).length;
+      const count = (group: NonNullable<typeof query>["group"]) => candidates.filter((item) => groupMatches(item, group)).length;
       return {
         ...result,
         group_counts: {

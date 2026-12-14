@@ -6,7 +6,7 @@
 // `next_cursor` to the next, so a cursor from an older chain is never reused and no task is skipped.
 // Reads for those cursors live in the container's cache; these functions only decide which ones it needs.
 import type { TaskPage, TaskSort, TaskSummary } from "../../data";
-import { GROUPS, PAGE_SIZE } from "./query";
+import { CATALOG_GROUPS, PAGE_SIZE } from "./query";
 
 export type PageLike = { items: readonly TaskSummary[]; next_cursor: string | null };
 
@@ -63,11 +63,10 @@ export function settle(paging: Paging, chain: Chain): Paging {
 
 /** A head reread confirms the same membership only when order and all group counts agree. */
 export function sameHeadMembership(left: TaskPage, right: TaskPage): boolean {
-  const earlier: Readonly<Record<string, number>> | null | undefined = left.group_counts;
-  const later: Readonly<Record<string, number>> | null | undefined = right.group_counts;
   return left.items.length === right.items.length
     && left.items.every((row, index) => row.id === right.items[index]?.id)
-    && ["all", "open", "closed", "open_discussions", ...GROUPS].every((group) => earlier?.[group] === later?.[group]);
+    && left.group_counts?.all === right.group_counts?.all
+    && CATALOG_GROUPS.every((group) => left.group_counts?.[group] === right.group_counts?.[group]);
 }
 
 /** When a page's data arrived (a counter shared with the head), and whether it lost a task the rest of the chain lacks. */

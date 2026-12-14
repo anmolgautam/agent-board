@@ -119,7 +119,7 @@ export function useTaskChain(board: string, query: AllTasksQuery, readKey: strin
     [target, current, answerFor, version], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const rows = useMemo(() => mergeRows(chain.pages), [chain]);
-  const counts: Readonly<Record<string, number>> | null = target.data?.group_counts ?? null;
+  const counts = target.data?.group_counts ?? null;
   const verdict = useMemo(() => {
     if (!chain.complete || target.data === undefined) return null;
     const shown = new Set(rows.map((task) => task.id));
