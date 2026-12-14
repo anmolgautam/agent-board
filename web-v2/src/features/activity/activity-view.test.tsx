@@ -31,7 +31,7 @@ describe("continuous activity", () => {
     const earlier = ev("post", "T1", at(23, 59, 12), { text: "Older post" });
     view({ events: [recent, earlier] });
     expect(screen.queryAllByRole("heading", { level: 2 })).toHaveLength(0);
-    const run = screen.getByRole("article");
+    const run = screen.getByRole("article", { name: "T1" });
     await userEvent.click(within(run).getByRole("button", { name: "2 updates" }));
     const timestamps = [...run.querySelectorAll("time")];
     expect(timestamps.map((stamp) => stamp.textContent)).toEqual(["00:07", "Yesterday 23:59"]);
@@ -46,7 +46,8 @@ describe("task groups", () => {
     const [link] = screen.getAllByRole("link", { name: "Fold long briefs on the task page" });
     if (link === undefined) throw new Error("no link");
     expect(link.getAttribute("href")).toContain("/tasks/T251");
-    expect(within(group("Fold long briefs on the task page")).getByText("T251")).toBeTruthy();
+    const run = screen.getByRole("article", { name: "Fold long briefs on the task page" });
+    expect(within(run).getByText("T251")).toBeTruthy();
   });
 
   it("shows the newest event and folds the rest behind N updates", async () => {

@@ -161,6 +161,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-block { min-width: 0; border-radius: var(--radius-row); scroll-margin-top: 72px; }
 .task-block > * + * { margin-top: 16px; }
 .task-block > :is(.task-sys-wrap, .task-sys, .task-chatter) + :is(.task-sys-wrap, .task-sys, .task-chatter) { margin-top: 4px; }
+.task-chapter[data-dim="true"] .task-body { color: var(--t3); }
+.task-chapter[data-dim="true"] .task-who .agent-name { color: var(--t2); }
 .task-block:focus { outline: none; }
 .task-block[data-target="true"] { background: var(--s3); box-shadow: var(--task-target); }
 .task-chapter[data-beat="brief"] .task-who time { display: none; }

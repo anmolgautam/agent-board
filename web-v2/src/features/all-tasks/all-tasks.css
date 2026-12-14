@@ -9,8 +9,6 @@
 
 @media (min-width: 1024px) {
   .at-page { max-width: var(--feed-list-width); margin-inline: auto; }
-  .at-chips { gap: 2px; }
-  .at-chip { padding-inline: 8px; }
 }
 
 .at-ico { width: 16px; height: 16px; flex: none; }
@@ -52,6 +50,11 @@
 .at-chip:focus-visible { outline-offset: -2px; }
 .at-n { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); }
 .at-stuck-ico { color: var(--stuck); }
+
+@media (min-width: 1024px) {
+  .at-chips { gap: 2px; }
+  .at-chip { padding-inline: 8px; }
+}
 
 /* ---------- Table ---------- */
 .at-table { margin-top: 20px; border-top: 1px solid var(--hair); }

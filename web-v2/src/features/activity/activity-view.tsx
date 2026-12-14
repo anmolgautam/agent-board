@@ -111,6 +111,7 @@ interface GroupProps {
 
 function Group({ group, task, open, onToggle, now, leading }: GroupProps): ReactElement {
   const listId = useId();
+  const titleId = useId();
   const article = useRef<HTMLElement>(null);
   const focusRow = useRef<string | null>(null);
   // The oldest revealed event, by id: a live post joining the run on top does not push a revealed row out.
@@ -161,13 +162,13 @@ function Group({ group, task, open, onToggle, now, leading }: GroupProps): React
   if (icon !== undefined) lead = <ActivityIcon name={icon} />;
   else if (task !== undefined && leading !== undefined) lead = leading(task);
   return (
-    <article ref={article} className={`a-group a-${mark}`} data-anchor-group={group.key}>
+    <article ref={article} className={`a-group a-${mark}`} data-anchor-group={group.key} aria-labelledby={titleId}>
       <header className="a-head">
         <span className="a-lead" data-mark={mark}>{lead}{label === undefined ? null : <span className="sr-only">{label}</span>}</span>
         {group.taskId === null ? (
-          <span className="a-title">Board</span>
+          <span id={titleId} className="a-title">Board</span>
         ) : (
-          <Link className="a-title" to={{ view: "workspace", taskId: group.taskId }}>{title}</Link>
+          <Link id={titleId} className="a-title" to={{ view: "workspace", taskId: group.taskId }}>{title}</Link>
         )}
         <span className="a-id mono">{group.taskId !== null && title !== group.taskId ? group.taskId : null}</span>
         {count > 1 ? (

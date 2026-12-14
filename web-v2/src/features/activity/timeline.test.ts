@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { at, ev, mockStory, NOW, withFacts } from "./fixtures";
 import {
   activityTimestamp, buildTimeline, eventLine, factsOf, isOpen, keepKeys, mergePages, toggleGroup,
@@ -21,6 +21,26 @@ describe("activityTimestamp", () => {
     const stamp = activityTimestamp(iso(new Date(2025, 11, 31, 9, 0)), NOW);
     expect(stamp?.label).toBe("31 Dec 2025 09:00");
     expect(stamp?.title).toMatch(/^31 December 2025.*09:00:00 .+$/);
+  });
+
+  it("uses three-letter months for older dates, including September", () => {
+    expect(activityTimestamp(iso(new Date(2026, 8, 5, 9, 0)), NOW)?.label).toBe("5 Sep 09:00");
+  });
+
+  it("keeps local dates and times across DST and distinguishes future dates", async () => {
+    vi.stubEnv("TZ", "America/New_York");
+    try {
+      vi.resetModules();
+      const { activityTimestamp: eastern } = await import("./timeline");
+      const now = Date.parse("2026-03-09T04:05:00Z");
+      expect(eastern("2026-03-08T06:55:00Z", now)?.label).toBe("Yesterday 01:55");
+      expect(eastern("2026-03-08T07:05:00Z", now)?.label).toBe("Yesterday 03:05");
+      expect(eastern("2026-03-09T13:25:00Z", now)?.label).toBe("09:25");
+      expect(eastern("2026-03-10T13:25:00Z", now)?.label).toBe("10 Mar 09:25");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 
   it("does not manufacture a time when the event date is invalid", () => {

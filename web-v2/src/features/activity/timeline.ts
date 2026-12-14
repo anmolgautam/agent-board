@@ -26,8 +26,7 @@ export interface EventLine {
 }
 
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-const shortDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
-const shortDateWithYear = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const fullDateTime = new Intl.DateTimeFormat("en-GB", {
   day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
   hourCycle: "h23", timeZoneName: "short",
@@ -48,8 +47,9 @@ export function activityTimestamp(iso: string, now: number): { label: string; ti
   const full = fullDateTime.format(date);
   if (day === startOfDay(today)) return { label: time, title: full };
   if (day === yesterday.getTime()) return { label: `Yesterday ${time}`, title: full };
-  const formatter = date.getFullYear() === today.getFullYear() ? shortDate : shortDateWithYear;
-  return { label: `${formatter.format(date)} ${time}`, title: full };
+  const month = months[date.getMonth()];
+  const year = date.getFullYear() === today.getFullYear() ? "" : ` ${date.getFullYear()}`;
+  return { label: `${date.getDate()} ${month}${year} ${time}`, title: full };
 }
 
 /** Keep consecutive events of one task together, in the order the feed supplies, even across a date or page boundary. */
