@@ -58,6 +58,18 @@ it("folds reviewer pools, accepts, grants and team moves into labelled status li
   ]);
 });
 
+it("labels Backlog history without adding claim or review milestones", () => {
+  const typed: PublicEvent[] = [
+    { ...base, id: "e-16", type: "task.parked", author: "lead", cause_id: "e-1", created_at: at(1), payload: {} },
+    { ...base, id: "e-17", type: "task.promoted", author: "lead", cause_id: "e-16", created_at: at(2), payload: {} },
+  ];
+  const storyEvents = eventsFromApi(typed);
+  expect(storyEvents.map((event) => event.type === "status" && event.label)).toEqual([
+    "moved to Backlog", "moved to Ready",
+  ]);
+  expect(buildStory([eventsFromApi(items)[0], ...storyEvents]).groups.map((group) => group.stage)).toEqual(["brief"]);
+});
+
 it("builds the header summary from task detail", () => {
   const detail = { id: "T71", title: "t", builder: "a", reviewer: null, coordinator: null, state: "in_review", board: "web", brief: "", latest_event_at: null, latest_event_id: null, next_to_act: null, current_verdict: null, open_decisions: [], open_findings: [], review_request_id: null } satisfies TaskDetail;
   expect(summaryFromDetail(detail)).toEqual({ id: "T71", title: "t" });
