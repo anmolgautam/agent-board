@@ -171,3 +171,23 @@ def test_a_task_with_no_live_work_has_an_empty_activity_list(board: Board) -> No
     board.create()
     group = lane_group(board, "ready")
     assert group.preview[0].activity == []
+
+
+def test_the_slot_start_time_uses_the_holder_history_index_among_many_unrelated_events(board: Board) -> None:
+    task, _ = board.start()
+    db = board.store._db
+    db.executemany("INSERT INTO events(thread_id, type, state, created_at, data) VALUES (?, 'note', 'open', 1, '{}')",
+                   [(int(task[1:]),)] * 3000)
+    assert slots.take(board.store, BUILDER, "suite") is not None
+    seen: list[str] = []
+    db.set_trace_callback(seen.append)
+    try:
+        found = read_activity(db, rows(board, task, "building", board.clock.now()), board.clock.now())
+    finally:
+        db.set_trace_callback(None)
+    assert [(a.phrase, a.since is not None) for a in found[int(task[1:])]] == [("running the suite", True)]
+    history = [sql for sql in seen if "slot.release" in sql]
+    assert len(history) == 1
+    plan = [row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + history[0])]
+    assert any("USING INDEX slot_holder_history" in step for step in plan), plan
+    assert not any(step.startswith("SCAN") for step in plan), plan

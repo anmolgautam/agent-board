@@ -329,8 +329,10 @@ def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_b
     groups = {group.key: group for group in lane.groups}
     assert groups["needs_you"].count == 20 and len(groups["needs_you"].preview) == 5
     assert groups["stuck"].count == 40 and len(groups["stuck"].preview) == 3
-    # The catalog read, the lane read, and the two batched live-activity reads for the lane's preview rows.
-    assert len(statements) == 5
+    # The catalog read, the lane read, and the two batched live-activity reads for the lane's preview rows,
+    # plus one holder-history lookup per held slot ticket on the page (none on this board).
+    held = 0
+    assert len(statements) == 5 + held
     live = [sql for sql in statements if "slot_tickets" in sql or "FROM tasks t LEFT JOIN claims" in sql]
     assert len(live) == 2
     plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))]
@@ -347,4 +349,8 @@ def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_b
     assert any("events_by_thread" in step for step in live_plans[0]), live_plans[0]
     assert not any("pickups" in step for step in live_plans[0]), live_plans[0]
     assert any("slot_agent_tickets" in step for plan in live_plans for step in plan), live_plans
+    from agent_board.activity import _LAST_SLOT_EVENT
+
+    history = [row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + _LAST_SLOT_EVENT, ("suite", "agent"))]
+    assert any("USING INDEX slot_holder_history" in step for step in history), history
     print(f"10k task query and lane: {elapsed_ms:.1f} ms; scoped plans: {plans}; live activity plans: {live_plans}")

@@ -143,17 +143,27 @@ def _task_facts(db: sqlite3.Connection, ids: str) -> Mapping[int, _TaskFacts]:
     return {row[0]: _TaskFacts(row[1], row[2], row[3], row[4]) for row in rows}
 
 
+_LAST_SLOT_EVENT = """SELECT type, created_at FROM events
+    WHERE type IN ('slot.take','slot.release','slot.expire')
+    AND json_extract(data,'$.slot')=? AND json_extract(data,'$.holder')=?
+    ORDER BY id DESC LIMIT 1"""
+
+
 def _slot_use(db: sqlite3.Connection, agents: str) -> Mapping[str, SlotUse]:
-    """Each named agent's slot ticket, preferring a held one. A queued ticket has no start time."""
-    rows = db.execute("""
-        SELECT s.agent, s.name, s.held, (
-            SELECT MAX(e.created_at) FROM events e
-            WHERE e.type = 'slot.take' AND json_extract(e.data, '$.slot') = s.name
-              AND json_extract(e.data, '$.holder') = s.agent
-        ) AS taken
-        FROM slot_tickets s WHERE s.agent IN (SELECT value FROM json_each(?)) ORDER BY s.held, s.id
-    """, (agents,))
+    """Each named agent's slot ticket, preferring a held one. A queued ticket has no start time.
+
+    A held ticket's start is its holder's newest slot event when that is the take; the query matches the
+    `slot_holder_history` index, and a slot has one holder, so it runs once per held ticket on the page.
+    """
+    rows = db.execute(
+        "SELECT agent, name, held FROM slot_tickets WHERE agent IN (SELECT value FROM json_each(?)) ORDER BY held, id",
+        (agents,),
+    ).fetchall()
     use: dict[str, SlotUse] = {}
     for row in rows:
-        use[row["agent"]] = SlotUse(row["name"], bool(row["held"]), row["taken"] if row["held"] else None)
+        since = None
+        if row["held"]:
+            last = db.execute(_LAST_SLOT_EVENT, (row["name"], row["agent"])).fetchone()
+            since = last["created_at"] if last is not None and last["type"] == "slot.take" else None
+        use[row["agent"]] = SlotUse(row["name"], bool(row["held"]), since)
     return use
