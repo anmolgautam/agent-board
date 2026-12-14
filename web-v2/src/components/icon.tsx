@@ -1,3 +1,4 @@
+// Some icon paths below match Lucide (ISC) and Feather (MIT); see THIRD_PARTY_NOTICES.md at the repo root.
 import type { ReactElement } from "react";
 
 const PATHS = {
