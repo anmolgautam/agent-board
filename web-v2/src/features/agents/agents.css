@@ -70,6 +70,11 @@
   gap: .5rem;
 }
 
+.agent-identity .av {
+  font: 600 var(--feed-avatar-font-size)/1 var(--font-sans);
+  letter-spacing: normal;
+}
+
 .agent-meta {
   color: var(--t2);
 }

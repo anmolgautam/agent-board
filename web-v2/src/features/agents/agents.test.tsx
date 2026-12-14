@@ -327,3 +327,9 @@ it("keeps names as plain text when no agent link builder is wired", () => {
   expect(screen.queryByRole("link", { name: "zane" })).toBeNull();
   expect(screen.getByText("zane")).toBeTruthy();
 });
+
+it("sizes the roster avatar initials with the shared feed avatar token and normal tracking", () => {
+  const rule = /\.agent-identity \.av\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(rule).toMatch(/var\(--feed-avatar-font-size\)/);
+  expect(rule).toMatch(/letter-spacing:\s*normal/);
+});
