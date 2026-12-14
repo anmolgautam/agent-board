@@ -166,6 +166,21 @@
   color: var(--accent);
 }
 
+.agent-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.agent-link:hover {
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+
+.agent-link:focus-visible {
+  outline: var(--ring);
+  outline-offset: 2px;
+}
+
 .agents-link {
   text-decoration: underline;
   text-underline-offset: .15em;

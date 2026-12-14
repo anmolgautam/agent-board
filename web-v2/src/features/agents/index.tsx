@@ -9,6 +9,8 @@ import "./agents.css";
 type AgentsProps = {
   board?: string;
   taskHref?: (taskId: string) => string;
+  /** Where an agent's name leads (All tasks filtered by it). Absent: the name stays plain text. */
+  agentHref?: (name: string) => string;
 };
 
 const statuses = ["active", "waiting", "not listening", "quiet", "ended", "not seen"] as const;
@@ -104,14 +106,22 @@ function AgentWake({ wake }: { wake: Agent["wake"] }): ReactElement | null {
   return <p className="agent-meta">{wakeLabels[wake.state]}</p>;
 }
 
-function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["taskHref"] }): ReactElement {
+function AgentRow({ agent, taskHref, agentHref }: {
+  agent: Agent;
+  taskHref?: AgentsProps["taskHref"];
+  agentHref?: AgentsProps["agentHref"];
+}): ReactElement {
   const lastSeen = agent.last_seen_at ? new Date(agent.last_seen_at) : null;
   return (
     <li className="agent-row">
       <div className="agent-identity">
         <span aria-hidden="true"><Avatar name={agent.name} /></span>
         <div className="min-w-0">
-          <h3 className="font-semibold"><AgentName name={agent.name} /></h3>
+          <h3 className="font-semibold">
+            {agentHref
+              ? <a className="agent-link" href={agentHref(agent.name)}><AgentName name={agent.name} /></a>
+              : <AgentName name={agent.name} />}
+          </h3>
           <p className="agent-meta">
             {kindLabel(agent)} · {agent.roles.length ? agent.roles.join(", ") : "Member"} · {agent.team ?? "Team unavailable"}
           </p>
@@ -149,10 +159,11 @@ function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["t
   );
 }
 
-function AgentGroup({ name, rows, taskHref }: {
+function AgentGroup({ name, rows, taskHref, agentHref }: {
   name: "Current" | "Inactive";
   rows: Agent[];
   taskHref?: AgentsProps["taskHref"];
+  agentHref?: AgentsProps["agentHref"];
 }): ReactElement | null {
   if (!rows.length) return null;
   const id = `agents-${name.toLowerCase()}`;
@@ -162,7 +173,7 @@ function AgentGroup({ name, rows, taskHref }: {
         <h2 id={id} className="text-base font-semibold">{name}</h2>
         <span className="agent-meta font-mono">{rows.length}</span>
       </header>
-      <ul>{rows.map((agent) => <AgentRow key={agent.name} agent={agent} taskHref={taskHref} />)}</ul>
+      <ul>{rows.map((agent) => <AgentRow key={agent.name} agent={agent} taskHref={taskHref} agentHref={agentHref} />)}</ul>
     </section>
   );
 }
@@ -172,7 +183,7 @@ export function AgentsTab(props: AgentsProps = {}): ReactElement {
   return <AgentsRoster key={props.board} {...props} />;
 }
 
-function AgentsRoster({ board, taskHref }: AgentsProps): ReactElement {
+function AgentsRoster({ board, taskHref, agentHref }: AgentsProps): ReactElement {
   const [status, setStatus] = useState("");
   const [team, setTeam] = useState("");
   const [sort, setSort] = useState("name");
@@ -193,7 +204,7 @@ function AgentsRoster({ board, taskHref }: AgentsProps): ReactElement {
   return (
     <PresencePages board={board} pages={pages}>
       {({ agents, status: presenceStatus, refresh }) => {
-        return <Roster agents={agents} board={board} taskHref={taskHref} team={team} setTeam={setTeam}
+        return <Roster agents={agents} board={board} taskHref={taskHref} agentHref={agentHref} team={team} setTeam={setTeam}
           status={status} setStatus={setStatus} sort={sort} setSort={setSort} presenceStatus={presenceStatus}
           refresh={refresh} loadMore={loadMore} focusLoadedView={focusLoadedView} />;
       }}
@@ -201,7 +212,7 @@ function AgentsRoster({ board, taskHref }: AgentsProps): ReactElement {
   );
 }
 
-function Roster({ agents, board, taskHref, team, setTeam, status, setStatus, sort, setSort,
+function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, setStatus, sort, setSort,
   presenceStatus, refresh, loadMore, focusLoadedView }: AgentsProps & {
   agents: Agent[];
   team: string;
@@ -272,8 +283,8 @@ function Roster({ agents, board, taskHref, team, setTeam, status, setStatus, sor
         </div>
       </div>}
 
-      <AgentGroup name="Current" rows={rows.filter((agent) => !inactive(agent))} taskHref={taskHref} />
-      <AgentGroup name="Inactive" rows={rows.filter(inactive)} taskHref={taskHref} />
+      <AgentGroup name="Current" rows={rows.filter((agent) => !inactive(agent))} taskHref={taskHref} agentHref={agentHref} />
+      <AgentGroup name="Inactive" rows={rows.filter(inactive)} taskHref={taskHref} agentHref={agentHref} />
       {(presenceStatus === "complete" || presenceStatus === "partial") && !rows.length && (
         <p role="status" className="agent-meta">{agents.length ? "No agents match these filters." : "No agents found."}</p>
       )}

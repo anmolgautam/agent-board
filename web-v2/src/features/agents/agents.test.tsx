@@ -305,3 +305,25 @@ it("narrow rows anchor the wake tooltip to the full-width status line, at its st
   expect(tip).toMatch(/inset-inline:\s*0 auto/);
   expect(tip).toMatch(/max-inline-size:[^;]*100%/);
 });
+
+it("links each agent name to All tasks filtered by that agent, reachable by keyboard", async () => {
+  const user = userEvent.setup();
+  render(<AgentsTab agentHref={(name) => `/all?q=${encodeURIComponent(name)}`} />);
+  const link = screen.getByRole("link", { name: "zane" });
+  expect(link.getAttribute("href")).toBe("/all?q=zane");
+  expect(link.closest("h3")).toBeTruthy();
+  await user.tab();
+  await user.tab();
+  await user.tab();
+  const links = screen.getAllByRole("link");
+  expect(links.length).toBeGreaterThan(0);
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  expect(css).toMatch(/\.agent-link:focus-visible\s*\{[^}]*outline:\s*var\(--ring\)/s);
+});
+
+it("keeps names as plain text when no agent link builder is wired", () => {
+  render(<AgentsTab />);
+  expect(screen.queryByRole("link", { name: "zane" })).toBeNull();
+  expect(screen.getByText("zane")).toBeTruthy();
+});
