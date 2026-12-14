@@ -506,3 +506,17 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   .task-attachment-image-stage { padding: 0; background: transparent; }
   .task-attachment-image-stage .task-attachment-image { max-height: calc(100dvh - 150px); touch-action: pinch-zoom; }
 }
+
+/* Replay (finished tasks): the rail holds "At this point" above the properties; the thread lifts the newest row and dims the rest. */
+.task-rail-stack { display: none; position: sticky; top: 24px; align-self: start; gap: 24px; padding-top: 6px; }
+.task-rail-stack > .task-rail { position: static; padding-top: 0; }
+@media (min-width: 1280px) {
+  @container (min-width: 960px) {
+    .task-rail-stack { display: grid; }
+  }
+}
+.task-chapters[data-replaying="true"] [data-event] { opacity: 0.55; transition: opacity 300ms var(--task-ease); }
+.task-chapters[data-replaying="true"] [data-replay-latest] { position: relative; z-index: 0; opacity: 1; }
+.task-chapters[data-replaying="true"] [data-replay-latest]::before { content: ""; position: absolute; z-index: -1; inset: -8px -12px; border-radius: var(--radius-card); background: var(--s3); }
+.task-chapters [data-replay-latest="enter"] { animation: task-replay-rise 420ms var(--task-ease) both; }
+@keyframes task-replay-rise { from { opacity: 0; transform: translateY(8px); } }

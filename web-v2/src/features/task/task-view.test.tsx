@@ -976,13 +976,13 @@ describe("the next step follows the task detail, not the events", () => {
     expect(tag.getAttribute("title")).toBe(sha);
   });
 
-  it("says nothing in the byline once a task is merged: the complete story line says it, as in the mock", async () => {
+  it("says nothing in the byline once a task is merged: the replay's last step says it", async () => {
     const events = eventsFromApi([
       ev(1, { type: "task.create", author: "lead", cause_id: null, payload: { text: "Brief." } }),
       ev(8, { type: "task.done", author: "lead", cause_id: null, payload: { merged_commit: "abc1234ffff" } } as never),
     ]);
     await open({ events, detail: detail({ state: "done", next_to_act: null, review_request_id: null, current_verdict: null, open_findings: [], open_decisions: [] }) });
-    expect(document.querySelector(".task-line")?.getAttribute("data-tone")).toBe("complete");
+    expect(screen.getByRole("status").textContent).toContain("Merged");
     expect(screen.queryByRole("note", { name: "What happens next" })).toBeNull();
   });
 
@@ -1039,4 +1039,85 @@ it("highlights mentions in a task message without replacing its author label", a
   const post = document.querySelector("[data-event=e-2102]");
   expect(post?.querySelector(".task-who .agent-name-header")?.textContent).toBe("observer");
   expect(post?.querySelector(".task-body .feed-mention")?.textContent).toBe("@codex-a");
+});
+
+describe("task replay", () => {
+  const merge: BoardEvent = { id: "e-2150", type: "merge", at: "2026-12-04T03:00:00Z", author: "observer", sha: "9d1e6a0ffff", text: "Merged." };
+  const finished = (extra: Partial<TaskSnapshot["detail"]> = {}): Partial<TaskSnapshot> => ({
+    events: [...snapshot.events, merge],
+    detail: { ...snapshot.detail, state: "done", next_to_act: null, review_request_id: null, current_verdict: null, open_findings: [], open_decisions: [], ...extra },
+  });
+  const slider = () => screen.getByRole("slider", { name: "Replay position" });
+  const step = () => Number(slider().getAttribute("aria-valuenow"));
+  const rows = () => [...document.querySelectorAll(".task-thread [data-event]")].map((row) => row.getAttribute("data-event"));
+
+  it("turns the story line of a finished task into a scrubber that opens on the last step", async () => {
+    await open(finished());
+    expect(screen.getByRole("region", { name: "Task replay" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Story" })).toBeNull();
+    expect(step()).toBe(Number(slider().getAttribute("aria-valuemax")));
+    expect(rows()).toContain("e-2102");
+    expect(rows()).toContain("e-2150");
+  });
+
+  it("leaves an open task's story line and thread exactly as they were", async () => {
+    await open();
+    expect(screen.queryByRole("region", { name: "Task replay" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "At this point" })).toBeNull();
+    expect(screen.getByRole("list", { name: "Story" })).toBeTruthy();
+    expect(document.querySelector("[data-replay-latest]")).toBeNull();
+  });
+
+  it("does not replay a cancelled task or a discussion", async () => {
+    await open({ detail: { ...snapshot.detail, state: "cancelled", next_to_act: null, open_decisions: [] } });
+    expect(screen.queryByRole("region", { name: "Task replay" })).toBeNull();
+    cleanup();
+    await open({ ...finished(), detail: { ...finished().detail!, task_group: "discussion" } });
+    expect(screen.queryByRole("region", { name: "Task replay" })).toBeNull();
+  });
+
+  it("shows only the events up to the step, and the rail counts as of that step", async () => {
+    await open(finished());
+    const user = userEvent.setup();
+    slider().focus();
+    await user.keyboard("{Home}");
+    expect(step()).toBe(1);
+    expect(rows()).toEqual(["e-2101"]);
+    const rail = screen.getByRole("region", { name: "At this point" });
+    expect(rail.textContent).toContain("none yet");
+    expect(rail.textContent).toContain("not yet");
+    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
+    expect(rows()).toEqual(expect.arrayContaining(["e-2101", "e-2102", "e-2103", "e-2104"]));
+    expect(rows()).not.toContain("e-2107");
+    await user.keyboard("{End}");
+    expect(rows()).toContain("e-2150");
+    expect(screen.getByRole("region", { name: "At this point" }).textContent).toContain("9d1e6a0");
+  });
+
+  it("highlights the newest event and dims the older ones, until the last step", async () => {
+    await open(finished());
+    const user = userEvent.setup();
+    slider().focus();
+    await user.keyboard("{Home}{ArrowRight}{ArrowRight}");
+    expect(document.querySelectorAll("[data-replay-latest]")).toHaveLength(1);
+    expect(document.querySelector("[data-replay-latest]")?.getAttribute("data-event")).toBe("e-2103");
+    expect(document.querySelector(".task-chapters")?.getAttribute("data-replaying")).toBe("true");
+    await user.keyboard("{End}");
+    expect(document.querySelector("[data-replay-latest]")).toBeNull();
+    expect(document.querySelector(".task-chapters")?.getAttribute("data-replaying")).toBe("false");
+  });
+
+  it("shows the review trail only at the end of the story", async () => {
+    const trail = {
+      truncated: false,
+      landing: { status: "exact", pass_event_id: "e-2130", close_event_id: "e-2150", reviewed_commit: "410715b", merged_commit: "9d1e6a0ffff" },
+      rounds: [{ request_event_id: "e-2108", requested_commit: "c086eba", reviewer: "reviewer-claude-1", outcome: "findings", outcome_event_id: "e-2120", findings_excerpt: "A symlinked lock.", fix_request_event_id: "e-2124", fix_commit: "410715b" }],
+    };
+    await open(finished({ review_trail: trail as never }));
+    expect(screen.getByRole("list", { name: "Review rounds" })).toBeTruthy();
+    const user = userEvent.setup();
+    slider().focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.queryByRole("list", { name: "Review rounds" })).toBeNull();
+  });
 });

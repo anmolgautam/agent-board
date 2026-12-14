@@ -116,10 +116,12 @@ function ChapterView({ chapter, ctx, dim, owner }: { chapter: Chapter; ctx: Entr
 /**
  * The thread, told in chapters on a quiet left spine. The brief sits in secondary text once the story
  * has moved on; the last chapter carries the owner's ring while a decision of theirs is open.
+ * `replaying` is set only on a finished task: true while the replay is before its last step,
+ * when the newest row is lifted and the earlier ones are dimmed.
  */
-export function Thread({ chapters, ctx, ownerNext }: { chapters: Chapter[]; ctx: EntryContext; ownerNext: boolean }): ReactElement {
+export function Thread({ chapters, ctx, ownerNext, replaying }: { chapters: Chapter[]; ctx: EntryContext; ownerNext: boolean; replaying?: boolean }): ReactElement {
   return (
-    <div className="task-chapters">
+    <div className="task-chapters" data-replaying={replaying === undefined ? undefined : replaying}>
       {chapters.map((chapter, index) => (
         <ChapterView
           key={chapter.anchor}

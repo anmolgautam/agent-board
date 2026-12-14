@@ -15,6 +15,11 @@ import { ReviewTrailBlock } from "./review-trail";
 import type { TaskSource } from "./source";
 import { buildStory, workingNow, type Story } from "./story-model";
 import type { ActivitySignal } from "./types";
+import { buildReplay } from "./replay/model";
+import { ReplayBar } from "./replay/replay-bar";
+import { ReplayRail } from "./replay/replay-rail";
+import { useReplay } from "./replay/use-replay";
+import { useReplayFocus } from "./replay/use-replay-focus";
 import { StoryLine } from "./story-line";
 import { Thread } from "./thread";
 import type { BoardEvent } from "./types";
@@ -130,7 +135,18 @@ function Loading({ taskId }: { taskId: string }): ReactElement {
 
 export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskStoryViewProps): ReactElement {
   const state = useTask(source, taskId);
-  const story = useMemo(() => buildStory(state.events), [state.events]);
+  // A finished task's story line is a scrubber. It opens on the last step, where nothing is cut.
+  const replay = useMemo(
+    () => (state.status === "ready" && state.detail.state === "done" && !isDiscussion(state.detail) ? buildReplay(state.events, reviewTrailFromApi(state.detail.review_trail)) : null),
+    [state],
+  );
+  const replaySteps = replay !== null && replay.steps.length > 0 ? replay : null;
+  const control = useReplay(replaySteps?.steps.length ?? 0, taskId);
+  const step = replaySteps?.steps[control.index];
+  const replaying = replaySteps !== null && control.index < replaySteps.steps.length - 1;
+  const shown = useMemo(() => (replaying && step !== undefined ? state.events.slice(0, step.eventIndex + 1) : state.events), [state.events, replaying, step]);
+  useReplayFocus(step?.eventId ?? null, replaying, control.index);
+  const story = useMemo(() => buildStory(shown), [shown]);
   const chapters = useMemo(() => buildChapters(story.groups), [story]);
   const files = useMemo(() => filesOf(story), [story]);
   const [reveal, setReveal] = useState<Reveal | null>(null);
@@ -162,15 +178,26 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
       <div className="task-page">
         <article className="task-thread">
           <TaskHeader detail={detail} next={nextLine(detail, next, story, ownerNext)} />
-          {!isDiscussion(detail) && <StoryLine beats={beats} taskId={taskId} />}
+          {replaySteps !== null ? (
+            <ReplayBar replay={replaySteps} control={control} nowMs={nowMs} timeZone={timeZone} />
+          ) : (
+            !isDiscussion(detail) && <StoryLine beats={beats} taskId={taskId} />
+          )}
           <Decision detail={detail} events={events} timeZone={timeZone} />
-          <ReviewTrailBlock taskId={taskId} trail={trail} story={story} />
+          {!replaying && <ReviewTrailBlock taskId={taskId} trail={trail} story={story} />}
           <AttachmentPreviews key={taskId}>
-            <Thread chapters={chapters} ctx={ctx} ownerNext={ownerNext} />
+            <Thread chapters={chapters} ctx={ctx} ownerNext={ownerNext} replaying={replaySteps === null ? undefined : replaying} />
           </AttachmentPreviews>
           <WorkingLive taskId={taskId} signals={state.signals} nowMs={nowMs} />
         </article>
-        <Properties taskId={taskId} detail={detail} requestedCommit={facts.commit} pr={pr} files={files} onOpenFile={openFile} />
+        {replaySteps !== null && step !== undefined ? (
+          <div className="task-rail-stack">
+            <ReplayRail step={step} totalRounds={replaySteps.bands.length} />
+            <Properties taskId={taskId} detail={detail} requestedCommit={facts.commit} pr={pr} files={files} onOpenFile={openFile} />
+          </div>
+        ) : (
+          <Properties taskId={taskId} detail={detail} requestedCommit={facts.commit} pr={pr} files={files} onOpenFile={openFile} />
+        )}
       </div>
     </main>
   );
