@@ -1,7 +1,8 @@
 /* All tasks: the mock's #tasks state. Tokens only, by their frozen names. Focus uses the global --ring outline. */
 
 .at-page {
-  padding: 24px 48px 120px;
+  --at-gutter: 48px;
+  padding: 24px var(--at-gutter) 120px;
   font-size: var(--fs-13);
   line-height: 1.45;
   color: var(--t1);
@@ -53,8 +54,10 @@
 .at-stuck-ico { color: var(--stuck); }
 
 @media (min-width: 1024px) {
-  .at-chips { gap: 2px; }
-  .at-chip { padding-inline: 4px; gap: 4px; font-size: var(--fs-12); }
+  /* Keep the filters aligned with the table and let the last counts use the trailing gutter. */
+  .at-chips { gap: 2px; margin-inline-end: calc(-1 * var(--at-gutter)); max-inline-size: calc(100% + var(--at-gutter)); }
+  .at-chip { padding-inline: 2px; gap: 3px; font-size: var(--fs-12); }
+  .at-chip .at-filter-icon { width: 12px; height: 12px; }
 }
 
 /* ---------- Table ---------- */
