@@ -234,6 +234,28 @@ it("Escape dismisses a tooltip that is only hovered", async () => {
   expect(wrap.hasAttribute("data-dismissed")).toBe(false);
 });
 
+it("Escape still closes the tooltip after hover plus focus, in either order", async () => {
+  wakeRoster.value = true;
+  const user = userEvent.setup();
+  render(<AgentsTab />);
+  const hint = screen.getAllByRole("button", { name: /No idle wake/ })[0] as HTMLElement;
+  const wrap = hint.closest(".agent-wake") as HTMLElement;
+  await user.hover(hint);
+  act(() => { hint.focus(); });
+  await user.unhover(hint);
+  await user.keyboard("{Escape}");
+  expect(wrap.hasAttribute("data-dismissed")).toBe(true);
+  expect(document.activeElement).toBe(hint);
+  act(() => { hint.blur(); });
+  await user.unhover(hint);
+  act(() => { hint.focus(); });
+  await user.hover(hint);
+  act(() => { hint.blur(); });
+  expect(wrap.hasAttribute("data-dismissed")).toBe(false);
+  await user.keyboard("{Escape}");
+  expect(wrap.hasAttribute("data-dismissed")).toBe(true);
+});
+
 it("keeps the oldest pending action inline and clickable", () => {
   notListening.value = true;
   render(<AgentsTab taskHref={(id) => `/tasks/${id}`} />);

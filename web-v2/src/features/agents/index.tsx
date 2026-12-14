@@ -72,9 +72,11 @@ const wakeLabels: Record<Exclude<PresenceWake["state"], "off">, string> = {
 function WakeHint({ reason }: { reason: NonNullable<PresenceWake["unavailable_reason"]> }): ReactElement {
   const tipId = useId();
   const { short, full } = wakeReasons[reason];
-  const [active, setActive] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  const engage = (): void => { setActive(true); setDismissed(false); };
+  const active = hovered || focused;
+  const engage = (): void => setDismissed(false);
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent): void => { if (event.key === "Escape") setDismissed(true); };
@@ -83,8 +85,8 @@ function WakeHint({ reason }: { reason: NonNullable<PresenceWake["unavailable_re
   }, [active]);
   return (
     <span className="agent-wake" data-dismissed={dismissed ? "" : undefined}
-      onPointerEnter={engage} onPointerLeave={() => setActive(false)}
-      onFocus={engage} onBlur={() => setActive(false)}>
+      onPointerEnter={() => { setHovered(true); engage(); }} onPointerLeave={() => setHovered(false)}
+      onFocus={() => { setFocused(true); engage(); }} onBlur={() => setFocused(false)}>
       <button type="button" className="agent-wake-label" aria-describedby={tipId}>
         {short}
         <svg className="agent-wake-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
