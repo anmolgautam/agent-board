@@ -48,6 +48,8 @@
   --inset-hairline: inset 0 0 0 1px var(--hair);
   --neutral: #808080;
   --av-tint: 12%;
+  --feed-mention-tint: 24%;
+  --feed-list-width: 776px;
   --dot-sat: 70%;
   --ac-0: #b80149; --ac-1: #b71e00; --ac-2: #984906; --ac-3: #65620b;
   --ac-4: #49690b; --ac-5: #036e2a; --ac-6: #036c51; --ac-7: #0a6a65;
@@ -86,6 +88,7 @@
   --scrim: rgb(0 0 0 / 0.55);
   --av-tint: 12%;
   --dot-sat: 55%;
+  --feed-mention-tint: 16%;
   --ac-0: #fe6c8a; --ac-1: #fd7259; --ac-2: #f57a0a; --ac-3: #a6a316;
   --ac-4: #7aad11; --ac-5: #13b44a; --ac-6: #0fb288; --ac-7: #19b0a6;
   --ac-8: #13adbe; --ac-9: #19aada; --ac-10: #35a4fe; --ac-11: #799cff;
@@ -219,6 +222,22 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
   border-radius: 4px;
   padding: 0 3px;
   background: var(--s3);
+}
+.agent-name.mention-pill.feed-mention {
+  padding-inline: 4px;
+  color: var(--t1);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--c, var(--t2)) var(--feed-mention-tint), var(--s3));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c, var(--t2)) 24%, transparent);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.agent-name.mention-pill.feed-mention.feed-mention-owner {
+  background: color-mix(in srgb, var(--owner) 30%, var(--s3));
+  box-shadow: inset 0 0 0 1px var(--owner-line);
+}
+@media (min-width: 1024px) {
+  .ab-ctx[data-feed-list] { padding-inline: max(48px, calc((100% - var(--feed-list-width)) / 2 + 48px)); }
 }
 .task-link.task-link, a.task-link:visited {
   color: var(--t1);

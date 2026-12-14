@@ -1,6 +1,7 @@
 /* Activity, built to the approved mock's #activity state. Colours, radii and sizes come from tokens only. */
 .act {
-  max-width: 776px;
+  max-width: var(--feed-list-width);
+  margin-inline: auto;
   padding: 32px 48px 120px;
   color: var(--t1);
   font-size: var(--fs-13);
@@ -53,7 +54,7 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 .a-av-sys { color: var(--t3); }
 .a-av-sys .a-ico { width: 12px; height: 12px; }
 .a-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t2); }
-.a-line b { color: var(--t1); font-weight: 500; }
+.a-line b { color: var(--t1); font-weight: 600; }
 .a-sha { color: var(--t2); }
 .a-age { color: var(--t3); text-align: right; }
 /* The snippet is the shared Markdown renderer, clamped to two lines; inside a muted snippet every block reads at
@@ -81,7 +82,7 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 .a-skel-line { width: 64%; height: 12px; margin: 12px 0 0 58px; }
 
 @media (max-width: 1023px) {
-  .act { padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
+  .act { margin-inline: 0; padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
   .a-head { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .a-head .a-id { display: none; }
   .a-ev { margin-left: 0; }

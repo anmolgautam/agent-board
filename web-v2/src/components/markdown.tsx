@@ -1,6 +1,7 @@
 import { Lexer, Tokenizer, type MarkedToken, type Token, type Tokens } from "marked";
 import { Fragment, useCallback, useMemo, useRef, type JSX, type ReactNode } from "react";
 import { useClampEnd } from "./clamp-end";
+import { BoardText } from "./ui/board-text";
 
 const MAX_NESTING = 32;
 const SNIPPET_BYTES = 4 * 1024;
@@ -46,10 +47,11 @@ export function SafeLink({ href, children }: { href: string; children: ReactNode
   );
 }
 
-function lineBreaks(text: string): ReactNode {
-  if (!text.includes("\n")) return text;
+function lineBreaks(text: string, mentions = false): ReactNode {
+  const lineText = (line: string): ReactNode => mentions && line.includes("@") ? <BoardText text={line} mentionsOnly /> : line;
+  if (!text.includes("\n")) return lineText(text);
   return text.split("\n").map((line, index) => (
-    <Fragment key={index}>{index > 0 && <br />}{line}</Fragment>
+    <Fragment key={index}>{index > 0 && <br />}{lineText(line)}</Fragment>
   ));
 }
 
@@ -79,24 +81,24 @@ function trimUrl(candidate: string): string {
   return url.slice(0, end).replace(TRAILING_PUNCTUATION, "");
 }
 
-function textWithLinks(text: string): ReactNode {
+function textWithLinks(text: string, mentions: boolean): ReactNode {
   const content: ReactNode[] = [];
   let end = 0;
   for (const match of text.matchAll(BARE_WEB_URL)) {
     const href = trimUrl(match[0]);
     content.push(
       <Fragment key={match.index}>
-        {lineBreaks(text.slice(end, match.index))}<SafeLink href={href}>{href}</SafeLink>
+        {lineBreaks(text.slice(end, match.index), mentions)}<SafeLink href={href}>{href}</SafeLink>
       </Fragment>,
     );
     end = match.index + href.length;
   }
-  if (content.length === 0) return lineBreaks(text);
-  content.push(<Fragment key={end}>{lineBreaks(text.slice(end))}</Fragment>);
+  if (content.length === 0) return lineBreaks(text, mentions);
+  content.push(<Fragment key={end}>{lineBreaks(text.slice(end), mentions)}</Fragment>);
   return content;
 }
 
-function inline(tokens: Token[], bareLinks = true): ReactNode {
+function inline(tokens: Token[], { bareLinks = true, mentions = false } = {}): ReactNode {
   return tokens.map((entry, index) => {
     const token = entry as MarkedToken;
     let node: ReactNode;
@@ -104,7 +106,7 @@ function inline(tokens: Token[], bareLinks = true): ReactNode {
       case "text": {
         // Decode the raw token once. Code and text inside literal HTML keep their source.
         const text = token.escaped ? token.raw : decodeReferences(token.raw);
-        node = bareLinks && !token.escaped ? textWithLinks(text) : lineBreaks(text);
+        node = bareLinks && !token.escaped ? textWithLinks(text, mentions) : lineBreaks(text);
         break;
       }
       case "escape":
@@ -117,7 +119,7 @@ function inline(tokens: Token[], bareLinks = true): ReactNode {
         node = <code>{token.text}</code>;
         break;
       case "link":
-        node = <SafeLink href={token.href}>{inline(token.tokens, false)}</SafeLink>;
+        node = <SafeLink href={token.href}>{inline(token.tokens, { bareLinks: false })}</SafeLink>;
         break;
       default:
         node = lineBreaks(token.raw);
@@ -130,41 +132,41 @@ function inline(tokens: Token[], bareLinks = true): ReactNode {
  * A block's inline content with its closing full stops in their own span. A line clamp that cuts right after the
  * block hides them (`useClampEnd`), so its ellipsis reads "ring…", never "ring.…". The text stays the same.
  */
-function closing(tokens: Token[]): ReactNode {
+function closing(tokens: Token[], mentions: boolean): ReactNode {
   const last = tokens.at(-1) as MarkedToken | undefined;
-  if (last?.type !== "text") return inline(tokens);
+  if (last?.type !== "text") return inline(tokens, { mentions });
   const raw = last.raw.trimEnd();
   const stops = /\.+$/.exec(raw)?.[0] ?? "";
-  if (stops === "" || stops.length === raw.length) return inline(tokens);
+  if (stops === "" || stops.length === raw.length) return inline(tokens, { mentions });
   const head = { ...last, raw: raw.slice(0, -stops.length) };
-  return <>{inline([...tokens.slice(0, -1), head])}<span className="markdown-stop">{stops}</span></>;
+  return <>{inline([...tokens.slice(0, -1), head], { mentions })}<span className="markdown-stop">{stops}</span></>;
 }
 
 function literal(text: string): ReactNode {
   return <p className="markdown-literal">{text}</p>;
 }
 
-function blocks(tokens: Token[]): ReactNode {
+function blocks(tokens: Token[], mentions: boolean): ReactNode {
   return tokens.map((entry, index) => (
-    <Fragment key={index}>{block(entry as MarkedToken)}</Fragment>
+    <Fragment key={index}>{block(entry as MarkedToken, mentions)}</Fragment>
   ));
 }
 
-function block(token: MarkedToken): ReactNode {
+function block(token: MarkedToken, mentions: boolean): ReactNode {
   switch (token.type) {
     case "space":
     case "def":
       return null;
     case "heading":
-      return <p className="markdown-heading">{closing(token.tokens)}</p>;
+      return <p className="markdown-heading">{closing(token.tokens, mentions)}</p>;
     case "paragraph":
-      return <p>{closing(token.tokens)}</p>;
+      return <p>{closing(token.tokens, mentions)}</p>;
     case "text":
-      return token.tokens ? closing(token.tokens) : lineBreaks(token.text);
+      return token.tokens ? closing(token.tokens, mentions) : lineBreaks(token.text);
     case "blockquote":
-      return <blockquote>{blocks(token.tokens)}</blockquote>;
+      return <blockquote>{blocks(token.tokens, mentions)}</blockquote>;
     case "list": {
-      const items = token.items.map((item, index) => <li key={index}>{blocks(item.tokens)}</li>);
+      const items = token.items.map((item, index) => <li key={index}>{blocks(item.tokens, mentions)}</li>);
       return token.ordered ? <ol start={Number(token.start)}>{items}</ol> : <ul>{items}</ul>;
     }
     case "code":
@@ -174,7 +176,7 @@ function block(token: MarkedToken): ReactNode {
   }
 }
 
-function renderMarkdown(text: string): ReactNode {
+function renderMarkdown(text: string, mentions: boolean): ReactNode {
   const source = text.replace(/^\uFEFF/, "");
   let tokens: Token[];
   try {
@@ -182,7 +184,7 @@ function renderMarkdown(text: string): ReactNode {
   } catch {
     return literal(source);
   }
-  return blocks(tokens);
+  return blocks(tokens, mentions);
 }
 
 function snippetSource(text: string): string {
@@ -193,10 +195,10 @@ function snippetSource(text: string): string {
 }
 
 /** Renders the owner's Markdown subset as React elements. */
-export function Markdown({ text, clamp }: { text: string; clamp?: number }): JSX.Element {
+export function Markdown({ text, clamp, mentions = false }: { text: string; clamp?: number; mentions?: boolean }): JSX.Element {
   const lines = clamp !== undefined && Number.isInteger(clamp) && clamp > 0 ? clamp : undefined;
   const source = lines === undefined ? text : snippetSource(text);
-  const content = useMemo(() => renderMarkdown(source), [source]);
+  const content = useMemo(() => renderMarkdown(source, mentions), [source, mentions]);
   const box = useRef<HTMLDivElement | null>(null);
   useClampEnd(box, lines !== undefined, content);
   const setClamp = useCallback((node: HTMLDivElement | null) => {

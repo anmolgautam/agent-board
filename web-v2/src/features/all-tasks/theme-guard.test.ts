@@ -71,3 +71,12 @@ it("keeps a row title on one line with an ellipsis on phones too, as the mock do
     expect(body).not.toMatch(/line-clamp/);
   }
 });
+
+it("uses the same bounded desktop measure as Activity", () => {
+  const styles = readFileSync(new URL("../../styles.css", dir), "utf8");
+  const activity = readFileSync(new URL("../activity/activity.css", dir), "utf8");
+  expect(styles).toMatch(/--feed-list-width:\s*776px/);
+  expect(styles).toMatch(/\.ab-ctx\[data-feed-list\]\s*\{[^}]*var\(--feed-list-width\)/);
+  expect(activity).toMatch(/\.act\s*\{[^}]*max-width:\s*var\(--feed-list-width\)[^}]*margin-inline:\s*auto/);
+  expect(files["./all-tasks.css"]).toMatch(/\.at-page\s*\{[^}]*max-width:\s*var\(--feed-list-width\)[^}]*margin-inline:\s*auto/);
+});

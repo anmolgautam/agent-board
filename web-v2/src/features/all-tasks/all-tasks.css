@@ -7,6 +7,12 @@
   color: var(--t1);
 }
 
+@media (min-width: 1024px) {
+  .at-page { max-width: var(--feed-list-width); margin-inline: auto; }
+  .at-chips { gap: 2px; }
+  .at-chip { padding-inline: 8px; }
+}
+
 .at-ico { width: 16px; height: 16px; flex: none; }
 .at-ico-sm { width: 14px; height: 14px; }
 

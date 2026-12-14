@@ -191,3 +191,22 @@ it.each([0, 1])(
     }
   },
 );
+
+it.each([0, 1])("keeps every feed mention tint at 4.5:1 or higher in theme %d", (theme) => {
+  const chip = css.match(/\.agent-name\.mention-pill\.feed-mention\s*\{([^}]*)\}/)?.[1] ?? "";
+  const owner = css.match(/\.feed-mention\.feed-mention-owner\s*\{([^}]*)\}/)?.[1] ?? "";
+  expect(chip).toMatch(/color:\s*var\(--t1\)/);
+  expect(chip).toMatch(/background:\s*color-mix\(in srgb, var\(--c, var\(--t2\)\) var\(--feed-mention-tint\), var\(--s3\)\)/);
+  const agentTints = [...css.matchAll(/--feed-mention-tint:\s*(\d+)%/g)].map((match) => Number(match[1]) / 100);
+  const ownerTint = Number(owner.match(/var\(--owner\) (\d+)%/)?.[1]) / 100;
+  expect(agentTints).toEqual([0.24, 0.16]);
+  expect(ownerTint).toBeGreaterThan(agentTints[theme]);
+
+  const text = rgb(values(css, "t1")[theme]);
+  const surface = rgb(values(css, "s3")[theme]);
+  const fill = (color: number[], tint: number) => color.map((channel, index) => tint * channel + (1 - tint) * surface[index]);
+  for (const slot of [...Array.from({ length: 16 }, (_, index) => "ac-" + index), "t2", "owner"]) {
+    const tint = slot === "owner" ? ownerTint : agentTints[theme];
+    expect(contrast(text, fill(rgb(values(css, slot)[theme]), tint)), slot).toBeGreaterThanOrEqual(4.5);
+  }
+});

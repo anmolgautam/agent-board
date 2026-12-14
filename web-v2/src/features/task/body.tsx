@@ -8,7 +8,7 @@ import { Markdown } from "../../components/markdown";
 export type RenderBody = (text: string) => ReactNode;
 
 /** The shared safe Markdown subset: links open only http and https, raw HTML stays text. */
-const markdownBody: RenderBody = (text) => <Markdown text={text} />;
+const markdownBody: RenderBody = (text) => <Markdown text={text} mentions />;
 
 /**
  * Every body on the task page (messages, answers, verdicts, the brief and the decision question)

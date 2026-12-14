@@ -23,8 +23,8 @@
   line-height: 1.45;
 }
 .task-view .agent-name { color: var(--t1); font-family: inherit; }
-.task-view .agent-name-header { font-weight: 500; }
-.task-view .agent-name.mention-pill { background: var(--task-code-bg); }
+.task-view .agent-name-header { font-weight: 600; }
+.task-view .agent-name.mention-pill:not(.feed-mention) { background: var(--task-code-bg); }
 .task-note { padding: 1.25rem; color: var(--t2); }
 .task-mono { font-family: var(--font-mono); font-size: var(--fs-12); font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .task-muted { color: var(--t3); }
@@ -162,7 +162,6 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-block { min-width: 0; border-radius: var(--radius-row); scroll-margin-top: 72px; }
 .task-block > * + * { margin-top: 16px; }
 .task-block > :is(.task-sys-wrap, .task-sys, .task-chatter) + :is(.task-sys-wrap, .task-sys, .task-chatter) { margin-top: 4px; }
-.task-chapter[data-dim="true"] .task-body, .task-chapter[data-dim="true"] .task-who .agent-name { color: var(--t2); }
 .task-block:focus { outline: none; }
 .task-block[data-target="true"] { background: var(--s3); box-shadow: var(--task-target); }
 .task-chapter[data-beat="brief"] .task-who time { display: none; }
@@ -195,7 +194,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-tag[data-tone="find"] { color: var(--risk); }
 .task-count { color: var(--t2); }
 .task-count b { color: var(--t1); font-weight: 600; }
-.task-body { margin-top: 8px; padding-left: 32px; color: var(--t1); }
+.task-body { margin-top: 8px; padding-left: 32px; color: var(--t2); }
 /* Bodies are the shared Markdown, set at the reading measure. The brief measures its lines from this line height. */
 .task-view .markdown { max-width: 64ch; line-height: 1.6; }
 .task-body .word-reveal, .task-body > p { font-size: var(--fs-15); line-height: 1.6; }

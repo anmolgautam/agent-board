@@ -186,3 +186,19 @@ it("drops the stop that would sit before a clamped snippet's ellipsis", () => {
   const stops = [...container.querySelectorAll(".markdown-stop")];
   expect(stops.map((stop) => stop.hasAttribute("data-cut"))).toEqual([false, true, false]);
 });
+
+it("can highlight board mentions in prose while leaving email, URLs, links and code literal", () => {
+  const source = "Ask @codex-builder, @OWNER and @team:ui about T9. a@example.test é@example.test `@code` [@label](https://example.test/) https://example.test/@path";
+  const { container, rerender } = render(<Markdown text={source} />);
+  expect(container.querySelector(".feed-mention")).toBeNull();
+
+  rerender(<Markdown text={source} mentions />);
+  const chips = [...container.querySelectorAll(".feed-mention")];
+  expect(chips.map((chip) => chip.textContent)).toEqual(["@codex-builder", "@OWNER", "@team:ui"]);
+  expect(chips[1]?.classList.contains("feed-mention-owner")).toBe(true);
+  expect(container.querySelector("code")?.textContent).toBe("@code");
+  expect(container.textContent).toContain("about T9. a@example.test");
+  expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+    "https://example.test/", "https://example.test/@path",
+  ]);
+});

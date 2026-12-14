@@ -1033,3 +1033,10 @@ describe("the next step follows the task detail, not the events", () => {
     expect(within(line).queryByRole("link", { name: /^Brief/ })).toBeNull();
   });
 });
+
+it("highlights mentions in a task message without replacing its author label", async () => {
+  await open();
+  const post = document.querySelector("[data-event=e-2102]");
+  expect(post?.querySelector(".task-who .agent-name-header")?.textContent).toBe("observer");
+  expect(post?.querySelector(".task-body .feed-mention")?.textContent).toBe("@codex-a");
+});

@@ -92,7 +92,7 @@ function EventRow({ event, now, discussion }: EventRowProps): ReactElement {
         {line.sha === null ? null : <> <span className="a-sha mono">{line.sha}</span></>}
       </span>
       <time className="a-age mono" dateTime={event.created_at}>{ageLabel(event.created_at, now)}</time>
-      {line.text === null ? null : <div className="a-snip"><Markdown text={line.text} clamp={2} /></div>}
+      {line.text === null ? null : <div className="a-snip"><Markdown text={line.text} clamp={2} mentions /></div>}
     </li>
   );
 }

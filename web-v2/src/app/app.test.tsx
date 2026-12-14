@@ -700,16 +700,19 @@ it("centres the Activity and All tasks titles on phones, as the mock does; Works
   const { unmount } = mount();
   expect(await activityChapter()).toBeTruthy();
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
+  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(true);
   unmount();
   start("/all?board=web");
   const all = mount();
   await within(content()).findByRole("region", { name: "All tasks" });
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
+  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(true);
   all.unmount();
   start("/?board=board");
   mount();
   await within(lane()).findByRole("region", { name: "In motion" });
   expect(document.querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
+  expect(document.querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(false);
 });
 
 it("draws the story glyph on Activity rows, a merged task's line complete as in All tasks", async () => {

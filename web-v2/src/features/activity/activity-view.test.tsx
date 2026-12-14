@@ -640,3 +640,11 @@ describe("scroll position", () => {
     expect(top).toBe(3 * ROW);
   });
 });
+
+it("shows tinted mention chips inside the two-line Activity preview", () => {
+  view({ events: [ev("post", "T1", at(12, 50), { text: "@codex-builder and @owner can see the result." }, "claude-reviewer")] });
+  const snippet = document.querySelector(".a-snip .markdown");
+  expect([...snippet?.querySelectorAll(".feed-mention") ?? []].map((chip) => chip.textContent)).toEqual(["@codex-builder", "@owner"]);
+  expect(snippet?.getAttribute("data-clamped")).toBe("true");
+  expect(snippet?.querySelector(".feed-mention-owner")?.textContent).toBe("@owner");
+});
