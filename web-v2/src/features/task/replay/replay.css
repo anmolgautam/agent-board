@@ -63,7 +63,7 @@
 
 /* The rail beside the thread: counters as of the step. */
 .task-replay-counts { display: grid; row-gap: 8px; margin: 0; }
-.task-replay-counts > div { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; }
+.task-replay-counts > div { display: grid; align-items: baseline; grid-template-columns: 1fr auto; column-gap: 12px; }
 .task-replay-counts dt { color: var(--t2); }
 .task-replay-counts dd { margin: 0; text-align: right; color: var(--t1); }
 .task-replay-counts > div[data-dim="true"] dd { color: var(--t3); }
