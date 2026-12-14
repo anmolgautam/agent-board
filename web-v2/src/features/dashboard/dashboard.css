@@ -6,8 +6,8 @@
   max-inline-size: 82rem;
   min-inline-size: 0;
   block-size: 100%;
-  margin-inline: auto;
-  padding: clamp(.75rem, 2vw, 1.5rem);
+  padding-block: 1.5rem;
+  padding-inline: 48px;
   overflow-wrap: anywhere;
 }
 
@@ -152,4 +152,10 @@
 
 .dashboard-progress::-moz-progress-bar {
   background: var(--accent);
+}
+
+@media (max-width: 1023px) {
+  .dashboard-tab {
+    padding-inline: 16px;
+  }
 }

@@ -105,7 +105,7 @@ export function DashboardTab({ board, taskHref }: DashboardProps = {}): ReactEle
   return (
     <div className="dashboard-tab">
       <header>
-        <h1 className="text-xl font-semibold tracking-tight">Dashboard</h1>
+        <h1 className="sr-only">Dashboard</h1>
         <p className="text-[var(--t2)]">{board ?? "All boards"}</p>
       </header>
 

@@ -120,3 +120,18 @@ it("uses a neutral needs-you badge and forbids side accent stripes in either fea
     expect(readFileSync(sheet, "utf8")).not.toMatch(/border-(?:left|inline-start)(?:-color)?\s*:|box-shadow\s*:\s*inset\s+[1-9]/i);
   }
 });
+
+it("hides the page heading visually but keeps it in the document", () => {
+  render(<DashboardTab board="agent-board" />);
+  const h1 = screen.getByRole("heading", { name: "Dashboard", level: 1 });
+  expect(h1.classList.contains("sr-only")).toBe(true);
+  expect(screen.getByText("agent-board")).toBeTruthy();
+});
+
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, never centred", () => {
+  const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "dashboard.css"), "utf8");
+  const base = /\.dashboard-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(base).toMatch(/padding-inline:\s*48px/);
+  expect(base).not.toMatch(/margin-inline:\s*auto/);
+  expect(css).toMatch(/@media \(max-width: 1023px\)\s*\{\s*\.dashboard-tab\s*\{[^}]*padding-inline:\s*16px/);
+});
