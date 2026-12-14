@@ -20,15 +20,16 @@
 }
 
 .live-pill-name {
-  flex: none;
+  flex: 0 1 auto;
+  min-inline-size: 2ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 600;
   color: color-mix(in srgb, var(--live) 55%, var(--t1));
 }
 
 .live-pill-phrase {
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: none;
   color: var(--t1);
   font-weight: 500;
 }

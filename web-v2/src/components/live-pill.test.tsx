@@ -109,3 +109,16 @@ it("puts a pill beside each person in the task rail who has an activity", () => 
   expect(after("Lead: claude-lead")?.querySelector(".live-pill")).toBeNull();
   expect(people).toBeTruthy();
 });
+
+it("never truncates the phrase or the time; only the agent name gives way", () => {
+  const rule = (selector: string) => new RegExp(`${selector.replace(/[.\[\]"=]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  const phrase = rule(".live-pill-phrase");
+  expect(phrase).toMatch(/flex:\s*none/);
+  expect(phrase).not.toMatch(/text-overflow|overflow:\s*hidden|min-inline-size:\s*0/);
+  expect(rule(".live-pill-time")).toMatch(/flex:\s*none/);
+  const name = rule(".live-pill-name");
+  expect(name).toMatch(/flex:\s*0 1 auto/);
+  expect(name).toMatch(/min-inline-size:\s*2ch/);
+  expect(name).toMatch(/overflow:\s*hidden/);
+  expect(name).toMatch(/text-overflow:\s*ellipsis/);
+});
