@@ -175,6 +175,16 @@ _LOST_CLAIM = """
         AND json_extract(e.data,'$.claim_id')='c-'||c.id AND c.agent=:actor AND c.task_id=th.id)
 """
 
+# Only posts addressed while parked may cross the Backlog notification boundary.
+_BACKLOG_DELIVERY = """
+(
+    NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=th.id AND t.state='backlog')
+    OR (e.type='post' AND e.state='backlog'
+        AND json_type(e.data,'$.mentions')='array'
+        AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') WHERE value=:actor))
+)
+"""
+
 _NOTICES = """
 notices AS (
     SELECT i.event_id AS id FROM inbox i INDEXED BY {notice_index}
@@ -182,7 +192,7 @@ notices AS (
     CROSS JOIN threads th ON th.id=e.thread_id
     WHERE i.agent=:actor AND i.acked_at IS NULL {candidate} {notice_filter}
       AND th.channel IN (SELECT channel FROM visible)
-      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=th.id AND t.state='backlog')
+      AND {backlog_delivery}
       AND ({match})
     ORDER BY i.event_id LIMIT :size
 )
@@ -238,7 +248,7 @@ def _pending_query(predicate: str = "", *, directed: bool = False) -> str:
         pickup_filter=restrict("p.request_id"), notice_filter=restrict("i.event_id"),
         notice_index="inbox_directed_unacked" if directed else "inbox_unacked",
         candidate="AND i.directed_candidate=1" if directed else "",
-        match=_DIRECTED_NOTICES if directed else _LEGACY_NOTICES,
+        match=_DIRECTED_NOTICES if directed else _LEGACY_NOTICES, backlog_delivery=_BACKLOG_DELIVERY,
     )
 
 
@@ -309,7 +319,7 @@ _INFO = (
 SELECT i.event_id FROM inbox i INDEXED BY inbox_unacked
 CROSS JOIN events e ON e.id=i.event_id CROSS JOIN threads th ON th.id=e.thread_id
 WHERE i.agent=:actor AND i.acked_at IS NULL AND th.channel IN (SELECT channel FROM visible)
-AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=th.id AND t.state='backlog')
+AND """ + _BACKLOG_DELIVERY + """
 AND i.event_id NOT IN (SELECT value FROM json_each(:ids))
 ORDER BY i.event_id LIMIT :remaining
 """

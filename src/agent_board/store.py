@@ -144,11 +144,10 @@ class Store(IdentityStore):
             recipients = store_threads.room_recipients(self._db, task["channel"], text)
             recipients.update(targets or ())
             addressed = store_actions.room_mentions(self._db, task["channel"], text) if kind == "post" else set()
-        elif task["state"] == "backlog":
-            recipients, addressed, resolved = set(), set(), {}
         else:
-            recipients = set(targets) if targets is not None else self._recipients(task, kind)
-            resolved = store_threads.resolve_mentions(self, task, author, text)
+            parked = task["state"] == "backlog"
+            recipients = set() if parked else (set(targets) if targets is not None else self._recipients(task, kind))
+            resolved = store_threads.resolve_mentions(self, task, author, text) if not parked or kind == "post" else {}
             addressed = set().union(*resolved.values())
             recipients.update(addressed)
             recipients.intersection_update(store_threads.task_recipients(self._db, task["channel"], recipients))

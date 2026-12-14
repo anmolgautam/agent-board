@@ -6,6 +6,7 @@ from agent_board import store_roster, store_transfer
 
 from agent_board.errors import FilesOverlap, InvalidTransition, NotAllowed, NotInTeam
 from conftest import BUILDER, COORDINATOR, REPLACEMENT, REVIEWER, init_committed_git
+from helpers_server import http_board  # noqa: F401
 
 CHANNEL = "#ctx-fix"
 
@@ -25,7 +26,7 @@ def test_backlog_creation_is_visible_but_has_no_action(board):
     assert store.inbox(BUILDER, task_id=created.task_id) == []
     with pytest.raises(InvalidTransition):
         store.ask(BUILDER, created.task_id, f"@{REVIEWER}", "May we discuss this now?")
-    post = store.post(BUILDER, created.task_id, f"Notes for @{REVIEWER}")
+    post = store.post(BUILDER, created.task_id, "Notes for later")
     assert post.recipients == ()
     board.clock.advance(7200)
     assert store.pickup_due().processed == 0
@@ -233,3 +234,30 @@ def test_parked_plans_leave_idle_roster_receipts_until_promotion(board):
     store.task_set_state(COORDINATOR, planned.task_id, "backlog", cause=promoted.id)
     idle_again = store.classified_page(COORDINATOR, show_once=True, shown_builders=receipts).roster
     assert BUILDER in idle_again.builders
+
+
+def test_parked_mentions_reach_only_the_named_agent_in_directed_listen(http_board):
+    planned = http_board.ok(
+        "POST", "/tasks", as_agent=COORDINATOR,
+        body={**http_board.task_body(), "initial_state": "backlog"},
+    )
+    task = planned["task_id"]
+    route = f"/tasks/{task}"
+    wait = {"mode": "directed", "timeout": 0}
+    quiet = http_board.ok("POST", route + "/post", as_agent=COORDINATOR, body={"text": "For later."})
+    assert quiet["recipients"] == []
+    assert http_board.ok("POST", "/wait", as_agent=REVIEWER, body=wait).get("timeout")
+    sent = http_board.ok(
+        "POST", route + "/post", as_agent=COORDINATOR, body={"text": f"@{REVIEWER} check this later. @unknown-person"},
+    )
+    assert sent["recipients"] == [REVIEWER]
+    assert sent["data"]["unmatched_mentions"] == ["unknown-person"]
+    notice, = http_board.ok("POST", "/wait", as_agent=REVIEWER, body=wait)["entries"]
+    assert (notice["id"], notice["delivery"]) == (sent["id"], "action")
+    assert http_board.ok("POST", "/wait", as_agent=BUILDER, body=wait).get("timeout")
+
+    promoted = http_board.ok(
+        "POST", route + "/state", as_agent=COORDINATOR, body={"state": "ready", "cause": sent["id"]},
+    )
+    assignment, = http_board.ok("POST", "/wait", as_agent=BUILDER, body=wait)["entries"]
+    assert (assignment["id"], assignment["delivery"]) == (promoted["id"], "action")
