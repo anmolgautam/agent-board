@@ -1,4 +1,8 @@
 // @vitest-environment happy-dom
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -168,4 +172,70 @@ it("shows wake verification and approved recovery text without warning for ordin
   expect(screen.getByText("This tool cannot be woken while idle yet.")).toBeTruthy();
   expect(screen.getByText("Codex wake is off on this machine. See board wake show.")).toBeTruthy();
   expect(screen.getByText("wake-off").closest("li")?.querySelector(".agent-alert")).toBeNull();
+});
+
+const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "agents.css"), "utf8");
+
+it("shows a short muted wake label with the full reason in a tooltip, not an orange line", () => {
+  wakeRoster.value = true;
+  render(<AgentsTab />);
+  const row = screen.getByText("new-claude").closest("li") as HTMLElement;
+  expect(row.querySelector(".agent-alert")).toBeNull();
+  const hint = within(row).getByRole("button", { name: /No idle wake/ });
+  expect(row.querySelector(".agent-status")?.contains(hint)).toBe(true);
+  const tip = document.getElementById(hint.getAttribute("aria-describedby") ?? "");
+  expect(tip?.getAttribute("role")).toBe("tooltip");
+  expect(tip?.textContent).toBe("Start this agent in Claude Code in a terminal with the board channel to wake it.");
+  expect(hint.textContent).not.toContain("Start this agent");
+  for (const name of ["disconnected-claude", "unsupported", "codex-offline"]) {
+    const other = screen.getByText(name).closest("li") as HTMLElement;
+    expect(other.querySelector(".agent-alert")).toBeNull();
+    expect(other.querySelector("[role=tooltip]")).toBeTruthy();
+  }
+});
+
+it("opens the wake tooltip on focus or tap (CSS) and closes it with Escape", async () => {
+  wakeRoster.value = true;
+  const user = userEvent.setup();
+  render(<AgentsTab />);
+  const hint = screen.getAllByRole("button", { name: /No idle wake/ })[0] as HTMLElement;
+  await user.tab();
+  hint.focus();
+  expect(document.activeElement).toBe(hint);
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).not.toBe(hint);
+  expect(css).toMatch(/\.agent-wake:hover \.agent-wake-tip[^{]*\{[^}]*display:\s*block/s);
+  expect(css).toMatch(/\.agent-wake:focus-within \.agent-wake-tip[^{]*\{[^}]*display:\s*block/s);
+});
+
+it("keeps the oldest pending action inline and clickable", () => {
+  notListening.value = true;
+  render(<AgentsTab taskHref={(id) => `/tasks/${id}`} />);
+  const ola = screen.getByText("ola").closest("li") as HTMLElement;
+  expect(within(ola).getByRole("link", { name: "Open task T7" }).getAttribute("href")).toBe("/tasks/T7");
+  expect(within(ola).getByText(/Oldest pending action e-41/).classList.contains("agent-alert")).toBe(true);
+});
+
+it("hides the page heading visually but keeps it as the focus target", () => {
+  render(<AgentsTab board="agent-board" />);
+  const h1 = screen.getByRole("heading", { name: "Agents", level: 1 });
+  expect(h1.classList.contains("sr-only")).toBe(true);
+  expect(h1.getAttribute("tabindex")).toBe("-1");
+  expect(screen.getByText(/agent-board · 5 agents|agent-board/)).toBeTruthy();
+});
+
+it("insets the filter chevron: native select, own arrow, room on the right", () => {
+  const rule = /\.agents-controls select\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(rule).toMatch(/appearance:\s*none/);
+  expect(rule).toMatch(/padding-inline-end:\s*(2[.5-9]|[3-9])\d*(\.\d+)?rem/);
+  expect(rule).toMatch(/background-position:[^;]*right/);
+  expect(rule).not.toMatch(/url\(/);
+  expect(css).toMatch(/\.agents-controls select:focus-visible/);
+});
+
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, never centred", () => {
+  const base = /\.agents-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(base).toMatch(/padding-inline:\s*48px/);
+  expect(base).not.toMatch(/margin-inline:\s*auto/);
+  expect(css).toMatch(/@media \(max-width: 1023px\)\s*\{\s*\.agents-tab\s*\{[^}]*padding-inline:\s*16px/);
 });

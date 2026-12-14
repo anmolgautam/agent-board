@@ -46,11 +46,17 @@ function TaskId({ id, taskHref }: { id: string; taskHref?: AgentsProps["taskHref
   return <TaskLink id={id} href={taskHref?.(id)} />;
 }
 
-const wakeReasons: Record<NonNullable<PresenceWake["unavailable_reason"]>, string> = {
-  terminal_channel_required: "Start this agent in Claude Code in a terminal with the board channel to wake it.",
-  channel_disconnected: "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
-  unsupported_tool: "This tool cannot be woken while idle yet.",
-  codex_unavailable: "Codex wake is off on this machine. See board wake show.",
+const wakeReasons: Record<NonNullable<PresenceWake["unavailable_reason"]>, { short: string; full: string }> = {
+  terminal_channel_required: {
+    short: "No idle wake",
+    full: "Start this agent in Claude Code in a terminal with the board channel to wake it.",
+  },
+  channel_disconnected: {
+    short: "Channel disconnected",
+    full: "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
+  },
+  unsupported_tool: { short: "No idle wake", full: "This tool cannot be woken while idle yet." },
+  codex_unavailable: { short: "Wake off", full: "Codex wake is off on this machine. See board wake show." },
 };
 
 const wakeLabels: Record<Exclude<PresenceWake["state"], "off">, string> = {
@@ -62,11 +68,28 @@ const wakeLabels: Record<Exclude<PresenceWake["state"], "off">, string> = {
   unavailable: "Wake unavailable",
 };
 
+/** A muted label on the status line. The full reason shows on hover, keyboard focus and phone tap (focus). */
+function WakeHint({ reason }: { reason: NonNullable<PresenceWake["unavailable_reason"]> }): ReactElement {
+  const tipId = useId();
+  const { short, full } = wakeReasons[reason];
+  return (
+    <span className="agent-wake">
+      <button type="button" className="agent-wake-label" aria-describedby={tipId}
+        onKeyDown={(event) => { if (event.key === "Escape") event.currentTarget.blur(); }}>
+        {short}
+        <svg className="agent-wake-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+          <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          <path d="M8 7.2v4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          <circle cx="8" cy="4.9" r=".9" fill="currentColor" />
+        </svg>
+      </button>
+      <span id={tipId} role="tooltip" className="agent-wake-tip">{full}</span>
+    </span>
+  );
+}
+
 function AgentWake({ wake }: { wake: Agent["wake"] }): ReactElement | null {
-  if (!wake || wake.state === "off") return null;
-  if (wake.unavailable_reason) {
-    return <p className="agent-meta agent-alert">{wakeReasons[wake.unavailable_reason]}</p>;
-  }
+  if (!wake || wake.state === "off" || wake.unavailable_reason) return null;
   return <p className="agent-meta">{wakeLabels[wake.state]}</p>;
 }
 
@@ -88,6 +111,7 @@ function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["t
           {agent.not_listening
             ? `Not listening · ${idleLabel(agent.not_listening.idle_seconds)}`
             : statusLabel(agent.status)}
+          {agent.wake?.unavailable_reason && agent.wake.state !== "off" && <WakeHint reason={agent.wake.unavailable_reason} />}
         </p>
         {agent.not_listening && (
           <p className="agent-meta agent-alert">
@@ -215,7 +239,7 @@ function Roster({ agents, board, taskHref, team, setTeam, status, setStatus, sor
   return (
     <div className="agents-tab">
       <header>
-        <h1 className="text-xl font-semibold tracking-tight" tabIndex={-1}
+        <h1 className="sr-only" tabIndex={-1}
           ref={presenceStatus === "complete" ? focusLoadedView : undefined}>
           Agents
         </h1>

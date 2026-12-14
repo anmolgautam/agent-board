@@ -5,8 +5,8 @@
   gap: 1rem;
   max-inline-size: 82rem;
   min-inline-size: 0;
-  margin-inline: auto;
-  padding: clamp(.75rem, 2vw, 1.5rem);
+  padding-block: 1.5rem;
+  padding-inline: 48px;
   overflow-wrap: anywhere;
 }
 
@@ -26,11 +26,24 @@
 .agents-controls select {
   inline-size: 100%;
   min-inline-size: 0;
-  padding: .4rem;
-  background: var(--s2);
+  padding: .4rem 2.25rem .4rem .6rem;
+  padding-inline-end: 2.25rem;
+  appearance: none;
+  background-color: var(--s2);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--t2) 50%),
+    linear-gradient(135deg, var(--t2) 50%, transparent 50%);
+  background-position: right 1.1rem center, right .8rem center;
+  background-size: .3rem .3rem, .3rem .3rem;
+  background-repeat: no-repeat;
   border: 1px solid var(--hair-2);
   color: var(--t1);
   font-weight: 400;
+}
+
+.agents-controls select:focus-visible {
+  outline: var(--ring);
+  outline-offset: 2px;
 }
 
 .agents-group {
@@ -93,6 +106,46 @@
   color: var(--risk);
 }
 
+.agent-wake {
+  position: relative;
+  display: inline-flex;
+  margin-inline-start: .4rem;
+}
+
+.agent-wake-label {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  padding: 0;
+  color: var(--t2);
+  font-size: var(--fs-12);
+  cursor: help;
+}
+
+.agent-wake-tip {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  z-index: 10;
+  display: none;
+  inline-size: max-content;
+  max-inline-size: min(20rem, 80vw);
+  margin-block-start: .25rem;
+  padding: .4rem .6rem;
+  background: var(--s2);
+  border: 1px solid var(--hair-2);
+  border-radius: var(--radius-row);
+  box-shadow: var(--shadow);
+  color: var(--t1);
+  font-weight: 400;
+  pointer-events: none;
+}
+
+.agent-wake:hover .agent-wake-tip,
+.agent-wake:focus-within .agent-wake-tip {
+  display: block;
+}
+
 .agent-unread {
   justify-self: end;
 }
@@ -107,9 +160,21 @@
   text-underline-offset: .15em;
 }
 
+@container agents (max-width: 46.99rem) {
+  .agent-wake-tip {
+    inset-inline: auto 0;
+  }
+}
+
 @container agents (min-width: 47rem) {
   .agent-row {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, .5fr);
     align-items: center;
+  }
+}
+
+@media (max-width: 1023px) {
+  .agents-tab {
+    padding-inline: 16px;
   }
 }
