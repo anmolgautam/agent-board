@@ -68,6 +68,16 @@ it("clears the old builder when a team reassignment leaves the builder open", ()
   expect(detailAsOf(detail, events).builder).toBe("builder-b");
 });
 
+it("clears the previous reviewer when the visible assignment has none", () => {
+  const base = { board: "b", task_id: "T1", cause_id: null, created_at: at(0), author: "lead" };
+  const events = eventsFromApi([
+    { ...base, id: "e-1", type: "task.assign", payload: { builder: "builder-a", reviewer: "reviewer-a" } },
+    { ...base, id: "e-2", type: "task.assign", payload: { builder: "builder-b", reviewer: null } },
+  ]);
+  expect(detailAsOf(detail, events.slice(0, 1)).reviewer).toBe("reviewer-a");
+  expect(detailAsOf(detail, events)).toMatchObject({ builder: "builder-b", reviewer: null });
+});
+
 it("has no pull request until one is shown", () => {
   expect(prAsOf(story())).toBeUndefined();
 });

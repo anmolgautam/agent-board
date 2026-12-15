@@ -15,6 +15,7 @@ export interface ReplayBarProps {
 }
 
 const pos = (index: number, count: number): number => (count > 1 ? index / (count - 1) : 0);
+const TICKS = 18;
 
 function Glyph({ kind }: { kind: "play" | "pause" | "prev" | "next" }): ReactElement {
   const path = { play: "M5 3.5v9l7-4.5z", pause: "M5.5 3.5v9M10.5 3.5v9", prev: "M10 3.5L5.5 8l4.5 4.5", next: "M6 3.5L10.5 8 6 12.5" }[kind];
@@ -50,20 +51,21 @@ function useReplayKeys(root: React.RefObject<HTMLElement | null>, control: Repla
 }
 
 /**
- * The story line of a finished task, as a scrubber: one tick per step, a band per review round,
- * the state at that step, and the controls. Colour says status only. The slider is one tab stop;
- * the ticks are for the pointer.
+ * The story line of a finished task as a scrubber. On long histories the track keeps spaced
+ * marks for orientation, with every step still reachable by pointer and keyboard.
  */
 export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: ReplayBarProps): ReactElement {
   const { steps, bands } = replay;
   const count = steps.length;
   const step = steps[control.index];
   const root = useRef<HTMLElement>(null);
+  const axis = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  const stride = Math.ceil(count / TICKS);
   useReplayKeys(root, control);
 
   const fromX = (event: ReactPointerEvent<HTMLElement>): number => {
-    const box = event.currentTarget.getBoundingClientRect();
+    const box = (axis.current ?? event.currentTarget).getBoundingClientRect();
     const ratio = box.width > 0 ? (event.clientX - box.left) / box.width : 0;
     return Math.min(Math.max(Math.round(ratio * (count - 1)), 0), count - 1);
   };
@@ -129,29 +131,35 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
           dragging.current = false;
         }}
       >
-        {bands.map((band) => (
-          <Var key={band.round} className="task-replay-band" vars={{ "--from": pos(band.from, count), "--to": pos(band.to, count) }}>
-            <span>
-              <span className="task-replay-band-long">Round {band.round}</span>
-              <span className="task-replay-band-short" aria-hidden="true">R{band.round}</span>
-            </span>
-          </Var>
-        ))}
-        <div className="task-replay-track" aria-hidden="true" />
-        <Var className="task-replay-fill" aria-hidden="true" vars={{ "--at": pos(control.index, count) }} />
-        {steps.map((item, index) => (
-          <Var
-            as="span"
-            key={item.eventId}
-            className="task-replay-tick"
-            data-tick={index}
-            data-tone={item.tone}
-            data-on={index <= control.index}
-            data-cur={index === control.index}
-            aria-hidden="true"
-            vars={{ "--at": pos(index, count) }}
-          />
-        ))}
+        <div ref={axis} className="task-replay-axis">
+          {bands.map((band) => (
+            <Var key={band.round} className="task-replay-band" vars={{ "--from": pos(band.from, count), "--to": pos(band.to, count) }}>
+              <span>
+                <span className="task-replay-band-long">Round {band.round}</span>
+                <span className="task-replay-band-short" aria-hidden="true">R{band.round}</span>
+              </span>
+            </Var>
+          ))}
+          <div className="task-replay-track" aria-hidden="true" />
+          <Var className="task-replay-fill" aria-hidden="true" vars={{ "--at": pos(control.index, count) }} />
+          {steps.map((item, index) => {
+            const current = index === control.index;
+            if (!current && index !== count - 1 && item.beat === undefined && index % stride !== 0) return null;
+            return (
+              <Var
+                as="span"
+                key={item.eventId}
+                className="task-replay-tick"
+                data-tick={index}
+                data-tone={item.tone}
+                data-on={index <= control.index}
+                data-cur={current}
+                aria-hidden="true"
+                vars={{ "--at": pos(index, count) }}
+              />
+            );
+          })}
+        </div>
       </div>
       <div className="task-replay-beats" aria-hidden="true">
         {steps.map((item, index) =>
