@@ -1,0 +1,9 @@
+/* The five-dot row glyph: done beats are small dots, the current beat a short bar, upcoming beats faint.
+   Colour only for meaning: the owner colour marks an open owner decision. */
+.story-glyph { display: inline-flex; align-items: center; justify-content: center; gap: 2px; width: 16px; height: 16px; flex: none; }
+.story-glyph i { display: block; width: 2px; height: 2px; border-radius: var(--radius-row); background: var(--hair-2); }
+.story-glyph i[data-state="done"] { background: var(--t3); }
+.story-glyph i[data-state="current"] { height: 8px; background: var(--t1); }
+.story-glyph[data-tone="owner"] i[data-state="current"] { background: var(--owner); }
+.story-glyph[data-tone="complete"] i { background: var(--t2); }
+.story-glyph[data-tone="muted"] i { background: var(--hair-2); }

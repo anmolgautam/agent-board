@@ -7,6 +7,7 @@ import sqlite3
 from .board_policy import BoardPolicy, BoardPolicyContext, resolve_board_policy
 from .states import is_closed
 from .store_pickup_read import copy_to_parent, open_pickups as open_pickups, target_for
+from .store_wake_cancel import cancel_task_reserved
 
 Written = tuple[int, int] | tuple[int, int, bool]
 
@@ -151,6 +152,20 @@ def _thread(db: sqlite3.Connection, tid: int, events: list[sqlite3.Row], now: fl
             (now, tid),
         )
         return
+    if thread["state"] == "backlog":
+        if not any(event["type"] == "task.parked" for event in events):
+            return
+        cancel_task_reserved(db, tid)
+        db.execute(
+            """UPDATE inbox SET acked_at=? WHERE acked_at IS NULL
+               AND event_id IN (SELECT id FROM events WHERE thread_id=?)""",
+            (now, tid),
+        )
+        db.execute(
+            """UPDATE pickups SET closed_at=?,closed_reason='superseded',next_due=NULL,wake_due=NULL
+               WHERE thread_id=? AND closed_at IS NULL""", (now, tid),
+        )
+        return
     decision_relays = {event["id"]: event["author"] for event in events if event["type"] == _DECISION}
     for event in events:
         if event["type"] == _QUESTION:
@@ -174,7 +189,7 @@ def _thread(db: sqlite3.Connection, tid: int, events: list[sqlite3.Row], now: fl
             )
         elif event["type"] == _REVIEW or event["type"] in _RETARGET_REVIEW:
             _review(db, thread, event, now, policy)
-        if event["type"] in {_DECISION, "task.create", "task.move"} or event["assignment_changed"]:
+        if event["type"] in {_DECISION, "task.create", "task.move", "task.promoted"} or event["assignment_changed"]:
             _replace(db, thread, event, now, policy)
     rows = db.execute(
         "SELECT * FROM pickups WHERE thread_id=? AND closed_at IS NULL", (tid,)

@@ -95,7 +95,7 @@ def test_live_claim_refuses_builder_active(cli, http_board):
 def test_in_review_refuses_builder_paused(cli, http_board):
     task = http_board.create()["task_id"]
     cli.ok(BUILDER, "task", "claim", task, "--worktree", ".")
-    cli.ok(BUILDER, "review", "request", task, "--commit", "a1b2c30")
+    cli.ok(BUILDER, "review", "request", task, "--commit", http_board.make_commit("Change under review"))
     refused(cli.call(COORDINATOR, "task", "assign", task, "--builder", REPLACEMENT),
             "invalid_transition: The task is in review or waiting on the owner.")
 

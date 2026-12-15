@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 ROSTER_LIMIT = 8
 MAX_IN_MEMORY_BUILDERS = 1024
 _WINDOW_IDS = count(1)
-_OPEN_STATES = json.dumps([state for state in STATES if not is_closed(state)])
+_ASSIGNED_STATES = json.dumps([state for state in STATES if state != "backlog" and not is_closed(state)])
 
 # A lead is the holder of the channel slot. New joins persist their requested
 # role in the second component of the agent name, including focuses and twins.
@@ -80,8 +80,8 @@ SELECT CASE WHEN e.type IN ('claim','claim.taken_over') THEN e.author ELSE json_
        max(e.id) AS binding FROM channels ch
 CROSS JOIN event_boards b ON b.board=ch.channel AND b.event_id>:after
 CROSS JOIN events e ON e.id=b.event_id
-WHERE e.type IN ('task.create','task.assign','task.move','claim','claim.taken_over')
-      AND builder IN (SELECT name FROM shown)
+WHERE e.type IN ('task.create','task.assign','task.move','task.promoted','claim','claim.taken_over')
+      AND e.state != 'backlog' AND builder IN (SELECT name FROM shown)
 GROUP BY builder
 """
 
@@ -178,7 +178,7 @@ def read(db: sqlite3.Connection, actor: str, channels: str, *, now: float,
          receipts: BuilderReceipts | None = None, activity: "Callable[[], PresenceActivity] | None" = None,
          terminal: bool = False) -> WaitRoster:
     """Read a capped idle roster or the assigning lead. Info pages can carry waiting_for alongside entries."""
-    params = {"actor": actor, "channels": channels, "open": _OPEN_STATES}
+    params = {"actor": actor, "channels": channels, "open": _ASSIGNED_STATES}
     leads = db.execute(_LEADS, params).fetchall()
     led = [row["channel"] for row in leads if row["lead"] == actor]
     if led and not terminal:

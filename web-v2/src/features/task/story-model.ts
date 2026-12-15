@@ -15,7 +15,7 @@ export type Entry =
   | { type: "question"; question: BoardEvent; answer?: BoardEvent; answeredInSeconds?: number; replies: BoardEvent[] }
   | { type: "finding"; event: BoardEvent; replies: BoardEvent[]; fix?: FixLink; verdict?: Link & { event: BoardEvent } }
   | { type: "verdict"; event: BoardEvent; replies: BoardEvent[] }
-  | { type: "chatter"; count: number; summary: string; labels: string[] };
+  | { type: "chatter"; count: number; summary: string; labels: string[]; events: BoardEvent[] };
 
 export interface StoryGroup {
   stage: Stage;
@@ -51,7 +51,8 @@ const EMPHASIS: ReadonlySet<Stage> = new Set(["findings", "verdict", "pr", "merg
 const HEARTBEAT_TTL_MS = 45_000;
 const SIGNAL_KINDS: ReadonlySet<string> = new Set(["run_heartbeat", "claim_renew"]);
 
-function eventNumber(id: string): number {
+/** An event's place in the board's order: the number in its id. */
+export function eventNumber(id: string): number {
   const value = Number(id.slice(id.indexOf("-") + 1));
   return Number.isFinite(value) ? value : 0;
 }
@@ -118,6 +119,11 @@ function summarise(labels: string[]): string {
 
 type Holder = Extract<Entry, { replies: BoardEvent[] }>;
 
+/** A status line's short label. */
+export function statusLabel(event: BoardEvent): string {
+  return event.label ?? event.text;
+}
+
 export function buildStory(input: BoardEvent[]): Story {
   const events = [...input].sort((a, b) => eventNumber(a.id) - eventNumber(b.id));
   const groups: StoryGroup[] = [];
@@ -126,8 +132,9 @@ export function buildStory(input: BoardEvent[]): Story {
   const seen = new Map<Stage, number>();
   const rounds = reviewRounds(events);
   const fixGroups = new Map<number, StoryGroup>();
-  const pendingChatter: string[] = [];
+  const pendingChatter: BoardEvent[] = [];
   let current: StoryGroup | undefined;
+  let previous: BoardEvent | undefined;
 
   function open(stage: Stage, event: BoardEvent, titleRound?: number): StoryGroup {
     const round = (seen.get(stage) ?? 0) + 1;
@@ -148,15 +155,17 @@ export function buildStory(input: BoardEvent[]): Story {
     return group;
   }
 
-  function addChatter(group: StoryGroup, labels: string[]): void {
+  function addChatter(group: StoryGroup, events: BoardEvent[]): void {
+    const labels = events.map(statusLabel);
     const last = group.entries.at(-1);
-    if (last?.type === "chatter") {
+    if (last?.type === "chatter" && last.events.at(-1) === previous) {
       last.labels.push(...labels);
+      last.events.push(...events);
       last.count = last.labels.length;
       last.summary = summarise(last.labels);
       return;
     }
-    group.entries.push({ type: "chatter", count: labels.length, labels: [...labels], summary: summarise(labels) });
+    group.entries.push({ type: "chatter", count: labels.length, labels, summary: summarise(labels), events: [...events] });
   }
 
   function register(event: BoardEvent, entry: Holder, group: StoryGroup): void {
@@ -176,13 +185,14 @@ export function buildStory(input: BoardEvent[]): Story {
     }
     const group = current;
     if (group === undefined) {
-      if (event.type === "status") pendingChatter.push(event.label ?? event.text);
+      previous = event;
+      if (event.type === "status") pendingChatter.push(event);
       continue;
     }
     if (Date.parse(event.at) > Date.parse(group.endAt)) group.endAt = event.at;
 
     if (event.type === "status") {
-      addChatter(group, [event.label ?? event.text]);
+      addChatter(group, [event]);
     } else if (event.type === "ask") {
       register(event, { type: "question", question: event, replies: [] }, group);
     } else if (event.type === "review_verdict") {
@@ -200,6 +210,7 @@ export function buildStory(input: BoardEvent[]): Story {
         register(event, { type: "message", event, replies: [] }, group);
       }
     }
+    previous = event;
   }
 
   linkFindings(events, rounds, holders, groupOf);

@@ -121,34 +121,28 @@ function contrast(a: number[], b: number[]) {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 it.each([0, 1])(
-  "matches all legacy hues with readable text on both surfaces in theme %d",
+  "keeps the avatar hues and readable names and task links in theme %d",
   (i) => {
-    for (const k of [
-      ...Array.from({ length: 16 }, (_, n) => "ac-" + n),
-      "task-blue",
-    ]) {
-      const hue = values(css, k)[i];
-      if (k !== "task-blue") expect(hue).toBe(values(legacy, k)[i]);
+    expect(css).toMatch(/\.agent-name\s*\{[^}]*color: var\(--t2\)/);
+    expect(css).toMatch(/\.agent-name\.mention-pill\s*\{[^}]*background: var\(--s3\)/);
+    for (let n = 0; n < 16; n++) {
+      const key = "ac-" + n;
+      expect(values(css, key)[i]).toBe(values(legacy, key)[i]);
+    }
+    for (const foreground of ["t2", "t1"]) {
       for (const key of ["canvas", "s1", "s2", "s3", "s4"]) {
-        const fg = rgb(hue),
+        const fg = rgb(values(css, foreground)[i]),
           bg = rgb(values(css, key)[i]);
-        expect(contrast(fg, bg), k + " on " + key).toBeGreaterThanOrEqual(4.5);
-        if (k !== "task-blue")
-          expect(
-            contrast(
-              fg,
-              bg.map((b, j) => 0.86 * b + 0.14 * fg[j]),
-            ),
-          ).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(fg, bg), foreground + " on " + key).toBeGreaterThanOrEqual(4.5);
       }
     }
   },
 );
-it("keeps visited links blue and underlined with visible focus and hover", () => {
+it("keeps visited links in primary text with a permanent underline and visible focus", () => {
   expect(css).toMatch(
-    /\.task-link:visited[^}]*var\(--task-blue\)[^}]*underline/,
+    /\.task-link:visited[^}]*var\(--t1\)[^}]*underline/,
   );
-  expect(css).toContain(".task-link:focus-visible");
+  expect(css).toMatch(/:focus-visible\s*\{[^}]*outline:\s*var\(--ring\)/);
   expect(css).toContain(".task-link:hover");
 });
 
@@ -175,18 +169,53 @@ it.each(["system", "owner", "unknown", "board"])(
   },
 );
 it.each([0, 1])(
-  "meets the contrast target for initials on tinted circles in theme %d",
+  "mutes the initials on a pale tile and meets the contrast target in theme %d",
   (i) => {
-    expect(css).toMatch(/\.av\[data-slot\][^}]*color: var\(--c\)/);
+    // As in the mock: muted initials (the hue mixed toward the text colour) on a pale tile of the hue.
+    const share = Number(/\.av\[data-slot\][^}]*color: color-mix\(in srgb, var\(--c\) (\d+)%, var\(--t1\)\)/.exec(css)?.[1]) / 100;
+    expect(share).toBeGreaterThan(0);
+    expect(share).toBeLessThan(1);
     expect(css).toContain(
-      "color-mix(in srgb, var(--c) var(--av-tint), var(--s3))",
+      "color-mix(in srgb, var(--c) var(--av-tint), var(--s2))",
     );
     const tint = Number([...css.matchAll(/--av-tint:\s*(\d+)%/g)][i][1]) / 100;
-    const base = rgb(values(css, "s3")[i]);
+    const base = rgb(values(css, "s2")[i]);
+    const text = rgb(values(css, "t1")[i]);
+    const chroma = (color: number[]) => Math.max(...color) - Math.min(...color);
     for (let n = 0; n < 16; n++) {
       const hue = rgb(values(css, "ac-" + n)[i]);
       const fill = base.map((b, j) => b * (1 - tint) + tint * hue[j]);
-      expect(contrast(hue, fill), "ac-" + n).toBeGreaterThanOrEqual(4.5);
+      const initials = hue.map((h, j) => h * share + text[j] * (1 - share));
+      expect(chroma(initials), "muted ac-" + n).toBeLessThan(chroma(hue));
+      expect(contrast(initials, fill), "ac-" + n).toBeGreaterThanOrEqual(4.5);
     }
   },
 );
+
+it.each([0, 1])("keeps every feed mention tint at 4.5:1 or higher in theme %d", (theme) => {
+  const chip = css.match(/\.agent-name\.mention-pill\.feed-mention\s*\{([^}]*)\}/)?.[1] ?? "";
+  const owner = css.match(/\.feed-mention\.feed-mention-owner\s*\{([^}]*)\}/)?.[1] ?? "";
+  expect(chip).toMatch(/color:\s*var\(--t1\)/);
+  expect(chip).toMatch(/background:\s*color-mix\(in srgb, var\(--c, var\(--t2\)\) var\(--feed-mention-tint\), var\(--s3\)\)/);
+  const agentTints = [...css.matchAll(/--feed-mention-tint:\s*(\d+)%/g)].map((match) => Number(match[1]) / 100);
+  const ownerTint = Number(owner.match(/var\(--owner\) (\d+)%/)?.[1]) / 100;
+  expect(agentTints).toEqual([0.24, 0.16]);
+  expect(ownerTint).toBeGreaterThan(agentTints[theme]);
+
+  const text = rgb(values(css, "t1")[theme]);
+  const surface = rgb(values(css, "s3")[theme]);
+  const fill = (color: number[], tint: number) => color.map((channel, index) => tint * channel + (1 - tint) * surface[index]);
+  for (const slot of [...Array.from({ length: 16 }, (_, index) => "ac-" + index), "t2", "owner"]) {
+    const tint = slot === "owner" ? ownerTint : agentTints[theme];
+    expect(contrast(text, fill(rgb(values(css, slot)[theme]), tint)), slot).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+it("sets a task-thread mention at the author label's size, not the body's", () => {
+  const taskCss = readFileSync("src/features/task/task.css", "utf8");
+  const base = taskCss.match(/\.task-view\s*\{[^}]*?font-size:\s*(var\(--fs-\d+\))/)?.[1];
+  const chip = taskCss.match(/\.task-view \.agent-name\.mention-pill\.feed-mention\s*\{([^}]*)\}/)?.[1] ?? "";
+  expect(base).toBe("var(--fs-13)");
+  expect(chip).toContain(`font-size: ${base}`);
+  expect(chip).toMatch(/line-height:\s*1\.4/);
+});

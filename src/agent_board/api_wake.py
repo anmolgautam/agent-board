@@ -12,6 +12,7 @@ from .store import Store
 from .store_identity import canonical_name
 from .store_pickup_read import target_for
 from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
+from .store_wake_approval import approval_route, post_pending_notice
 from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
 
 _LOG = logging.getLogger(__name__)
@@ -55,6 +56,8 @@ def dispatch(
                 view.update(wake="unavailable", unavailable_reason="unsupported_tool")
             elif not wake_available and view["wake"] in ("approved", "verified"):
                 view["wake"] = "unavailable"
+            if view["wake"] == "pending":
+                view.update(approval_route(db))
         return dict(view), None
     if method != "POST":
         raise NotFound()
@@ -67,10 +70,17 @@ def dispatch(
             state = store_wake.enable(db, actor, handle, thread, now, method=method_name)
             if terminal and (channels is None or not channels.connected(actor, handle, thread)):
                 raise InvalidTransition()
+            approval = {}
+            if state == "pending":
+                approval = approval_route(db)
+                post_pending_notice(store, actor, now, approval)
             job = prepare_handshake(db, actor, now) if state == "approved" else None
+        result: dict[str, object] = {"agent": actor, "state": state, "handshake": None, **approval}
         if terminal:
-            return {"agent": actor, "state": state, "method": method_name, "thread": None, "handshake": None}, job
-        return {"agent": actor, "state": state, "thread": "…" + thread[-4:], "handshake": None}, job
+            result.update(method=method_name, thread=None)
+        else:
+            result["thread"] = "…" + thread[-4:]
+        return result, job
     if path == "/wake/approve":
         agent = canonical_name(_Fields(values, required=("agent",)).text("agent"))
         with store._write() as now:

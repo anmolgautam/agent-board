@@ -10,13 +10,10 @@ from agent_board.store_pickup_read import copy_to_parent
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
 from helpers_server import CHANNEL, http_board as http_board
 
-SHA = "abc1234"
-
-
-def _request(board):
+def _request(board, commit):
     task, claim = board.start()
     return board.ok(
-        "POST", f"/tasks/{task}/review/request", as_agent=BUILDER, body={"commit": SHA, "claim_id": claim},
+        "POST", f"/tasks/{task}/review/request", as_agent=BUILDER, body={"commit": commit, "claim_id": claim},
     )
 
 
@@ -25,14 +22,15 @@ def _pick(board, request, actor, body):
 
 
 def test_review_pickup_returns_acknowledged_request_and_immutable_replay(http_board):
-    request = _request(http_board)
+    commit = http_board.make_commit("Change ready for pickup")
+    request = _request(http_board, commit)
     http_board.ack(REVIEWER, request["id"])
     path = f"/events/{request['id']}/pickup"
-    reply = http_board.ok("POST", path, as_agent=REVIEWER, body={"commit": SHA.upper()})
+    reply = http_board.ok("POST", path, as_agent=REVIEWER, body={"commit": commit.upper()})
     assert set(reply) == {"receipt", "request"}
     assert reply["request"] == {key: value for key, value in request.items() if key != "recipients"}
     assert reply["receipt"]["cause"] == request["id"]
-    assert reply["receipt"]["data"] == {"request": request["id"], "commit": SHA}
+    assert reply["receipt"]["data"] == {"request": request["id"], "commit": commit}
     http_board.ok("POST", f"/tasks/{request['task_id']}/assign", as_agent=COORDINATOR, body={"reviewer": OBSERVER})
     assert http_board.ok("POST", path, as_agent=REVIEWER, body={}) == reply
     replacement = http_board.ok("POST", path, as_agent=OBSERVER, body={})
@@ -41,7 +39,8 @@ def test_review_pickup_returns_acknowledged_request_and_immutable_replay(http_bo
 
 
 def test_pickup_validation_and_membership_statuses(http_board):
-    request = _request(http_board)
+    commit = http_board.make_commit("Change ready for pickup")
+    request = _request(http_board, commit)
     assignment = http_board.create()
     with closing(Store(http_board.database, clock=http_board.clock)) as store:
         outsider = store.join("outside", "codex", channels=["separate"])
@@ -57,7 +56,7 @@ def test_pickup_validation_and_membership_statuses(http_board):
         (request["id"], outsider.name, {}, 404, "not_found"),
         (request["id"], OBSERVER, {}, 403, "not_allowed"),
         (request["id"], REVIEWER, {"commit": "def1234"}, 409, "stale_pickup"),
-        (assignment["id"], BUILDER, {"commit": SHA}, 400, "invalid_input"),
+        (assignment["id"], BUILDER, {"commit": commit}, 400, "invalid_input"),
     ]
     for event, actor, body, status, code in statuses:
         response = _pick(http_board, event, actor, body)

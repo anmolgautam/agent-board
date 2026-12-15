@@ -55,9 +55,10 @@ def test_reply_before_wait_returns_immediately_and_only_once_in_thread(http_boar
 
 def test_client_crash_replays_delivery_and_action_until_acked(http_board, monkeypatch):
     task, claim = http_board.start()
+    commit = http_board.make_commit("Initial change")
     request_path = f"/tasks/{task}/review/request"
     request = http_board.ok("POST", request_path, as_agent=BUILDER,
-                            body={"claim_id": claim, "commit": "a1b2c30"})
+                            body={"claim_id": claim, "commit": commit})
     http_board.drain(BUILDER)
     checks = watch_inbox(monkeypatch, BUILDER)
     context = multiprocessing.get_context("spawn")
@@ -68,7 +69,7 @@ def test_client_crash_replays_delivery_and_action_until_acked(http_board, monkey
     try:
         assert checks.get(timeout=2) == []
         verdict = http_board.ok("POST", f"/tasks/{task}/review/verdict", as_agent=REVIEWER, body={
-            "commit": "a1b2c30", "cause": request["id"], "text": "Fix clear", "result": "findings",
+            "commit": commit, "cause": request["id"], "text": "Fix clear", "result": "findings",
         })
         assert reader.poll(5)
         assert reader.recv() == {"entries": [verdict]}
@@ -83,7 +84,8 @@ def test_client_crash_replays_delivery_and_action_until_acked(http_board, monkey
         reader.close()
 
     assert http_board.ok("GET", "/wait?timeout=0", as_agent=BUILDER) == {"entries": [verdict]}
-    body = {"claim_id": claim, "commit": "d4e5f60", "cause": verdict["id"]}
+    fixed_commit = http_board.make_commit("Fix clear", parent=commit)
+    body = {"claim_id": claim, "commit": fixed_commit, "cause": verdict["id"]}
     fixed = http_board.ok("POST", request_path, as_agent=BUILDER, body=body)
     assert http_board.ok("POST", request_path, as_agent=BUILDER, body=body) == fixed
     events = http_board.ok("GET", f"/tasks/{task}/thread", as_agent=BUILDER)["events"]
@@ -335,11 +337,12 @@ def test_changed_review_request_is_returned_again(waits):
     task = waits.task()
     claim = waits.claim(task)
     waits.store.ack_all(REVIEWER)
-    request = waits.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    commit = "a" * 40
+    request = waits.store.review_request(BUILDER, task, claim.id, commit)
     assert ("action", request.id) in waits.page(written=True)
     assert waits.page(mode="needs_me") == {"timeout": True, "backlog": 1}
-    waits.store.verdict(REVIEWER, task, "abcdef0", "findings", "Fix it", cause=request.id)
-    again = waits.store.review_request(BUILDER, task, claim.id, "bcdef01")
+    waits.store.verdict(REVIEWER, task, commit, "findings", "Fix it", cause=request.id)
+    again = waits.store.review_request(BUILDER, task, claim.id, "b" * 40)
     assert waits.page(mode="needs_me") == [("action", again.id)]
 
 

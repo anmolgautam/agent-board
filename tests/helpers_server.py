@@ -6,6 +6,7 @@ from http.client import HTTPConnection, HTTPMessage
 import json
 from pathlib import Path
 import queue
+import subprocess
 from threading import Thread
 from time import sleep
 from urllib.parse import urlencode, urlsplit
@@ -61,6 +62,16 @@ class BoardHTTP:
         if not root.exists():
             add_worktree(self.repo, root)
         return {"task_id": task, "worktree": str(root)}
+
+    def make_commit(self, message: str, *, parent: str = "HEAD") -> str:
+        """Write a commit with its parent's tree without moving a ref or checkout."""
+        git = ["git", "-C", str(self.repo)]
+        tree = subprocess.check_output([*git, "rev-parse", f"{parent}^{{tree}}"], text=True, timeout=5).strip()
+        return subprocess.check_output(
+            [*git, "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid",
+             "commit-tree", tree, "-p", parent, "-m", message],
+            text=True, timeout=5,
+        ).strip()
 
     def call(self, method, path, *, as_agent=None, body=None, headers=None, unix=None):
         address = urlsplit(self.origin)

@@ -7,7 +7,7 @@ from agent_board.errors import BoardError, StalePickup
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
 
 CHANNEL = "#ctx-fix"
-SHA = "abc1234"
+SHA = "abc1234" + "0" * 33
 
 
 def test_reserve_sees_current_target_and_unadvanced_deadline_for_both_stages(board):
@@ -79,7 +79,7 @@ def test_replay_waits_for_review_resume_before_satisfying_returning_reviewer(boa
     assert [row.request for row in store.open_pickups(REVIEWER, CHANNEL) if row.paused] == [request.id]
 
     with pytest.raises(StalePickup):
-        store.pickup(REVIEWER, request.id, commit="def1234")
+        store.pickup(REVIEWER, request.id, commit="def1234" + "0" * 33)
     assert store.pickup(REVIEWER, request.id, commit=SHA) == original
     assert any(row.request == request.id for row in store.open_pickups(REVIEWER, CHANNEL))
 

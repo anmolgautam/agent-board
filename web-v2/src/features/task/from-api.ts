@@ -1,4 +1,4 @@
-import type { PublicEvent, TaskDetail } from "./api-types";
+import type { LandingStatus, PublicEvent, ReviewOutcome, ReviewTrail, ReviewTrailLanding, ReviewTrailRound, TaskDetail } from "./api-types";
 import type { BoardEvent, TaskSummary } from "./types";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -13,6 +13,8 @@ const STATUS_LABEL: Record<string, string> = {
   "state.stale": "went stale",
   "takeover": "takeover",
   "task.grant": "path granted",
+  "task.parked": "moved to Backlog",
+  "task.promoted": "moved to Ready",
   "team.member": "team change",
   "team.replaced": "team replaced",
   "unknown": "board event",
@@ -87,4 +89,70 @@ export function eventsFromApi(items: PublicEvent[]): BoardEvent[] {
     }
   }
   return out;
+}
+
+const MAX_ROUNDS = 12;
+const MAX_EXCERPT = 240;
+const OUTCOMES: ReadonlySet<string> = new Set<ReviewOutcome>(["pending", "superseded", "findings", "pass", "accepted"]);
+const LANDINGS: ReadonlySet<string> = new Set<LandingStatus>(["exact", "equivalent", "unknown", "not_recorded"]);
+
+const isOutcome = (value: unknown): value is ReviewOutcome => typeof value === "string" && OUTCOMES.has(value);
+const isLanding = (value: unknown): value is LandingStatus => typeof value === "string" && LANDINGS.has(value);
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/** A non-empty string, else null. */
+function text(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** At most 240 code points, so a clipped excerpt never ends in half an emoji. */
+function clip(excerpt: string | null): string | null {
+  return excerpt === null ? null : [...excerpt].slice(0, MAX_EXCERPT).join("");
+}
+
+function roundFromApi(value: unknown): ReviewTrailRound | null {
+  const raw = record(value);
+  const request = text(raw?.request_event_id);
+  const commit = text(raw?.requested_commit);
+  if (raw === null || request === null || commit === null) return null;
+  return {
+    request_event_id: request,
+    requested_commit: commit,
+    reviewer: text(raw.reviewer),
+    outcome: isOutcome(raw.outcome) ? raw.outcome : "pending",
+    outcome_event_id: text(raw.outcome_event_id),
+    findings_excerpt: clip(text(raw.findings_excerpt)),
+    fix_request_event_id: text(raw.fix_request_event_id),
+    fix_commit: text(raw.fix_commit),
+  };
+}
+
+function landingFromApi(value: unknown): ReviewTrailLanding {
+  const raw = record(value);
+  return {
+    status: isLanding(raw?.status) ? raw.status : "unknown",
+    pass_event_id: text(raw?.pass_event_id),
+    close_event_id: text(raw?.close_event_id),
+    reviewed_commit: text(raw?.reviewed_commit),
+    merged_commit: text(raw?.merged_commit),
+  };
+}
+
+/**
+ * Reads the served `review_trail` defensively. No object or no rounds array is no trail; a round
+ * without a request id or commit is dropped; an unknown outcome reads as pending and an unknown
+ * landing as unknown. At most the newest 12 rounds are kept, and dropping any marks the trail truncated.
+ */
+export function reviewTrailFromApi(value: unknown): ReviewTrail | null {
+  const raw = record(value);
+  if (raw === null || !Array.isArray(raw.rounds)) return null;
+  const rounds = raw.rounds.map(roundFromApi).filter((round): round is ReviewTrailRound => round !== null);
+  return {
+    rounds: rounds.slice(-MAX_ROUNDS),
+    truncated: raw.truncated === true || rounds.length > MAX_ROUNDS,
+    landing: landingFromApi(raw.landing),
+  };
 }

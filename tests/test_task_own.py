@@ -46,7 +46,7 @@ def test_own_requires_the_current_editing_claim(board):
     with pytest.raises(ClaimLost):
         _own(board.store, task, "c-999", "src/new.py", cause)
 
-    board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    board.store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
     with pytest.raises(InvalidTransition):
         _own(board.store, task, claim.id, "src/new.py", cause)
     assert "src/new.py" not in board.store.handoff(OWNER, task).owned_files

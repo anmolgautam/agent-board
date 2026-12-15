@@ -19,6 +19,7 @@ SCRIPT = "<script>window.injected = true</script>"
 ATTRIBUTE = '"><img onerror=alert(1)>'
 HOSTILE = f"{SCRIPT} {ATTRIBUTE}"
 CHANNEL = "#ctx-fix"
+REVIEW_COMMIT = "a1b2c30" + "0" * 33
 
 
 class Tags(HTMLParser):
@@ -60,7 +61,7 @@ def task_page(store: Store, task: str, lists: web.TaskLists | None = None) -> st
     return web.thread(store, task, lists or web.TaskLists(store))
 
 
-def review(board, task, claim, *, result, text, commit="a1b2c30"):
+def review(board, task, claim, *, result, text, commit=REVIEW_COMMIT):
     request = board.store.review_request(BUILDER, task, claim.id, commit)
     return board.store.verdict(REVIEWER, task, commit, result, text, cause=request.id)
 
@@ -71,7 +72,7 @@ def states(board):
     ready = board.create("Ready task")
     building, _ = board.start()
     in_review, claim = board.start()
-    board.store.review_request(BUILDER, in_review, claim.id, "a1b2c30")
+    board.store.review_request(BUILDER, in_review, claim.id, REVIEW_COMMIT)
     fixing, claim = board.start()
     review(board, fixing, claim, result="findings", text="- P1 a.py:1 broken")
     blocked, claim = board.start()
@@ -80,7 +81,7 @@ def states(board):
     verdict = review(board, passed, claim, result="pass", text="Looks good")
     done, claim = board.start()
     verdict = review(board, done, claim, result="pass", text="Looks good")
-    board.store.mark_done(COORDINATOR, done, merged="d0d0d0d", cause=verdict.id)
+    board.store.mark_done(COORDINATOR, done, merged="d0" * 20, cause=verdict.id)
     return {"ready": ready, "building": building, "in_review": in_review, "fixing": fixing,
             "blocked_owner": blocked, "passed_review": passed, "done": done}
 
@@ -249,13 +250,14 @@ def _get(http, path, headers):
 def test_every_generated_event_link_lands_on_a_page_with_its_target(http_board):
     """Review C1 P1-3: follow each link to an event and find the event's id in the response."""
     task, claim = http_board.start()
+    commit = http_board.make_commit("Change with review findings")
     path = f"/tasks/{task}"
     question = http_board.ok("POST", path + "/ask", as_agent=BUILDER,
                              body={"target": f"@{REVIEWER}", "text": "Which lock order?"})
     review = http_board.ok("POST", path + "/review/request", as_agent=BUILDER,
-                           body={"claim_id": claim, "commit": "a1b2c30"})
+                           body={"claim_id": claim, "commit": commit})
     verdict = http_board.ok("POST", path + "/review/verdict", as_agent=REVIEWER, body={
-        "commit": "a1b2c30", "cause": review["id"], "result": "findings", "text": "- P1 a.py:1 broken"})
+        "commit": commit, "cause": review["id"], "result": "findings", "text": "- P1 a.py:1 broken"})
     ask = http_board.question(task, claim)
     for n in range(55):
         http_board.ok("POST", path + "/post", as_agent=BUILDER, body={"text": f"Update {n}"})

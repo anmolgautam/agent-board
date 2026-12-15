@@ -75,7 +75,7 @@ def test_event_pages_discriminate_the_closed_public_event_types(schema):
         "task.create", "post", "review.request", "verdict", "question.ask", "question.answer",
         "decision.ask", "decision.answer", "task.assign", "task.cancel", "task.done", "claim",
         "claim.lost", "claim.reclaimed", "coordinator.replaced", "lead.replaced", "pickup",
-        "pickup.nudge", "state.stale", "takeover", "team.replaced", "unknown",
+        "pickup.nudge", "state.stale", "takeover", "task.parked", "task.promoted", "team.replaced", "unknown",
         "pr.opened", "review.pool", "review.accept", "task.grant", "team.member",
     }
 

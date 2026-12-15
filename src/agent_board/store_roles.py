@@ -262,7 +262,7 @@ def enroll(db: sqlite3.Connection, channel: str, agent: str, team: str, role: st
     current = membership(db, channel, agent)
     if current is not None and db.execute(
         """SELECT 1 FROM tasks t WHERE t.channel=? AND t.team=? AND t.id<>?
-           AND t.state NOT IN (SELECT value FROM json_each(?))
+           AND t.state != 'backlog' AND t.state NOT IN (SELECT value FROM json_each(?))
            AND (t.builder=? OR EXISTS (SELECT 1 FROM claims c WHERE c.task_id=t.id AND c.agent=? AND c.superseded=0))
            LIMIT 1""",
         (channel, current, task, closed_states_json(), agent, agent),

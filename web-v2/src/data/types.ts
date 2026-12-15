@@ -4,6 +4,8 @@
 import type { components } from "../api/schema";
 
 export type EventAttachment = components["schemas"]["EventAttachment"];
+/** What one agent is doing now on a task, as the board serves it. */
+export type LiveActivity = components["schemas"]["LiveActivity"];
 
 export interface AssignmentPayload {
   builder: string | null;
@@ -67,8 +69,15 @@ export interface ErrorResponse {
   error: ErrorMessage;
 }
 
+interface ActivityTaskContext {
+  task_title?: string | null;
+  task_state?: TaskState | null;
+  task_group?: string | null;
+  owner_next?: boolean | null;
+}
+
 export interface EventPage {
-  items: Array<TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | SystemEvent>;
+  items: Array<(TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | SystemEvent) & ActivityTaskContext>;
   next_cursor: string | null;
 }
 
@@ -221,7 +230,7 @@ export interface SystemEvent {
   id: string;
   payload: PublicPayload;
   task_id: string | null;
-  type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "team.replaced" | "unknown";
+  type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown";
 }
 
 export interface TaskAssignEvent {
@@ -260,8 +269,9 @@ export interface TaskDetail {
   open_findings: Array<VerdictEvent>;
   review_request_id: string | null;
   reviewer: string | null;
-  state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+  state: "ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
   title: string;
+  activity?: LiveActivity[];
 }
 
 export interface TaskDoneEvent {
@@ -282,6 +292,7 @@ export interface TaskDonePayload {
 export interface TaskPage {
   items: Array<TaskSummary>;
   next_cursor: string | null;
+  group_counts?: Record<"all" | TaskCatalogGroup, number> | null;
 }
 
 export interface TaskSummary {
@@ -291,8 +302,13 @@ export interface TaskSummary {
   latest_event_id: string | null;
   latest_event_at: string | null;
   reviewer: string | null;
-  state: "ready" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
+  state: "ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled";
   title: string;
+  task_group?: string | null;
+  merged_commit?: string | null;
+  owner_next?: boolean;
+  /** At most one entry for the builder and one for the reviewer; empty when nothing is live. */
+  activity?: LiveActivity[];
 }
 
 export interface TextEvent {
@@ -342,14 +358,33 @@ export interface ScopeQuery extends PageQuery {
   board?: string;
 }
 
+export type TaskGroup = "needs_you" | "ready" | "in_motion" | "stuck" | "discussions" | "backlog" | "done" | "cancelled";
+export type TaskSort = "updated" | "created" | "id";
+export type TaskCatalogGroup = TaskGroup | "open" | "closed" | "open_discussions";
+
+export type LaneKey = Exclude<TaskGroup, "backlog" | "done" | "cancelled"> | "merged_today";
+
+export interface LaneView {
+  groups: Array<{ key: LaneKey; count: number; preview: TaskSummary[] }>;
+}
+
+export interface LaneQuery {
+  board?: string;
+  tz?: string;
+}
+
 export interface TasksQuery extends ScopeQuery {
   state?: TaskState;
+  q?: string;
+  group?: TaskCatalogGroup;
+  sort?: TaskSort;
 }
 
 /** Both adapters expose the same read-only resource contract. */
 export interface ReadAdapter {
   overview(board?: string, signal?: AbortSignal): Promise<Overview>;
   tasks(query?: TasksQuery, signal?: AbortSignal): Promise<TaskPage>;
+  lane(query?: LaneQuery, signal?: AbortSignal): Promise<LaneView>;
   taskDetail(taskId: string, signal?: AbortSignal): Promise<TaskDetail>;
   thread(taskId: string, query?: PageQuery, signal?: AbortSignal): Promise<EventPage>;
   activity(query?: ScopeQuery, signal?: AbortSignal): Promise<EventPage>;

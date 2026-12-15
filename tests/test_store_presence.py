@@ -165,7 +165,7 @@ def test_foreign_deliveries_and_role_data_do_not_affect_presence(presence, board
     store.join("local-helper", "codex", channels=[CHANNEL], team="claude")
     foreign = store.create_task(COORDINATOR, other, "Foreign title", builder=BUILDER, reviewer=REVIEWER)
     claim = store.claim(BUILDER, foreign.task_id, worktree=board.replacement)
-    store.review_request(BUILDER, foreign.task_id, claim.id, "abcdef0")
+    store.review_request(BUILDER, foreign.task_id, claim.id, "c" * 40)
     with store._write():
         store._db.execute("UPDATE agents SET joined_by='other-parent' WHERE name='local-helper'")
         _insert_inbox_events(board, foreign.task_id, BUILDER, 550)
@@ -176,7 +176,7 @@ def test_foreign_deliveries_and_role_data_do_not_affect_presence(presence, board
     assert helper.helper_of is None and "helper" in helper.roles
 
     local, local_claim = board.start()
-    request = store.review_request(BUILDER, local, local_claim.id, "abcdef1")
+    request = store.review_request(BUILDER, local, local_claim.id, "d" * 40)
     with store._write():
         matching = _insert_inbox_events(board, local, BUILDER, 48, first_at=200)
     current = _who(presence, board)
@@ -219,7 +219,7 @@ def test_claim_and_review_caps_preserve_channel_local_order(presence, board):
     expected = []
     for _ in range(6):
         task, claim = board.start()
-        review = board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+        review = board.store.review_request(BUILDER, task, claim.id, "c" * 40)
         expected.append((task, review.id))
 
     page = _who(presence, board)
@@ -231,7 +231,7 @@ def test_claim_and_review_caps_preserve_channel_local_order(presence, board):
 
 def test_reviews_scan_the_large_channel_once_for_a_wide_page(presence, board):
     task, claim = board.start()
-    request = board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    request = board.store.review_request(BUILDER, task, claim.id, "c" * 40)
     member_names = [REVIEWER, *(f"extra-{i}" for i in range(49))]
     db = board.store._db
     with board.store._write():

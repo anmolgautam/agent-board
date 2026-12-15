@@ -31,8 +31,8 @@ def _cancel_obligations(store, task):
 def test_cancel_closes_open_pickups_and_only_the_tasks_reserved_wakes(board):
     store = board.store
     task, claim = board.start()
-    old_review = store.review_request(BUILDER, task, claim.id, "abc1234")
-    review = store.review_request(BUILDER, task, claim.id, "abc1235")
+    old_review = store.review_request(BUILDER, task, claim.id, "a" * 40)
+    review = store.review_request(BUILDER, task, claim.id, "b" * 40)
     question = store.ask(BUILDER, task, "lead", "Archived question?")
     decision = board.question(task, claim)
     room = store.sidebar_rooms([CHANNEL])[CHANNEL]
@@ -108,12 +108,12 @@ def test_cancelled_task_keeps_questions_and_decisions_without_active_delivery(bo
 def test_cancelled_review_preserves_its_pointer_but_refuses_new_verdict(board):
     store = board.store
     task, claim = board.start()
-    review = store.review_request(BUILDER, task, claim.id, "abc1234")
+    review = store.review_request(BUILDER, task, claim.id, "a" * 40)
     _cancel_obligations(store, task)
 
     assert store.handoff(REVIEWER, task).review_request_id == review.id
     assert _claims(store._db, json.dumps([[CHANNEL, BUILDER]]), board.clock.now()) == {}
     with pytest.raises(InvalidTransition):
-        store.review_request(BUILDER, task, claim.id, "abc1235")
+        store.review_request(BUILDER, task, claim.id, "b" * 40)
     with pytest.raises(InvalidTransition):
-        store.verdict(REVIEWER, task, "abc1234", "pass", "Reviewed", cause=review.id)
+        store.verdict(REVIEWER, task, "a" * 40, "pass", "Reviewed", cause=review.id)

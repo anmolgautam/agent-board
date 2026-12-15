@@ -98,6 +98,7 @@ export function createFetchAdapter(request: typeof fetch = (...args) => fetch(..
   return {
     overview: (board, signal) => get("/overview", { board }, signal),
     tasks: (query, signal) => get("/tasks", query, signal),
+    lane: (query, signal) => get("/lane", query, signal),
     taskDetail: async (id, signal) => get(taskPath(id), {}, signal),
     thread: async (id, query, signal) => get(taskPath(id) + "/events", query, signal),
     activity: (query, signal) => get("/activity", query, signal),

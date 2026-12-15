@@ -16,8 +16,8 @@ from helpers_server import http_board
 
 
 URL = "https://github.com/example/board/pull/123"
-HEAD = "abcdef1"
-OTHER_HEAD = "abcdef2"
+HEAD = "a" * 40
+OTHER_HEAD = "b" * 40
 
 
 def _pass(store, task, claim, head):
@@ -130,21 +130,22 @@ def test_processes_racing_to_record_one_pr_share_one_event(board, reviewed):
 
 def test_task_pr_cli_records_event_and_wait_can_filter_it(http_board, monkeypatch, capsys):
     task, claim = http_board.start()
+    head = http_board.make_commit("Change ready for a pull request")
     request = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER,
-                            body={"commit": HEAD, "claim_id": claim})
+                            body={"commit": head, "claim_id": claim})
     passed = http_board.ok("POST", f"/tasks/{task}/review/verdict", as_agent=REVIEWER,
-                           body={"commit": HEAD, "cause": request["id"], "result": "pass", "text": "Reviewed"})
+                           body={"commit": head, "cause": request["id"], "result": "pass", "text": "Reviewed"})
 
     selector = http_board.tokens[BUILDER].partition(".")[0]
-    monkeypatch.setattr(sys, "argv", ["board", "--as", selector, "task", "pr", task, "--url", URL, "--head", HEAD])
+    monkeypatch.setattr(sys, "argv", ["board", "--as", selector, "task", "pr", task, "--url", URL, "--head", head])
     assert cli.main() == 0
     output = capsys.readouterr().out
     entries = http_board.ok("GET", f"/wait?timeout=0&type=pr.opened&task={task}", as_agent=COORDINATOR)["entries"]
     event, = entries
     assert event["id"] in output and URL in output
     assert event["cause"] == passed["id"]
-    assert event["data"] == {"url": URL, "head": HEAD}
+    assert event["data"] == {"url": URL, "head": head}
 
-    monkeypatch.setattr(sys, "argv", ["board", "--as", selector, "task", "pr", task, "--url", URL, "--head", HEAD, "--json"])
+    monkeypatch.setattr(sys, "argv", ["board", "--as", selector, "task", "pr", task, "--url", URL, "--head", head, "--json"])
     assert cli.main() == 0
     assert json.loads(capsys.readouterr().out) == event

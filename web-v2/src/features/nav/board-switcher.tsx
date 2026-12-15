@@ -1,10 +1,25 @@
-import { AgentName } from "../../components/ui/agent-name";
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import type { Board } from "../../app/shim/types";
-import { Icon } from "../../components/icon";
+import { Glyph, Mark } from "../lane/glyphs";
+import "../lane/lane.css";
 import { nextIndex } from "../../next-index";
 
 type Props = { boards: Board[]; current: Board; onBoard: (id: string) => void };
+
+/** The boards as plain buttons (no nested menu), for the phone's More panel. Choosing one closes More. */
+export function BoardChoices({ boards, current, onBoard }: { boards: Board[]; current: string; onBoard: (id: string) => void }): ReactElement {
+  return (
+    <div role="group" aria-label="Boards" className="ab-boards">
+      <span className="ab-boards-h">Board</span>
+      {boards.map((board) => (
+        <button key={board.id} type="button" data-closes="" aria-pressed={board.id === current} onClick={() => onBoard(board.id)}>
+          <span className="ln-name">{board.label}</span>
+          <span className="ln-lead-name">{board.lead}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** A menu button: arrows move, Enter chooses, Escape closes and returns focus to the button. */
 export function BoardSwitcher({ boards, current, onBoard }: Props): ReactElement {
@@ -32,7 +47,7 @@ export function BoardSwitcher({ boards, current, onBoard }: Props): ReactElement
   }
 
   return (
-    <div className="relative min-w-0 flex-1">
+    <div className="ln-switch">
       <button
         ref={triggerRef}
         type="button"
@@ -40,14 +55,12 @@ export function BoardSwitcher({ boards, current, onBoard }: Props): ReactElement
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         aria-label={`Board: ${current.label}`}
-        className="item flex w-full min-w-0 items-center gap-2 px-2 py-1.5 text-left"
+        className="ln-switcher"
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="grid h-5 w-5 flex-none place-items-center rounded-[var(--radius-row)] bg-s3 text-[11px] font-semibold text-t1 shadow-[var(--ring)]">
-          {current.label.slice(0, 1)}
-        </span>
-        <span className="truncate text-[13px] font-semibold text-t1">{current.label}</span>
-        <Icon name="updown" className="h-3.5 w-3.5 flex-none text-t3" />
+        <Mark />
+        <span className="ln-name">{current.label}</span>
+        <Glyph name="updown" />
       </button>
       {open ? (
         <div
@@ -55,7 +68,7 @@ export function BoardSwitcher({ boards, current, onBoard }: Props): ReactElement
           id={menuId}
           role="menu"
           aria-label="Boards"
-          className="pop absolute left-0 top-full z-40 mt-1 w-full min-w-44 rounded-[var(--radius-card)] p-1"
+          className="ln-menu"
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
@@ -75,14 +88,14 @@ export function BoardSwitcher({ boards, current, onBoard }: Props): ReactElement
               type="button"
               role="menuitemradio"
               aria-checked={board.id === current.id}
-              className="item flex w-full items-center gap-2 px-2 py-1.5 text-left text-t1"
+              className="ln-menu-item"
               onClick={() => {
                 onBoard(board.id);
                 close();
               }}
             >
-              <span className="flex-1 truncate">{board.label}</span>
-              <AgentName name={board.lead} />
+              <span className="ln-name">{board.label}</span>
+              <span className="ln-lead-name">{board.lead}</span>
             </button>
           ))}
         </div>

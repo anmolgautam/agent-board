@@ -228,8 +228,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/DecisionAnswerPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -241,6 +263,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "decision.answer",
@@ -327,8 +383,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/DecisionAskPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -340,6 +418,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "decision.ask",
@@ -1099,6 +1211,8 @@
             "task.create": "#/components/schemas/TextEvent",
             "task.done": "#/components/schemas/TaskDoneEvent",
             "task.grant": "#/components/schemas/TaskGrantEvent",
+            "task.parked": "#/components/schemas/SystemEvent",
+            "task.promoted": "#/components/schemas/SystemEvent",
             "team.member": "#/components/schemas/TeamMemberEvent",
             "team.replaced": "#/components/schemas/SystemEvent",
             "unknown": "#/components/schemas/SystemEvent",
@@ -1332,6 +1446,58 @@
         ],
         "type": "string"
       },
+      "LaneGroup": {
+        "description": "One task group, with its total and short preview.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "key": {
+            "enum": [
+              "needs_you",
+              "stuck",
+              "in_motion",
+              "discussions",
+              "ready",
+              "merged_today"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "preview": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSummary"
+            },
+            "title": "Preview",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "count",
+          "preview"
+        ],
+        "title": "LaneGroup",
+        "type": "object"
+      },
+      "LaneView": {
+        "description": "The ordered sidebar groups from one read snapshot.",
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/LaneGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "title": "LaneView",
+        "type": "object"
+      },
       "Limit": {
         "description": "Fall back to visible polling before another admission attempt.",
         "properties": {
@@ -1413,6 +1579,59 @@
           "items"
         ],
         "title": "Listing",
+        "type": "object"
+      },
+      "LiveActivity": {
+        "description": "What one agent is doing now on a task, from claims, slots and review pickups.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "freshness": {
+            "enum": [
+              "active",
+              "waiting",
+              "quiet"
+            ],
+            "title": "Freshness",
+            "type": "string"
+          },
+          "phrase": {
+            "title": "Phrase",
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "source": {
+            "enum": [
+              "slot",
+              "review",
+              "run",
+              "claim"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "phrase",
+          "source",
+          "freshness",
+          "since"
+        ],
+        "title": "LiveActivity",
         "type": "object"
       },
       "NotListeningItem": {
@@ -1655,6 +1874,7 @@
           "state": {
             "enum": [
               "ready",
+              "backlog",
               "building",
               "blocked_owner",
               "in_review",
@@ -2037,8 +2257,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/PullRequestPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -2050,6 +2292,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "pr.opened",
@@ -2136,8 +2412,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/QuestionAnswerPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -2149,6 +2447,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "question.answer",
@@ -2235,8 +2567,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/QuestionAskPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -2248,6 +2602,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "question.ask",
@@ -2405,8 +2793,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/ReviewAcceptPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -2418,6 +2828,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "review.accept",
@@ -2520,8 +2964,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/ReviewPoolPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -2533,6 +2999,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "review.pool",
@@ -2622,8 +3122,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/CommitPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -2635,6 +3157,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "review.request",
@@ -2653,6 +3209,191 @@
           "payload"
         ],
         "title": "ReviewRequestEvent",
+        "type": "object"
+      },
+      "ReviewTrail": {
+        "description": "The newest review rounds in chronological order and their task's recorded landing.",
+        "properties": {
+          "landing": {
+            "$ref": "#/components/schemas/ReviewTrailLanding"
+          },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewTrailRound"
+            },
+            "title": "Rounds",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rounds",
+          "truncated",
+          "landing"
+        ],
+        "title": "ReviewTrail",
+        "type": "object"
+      },
+      "ReviewTrailLanding": {
+        "description": "Recorded close and the strength of its link to a passing review.",
+        "properties": {
+          "close_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Event Id"
+          },
+          "merged_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Commit"
+          },
+          "pass_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pass Event Id"
+          },
+          "reviewed_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Commit"
+          },
+          "status": {
+            "enum": [
+              "exact",
+              "equivalent",
+              "unknown",
+              "not_recorded"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "pass_event_id",
+          "close_event_id",
+          "reviewed_commit",
+          "merged_commit"
+        ],
+        "title": "ReviewTrailLanding",
+        "type": "object"
+      },
+      "ReviewTrailRound": {
+        "description": "One review request, its outcome and any submitted follow-up to findings.",
+        "properties": {
+          "findings_excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings Excerpt"
+          },
+          "fix_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fix Commit"
+          },
+          "fix_request_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fix Request Event Id"
+          },
+          "outcome": {
+            "enum": [
+              "pending",
+              "superseded",
+              "findings",
+              "pass",
+              "accepted"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "outcome_event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Event Id"
+          },
+          "request_event_id": {
+            "title": "Request Event Id",
+            "type": "string"
+          },
+          "requested_commit": {
+            "title": "Requested Commit",
+            "type": "string"
+          },
+          "reviewer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer"
+          }
+        },
+        "required": [
+          "request_event_id",
+          "requested_commit",
+          "reviewer",
+          "outcome",
+          "outcome_event_id",
+          "findings_excerpt",
+          "fix_request_event_id",
+          "fix_commit"
+        ],
+        "title": "ReviewTrailRound",
         "type": "object"
       },
       "Run": {
@@ -2766,8 +3507,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/PublicPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -2780,6 +3543,40 @@
             ],
             "title": "Task Id"
           },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
           "type": {
             "enum": [
               "claim",
@@ -2791,6 +3588,8 @@
               "pickup.nudge",
               "state.stale",
               "takeover",
+              "task.parked",
+              "task.promoted",
               "team.replaced",
               "unknown"
             ],
@@ -2908,8 +3707,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/AssignmentPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -2921,6 +3742,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "task.assign",
@@ -2987,8 +3842,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/CancellationPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -3000,6 +3877,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "task.cancel",
@@ -3024,6 +3935,9 @@
         "additionalProperties": false,
         "description": "Exact counts for every public task state, including zero counts.",
         "properties": {
+          "backlog": {
+            "$ref": "#/components/schemas/PresenceCount"
+          },
           "blocked_owner": {
             "$ref": "#/components/schemas/PresenceCount"
           },
@@ -3054,6 +3968,7 @@
         },
         "required": [
           "ready",
+          "backlog",
           "building",
           "blocked_owner",
           "in_review",
@@ -3069,6 +3984,14 @@
       "TaskDetail": {
         "description": "Current public handoff fields and the task brief.",
         "properties": {
+          "activity": {
+            "items": {
+              "$ref": "#/components/schemas/LiveActivity"
+            },
+            "maxItems": 2,
+            "title": "Activity",
+            "type": "array"
+          },
           "board": {
             "title": "Board",
             "type": "string"
@@ -3153,6 +4076,17 @@
             ],
             "title": "Latest Event Id"
           },
+          "merged_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Commit"
+          },
           "next_to_act": {
             "anyOf": [
               {
@@ -3178,6 +4112,11 @@
             "title": "Open Findings",
             "type": "array"
           },
+          "owner_next": {
+            "default": false,
+            "title": "Owner Next",
+            "type": "boolean"
+          },
           "review_request_id": {
             "anyOf": [
               {
@@ -3188,6 +4127,16 @@
               }
             ],
             "title": "Review Request Id"
+          },
+          "review_trail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewTrail"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reviewer": {
             "anyOf": [
@@ -3214,6 +4163,7 @@
           "state": {
             "enum": [
               "ready",
+              "backlog",
               "building",
               "blocked_owner",
               "in_review",
@@ -3225,6 +4175,17 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "title": {
             "title": "Title",
@@ -3248,7 +4209,8 @@
           "signoff_recorded_by",
           "current_verdict",
           "open_findings",
-          "open_decisions"
+          "open_decisions",
+          "review_trail"
         ],
         "title": "TaskDetail",
         "type": "object"
@@ -3299,8 +4261,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/TaskDonePayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -3312,6 +4296,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "task.done",
@@ -3400,8 +4418,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/GrantPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -3413,6 +4453,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "task.grant",
@@ -3436,6 +4510,20 @@
       "TaskPage": {
         "description": "A descending page of visible tasks.",
         "properties": {
+          "group_counts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Counts"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/TaskSummary"
@@ -3465,6 +4553,14 @@
       "TaskSummary": {
         "description": "A visible task and its latest thread event.",
         "properties": {
+          "activity": {
+            "items": {
+              "$ref": "#/components/schemas/LiveActivity"
+            },
+            "maxItems": 2,
+            "title": "Activity",
+            "type": "array"
+          },
           "board": {
             "title": "Board",
             "type": "string"
@@ -3507,6 +4603,22 @@
             ],
             "title": "Latest Event Id"
           },
+          "merged_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Commit"
+          },
+          "owner_next": {
+            "default": false,
+            "title": "Owner Next",
+            "type": "boolean"
+          },
           "reviewer": {
             "anyOf": [
               {
@@ -3521,6 +4633,7 @@
           "state": {
             "enum": [
               "ready",
+              "backlog",
               "building",
               "blocked_owner",
               "in_review",
@@ -3532,6 +4645,17 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "title": {
             "title": "Title",
@@ -3597,8 +4721,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/TeamMemberPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -3610,6 +4756,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "team.member",
@@ -3738,8 +4918,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/TextPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -3751,6 +4953,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "enum": [
@@ -3862,8 +5098,30 @@
             "title": "Id",
             "type": "string"
           },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
           "payload": {
             "$ref": "#/components/schemas/VerdictPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
           },
           "task_id": {
             "anyOf": [
@@ -3875,6 +5133,40 @@
               }
             ],
             "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           },
           "type": {
             "const": "verdict",
@@ -6269,6 +7561,151 @@
         "summary": "Live"
       }
     },
+    "/api/v1/lane": {
+      "get": {
+        "description": "Return prioritized lane counts and previews, including today's recorded merges.",
+        "operationId": "getLane",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "board",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 16384,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Board"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tz"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaneView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Method Not Allowed"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Get Lane"
+      }
+    },
     "/api/v1/overview": {
       "get": {
         "description": "Return one visible snapshot of counts and recent work.",
@@ -6831,7 +8268,7 @@
     },
     "/api/v1/tasks": {
       "get": {
-        "description": "Return visible tasks in descending task ID order.",
+        "description": "Return visible tasks, using ID order for calls with no new options.",
         "operationId": "listTasks",
         "parameters": [
           {
@@ -6889,6 +8326,7 @@
                 {
                   "enum": [
                     "ready",
+                    "backlog",
                     "building",
                     "blocked_owner",
                     "in_review",
@@ -6905,6 +8343,73 @@
                 }
               ],
               "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "needs_you",
+                    "ready",
+                    "in_motion",
+                    "stuck",
+                    "discussions",
+                    "backlog",
+                    "done",
+                    "cancelled",
+                    "open",
+                    "closed",
+                    "open_discussions"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "updated",
+                    "created",
+                    "id"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
             }
           }
         ],

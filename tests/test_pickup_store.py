@@ -5,6 +5,11 @@ import pytest
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
 
 
+REVIEW_COMMIT = "a" * 40
+NEXT_COMMIT = "d" * 40
+MERGED_COMMIT = "f" * 40
+
+
 def _id(event):
     return int(event.id[2:])
 
@@ -19,7 +24,7 @@ def _row(store, request, slot=0):
 
 def _review(board):
     task, claim = board.start()
-    return task, claim, board.store.review_request(BUILDER, task, claim.id, "abc1234")
+    return task, claim, board.store.review_request(BUILDER, task, claim.id, REVIEW_COMMIT)
 
 
 def _ask(store, task):
@@ -31,14 +36,14 @@ def test_review_only_picked_by_reviewer_with_related_evidence(board, evidence):
     store = board.store
     task, _, request = _review(board)
     first = _row(store, request)
-    assert (first["key"], first["target"], first["stage"]) == ("abc1234", REVIEWER, 0)
+    assert (first["key"], first["target"], first["stage"]) == (REVIEW_COMMIT, REVIEWER, 0)
     assert first["wake_due"] == first["next_due"] == first["armed_at"] + 120
     store.ack(REVIEWER, [request.id])
     store.post(OBSERVER, task, "Reading", cause=request.id)
     store.post(REVIEWER, task, "Another topic")
     assert _row(store, request) == first
     if evidence == "verdict":
-        event = store.verdict(REVIEWER, task, "abc1234", "pass", "Verified", cause=request.id)
+        event = store.verdict(REVIEWER, task, REVIEW_COMMIT, "pass", "Verified", cause=request.id)
     elif evidence == "question.ask":
         event = store.ask(REVIEWER, task, f"@{BUILDER}", "Example?", cause=request.id)
         assert _row(store, event)["closed_at"] is None
@@ -71,9 +76,9 @@ def test_supersede_inherits_only_outstanding_budget(board, budget):
                            1905 if budget == "spent" else 705, _id(previous)))
     prior = _row(store, previous)
     board.clock.advance(10)
-    current = store.review_request(BUILDER, task, claim.id, "def1234")
+    current = store.review_request(BUILDER, task, claim.id, NEXT_COMMIT)
     row = _row(store, current)
-    assert row["key"] == "def1234" and row["pickup_event_id"] is None
+    assert row["key"] == NEXT_COMMIT and row["pickup_event_id"] is None
     if budget == "picked":
         assert _row(store, previous)["closed_reason"] == "picked"
         assert row["armed_at"] == board.clock.now()
@@ -128,7 +133,7 @@ def test_evidence_is_slot_specific_and_supersede_closes_all_slots(board):
     store.post(REVIEWER, task, "Reviewing", cause=request.id)
     assert _row(store, request)["closed_reason"] == "picked"
     assert _row(store, request, 1)["closed_at"] is None
-    store.review_request(BUILDER, task, claim.id, "def1234")
+    store.review_request(BUILDER, task, claim.id, NEXT_COMMIT)
     assert _row(store, request, 1)["closed_reason"] == "superseded"
 
 
@@ -164,7 +169,7 @@ def test_legacy_seed_reconciles_normally_after_backfill(tmp_path, monkeypatch):
         store.join("builder", "codex", team="claude")
         task = store.create_task("chief", "general", "Legacy", builder="builder", reviewer="chief").task_id
         claim = store.claim("builder", task, worktree=checkout)
-        review = store.review_request("builder", task, claim.id, "abc1234")
+        review = store.review_request("builder", task, claim.id, REVIEW_COMMIT)
         question = store.ask("builder", task, "@lead", "Which example?")
     with closing(Store(path, clock=FakeClock(500))) as store:
         for request in (review, question):
@@ -179,8 +184,8 @@ def test_done_retires_unanswered_question_without_pickup(board):
     store = board.store
     task, _, request = _review(board)
     question = _ask(store, task)
-    verdict = store.verdict(REVIEWER, task, "abc1234", "pass", "Checked", cause=request.id)
-    store.mark_done(COORDINATOR, task, merged="def4561", cause=verdict.id)
+    verdict = store.verdict(REVIEWER, task, REVIEW_COMMIT, "pass", "Checked", cause=request.id)
+    store.mark_done(COORDINATOR, task, merged=MERGED_COMMIT, cause=verdict.id)
     row = _row(store, question)
     assert row["closed_reason"] == "done"
     assert row["pickup_event_id"] is row["next_due"] is row["wake_due"] is None
@@ -216,8 +221,8 @@ def test_lead_handover_preserves_open_and_picked_obligations(board):
 def test_new_question_on_done_task_does_not_arm_pickup(board):
     store = board.store
     task, _, request = _review(board)
-    verdict = store.verdict(REVIEWER, task, "abc1234", "pass", "Checked", cause=request.id)
-    store.mark_done(COORDINATOR, task, merged="def4561", cause=verdict.id)
+    verdict = store.verdict(REVIEWER, task, REVIEW_COMMIT, "pass", "Checked", cause=request.id)
+    store.mark_done(COORDINATOR, task, merged=MERGED_COMMIT, cause=verdict.id)
     question = _ask(store, task)
     assert question.type == "question.ask"
     assert store._db.execute("SELECT 1 FROM pickups WHERE request_id=?", (_id(question),)).fetchone() is None

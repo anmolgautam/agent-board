@@ -9,8 +9,8 @@ from agent_board import store_pickup_action
 from agent_board.errors import BoardError, InvalidInput, NotAllowed
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
 
-_SHA = "a1b2c30"
-_OTHER_SHA = "f9e8d70"
+_SHA = "a1b2c30" + "0" * 33
+_OTHER_SHA = "f9e8d70" + "0" * 33
 
 
 def test_reconcile_observes_final_pointers_in_the_writer(board, monkeypatch):

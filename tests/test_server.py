@@ -269,31 +269,34 @@ def test_sample_event_log_over_http(http_board):
     assert http_board.owner_store("inbox") == []
     answer = http_board.relay(ask["data"]["decision_id"], "overall")
     writes.append(answer)
-    request = post(base + "/review/request", BUILDER, claim_id=claim, commit="a1b2c30", cause=answer["id"])
+    initial_commit = http_board.make_commit("Initial change")
+    request = post(base + "/review/request", BUILDER, claim_id=claim, commit=initial_commit, cause=answer["id"])
     assert http_board.ack(BUILDER, answer["id"]) == 1
 
-    verdict = post(base + "/review/verdict", REVIEWER, commit="a1b2c30", cause=request["id"],
+    verdict = post(base + "/review/verdict", REVIEWER, commit=initial_commit, cause=request["id"],
                    result="findings", text="P1 clear.py:88 cancel mid-clear leaves half a note")
     check = http_board.ok("POST", base + "/claim/check", as_agent=BUILDER, body={"claim_id": claim})
     assert check["id"] == claim
     assert http_board.ok("GET", "/wait?timeout=0", as_agent=BUILDER)["entries"] == [verdict]
-    request_body = {"claim_id": claim, "commit": "d4e5f60", "cause": verdict["id"]}
+    fixed_commit = http_board.make_commit("Fix the finding", parent=initial_commit)
+    request_body = {"claim_id": claim, "commit": fixed_commit, "cause": verdict["id"]}
     fixed = post(base + "/review/request", BUILDER, **request_body)
     assert http_board.ok("POST", base + "/review/request", as_agent=BUILDER, body=request_body) == fixed
     assert http_board.ack(BUILDER, verdict["id"]) == 1
     card = http_board.ok("GET", base + "/handoff", as_agent=REVIEWER)
-    assert (card["review_commit"], card["current_verdict"]) == ("d4e5f60", None)
+    assert (card["review_commit"], card["current_verdict"]) == (fixed_commit, None)
     old_verdict = http_board.call("POST", base + "/review/verdict", as_agent=REVIEWER,
-                                  body={"commit": "a1b2c30", "cause": fixed["id"],
+                                  body={"commit": initial_commit, "cause": fixed["id"],
                                         "result": "pass", "text": "Old SHA"})
     assert (old_verdict.status, old_verdict.data) == (409, {"error": "stale_verdict"})
     no_cause = http_board.call("POST", base + "/review/verdict", as_agent=REVIEWER,
-                               body={"commit": "d4e5f60", "result": "pass", "text": ""})
+                               body={"commit": fixed_commit, "result": "pass", "text": ""})
     assert (no_cause.status, no_cause.data) == (409, {"error": "stale_verdict"})
-    passed = post(base + "/review/verdict", REVIEWER, commit="d4e5f60", cause=fixed["id"], result="pass", text="")
+    passed = post(base + "/review/verdict", REVIEWER, commit=fixed_commit, cause=fixed["id"], result="pass", text="")
     post(base + "/post", COORDINATOR,
-         text="Passed review at d4e5f60. Merge gate (CI, diff) is mine; @owner PR #NNN when ready.")
-    post(base + "/done", COORDINATOR, merged="d4e5f61", cause=passed["id"])
+         text=f"Passed review at {fixed_commit}. Merge gate (CI, diff) is mine; @owner PR #NNN when ready.")
+    merged_commit = http_board.make_commit("Merge the change", parent=fixed_commit)
+    post(base + "/done", COORDINATOR, merged=merged_commit, cause=passed["id"])
 
     events = http_board.ok("GET", base + "/thread", as_agent=REVIEWER)["events"]
     assert writes == events

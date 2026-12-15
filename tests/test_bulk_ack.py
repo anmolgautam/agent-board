@@ -53,7 +53,7 @@ def test_bulk_ack_combines_filters_and_never_picks_up(board):
     task, claim = board.start()
     other = board.create()
     store = board.store
-    request = store.review_request(BUILDER, task, claim.id, "1234567")
+    request = store.review_request(BUILDER, task, claim.id, "a" * 40)
     store.post(COORDINATOR, task, f"@{REVIEWER} progress")
     store.post(COORDINATOR, other, f"@{REVIEWER} progress")
     before = store.inbox(REVIEWER)
@@ -84,10 +84,10 @@ def test_invalid_id_batch_still_fails_atomically_and_respects_page_limit(board):
     assert store.inbox(BUILDER) == [item]
 
 
-def _review_request(http_board):
+def _review_request(http_board, commit):
     task, claim = http_board.start()
     request = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER,
-                            body={"claim_id": claim, "commit": "a1b2c30"})
+                            body={"claim_id": claim, "commit": commit})
     return task, request["id"]
 
 
@@ -97,13 +97,14 @@ def _thread_types(http_board, task):
 
 
 def test_mixed_batch_reports_each_id_and_applies_the_valid_ones(cli, http_board):
-    task, request = _review_request(http_board)
+    commit = http_board.make_commit("Change ready for acknowledgment")
+    task, request = _review_request(http_board, commit)
     mention = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": f"@{REVIEWER} look"})["id"]
     assignment = http_board.create()["id"]  # a task.create for another agent's assignment
     result = cli.call(REVIEWER, "ack", request, mention, assignment, "e-0", "e-99999")
     assert result.returncode == 1, result.stderr
     assert result.stdout.splitlines() == [
-        f"{request} picked up (review request {task} at a1b2c30); still owed: verdict",
+        f"{request} picked up (review request {task} at {commit}); still owed: verdict",
         f"{mention} acked",
         f"{assignment} acked; not yours to pick up",
         "argument 4 refused: invalid_input (not an event id like e-12)",
@@ -126,7 +127,8 @@ def test_repeated_ids_and_already_acked_ids_stay_successful(cli, http_board):
 
 
 def test_ack_all_never_writes_a_pickup(cli, http_board):
-    task, request = _review_request(http_board)
+    commit = http_board.make_commit("Change ready for acknowledgment")
+    task, request = _review_request(http_board, commit)
     assert cli.ok(REVIEWER, "ack", "--all").startswith("acked ")
     assert "pickup" not in _thread_types(http_board, task)
     assert http_board.ok("GET", f"/tasks/{task}/handoff", as_agent=REVIEWER)["review_request_id"] == request

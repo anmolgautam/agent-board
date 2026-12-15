@@ -4,6 +4,7 @@ from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
 from test_store_rooms import room
 
 CHANNEL = "#ctx-fix"
+REVIEW_COMMIT = "a" * 40
 
 
 def test_post_records_only_resolved_member_mentions_and_keeps_replay_identity(board):
@@ -37,7 +38,7 @@ def ids(store, actor, **kw):
 
 def review(board):
     task, claim = board.start()
-    return task, claim, board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    return task, claim, board.store.review_request(BUILDER, task, claim.id, REVIEW_COMMIT)
 
 
 def verdict(store, task, req, result="findings", actor=REVIEWER):
@@ -56,7 +57,7 @@ def test_review_survives_ack_and_pickup_moves_with_reviewer_and_pauses_when_bloc
     task, claim, req = review(board)
     s.ack_all(REVIEWER)
     assert ids(s, REVIEWER) == [req.id]
-    s.pickup(REVIEWER, req.id, commit="abcdef0")
+    s.pickup(REVIEWER, req.id, commit=REVIEW_COMMIT)
     assert ids(s, REVIEWER) == [req.id]
     d = board.question(task, claim)
     assert ids(s, REVIEWER) == []
@@ -71,19 +72,19 @@ def test_review_survives_ack_and_pickup_moves_with_reviewer_and_pauses_when_bloc
 def test_superseded_review_and_current_verdict_end_on_new_request_ack_or_closure(board):
     s = board.store
     task, claim, old = review(board)
-    req = s.review_request(BUILDER, task, claim.id, "abcdef1")
+    req = s.review_request(BUILDER, task, claim.id, "b" * 40)
     assert ids(s, REVIEWER) == [req.id] and req.id != old.id
     found = verdict(s, task, req)
     assert ids(s, BUILDER) == [found.id]
-    req = s.review_request(BUILDER, task, claim.id, "abcdef2")
+    req = s.review_request(BUILDER, task, claim.id, "c" * 40)
     assert not ids(s, BUILDER)
     found = verdict(s, task, req)
     assert s.ack(BUILDER, [found.id]) == 1
     assert not ids(s, BUILDER)
-    req = s.review_request(BUILDER, task, claim.id, "abcdef3")
+    req = s.review_request(BUILDER, task, claim.id, "d" * 40)
     passed = verdict(s, task, req, "pass")
     assert ids(s, BUILDER) == [passed.id] and not ids(s, COORDINATOR)
-    s.mark_done(COORDINATOR, task, merged="abcdef4", cause=passed.id)
+    s.mark_done(COORDINATOR, task, merged="e" * 40, cause=passed.id)
     assert not ids(s, BUILDER)
 
 

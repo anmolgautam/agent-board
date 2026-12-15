@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Icon } from "../../components/icon";
 import { attachmentUrl } from "../../data/adapters";
 import type { EventAttachment } from "../../data/types";
@@ -22,8 +22,43 @@ function fileSize(bytes: number): string {
   return `${Math.ceil(bytes * 10 / (1024 * 1024)) / 10} MiB`;
 }
 
+interface Preview {
+  file: EventAttachment;
+  trigger: HTMLElement;
+  chapter: Element | null;
+}
+
+const OpenPreview = createContext<((preview: Preview) => void) | null>(null);
+
+/** Own the dialog above the fold so moving an event cannot interrupt the preview. */
+export function AttachmentPreviews({ children }: { children: ReactNode }): ReactElement {
+  const [active, setActive] = useState<Preview | null>(null);
+  const dismissed = useRef<Preview | null>(null);
+  useEffect(() => {
+    const previous = dismissed.current;
+    dismissed.current = null;
+    if (!previous || previous.trigger.isConnected || !previous.chapter) return;
+    // The viewer restored the original trigger if it survived. Find its current row otherwise.
+    const row = [...previous.chapter.querySelectorAll<HTMLElement>("[data-file]")].find(
+      (item) => item.dataset.file === previous.file.id,
+    );
+    const trigger = row && [...row.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => !button.disabled && button.getAttribute("aria-label") === previous.trigger.getAttribute("aria-label"),
+    );
+    (trigger ?? row ?? previous.chapter.querySelector<HTMLElement>(".task-earlier > summary"))?.focus();
+  }, [active]);
+  return (
+    <OpenPreview.Provider value={setActive}>
+      {children}
+      {active && <AttachmentViewer file={active.file} type={IMAGES.has(active.file.media_type) ? "image" : "text"}
+        trigger={active.trigger} onDismiss={() => { dismissed.current = active; setActive(null); }} />}
+    </OpenPreview.Provider>
+  );
+}
+
 function AttachmentRow({ file }: { file: EventAttachment }): ReactElement {
-  const [trigger, setTrigger] = useState<HTMLElement>();
+  const openPreview = useContext(OpenPreview)!;
+  const open = (trigger: HTMLElement) => openPreview({ file, trigger, chapter: trigger.closest(".task-chapter") });
   const [imageIssue, setImageIssue] = useState<AttachmentIssue>();
   const [downloadIssue, setDownloadIssue] = useState<AttachmentIssue>();
   const issue = downloadIssue ?? imageIssue;
@@ -43,7 +78,7 @@ function AttachmentRow({ file }: { file: EventAttachment }): ReactElement {
     : !image && !markdown ? "Preview unavailable" : null;
 
   return (
-    <li className="task-attachment" data-kind={image ? "image" : undefined} data-pruned={pruned} data-error={issue !== undefined}>
+    <li className="task-attachment" data-file={file.id} tabIndex={-1} data-kind={image ? "image" : undefined} data-pruned={pruned} data-error={issue !== undefined}>
       <div className="task-attachment-main">
         <Icon name={image ? "grid" : "book"} className="task-attachment-icon" />
         <div className="task-attachment-id">
@@ -57,30 +92,29 @@ function AttachmentRow({ file }: { file: EventAttachment }): ReactElement {
           <div className="task-attachment-actions">
             {image && !inlineImage && (
               <button className="task-attachment-action" type="button" aria-label={`Open image ${file.filename}`}
-                onClick={(event) => setTrigger(event.currentTarget)}>Open</button>
+                onClick={(event) => open(event.currentTarget)}>Open</button>
             )}
             {markdown && markdownSizeOk && (
               <button className="task-attachment-action" type="button" aria-label={`Open preview ${file.filename}`}
-                onClick={(event) => setTrigger(event.currentTarget)}>Open</button>
+                onClick={(event) => open(event.currentTarget)}>Open</button>
             )}
             <AttachmentDownload file={file} onIssue={setDownloadIssue} />
           </div>
         )}
       </div>
-      {!pruned && inlineImage && download !== null && <AttachmentImage file={file} onIssue={setImageIssue} onOpen={setTrigger} />}
+      {!pruned && inlineImage && download !== null && <AttachmentImage file={file} onIssue={setImageIssue} onOpen={open} />}
       {issue !== undefined ? <AttachmentNotice issue={issue} /> : note !== null && <p className="task-attachment-note">{note}</p>}
-      {trigger !== undefined && (
-        <AttachmentViewer file={file} type={image ? "image" : "text"} trigger={trigger} onDismiss={() => setTrigger(undefined)} />
-      )}
     </li>
   );
 }
 
 export function AttachmentList({ files }: { files?: EventAttachment[] }): ReactElement | null {
+  const openPreview = useContext(OpenPreview);
   if (files === undefined || files.length === 0) return null;
-  return (
+  const list = (
     <ul className="task-attachment-list" aria-label="Attachments" role="list">
       {files.slice(0, 5).map((file) => <AttachmentRow key={file.id} file={file} />)}
     </ul>
   );
+  return openPreview ? list : <AttachmentPreviews>{list}</AttachmentPreviews>;
 }

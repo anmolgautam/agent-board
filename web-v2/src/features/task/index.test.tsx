@@ -32,16 +32,28 @@ it("mounts by task id alone and reads through the provided source", async () => 
   expect(await screen.findByRole("heading", { level: 2, name: "Second task" })).toBeTruthy();
 });
 
+const withSource = (taskId: string) => (
+  <TaskSourceProvider source={createFixtureSource(snapshot)}>
+    <TaskView taskId={taskId} />
+  </TaskSourceProvider>
+);
+
+it("shows no sample data when no data source is provided", async () => {
+  render(<TaskView taskId="T71" />);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/T71 was not found/);
+  expect(screen.queryByText(/Bind the window/)).toBeNull();
+});
+
 it("keeps the milestone hash for the selected task", async () => {
   window.history.replaceState(null, "", "/tasks/T71#m-fix");
-  render(<TaskView taskId="T71" />);
+  render(withSource("T71"));
   await screen.findByRole("heading", { level: 2, name: /Bind the window/ });
   expect(document.activeElement?.id).toBe("m-fix");
 });
 
 it("does not apply a milestone hash from a different task path", async () => {
   window.history.replaceState(null, "", "/tasks/T99#m-fix");
-  render(<TaskView taskId="T71" />);
+  render(withSource("T71"));
   await screen.findByRole("heading", { level: 2, name: /Bind the window/ });
   expect(document.activeElement?.id).not.toBe("m-fix");
 });

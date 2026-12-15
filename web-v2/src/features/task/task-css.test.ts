@@ -1,0 +1,110 @@
+import { readFileSync } from "node:fs";
+import { expect, it } from "vitest";
+
+const css = ["task.css", "story-glyph.css", "review-trail.css"].map((name) => readFileSync(new URL(name, import.meta.url), "utf8")).join("\n");
+
+/** Every rule as [selector, declarations], comments removed and at-rule wrappers flattened. */
+function rules(text: string): [string, string][] {
+  const plain = text.replace(/\/\*[\s\S]*?\*\//g, "");
+  return [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => [match[1].trim(), match[2]]);
+}
+
+it("draws every focus outline with the shared focus ring", () => {
+  const outlines = rules(css).filter(([, body]) => /(^|;)\s*outline\s*:/.test(body));
+  for (const [selector, body] of outlines) {
+    const value = /(?:^|;)\s*outline\s*:\s*([^;]+)/.exec(body)?.[1].trim();
+    if (value === "var(--ring)") continue;
+    // Only programmatic focus targets (deep links) may drop the outline, their target highlight shows
+    // instead; anything else may drop it only for pointer focus.
+    expect(value, selector).toBe("none");
+    const deepLinkTargets = /^(\.task-(chapter|sub|block):focus)(, \.task-(chapter|sub|block):focus)*$/;
+    expect(deepLinkTargets.test(selector) || /:focus:not\(:focus-visible\)$/.test(selector), selector).toBe(true);
+  }
+});
+
+it("keeps a visible ring on a live post focused from the keyboard", () => {
+  const live = rules(css).filter(([selector]) => selector.includes(".task-live"));
+  for (const [selector, body] of live) {
+    if (/outline\s*:\s*none/.test(body)) expect(selector).toMatch(/:not\(:focus-visible\)/);
+  }
+});
+
+it("uses the shared type and owner tokens without local stand-ins", () => {
+  expect(css).not.toMatch(/var\(--fs-\d+,/);
+  expect(css).not.toMatch(/--task-fs-/);
+  expect(css).not.toMatch(/--task-owner-line/);
+  expect(css).toMatch(/\.task-decision\s*\{[^}]*border:\s*1px solid var\(--owner-line\)/);
+});
+
+/** Every font size in the source that is not on the shared type scale, as "selector: value". */
+function offScale(text: string): string[] {
+  const scale = /^(var\(--fs-(12|13|15|18|28)\)|inherit)$/;
+  const found: string[] = [];
+  for (const [selector, body] of rules(text)) {
+    for (const [, value] of body.matchAll(/(?:^|;)\s*font-size\s*:\s*([^;]+)/g)) {
+      if (!scale.test(value.trim())) found.push(`${selector}: ${value.trim()}`);
+    }
+    for (const [, value] of body.matchAll(/(?:^|;)\s*font\s*:\s*([^;]+)/g)) {
+      const shorthand = value.trim();
+      if (shorthand === "inherit") continue;
+      // The size is the part before the slash, or else the part before the family.
+      const size = /(\S+)\s*\//.exec(shorthand)?.[1] ?? shorthand.split(/\s+(?![^(]*\))/).at(-2) ?? "";
+      if (!scale.test(size)) found.push(`${selector}: ${shorthand}`);
+    }
+  }
+  return found;
+}
+
+it("sets every font size on the shared type scale", () => {
+  expect(offScale(css)).toEqual([]);
+});
+
+it("reads the size, not the line height, in a font shorthand", () => {
+  expect(offScale(".a { font: 400 var(--fs-12)/20px var(--font-mono); }")).toEqual([]);
+  expect(offScale(".a { font: 400 11px/var(--fs-18) var(--font-mono); }")).toHaveLength(1);
+  expect(offScale(".a { font: 600 11px var(--font-mono); }")).toHaveLength(1);
+  expect(offScale(".a { font: 11px/20px var(--font-mono); }")).toHaveLength(1);
+});
+
+it("clips a collapsed brief and the decision question by whole lines", () => {
+  expect(css).toMatch(/\.task-fold\[data-open="false"\]\s*\{[^}]*-webkit-line-clamp:\s*8/);
+  expect(css).toMatch(/\.task-dec-q\s*\{[^}]*-webkit-line-clamp:\s*3/);
+});
+
+it("keeps message bodies indented under the author on phones, as the mock does", () => {
+  const bodies = rules(css).filter(([selector]) => selector.includes(".task-body"));
+  expect(bodies.length).toBeGreaterThan(0);
+  for (const [selector, body] of bodies) expect(/(?:^|;)\s*padding-left\s*:\s*0(?:px)?\s*(?:;|$)/.test(body), selector).toBe(false);
+});
+
+it("on phones the brief's Show full brief control sits under the author, as in the mock, while its text stays indented", () => {
+  const indent = /(?:^|;)\s*padding-left:\s*(\d+)px/.exec(rules(css).find(([selector]) => selector === ".task-body")?.[1] ?? "")?.[1];
+  const toggle = rules(css).find(([selector]) => selector === ".task-brief > .task-unfold")?.[1] ?? "";
+  expect(/margin-left:\s*(-\d+)px/.exec(toggle)?.[1]).toBe(`-${indent}`);
+});
+
+it("lifts the decision card, the page's one card, with the shared card shadow", () => {
+  expect(rules(css).find(([selector]) => selector === ".task-decision")?.[1]).toMatch(/box-shadow:\s*var\(--card-shadow\)/);
+});
+
+it("ends a merged story line on a large filled node with a full-contrast Merge label", () => {
+  const node = rules(css).find(([selector]) => selector === '.task-line[data-tone="complete"] .task-beat[data-pos="4"] .task-beat-node::before')?.[1] ?? "";
+  expect(node).toMatch(/width:\s*14px/);
+  expect(node).toMatch(/height:\s*14px/);
+  expect(node).toMatch(/background:\s*var\(--t1\)/);
+  const label = rules(css).find(([selector]) => selector === '.task-line[data-tone="complete"] .task-beat[data-pos="4"] .task-beat-label')?.[1] ?? "";
+  expect(label).toMatch(/color:\s*var\(--t1\)/);
+});
+
+it("sets rail people names at regular weight", () => {
+  expect(rules(css).find(([selector]) => selector === ".task-prop .agent-name")?.[1]).toMatch(/font-weight:\s*400/);
+});
+
+it("defines the mock's card shadow token for both themes", () => {
+  const tokens = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+  const shadows = [...tokens.matchAll(/--card-shadow:\s*([^;]+);/g)].map((match) => match[1].trim());
+  expect(shadows).toEqual([
+    "0 1px 0 rgb(40 36 28 / .04), 0 12px 32px -16px rgb(40 36 28 / .22)",
+    "inset 0 1px 0 rgb(255 255 255 / .05), 0 16px 40px -20px rgb(0 0 0 / .7)",
+  ]);
+});

@@ -65,11 +65,11 @@ def test_directed_duties_change_with_the_work(waits):
     created = next(e for e in s.inbox(BUILDER) if e.type == "task.create")
     assert directed(waits, BUILDER) == [("action", created.id)]
     claim = waits.claim(task)
-    req = s.review_request(BUILDER, task, claim.id, "abcdef0")
+    req = s.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
     assert directed(waits, REVIEWER) == [("action", req.id)]
-    s.pickup(REVIEWER, req.id, commit="abcdef0")
+    s.pickup(REVIEWER, req.id, commit="abcdef0" + "0" * 33)
     assert directed(waits, REVIEWER) == [("action", req.id)]
-    v = s.verdict(REVIEWER, task, "abcdef0", "pass", "OK", cause=req.id)
+    v = s.verdict(REVIEWER, task, "abcdef0" + "0" * 33, "pass", "OK", cause=req.id)
     assert directed(waits, BUILDER) == [("action", v.id)]
     assert directed(waits, REVIEWER) == {"timeout": True, "backlog": 0}
 

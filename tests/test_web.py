@@ -199,23 +199,24 @@ def test_inbox_decisions_newest_first_and_answer_unblocks_task(http_board):
 
 def test_sample_thread_handoff_at_e_1008(http_board):
     task, claim = http_board.start()
+    commit = http_board.make_commit("Initial change")
     path = f"/tasks/{task}"
     http_board.ok("POST", path + "/post", as_agent=BUILDER, body={"text": "Red test written, fails as expected."})
     ask = http_board.question(task, claim)
     owner = http_board.owner_headers()
     answer = http_board.relay(ask["data"]["decision_id"], "overall")
     review = http_board.ok("POST", path + "/review/request", as_agent=BUILDER,
-                          body={"claim_id": claim, "commit": "a1b2c30", "cause": answer["id"]})
+                          body={"claim_id": claim, "commit": commit, "cause": answer["id"]})
     finding = "P1 clear.py:88 cancel mid-clear leaves half a note"
     verdict = http_board.ok("POST", path + "/review/verdict", as_agent=REVIEWER,
-                            body={"commit": "a1b2c30", "cause": review["id"], "result": "findings", "text": finding})
+                            body={"commit": commit, "cause": review["id"], "result": "findings", "text": finding})
     assert verdict["id"] == "e-8"
 
     status, _, html = legacy_request(http_board, path, headers=owner)
     assert status == 200
     handoff = html.split('id="handoff"', 1)[1].split('id="thread"', 1)[0]
     assert "Clear old tool results" in html and ">Fixing<" in html
-    for field in ("Next to act", BUILDER, "a1b2c30", "ctx-t2", "Open findings", finding,
+    for field in ("Next to act", BUILDER, commit, "ctx-t2", "Open findings", finding,
                   "Decisions", "1 answered", "Owns files", "context/clear.py", "tests/unit/context/test_clear.py"):
         assert field in handoff
     assert REVIEWER in html and "review needed" not in html
@@ -309,20 +310,22 @@ def test_pilot_agents_have_distinct_avatar_initials(http_board):
 
 def test_refresh_shows_review_needed_when_a_new_request_supersedes_a_verdict(http_board):
     task, claim = http_board.start()
+    commit = http_board.make_commit("Initial change")
+    fixed_commit = http_board.make_commit("Fix the finding", parent=commit)
     path = f"/tasks/{task}"
     owner = http_board.owner_headers()
     review = http_board.ok("POST", path + "/review/request", as_agent=BUILDER,
-                          body={"claim_id": claim, "commit": "a1b2c30"})
+                          body={"claim_id": claim, "commit": commit})
     verdict = http_board.ok("POST", path + "/review/verdict", as_agent=REVIEWER, body={
-        "commit": "a1b2c30", "cause": review["id"], "result": "findings", "text": "Previous finding",
+        "commit": commit, "cause": review["id"], "result": "findings", "text": "Previous finding",
     })
     http_board.ok("POST", path + "/review/request", as_agent=BUILDER, body={
-        "claim_id": claim, "commit": "d4e5f60", "cause": verdict["id"],
+        "claim_id": claim, "commit": fixed_commit, "cause": verdict["id"],
     })
     status, _, html = legacy_request(http_board, path, headers=owner)
     assert status == 200
     handoff = html.split('id="handoff"', 1)[1].split('id="thread"', 1)[0]
-    assert "review needed" in html and ">In review<" in html and "d4e5f60" in handoff
+    assert "review needed" in html and ">In review<" in html and fixed_commit in handoff
     assert "Previous finding" not in handoff
     assert 'fetch(window.location.href' in html and "3000" in html
 
@@ -444,11 +447,12 @@ def test_inbox_and_thread_escape_posts_briefs_options_and_agent_names(http_board
                            headers=owner, form={"answer": option})
     assert status == 403
     http_board.relay(ask["data"]["decision_id"], option)
+    commit = http_board.make_commit("Change in the other channel")
     review = http_board.ok("POST", path + "/review/request", as_agent=BUILDER, body={
-        "claim_id": claim["id"], "commit": "a1b2c30",
+        "claim_id": claim["id"], "commit": commit,
     })
     http_board.ok("POST", path + "/review/verdict", as_agent=REVIEWER, body={
-        "commit": "a1b2c30", "cause": review["id"], "result": "findings", "text": finding,
+        "commit": commit, "cause": review["id"], "result": "findings", "text": finding,
     })
     _, _, thread = legacy_request(http_board, path, headers=owner)
     assert escape(option) in thread and script not in thread and attribute not in thread

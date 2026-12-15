@@ -1,7 +1,6 @@
 import { TaskLink } from "../../components/ui/task-link";
-import { BoardText } from "../../components/ui/board-text";
 import { AgentName } from "../../components/ui/agent-name";
-import { useId, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { Avatar } from "../../components/ui/avatar";
 import type { PresenceItem, PresenceWake } from "../../data";
 import { PresencePages, presencePageLimit } from "./presence-pages";
@@ -10,6 +9,8 @@ import "./agents.css";
 type AgentsProps = {
   board?: string;
   taskHref?: (taskId: string) => string;
+  /** Where an agent's name leads (All tasks filtered by it). Absent: the name stays plain text. */
+  agentHref?: (name: string) => string;
 };
 
 const statuses = ["active", "waiting", "not listening", "quiet", "ended", "not seen"] as const;
@@ -46,11 +47,17 @@ function TaskId({ id, taskHref }: { id: string; taskHref?: AgentsProps["taskHref
   return <TaskLink id={id} href={taskHref?.(id)} />;
 }
 
-const wakeReasons: Record<NonNullable<PresenceWake["unavailable_reason"]>, string> = {
-  terminal_channel_required: "Start this agent in Claude Code in a terminal with the board channel to wake it.",
-  channel_disconnected: "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
-  unsupported_tool: "This tool cannot be woken while idle yet.",
-  codex_unavailable: "Codex wake is off on this machine. See board wake show.",
+const wakeReasons: Record<NonNullable<PresenceWake["unavailable_reason"]>, { short: string; full: string }> = {
+  terminal_channel_required: {
+    short: "No idle wake",
+    full: "Start this agent in Claude Code in a terminal with the board channel to wake it.",
+  },
+  channel_disconnected: {
+    short: "Channel disconnected",
+    full: "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
+  },
+  unsupported_tool: { short: "No idle wake", full: "This tool cannot be woken while idle yet." },
+  codex_unavailable: { short: "Wake off", full: "Codex wake is off on this machine. See board wake show." },
 };
 
 const wakeLabels: Record<Exclude<PresenceWake["state"], "off">, string> = {
@@ -62,22 +69,59 @@ const wakeLabels: Record<Exclude<PresenceWake["state"], "off">, string> = {
   unavailable: "Wake unavailable",
 };
 
+/** A muted label on the status line. The full reason shows on hover, keyboard focus and phone tap (focus). */
+function WakeHint({ reason }: { reason: NonNullable<PresenceWake["unavailable_reason"]> }): ReactElement {
+  const tipId = useId();
+  const { short, full } = wakeReasons[reason];
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const active = hovered || focused;
+  const engage = (): void => setDismissed(false);
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: KeyboardEvent): void => { if (event.key === "Escape") setDismissed(true); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [active]);
+  return (
+    <span className="agent-wake" data-dismissed={dismissed ? "" : undefined}
+      onPointerEnter={() => { setHovered(true); engage(); }} onPointerLeave={() => setHovered(false)}
+      onFocus={() => { setFocused(true); engage(); }} onBlur={() => setFocused(false)}>
+      <button type="button" className="agent-wake-label" aria-describedby={tipId}>
+        {short}
+        <svg className="agent-wake-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+          <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          <path d="M8 7.2v4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          <circle cx="8" cy="4.9" r=".9" fill="currentColor" />
+        </svg>
+      </button>
+      <span id={tipId} role="tooltip" className="agent-wake-tip">{full}</span>
+    </span>
+  );
+}
+
 function AgentWake({ wake }: { wake: Agent["wake"] }): ReactElement | null {
-  if (!wake || wake.state === "off") return null;
-  if (wake.unavailable_reason) {
-    return <p className="agent-meta agent-alert">{wakeReasons[wake.unavailable_reason]}</p>;
-  }
+  if (!wake || wake.state === "off" || wake.unavailable_reason) return null;
   return <p className="agent-meta">{wakeLabels[wake.state]}</p>;
 }
 
-function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["taskHref"] }): ReactElement {
+function AgentRow({ agent, taskHref, agentHref }: {
+  agent: Agent;
+  taskHref?: AgentsProps["taskHref"];
+  agentHref?: AgentsProps["agentHref"];
+}): ReactElement {
   const lastSeen = agent.last_seen_at ? new Date(agent.last_seen_at) : null;
   return (
     <li className="agent-row">
       <div className="agent-identity">
         <span aria-hidden="true"><Avatar name={agent.name} /></span>
         <div className="min-w-0">
-          <h3 className="font-semibold"><AgentName name={agent.name} /></h3>
+          <h3 className="font-semibold">
+            {agentHref
+              ? <a className="agent-link" href={agentHref(agent.name)}><AgentName name={agent.name} /></a>
+              : <AgentName name={agent.name} />}
+          </h3>
           <p className="agent-meta">
             {kindLabel(agent)} · {agent.roles.length ? agent.roles.join(", ") : "Member"} · {agent.team ?? "Team unavailable"}
           </p>
@@ -88,6 +132,7 @@ function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["t
           {agent.not_listening
             ? `Not listening · ${idleLabel(agent.not_listening.idle_seconds)}`
             : statusLabel(agent.status)}
+          {agent.wake?.unavailable_reason && agent.wake.state !== "off" && <WakeHint reason={agent.wake.unavailable_reason} />}
         </p>
         {agent.not_listening && (
           <p className="agent-meta agent-alert">
@@ -104,18 +149,6 @@ function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["t
         </p>
         <AgentWake wake={agent.wake} />
       </div>
-      <div className="agent-work">
-        {agent.claims.map(({ task, title }) => (
-          <p key={task}>Claim <TaskId id={task} taskHref={taskHref} /> · <BoardText text={title} /></p>
-        ))}
-        {agent.reviews_owed.map(({ task, request_event }) => (
-          <p key={request_event}>Review <TaskId id={task} taskHref={taskHref} /></p>
-        ))}
-        {agent.claims_more && <p className="agent-meta">More claims</p>}
-        {agent.reviews_more && <p className="agent-meta">More reviews</p>}
-        {!agent.claims.length && !agent.reviews_owed.length && !agent.claims_more && !agent.reviews_more
-          && <p className="agent-meta">No open claims or reviews</p>}
-      </div>
       <p className="agent-unread">
         <span className="font-mono" data-unread={agent.unread.count > 0}>
           {agent.unread.count}{agent.unread.capped && "+"}
@@ -126,10 +159,11 @@ function AgentRow({ agent, taskHref }: { agent: Agent; taskHref?: AgentsProps["t
   );
 }
 
-function AgentGroup({ name, rows, taskHref }: {
+function AgentGroup({ name, rows, taskHref, agentHref }: {
   name: "Current" | "Inactive";
   rows: Agent[];
   taskHref?: AgentsProps["taskHref"];
+  agentHref?: AgentsProps["agentHref"];
 }): ReactElement | null {
   if (!rows.length) return null;
   const id = `agents-${name.toLowerCase()}`;
@@ -139,7 +173,7 @@ function AgentGroup({ name, rows, taskHref }: {
         <h2 id={id} className="text-base font-semibold">{name}</h2>
         <span className="agent-meta font-mono">{rows.length}</span>
       </header>
-      <ul>{rows.map((agent) => <AgentRow key={agent.name} agent={agent} taskHref={taskHref} />)}</ul>
+      <ul>{rows.map((agent) => <AgentRow key={agent.name} agent={agent} taskHref={taskHref} agentHref={agentHref} />)}</ul>
     </section>
   );
 }
@@ -149,7 +183,7 @@ export function AgentsTab(props: AgentsProps = {}): ReactElement {
   return <AgentsRoster key={props.board} {...props} />;
 }
 
-function AgentsRoster({ board, taskHref }: AgentsProps): ReactElement {
+function AgentsRoster({ board, taskHref, agentHref }: AgentsProps): ReactElement {
   const [status, setStatus] = useState("");
   const [team, setTeam] = useState("");
   const [sort, setSort] = useState("name");
@@ -170,7 +204,7 @@ function AgentsRoster({ board, taskHref }: AgentsProps): ReactElement {
   return (
     <PresencePages board={board} pages={pages}>
       {({ agents, status: presenceStatus, refresh }) => {
-        return <Roster agents={agents} board={board} taskHref={taskHref} team={team} setTeam={setTeam}
+        return <Roster agents={agents} board={board} taskHref={taskHref} agentHref={agentHref} team={team} setTeam={setTeam}
           status={status} setStatus={setStatus} sort={sort} setSort={setSort} presenceStatus={presenceStatus}
           refresh={refresh} loadMore={loadMore} focusLoadedView={focusLoadedView} />;
       }}
@@ -178,7 +212,7 @@ function AgentsRoster({ board, taskHref }: AgentsProps): ReactElement {
   );
 }
 
-function Roster({ agents, board, taskHref, team, setTeam, status, setStatus, sort, setSort,
+function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, setStatus, sort, setSort,
   presenceStatus, refresh, loadMore, focusLoadedView }: AgentsProps & {
   agents: Agent[];
   team: string;
@@ -215,7 +249,7 @@ function Roster({ agents, board, taskHref, team, setTeam, status, setStatus, sor
   return (
     <div className="agents-tab">
       <header>
-        <h1 className="text-xl font-semibold tracking-tight" tabIndex={-1}
+        <h1 className="sr-only" tabIndex={-1}
           ref={presenceStatus === "complete" ? focusLoadedView : undefined}>
           Agents
         </h1>
@@ -249,8 +283,8 @@ function Roster({ agents, board, taskHref, team, setTeam, status, setStatus, sor
         </div>
       </div>}
 
-      <AgentGroup name="Current" rows={rows.filter((agent) => !inactive(agent))} taskHref={taskHref} />
-      <AgentGroup name="Inactive" rows={rows.filter(inactive)} taskHref={taskHref} />
+      <AgentGroup name="Current" rows={rows.filter((agent) => !inactive(agent))} taskHref={taskHref} agentHref={agentHref} />
+      <AgentGroup name="Inactive" rows={rows.filter(inactive)} taskHref={taskHref} agentHref={agentHref} />
       {(presenceStatus === "complete" || presenceStatus === "partial") && !rows.length && (
         <p role="status" className="agent-meta">{agents.length ? "No agents match these filters." : "No agents found."}</p>
       )}

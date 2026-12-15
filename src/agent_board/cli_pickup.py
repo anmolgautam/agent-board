@@ -5,7 +5,8 @@ from collections.abc import Callable
 import re
 
 from .client import Client, InvalidResponse
-from .errors import BoardError
+from .errors import BoardError, InvalidInput, NotAllowed
+from .store_identity import canonical_name
 
 _UNAVAILABLE_WAKE = {
     "terminal_channel_required": "Start this agent in Claude Code in a terminal with the board channel to wake it.",
@@ -57,6 +58,17 @@ def _wake_binding(result: dict[str, object]) -> str:
     return f" (codex thread {thread})" if thread != "-" else ""
 
 
+def _pending_approval(result: dict[str, object], agent: str) -> str:
+    channel = result.get("control_channel")
+    if not isinstance(channel, str):
+        return ""
+    lead = result.get("approval_lead")
+    if not isinstance(lead, str):
+        return f"; control channel {_line(channel)} has no lead"
+    return (f"; {_line(lead)} leads control channel {_line(channel)}. "
+            f"With the owner's assent, they run board wake approve {agent}.")
+
+
 def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
     agent = _line(_text(result, "agent"))
     match action:
@@ -64,7 +76,7 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             state = _text(result, "state")
             binding = _wake_binding(result)
             if state == "pending":
-                return f"wake pending approval for {agent}{binding}", 0
+                return f"wake pending approval for {agent}{binding}{_pending_approval(result, agent)}", 0
             if state != "approved":
                 raise InvalidResponse()
             extra = "; handshake queued, confirm it in this window" if result.get("handshake") == "queued" else ""
@@ -96,6 +108,8 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             reason = result.get("unavailable_reason")
             explanation = _UNAVAILABLE_WAKE.get(reason) if isinstance(reason, str) else None
             suffix = f" | {explanation}" if explanation else ""
+            if result.get("wake") == "pending":
+                suffix = _pending_approval(result, agent)
             return (f"{agent} wake {_wake_value(result, 'wake')}{binding} | "
                     f"handshake {_wake_value(result, 'handshake')} | parent route {_wake_value(result, 'parent_route')}{suffix}"), 0
         case "parent-route":
@@ -134,6 +148,13 @@ def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
     """Explain how to recover from wake errors."""
     if args.command != "wake":
         return None
+    if args.action == "approve" and error.code == "not_allowed" and isinstance(channel := error.details.get("control_channel"), str):
+        try:
+            target = canonical_name(args.name)
+        except (InvalidInput, NotAllowed):
+            target = "NAME"
+        return (f"Ask the lead of control channel {_line(channel)} to run board --as LEAD@HANDLE "
+                f"wake approve {target} with their own selector and the owner's consent.")
     if error.code == "not_found":
         return "If the board predates W2, ask the lead to restart it on the current version."
     if error.code == "invalid_transition":

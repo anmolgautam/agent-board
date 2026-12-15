@@ -44,12 +44,14 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     )),
     ("Team coordinator (the lead too):", (
         ("role take", "take the lead slot or a team coordinator slot"),
-        ("task create", "create a ready task"),
+        ("task create", "create a Ready or Backlog task"),
         ("task assign", "route a task; stale and --team forms are lead only"),
         ("task cancel", "close an unfinished task with a reason"),
     )),
     ("Lead:", (
         ("team create", "create a team"),
+        ("task park", "move an unclaimed Ready task to Backlog"),
+        ("task promote", "move a Backlog task to Ready"),
         ("review accept", "accept a delta a pool member reviewed"),
         ("task pr", "record the pull request for the passing review"),
         ("task close", "close after a verified merge, or with --no-merge"),
@@ -179,9 +181,10 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     checkout.add_argument("--worktree", help="a fresh claim in this checkout")
     checkout.add_argument("--new-worktree", action="store_true", help="a fresh claim in a generated checkout")
     claim.add_argument("--cause")
-    create = _command(task, "create", "create a ready task")
+    create = _command(task, "create", "create a Ready or Backlog task")
     create.add_argument("channel")
     create.add_argument("--brief", required=True)
+    create.add_argument("--backlog", action="store_true", help="create a parked task without waking a builder")
     create.add_argument("--builder")
     create.add_argument("--team")
     create.add_argument("--group")
@@ -203,6 +206,12 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     move.add_argument("--builder", help="reserve the task for this eligible destination builder")
     move.add_argument("--reviewer", help="replace the current reviewer")
     move.add_argument("--cause", required=True, help="event on this task that prompted the move")
+    park = _command(task, "park", "move an unclaimed Ready task to Backlog")
+    park.add_argument("task")
+    park.add_argument("--cause", required=True)
+    promote = _command(task, "promote", "move a Backlog task to Ready")
+    promote.add_argument("task")
+    promote.add_argument("--cause", required=True)
     cancel = _command(task, "cancel", "close an unfinished task with a reason")
     cancel.add_argument("task")
     cancel.add_argument("--reason", required=True)

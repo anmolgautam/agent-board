@@ -7,6 +7,9 @@ from agent_board import cli
 from conftest import BUILDER, COORDINATOR, REVIEWER
 
 
+REVIEW_COMMIT = "a" * 40
+
+
 def _request(board, task, claim, commit):
     return board.store.review_request(BUILDER, task, claim.id, commit)
 
@@ -36,15 +39,15 @@ def test_counts_distinct_findings_verdicts_for_each_task_and_advises_from_second
     store = board.store
     task, claim = board.start()
     other, other_claim = board.start()
-    _verdict(board, _request(board, other, other_claim, "abcdef0"))
+    _verdict(board, _request(board, other, other_claim, REVIEW_COMMIT))
     _assert_rounds(store, task, 0)
     for count in range(1, 4):
-        request = _request(board, task, claim, f"abcdef{count}")
+        request = _request(board, task, claim, f"{count:040x}")
         _assert_rounds(store, task, count - 1)
         verdict = _verdict(board, request)
         assert _verdict(board, request) == verdict
         _assert_rounds(store, task, count)
-    _verdict(board, _request(board, task, claim, "abcdef4"), "pass")
+    _verdict(board, _request(board, task, claim, "b" * 40), "pass")
     _assert_rounds(store, task, 3)
     _assert_rounds(store, other, 1)
     assert not store.handoff(COORDINATOR, task).open_findings
@@ -52,7 +55,7 @@ def test_counts_distinct_findings_verdicts_for_each_task_and_advises_from_second
 
 def test_unrouted_listing_keeps_findings_history(board):
     task, claim = board.start()
-    _verdict(board, _request(board, task, claim, "abcdef0"))
+    _verdict(board, _request(board, task, claim, REVIEW_COMMIT))
     with board.store._write():
         board.store._db.execute("UPDATE tasks SET team=NULL WHERE id=?", (int(task[1:]),))
     row, = board.store.unrouted_tasks(COORDINATOR, "#ctx-fix")
@@ -64,7 +67,7 @@ def test_task_overview_reads_findings_for_multiple_fixing_tasks_in_one_statement
 
     def start():
         task, claim = board.start()
-        _verdict(board, _request(board, task, claim, "abcdef0"))
+        _verdict(board, _request(board, task, claim, REVIEW_COMMIT))
 
     def read(size):
         statements = []

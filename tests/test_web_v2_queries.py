@@ -300,3 +300,57 @@ def test_cancel_reasons_drives_task_lookups_from_selected_ids(tmp_path):
         plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql)]
         assert "SCAN selected" in plan[0], plan
         assert any("SEARCH tasks" in step and "id=?" in step for step in plan), plan
+
+
+def _plan_args(sql: str) -> tuple[str, ...]:
+    """The activity statements bind one JSON list; a plan needs a value of the right shape, not the page's own."""
+    return ("[]",) * sql.count("?") if sql.count("?") else ()
+
+
+def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_board):
+    from agent_board.web_api.task_catalog import TaskQuery, _read_catalog, read_lane
+
+    db = sparse_board
+    scope = Boards(frozenset({"a"}))
+    statements = []
+    db.set_trace_callback(statements.append)
+    started = perf_counter()
+    try:
+        rows, counts = _read_catalog(
+            db, scope, TaskQuery(board="a", q="fixture", group="needs_you", sort="updated", limit=5),
+            now=100, normalized="fixture", before=None,
+        )
+        lane = read_lane(db, scope, "a", 100, 0, 86_400)
+    finally:
+        db.set_trace_callback(None)
+    elapsed_ms = 1000 * (perf_counter() - started)
+    assert counts["all"] == 10_000 and counts["needs_you"] == 20
+    assert len(rows) == 6
+    groups = {group.key: group for group in lane.groups}
+    assert groups["needs_you"].count == 20 and len(groups["needs_you"].preview) == 5
+    assert groups["stuck"].count == 40 and len(groups["stuck"].preview) == 3
+    # The catalog read, the lane read, and the two batched live-activity reads for the lane's preview rows,
+    # plus one holder-history lookup per held slot ticket on the page (none on this board).
+    held = 0
+    assert len(statements) == 5 + held
+    live = [sql for sql in statements if "slot_tickets" in sql or "FROM tasks t LEFT JOIN claims" in sql]
+    assert len(live) == 2
+    plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))]
+             for sql in statements if sql not in live]
+    for plan in plans:
+        assert any("tasks_by_channel" in step for step in plan)
+        assert any("events_by_thread" in step for step in plan)
+        assert any("decisions_open" in step for step in plan)
+    live_plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))] for sql in live]
+    for plan in live_plans:
+        # Bounded by the page's ids or agent names: every table is reached by a search, never a scan.
+        assert not any(step.startswith("SCAN") and "json_each" not in step for step in plan), plan
+    assert any("SEARCH t USING INTEGER PRIMARY KEY" in step for step in live_plans[0]), live_plans[0]
+    assert any("events_by_thread" in step for step in live_plans[0]), live_plans[0]
+    assert not any("pickups" in step for step in live_plans[0]), live_plans[0]
+    assert any("slot_agent_tickets" in step for plan in live_plans for step in plan), live_plans
+    from agent_board.activity import _LAST_SLOT_EVENT
+
+    history = [row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + _LAST_SLOT_EVENT, ("suite", "agent"))]
+    assert any("USING INDEX slot_holder_history" in step for step in history), history
+    print(f"10k task query and lane: {elapsed_ms:.1f} ms; scoped plans: {plans}; live activity plans: {live_plans}")

@@ -1,0 +1,2 @@
+/* Preview page only: a scroll box like the shell's content area. */
+.pv-scroll { height: 100vh; overflow-y: auto; background: var(--canvas); }

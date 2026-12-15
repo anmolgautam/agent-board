@@ -9,6 +9,7 @@ import pytest
 from agent_board import store_slots
 from agent_board.errors import SessionReplaced
 from agent_board.store import Store
+from agent_board.store_repo import head
 from conftest import BUILDER, REVIEWER
 from helpers_server import http_board
 from test_reclaim_store import recovery
@@ -96,10 +97,11 @@ def test_abandoned_suite_queue_and_refused_heartbeat_cannot_extend_claim(http_bo
 def test_suite_pulse_follows_review_transitions(recovery, phase):
     r = recovery
     grant = store_slots.take(r.store, BUILDER, "suite", ttl=14400)
-    review = r.store.review_request(BUILDER, r.task, r.claim.id, "abcdef1")
+    commit = head(r.checkout)
+    review = r.store.review_request(BUILDER, r.task, r.claim.id, commit)
     if phase != "in_review":
         result = "pass" if phase == "passed_review" else "findings"
-        r.store.verdict(REVIEWER, r.task, "abcdef1", result, "Reviewed", cause=review.id)
+        r.store.verdict(REVIEWER, r.task, commit, result, "Reviewed", cause=review.id)
     r.clock.advance(30)
     store_slots.renew(r.store, BUILDER, "suite", grant.ticket, proof=r.proof)
     assert r.handoff().state == phase

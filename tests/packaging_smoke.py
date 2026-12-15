@@ -1,6 +1,7 @@
 """Exercise the release artifacts in CI with build and twine installed."""
 
 import json
+import os
 from pathlib import Path
 from selectors import DefaultSelector, EVENT_READ
 import subprocess
@@ -104,3 +105,9 @@ assert disk.root.is_dir()
                 server.kill()
                 raise
         assert server.returncode == 0
+
+    if os.environ.get("U7_BROWSER_SMOKE") == "1":
+        subprocess.run(
+            ["node", "node_modules/@playwright/test/cli.js", "test", "--config", "e2e/u7-owner.config.ts"],
+            cwd=_ROOT / "web-v2", env={**os.environ, "U7_WHEEL_PYTHON": str(python)}, check=True, timeout=240,
+        )

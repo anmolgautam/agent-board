@@ -299,11 +299,11 @@ def test_new_lead_receives_pass_only_while_current(team_board, tmp_path):
     s = team_board
     task = s.create_task("alice", "general", "Review", builder="bob", reviewer="chief")
     claim = s.claim("bob", task.task_id, worktree=tmp_path)
-    request = s.review_request("bob", task.task_id, claim.id, "abcdef1")
-    passed = s.verdict("chief", task.task_id, "abcdef1", "pass", "ok", cause=request.id)
+    request = s.review_request("bob", task.task_id, claim.id, "d" * 40)
+    passed = s.verdict("chief", task.task_id, "d" * 40, "pass", "ok", cause=request.id)
     s.lead_take("review", "general", replace=True, expect="chief:1")
     assert passed.id in {e.id for e in s.inbox("review")}
-    s.mark_done("review", task.task_id, merged="abcdef1", cause=passed.id)
+    s.mark_done("review", task.task_id, merged="d" * 40, cause=passed.id)
     s.join("next", "opencode")
     s.lead_take("next", "general", replace=True, expect="review:2")
     assert passed.id not in {e.id for e in s.inbox("next")}
@@ -324,9 +324,9 @@ def test_replacement_before_pass_delivers_verdict_to_new_lead(team_board, tmp_pa
     s = team_board
     task = s.create_task("alice", "general", "Review", builder="bob", reviewer="chief")
     claim = s.claim("bob", task.task_id, worktree=tmp_path)
-    request = s.review_request("bob", task.task_id, claim.id, "abcdef1")
+    request = s.review_request("bob", task.task_id, claim.id, "d" * 40)
     s.lead_take("review", "general", replace=True, expect="chief:1")
-    passed = s.verdict("chief", task.task_id, "abcdef1", "pass", "ok", cause=request.id)
+    passed = s.verdict("chief", task.task_id, "d" * 40, "pass", "ok", cause=request.id)
     assert passed.id in {e.id for e in s.inbox("review")}
 
 
@@ -381,9 +381,9 @@ def test_role_change_and_writes_in_both_orders(team_board, tmp_path, replace_fir
     task = original.task_id
     if operation == "mark_done":
         claim = s.claim("bob", task, worktree=tmp_path)
-        request = s.review_request("bob", task, claim.id, "abc1234")
-        passed = s.verdict("review", task, "abc1234", "pass", "OK", cause=request.id)
-        action = (operation, ("chief", task), {"merged": "abc1234", "cause": passed.id})
+        request = s.review_request("bob", task, claim.id, "a" * 40)
+        passed = s.verdict("review", task, "a" * 40, "pass", "OK", cause=request.id)
+        action = (operation, ("chief", task), {"merged": "a" * 40, "cause": passed.id})
     elif operation == "answer":
         question = s.ask("bob", task, "@lead", "Proceed?")
         action = (operation, ("chief", question.data["question_id"], "Yes"), {})

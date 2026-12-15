@@ -31,6 +31,7 @@ def test_read_contract_complete():
             "events/live",
             "boards",
             "overview",
+            "lane",
             "tasks",
             "tasks/{task_id}",
             "tasks/{task_id}/events",
@@ -153,7 +154,7 @@ def test_failed_reader_open_prevents_ready_and_releases_lock(tmp_path, monkeypat
 
 
 def _resources(task):
-    return ("session", "boards", "overview?live_bootstrap=true", "tasks", f"tasks/{task}", f"tasks/{task}/events", "activity", "pending", "presence")
+    return ("session", "boards", "overview?live_bootstrap=true", "lane", "tasks", f"tasks/{task}", f"tasks/{task}/events", "activity", "pending", "presence")
 
 
 def _assert_public_keys(value):
@@ -192,6 +193,29 @@ def test_every_resource_requires_owner(http_board):
         response = http_board.call("GET", "/api/v1/" + path)
         assert response.status == 401, path
         assert response.data["error"]["code"] == "unauthorized"
+
+
+def test_answering_owner_decision_clears_owner_next(http_board):
+    task, claim = http_board.start()
+    asked = http_board.question(task, claim)
+    headers = http_board.owner_headers()
+
+    def assert_owner_next(expected):
+        (row,) = http_board.ok("GET", "/api/v1/tasks", headers=headers)["items"]
+        assert row["id"] == task
+        assert row["owner_next"] is expected
+
+        detail = http_board.ok("GET", f"/api/v1/tasks/{task}", headers=headers)
+        assert detail["owner_next"] is expected
+
+        events = http_board.ok("GET", "/api/v1/activity", headers=headers)["items"]
+        (ask_event,) = (event for event in events if event["id"] == asked["id"])
+        assert ask_event["task_id"] == task
+        assert ask_event["owner_next"] is expected
+
+    assert_owner_next(True)
+    http_board.relay(asked["data"]["decision_id"], "overall")
+    assert_owner_next(False)
 
 
 def test_public_projections_omit_internal_metadata(http_board):

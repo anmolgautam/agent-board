@@ -132,7 +132,7 @@ def test_close_without_merge_round_trips_and_refuses_a_reviewed_commit(http_boar
     assert post("POST", f"/tasks/{task}/close", as_agent=COORDINATOR, body=body) == closed
     reviewed, claim = http_board.start()
     post("POST", f"/tasks/{reviewed}/review/request", as_agent=BUILDER,
-         body={"claim_id": claim, "commit": "abcdef0"})
+         body={"claim_id": claim, "commit": http_board.make_commit("Change awaiting review")})
     refused = http_board.call("POST", f"/tasks/{reviewed}/close", as_agent=COORDINATOR, body=body)
     assert (refused.status, refused.data) == (409, {"error": "invalid_transition", "why": "has_reviewed_commit"})
 

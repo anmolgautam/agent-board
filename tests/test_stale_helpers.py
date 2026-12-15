@@ -128,7 +128,7 @@ def test_cancelled_question_does_not_keep_an_idle_helper_on_the_roster(board):
 def test_open_review_protects(board):
     _helper(board, "rev")
     task, claim = board.start()
-    board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    board.store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
     with board.store._write():
         board.store._db.execute("UPDATE tasks SET reviewer='rev' WHERE id=?", (int(task.lstrip("T")),))
     board.clock.advance(7 * HOUR)
@@ -263,7 +263,7 @@ def test_named_reviewer_stays_protected_while_the_review_waits_on_the_owner(boar
     _helper(board, "rev", kind="claude")
     task, claim = board.start()
     store_review.set_pool(board.store, COORDINATOR, task, ["rev"])
-    board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    board.store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
     decision = board.question(task, claim)
     assert board.store.handoff(COORDINATOR, task).state == "blocked_owner"
     board.clock.advance(7 * HOUR)
@@ -281,7 +281,7 @@ def test_current_pool_members_stay_protected_until_the_pool_replaces_them(board)
         _helper(board, name, kind="claude")
     task, claim = board.start()
     store_review.set_pool(board.store, COORDINATOR, task, ["rev", "alt"])
-    board.store.review_request(BUILDER, task, claim.id, "abcdef0")
+    board.store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
     board.clock.advance(7 * HOUR)
     assert {"rev", "alt"} <= set(_names(board))
     _archive_refused(board, "alt")

@@ -245,7 +245,7 @@ def test_verdict_attachment_appears_in_task_detail(http_board):
     from conftest import REVIEWER
 
     task, claim = http_board.start()
-    commit = "a1b2c30"
+    commit = http_board.make_commit("Change with attached findings")
     review = http_board.ok("POST", f"/tasks/{task}/review/request", as_agent=BUILDER,
                            body={"claim_id": claim, "commit": commit})
     with closing(Store(http_board.database, clock=http_board.clock)) as store:
@@ -307,7 +307,7 @@ def test_metadata_queries_follow_the_bounded_scoped_event_windows(http_board, at
             batches = [json.loads(line.split("json_each('", 1)[1].split("')", 1)[0]) for line in attachment_queries]
             assert [len(batch) for batch in batches] == expected
             assert [key for batch in batches for key in batch] == [key for key, _ in rows]
-        rows, sql = _traced(db, lambda: read_activity(db, Boards(frozenset({"elsewhere"})), limit=50))
+        rows, sql = _traced(db, lambda: read_activity(db, Boards(frozenset({"elsewhere"})), limit=50, now=100))
         assert rows == []
         assert all("FROM attachments" not in line for line in sql)
 

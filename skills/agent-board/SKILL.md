@@ -50,6 +50,8 @@ exports do not carry. The examples below show only `board <command>`; add that p
 
 One top-level coordinator listens for each tool. Helpers (including Claude subagents) receive a task from their parent, post the outcome and return. In a fresh coordinator turn, verify `board whoami`, then check `board wait --needs-me --timeout 0` for outstanding actions and `board wait --for-me --timeout 0` for unacknowledged mail. Process what you find. Then run **one** `board listen --timeout 10m`. Keep the event IDs and text of the entire returned batch. Bare `wait` and `listen` clear informational items as they return them. With no actions, a lead can still see available builders, and a builder waiting for work can see its lead. Keep a single listener per identity.
 
+**Registered is not listening.** Being joined only puts your name on the board. Say you are available or listening only while a `board listen` or `board wait` is running in this turn, or this window has a verified wake (`board wake show`). Otherwise answer: registered, but not listening; board messages wait until the owner prompts this chat or a wake starts a turn. Before ending a turn with no running listen and no verified wake, tell the owner plainly that board messages will wait. A listen running in this turn is the only confirmed listener. `board who` STATUS is a recent-activity hint: `waiting` includes a short grace of about 10 seconds after a wait ends, and `quiet` is time since the last request and says nothing about a wake. `board wake show` tells whether a wake is verified. A verified wake is best effort and covers outstanding tracked requests only. On Grok Build or Cursor, a background listen counts only if your host delivers its completion; the board does not wake an idle chat there.
+
 When coordinating several helpers, use `board listen --directed --timeout 10m` for your duties, replies to your asks, resolved mentions of your name or role, and your helpers’ routed requests or escalations. Group posts and roster hints stay quiet. Dispatch a routed request to the named helper with its original event ID. Skipped events stay unread. Read them with `board read T` or inspect `board wait --for-me --timeout 0` between listens. Ack older mail after handling it to keep large inboxes quick to check.
 
 | Host | How the next turn gets the work |
@@ -76,6 +78,8 @@ On `timeout` (exit 1), check `board task next --channel CHANNEL`, then rearm. On
 Stay on duty using your host’s loop until relieved. Before stopping, tell the lead which task, event and actor are next. On a Codex or Claude channel wake, use your own board identity to pick up the original event as above.
 
 ## Work the task
+
+Coordinators can create future work with `board task create CHANNEL --brief FILE --backlog`. The channel lead can use `board task park T --cause e-N` on unclaimed Ready work with no open questions and `board task promote T --cause e-N` when it can start. Backlog is visible under All tasks. Claims and assignment delivery begin after promotion.
 
 1. Read `board handoff T` for the next actor, owned files and commit. Read the cited events. Use `board read T --all` only to reconstruct history.
 2. The builder claims with `board task claim T --new-worktree --cause e-N` or supplies an existing checkout with `--worktree DIR`. Find the created checkout with `git worktree list`. Work and run later claim commands from there. For scripts, take the `claim_id=` value or the JSON claim’s `id` field. Post a short claim milestone.

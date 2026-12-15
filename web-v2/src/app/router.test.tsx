@@ -157,3 +157,40 @@ describe("navigation", () => {
     expect(fireEvent.click(link)).toBe(false);
   });
 });
+
+describe("Activity and All tasks routes (owner page v2)", () => {
+  it("parses /activity and /all as their own views", () => {
+    expect(parseRoute("/activity", "")).toMatchObject({ view: "activity", taskId: null });
+    expect(parseRoute("/all", "")).toMatchObject({ view: "all", taskId: null });
+    expect(matchPath("/activity/x")).toBeNull();
+    expect(matchPath("/all/x")).toBeNull();
+  });
+
+  it("keeps the All tasks filter, query and sort as the view's own query", () => {
+    const route = parseRoute("/all", "?group=stuck&q=wake&sort=updated&board=board");
+    expect(route).toMatchObject({ view: "all", board: "board", viewQuery: "group=stuck&q=wake&sort=updated" });
+    expect(viewRouteOf(route).search.get("group")).toBe("stuck");
+    expect(routeUrl(route)).toBe("/all?board=board&group=stuck&q=wake&sort=updated");
+  });
+
+  it("writes the two paths", () => {
+    expect(routeUrl({ view: "activity" })).toBe("/activity");
+    expect(routeUrl({ view: "all" })).toBe("/all");
+    expect(routeUrl({ view: "all", viewQuery: "group=needs_you" })).toBe("/all?group=needs_you");
+  });
+
+  it("lets a view navigate to /activity and /all", () => {
+    window.history.replaceState(null, "", "/tasks/T1");
+    viewRouteOf(parseRoute("/tasks/T1", "")).navigate({ path: "/all" });
+    expect(window.location.pathname).toBe("/all");
+    viewRouteOf(parseRoute("/all", "")).navigate({ path: "/activity" });
+    expect(window.location.pathname).toBe("/activity");
+  });
+});
+
+it("keeps a board id up to the server's 16 KiB of UTF-8 and drops a longer one", () => {
+  const long = "é".repeat(8192);
+  expect(parseRoute("/all", `?board=${"b".repeat(65)}`).board).toBe("b".repeat(65));
+  expect(parseRoute("/all", `?board=${encodeURIComponent(long)}`).board).toBe(long);
+  expect(parseRoute("/all", `?board=${encodeURIComponent(long + "x")}`).board).toBeNull();
+});

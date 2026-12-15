@@ -82,7 +82,7 @@ def test_relayed_yes_closes_exact_commit_without_a_verdict(one_tool, tmp_path):
 
 @pytest.mark.parametrize(("case", "reason"), [
     ("no", "signoff_not_yes"), ("conditional", "signoff_not_yes"), ("other_task", "cause_other_task"),
-    ("wrong_commit", "signoff_commit_mismatch"), ("prefix", "signoff_commit_mismatch"),
+    ("wrong_commit", "signoff_commit_mismatch"), ("prefix", "commit_full_id_required"),
     ("unrelated_question", "signoff_commit_mismatch"), ("non_owner", "signoff_not_owner"),
 ])
 def test_declines_invalid_signoff_without_changing_task(one_tool, case, reason):
@@ -177,7 +177,7 @@ def test_sha1_length_prefix_cannot_sign_a_sha256_commit(tmp_path):
         _, answer = _decision(store, task, commit=actual[:40])
         with pytest.raises(BoardError) as refused:
             store.mark_done(COORDINATOR, task, merged=actual[:40], cause=answer.id)
-        assert refused.value.details.get("why") == "signoff_commit_mismatch"
+        assert refused.value.details.get("why") == "signoff_commit_unavailable"
         _, answer = _decision(store, task, commit=actual)
         assert store.mark_done(COORDINATOR, task, merged=actual, cause=answer.id).data["merged_commit"] == actual
 

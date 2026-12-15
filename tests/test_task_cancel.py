@@ -82,10 +82,10 @@ def test_own_team_coordinator_cannot_move_answer_decision_or_mark_done(board):
     with pytest.raises(NotAllowed):
         store.decision_answer(REVIEWER, decision, "overall")
     store.decision_answer(COORDINATOR, decision, "overall")
-    request = store.review_request(BUILDER, task, claim.id, "abcdef0")
-    passed = store.verdict(REVIEWER, task, "abcdef0", "pass", "", cause=request.id)
+    request = store.review_request(BUILDER, task, claim.id, "c" * 40)
+    passed = store.verdict(REVIEWER, task, "c" * 40, "pass", "", cause=request.id)
     with pytest.raises(NotAllowed):
-        store.mark_done(REVIEWER, task, merged="abcdef1", cause=passed.id)
+        store.mark_done(REVIEWER, task, merged="d" * 40, cause=passed.id)
 
 
 @pytest.mark.parametrize("reason, error", [
@@ -171,7 +171,7 @@ def test_cancel_ends_claim_and_notifies_holder_once(board, monkeypatch):
 def test_cancel_closes_review_pickup_and_cancels_its_reserved_wake(board):
     store = board.store
     task, claim = board.start()
-    request = store.review_request(BUILDER, task, claim.id, "abc1234")
+    request = store.review_request(BUILDER, task, claim.id, "a" * 40)
     with store._write() as now:
         pickup = store._db.execute(
             "SELECT id,closed_at,wake_due FROM pickups WHERE request_id=?", (int(request.id[2:]),),
@@ -195,7 +195,7 @@ def test_cancel_closes_review_pickup_and_cancels_its_reserved_wake(board):
 def test_cancel_rolls_back_claim_and_events_if_cancel_event_write_fails(board, monkeypatch):
     store = board.store
     task, claim = board.start()
-    request = store.review_request(BUILDER, task, claim.id, "abc1234")
+    request = store.review_request(BUILDER, task, claim.id, "a" * 40)
     claim = store.claim_status(BUILDER, task, claim.id)
     writes = []
     ended = []

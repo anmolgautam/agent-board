@@ -1,4 +1,4 @@
-// STUB (T90, S4). The other three screens are mounted for real in `../app.tsx` (S4). What remains:
+// STUBS. The other screens are mounted for real in `../app.tsx`. What remains:
 //   DocsStub      -> DocsTab      from features/docs/docs-page   (T93, e-2620). It must take `{ route }`
 //                    (../view-route.ts) and stop writing history itself; that adapter lands in S4 part 2
 //                    inside features/docs/, after T90 and T93 merge.

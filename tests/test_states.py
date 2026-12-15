@@ -5,6 +5,9 @@ from agent_board.states import STATES, lease_runs, transition
 
 
 TRANSITIONS = [
+    ("ready", "park", None, "backlog"),
+    ("backlog", "promote", None, "ready"),
+    ("backlog", "cancel", None, "cancelled"),
     ("ready", "claim", None, "building"),
     ("ready", "decision_ask", None, "blocked_owner"),
     ("building", "review_request", None, "in_review"),
@@ -35,7 +38,7 @@ def test_transitions(state, action, resume, expected):
 
 @pytest.mark.parametrize("state,action", [
     (state, action) for state in STATES
-    for action in ["claim", "review_request", "decision_ask", "decision_answer", "expire", "findings", "pass", "mark_done", "takeover", "unknown"]
+    for action in ["claim", "review_request", "decision_ask", "decision_answer", "expire", "findings", "pass", "mark_done", "takeover", "park", "promote", "unknown"]
     if (state, action) not in {(s, a) for s, a, _, _ in TRANSITIONS}
 ])
 def test_refused_transitions(state, action):

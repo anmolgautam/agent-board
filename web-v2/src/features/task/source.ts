@@ -9,9 +9,9 @@ export interface TaskUpdate {
 }
 
 /**
- * The seam between the task screen and its data. The T88 hooks replace this
- * adapter without touching the screen: `load` is the REST read (task detail plus
- * events), `subscribe` is the invalidation stream.
+ * The seam between the task screen and its data. The shell supplies it over the data
+ * layer's task detail and thread reads: `load` is the first complete read, `subscribe`
+ * delivers newer reads. Tests and the preview use the fixture source below.
  */
 export interface TaskSource {
   load(taskId: string): Promise<TaskSnapshot | null>;

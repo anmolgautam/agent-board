@@ -22,6 +22,7 @@ _REQUEST_KINDS = {
     "task.create": "assignment",
     "task.assign": "assignment",
     "task.move": "assignment",
+    "task.promoted": "assignment",
 }
 
 

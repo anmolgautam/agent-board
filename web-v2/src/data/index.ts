@@ -1,7 +1,7 @@
 export { ApiError, createFetchAdapter } from "./adapters";
 export { createFixtureAdapter } from "./fixtures";
 export {
-  DataProvider, useActivity, useBoards, useOverview, usePending, usePresence, useStreamStatus,
+  DataProvider, useActivity, useBoards, useLane, useOverview, usePending, usePresence, useStreamStatus,
   useTaskDetail, useTasks, useThread, type ReadResult,
 } from "./hooks";
 export type { StreamStatus } from "./stream-types";

@@ -61,6 +61,8 @@ def ask(
             return store_attachments.replay(store, saved, attachments)
         if task["state"] == "cancelled":
             raise InvalidTransition("A cancelled task cannot receive a new question")
+        if task["state"] == "backlog":
+            raise InvalidTransition("Move the task to Ready before asking a question", state="backlog", action="question_ask")
         route, route_name, recipient = question_route(store, task["channel"], actor, name)
         count = store._db.execute(
             "SELECT COUNT(*) FROM questions WHERE thread_id = ? AND answer_event_id IS NULL", (task["id"],),

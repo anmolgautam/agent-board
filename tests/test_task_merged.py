@@ -78,7 +78,7 @@ def test_merge_commit_closes_task_and_releases_files_immediately(reviewed_repo, 
         _reserve(store)
 
     monkeypatch.chdir(tmp_path)
-    event = store.mark_merged(COORDINATOR, task, merge_sha=merged[:12].upper())
+    event = store.mark_merged(COORDINATOR, task, merge_sha=merged.upper())
     assert (event.type, event.state, event.author, event.cause) == ("task.done", "done", COORDINATOR, passed.id)
     assert event.data["merged_commit"] == merged
     assert event in store.inbox(BUILDER)
@@ -143,13 +143,13 @@ def test_merge_falls_back_to_local_integration_branch(reviewed_repo, fallback):
 def test_manual_and_verified_merge_repeat_across_spellings(reviewed_repo, manual_first):
     store, _, repo, _, head, task, _, passed = reviewed_repo
     merged = _merge_into_main(repo, head)
-    abbreviated = merged[:12].upper()
+    uppercase = merged.upper()
     if manual_first:
-        first = store.mark_done(COORDINATOR, task, merged=abbreviated, cause=passed.id)
+        first = store.mark_done(COORDINATOR, task, merged=uppercase, cause=passed.id)
         replay = store.mark_merged(COORDINATOR, task, merge_sha=merged)
     else:
         first = store.mark_merged(COORDINATOR, task, merge_sha=merged)
-        replay = store.mark_done(COORDINATOR, task, merged=abbreviated, cause=passed.id)
+        replay = store.mark_done(COORDINATOR, task, merged=uppercase, cause=passed.id)
 
     assert replay == first
     basis = "lead_recorded" if manual_first else "merge_verified"
@@ -171,7 +171,7 @@ def test_merge_fails_without_local_commit_ancestry(reviewed_repo, tmp_path, sour
     elif source == "replace_ref":
         _git(repo, "replace", sibling, _commit(repo, "replacement", head))
     elif source == "hex_ref":
-        supplied = "deadbeef"
+        supplied = "deadbeef" + "0" * 32
         _git(repo, "update-ref", f"refs/heads/{supplied}", head)
     elif source == "tree":
         supplied = _git(repo, "rev-parse", "HEAD^{tree}")
@@ -180,8 +180,12 @@ def test_merge_fails_without_local_commit_ancestry(reviewed_repo, tmp_path, sour
              "tag", "-a", "-m", "review tag", "review-tag", head)
         supplied = _git(repo, "rev-parse", "review-tag")
 
-    with pytest.raises(InvalidInput, match="Cannot verify merge ancestry") as refusal:
+    with pytest.raises(InvalidInput) as refusal:
         store.mark_merged(COORDINATOR, task, merge_sha=supplied)
+    if source in {"sibling", "replace_ref"}:
+        assert str(refusal.value) == "Cannot verify merge ancestry in the attached repository"
+    else:
+        assert refusal.value.details.get("why") == "commit_unavailable"
     assert supplied not in str(refusal.value)
     assert store.handoff(BUILDER, task).state == "passed_review"
     with pytest.raises(FilesOverlap):
@@ -190,10 +194,11 @@ def test_merge_fails_without_local_commit_ancestry(reviewed_repo, tmp_path, sour
 
 def test_verified_merge_requires_a_bound_repo_but_legacy_done_still_works(board):
     task, claim = board.start()
-    passed = _pass(board.store, task, claim, "abcdef1")
+    reviewed, merged = "ab" * 20, "cd" * 20
+    passed = _pass(board.store, task, claim, reviewed)
     with pytest.raises(WrongRepo):
-        board.store.mark_merged(COORDINATOR, task, merge_sha="abcdef2")
-    assert board.store.mark_done(COORDINATOR, task, merged="abcdef2", cause=passed.id).state == "done"
+        board.store.mark_merged(COORDINATOR, task, merge_sha=merged)
+    assert board.store.mark_done(COORDINATOR, task, merged=merged, cause=passed.id).state == "done"
 
 
 def test_only_host_lead_may_record_merge(reviewed_repo, monkeypatch):
@@ -285,8 +290,9 @@ def test_only_one_distinct_merge_wins_across_processes(reviewed_repo):
 
 def test_merge_preflight_honors_expired_deadline(reviewed_repo):
     store, _, _, _, head, task, _, _ = reviewed_repo
-    with pytest.raises(InvalidInput, match="Cannot verify merge ancestry"):
+    with pytest.raises(InvalidInput) as refusal:
         store.mark_merged(COORDINATOR, task, merge_sha=head, deadline=monotonic() - 1)
+    assert refusal.value.details.get("why") == "commit_unavailable"
     assert store.handoff(BUILDER, task).state == "passed_review"
 
 

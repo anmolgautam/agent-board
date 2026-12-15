@@ -48,13 +48,14 @@ def test_tasks_lists_member_channels_with_counts(http_board, cli, tmp_path):
 
 
 def test_tasks_filters_before_limit_and_does_not_persist_expiry(http_board, cli):
+    commit = http_board.make_commit("Completed change")
     with closing(Store(http_board.database, clock=http_board.clock)) as store:
         ready = [store.create_task(COORDINATOR, CHANNEL, f"Ready {i}").task_id for i in range(50)]
         done = store.create_task(COORDINATOR, CHANNEL, "Finished", builder=BUILDER, reviewer=REVIEWER).task_id
         claim = store.claim(BUILDER, done, worktree=cli.worktree)
-        request = store.review_request(BUILDER, done, claim.id, "a1b2c30")
-        passed = store.verdict(REVIEWER, done, "a1b2c30", "pass", "Looks good", cause=request.id)
-        store.mark_done(COORDINATOR, done, merged="a1b2c30", cause=passed.id)
+        request = store.review_request(BUILDER, done, claim.id, commit)
+        passed = store.verdict(REVIEWER, done, commit, "pass", "Looks good", cause=request.id)
+        store.mark_done(COORDINATOR, done, merged=commit, cause=passed.id)
         expiring = store.create_task(COORDINATOR, CHANNEL, "Expiring").task_id
         live = store.claim(BUILDER, expiring, worktree=cli.worktree)
 

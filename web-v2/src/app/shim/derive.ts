@@ -1,6 +1,7 @@
 // Pure mapping from T88 read shapes to the shell's shim shapes. No hooks, no fetching.
 import type { IconName } from "../../components/icon";
 import type { PendingItem, PresenceItem, PublicEvent, TaskCounts, TaskState, TaskSummary } from "../../data";
+import { ellipsize } from "../../lib/utils";
 import type { Burst, NeedsYou, Person, QuietEntry, Space, TaskGroup, TaskItem, Tone, WhoEntry } from "./types";
 
 export const GROUPS: readonly { key: TaskState; label: string; icon: IconName; tone: Tone; collapsed: boolean }[] = [
@@ -10,12 +11,13 @@ export const GROUPS: readonly { key: TaskState; label: string; icon: IconName; t
   { key: "in_review", label: "In review", icon: "eye", tone: "muted", collapsed: false },
   { key: "passed_review", label: "Passed review", icon: "check", tone: "pass", collapsed: false },
   { key: "ready", label: "Ready", icon: "circle", tone: "muted", collapsed: true },
+  { key: "backlog", label: "Backlog", icon: "circle", tone: "muted", collapsed: true },
   { key: "stale", label: "Stale", icon: "clock", tone: "muted", collapsed: true },
   { key: "done", label: "Done", icon: "check", tone: "muted", collapsed: true },
   { key: "cancelled", label: "Cancelled", icon: "circle", tone: "muted", collapsed: true },
 ];
 
-const TERMINAL: readonly TaskState[] = ["done", "cancelled"];
+const OUTSIDE_OPEN: readonly TaskState[] = ["backlog", "done", "cancelled"];
 const TEXT_LIMIT = 160;
 
 import { slotOf } from "../../lib/agent-colour";
@@ -60,7 +62,7 @@ export function groupsFrom(counts: TaskCounts | undefined, pages: Record<string,
 
 /** The only space the API has: everything. `open` is a lower bound when a counted state is capped. */
 export function allSpace(counts: TaskCounts | undefined): Space {
-  const open = (Object.entries(counts ?? {}) as [TaskState, { count: number; capped: boolean }][]).filter(([state]) => !TERMINAL.includes(state));
+  const open = (Object.entries(counts ?? {}) as [TaskState, { count: number; capped: boolean }][]).filter(([state]) => !OUTSIDE_OPEN.includes(state));
   return {
     id: "all",
     name: "All spaces",
@@ -78,7 +80,7 @@ function timeOf(value: string): string {
 }
 
 function clip(text: string): string {
-  return text.length > TEXT_LIMIT ? `${text.slice(0, TEXT_LIMIT - 1)}…` : text;
+  return text.length > TEXT_LIMIT ? ellipsize(text.slice(0, TEXT_LIMIT - 1)) : text;
 }
 
 function short(commit: string): string {

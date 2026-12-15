@@ -4,15 +4,17 @@ import { TaskLink } from "./task-link";
 
 // Preserve literal URLs and code while decorating references in plain board prose.
 const tokens =
-  /`+[^`]*`+|https?:\/\/[^\s]+|(?<![\w@])@(team:[\w-]+|[a-z0-9][\w-]*)|(?<![\w/@-])([\w-]+)/gi;
+  /`+[^`]*`+|https?:\/\/[^\s]+|(?<![\p{L}\p{M}\p{N}_@])@(team:[\w-]+|[a-z0-9][\w-]*)|(?<![\w/@-])([\w-]+)/giu;
 export function BoardText({
   text,
   inline,
+  mentionsOnly = false,
   limit = text.length,
   names = [],
 }: {
   text: string;
   inline?: boolean;
+  mentionsOnly?: boolean;
   limit?: number;
   names?: readonly (string | null)[];
 }) {
@@ -22,7 +24,10 @@ export function BoardText({
     if (parts.length >= 2 * limit) break;
     const key = m.index;
     let part: ReactNode;
-    if (m[1]) part = <AgentName key={key} name={m[1]} mention />;
+    if (m[1]) {
+      const chip = m[1].toLowerCase() === "owner" ? "feed-mention feed-mention-owner" : "feed-mention";
+      part = <AgentName key={key} name={m[1]} mention className={mentionsOnly ? chip : undefined} />;
+    } else if (mentionsOnly) continue;
     else if (m[2] && /^T\d+$/.test(m[2]))
       part = <TaskLink key={key} id={m[2]} inline={inline} />;
     else if (m[2] && names.includes(m[2]))

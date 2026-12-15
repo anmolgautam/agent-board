@@ -74,10 +74,12 @@ def test_frozen_acceptance_full_flow(http_board, tmp_path, worker_first):
         assert "owner, relayed by claude-lead" in read.stdout
         command(lead, tmp_path, "answer", ask["data"]["question_id"], "Keep four.", "--cause", reply["id"])
         command(lead, tmp_path, "task", "assign", task, "--reviewer", "claude-lead")
-        request = command(worker, root, "review", "request", task, "--commit", "a1b2c30", "--cause", reply["id"])
-        passed = command(lead, tmp_path, "review", "verdict", task, "--commit", "a1b2c30",
+        commit = http_board.make_commit("Change ready for review")
+        request = command(worker, root, "review", "request", task, "--commit", commit, "--cause", reply["id"])
+        passed = command(lead, tmp_path, "review", "verdict", task, "--commit", commit,
                          "--cause", request["id"], "pass", "Verified")
-        done = command(lead, tmp_path, "task", "done", task, "--merged", "a1b2c31", "--cause", passed["id"])
+        merged = http_board.make_commit("Merge the change", parent=commit)
+        done = command(lead, tmp_path, "task", "done", task, "--merged", merged, "--cause", passed["id"])
         assert done["state"] == "done"
         assert not (Paths().claims / "codex-builder" / f"{task}.json").exists()
         assert command(worker, tmp_path, "whoami")["saved_claims"] == {}

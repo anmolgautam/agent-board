@@ -1,5 +1,6 @@
 """Public task and event resources."""
 
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
 import json
@@ -10,7 +11,8 @@ from typing import Annotated, Literal, cast, get_args
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ..errors import NotFound, TooLarge
+from ..activity import Activity, TaskRow, read_activity as read_live_activity
+from ..errors import Busy, NotFound, TooLarge
 from ..states import is_closed
 from ..store_attachments import MAX_FILES, metadata
 from ..store_common import MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES, MAX_PAGE_SIZE, MAX_QUESTION_BYTES, _check_sequence, _check_text, _id_number, _optional_event_id
@@ -19,12 +21,40 @@ from ..store_threads import AllBoards, BoardScope, Boards, read_closure
 from .context import OwnerContext, reject_query
 from .errors import ApiError
 from .pagination import BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
+from .review_landing import LandingEvidence, prove_landing
+from .review_trail import ReviewTrail, read_review_trail
 from .scope import board_scope_clause, require_board
 
 TaskState = Literal[
-    "ready", "building", "blocked_owner", "in_review", "fixing", "stale",
+    "ready", "backlog", "building", "blocked_owner", "in_review", "fixing", "stale",
     "passed_review", "done", "cancelled",
 ]
+
+
+class LiveActivity(BaseModel):
+    """What one agent is doing now on a task, from claims, slots and review pickups."""
+
+    agent: str
+    phrase: str
+    source: Literal["slot", "review", "run", "claim"]
+    freshness: Literal["active", "waiting", "quiet"]
+    since: datetime | None
+
+
+def live_fields(activity: Activity) -> LiveActivity:
+    """Project one derived activity onto the wire shape."""
+    return LiveActivity(
+        agent=activity.agent, phrase=activity.phrase, source=activity.source, freshness=activity.freshness,
+        since=datetime.fromtimestamp(activity.since, UTC) if activity.since is not None else None,
+    )
+
+
+def attach_activity(db: sqlite3.Connection, summaries: list["TaskSummary"], now: float) -> None:
+    """Fill `activity` on a bounded page of summaries with one batched read."""
+    rows = [TaskRow(_id_number(task.id, "T"), task.state, task.builder, task.reviewer) for task in summaries]
+    found = read_live_activity(db, rows, now)
+    for task, row in zip(summaries, rows, strict=True):
+        task.activity = [live_fields(activity) for activity in found.get(row.task_id, [])]
 
 
 class TaskSummary(BaseModel):
@@ -38,6 +68,10 @@ class TaskSummary(BaseModel):
     reviewer: str | None
     latest_event_id: str | None
     latest_event_at: datetime | None
+    task_group: str | None = None
+    merged_commit: str | None = None
+    owner_next: bool = False
+    activity: list[LiveActivity] = Field(default_factory=list, max_length=2)
 
 
 class PublicPayload(BaseModel):
@@ -174,6 +208,10 @@ class EventFields(BaseModel):
     board: str
     task_id: str | None
     cause_id: str | None
+    task_title: str | None = None
+    task_state: TaskState | None = None
+    task_group: str | None = None
+    owner_next: bool | None = None
     attachments: list[EventAttachment] = Field(default_factory=list, max_length=MAX_FILES, exclude_if=lambda items: not items)
 
 
@@ -284,7 +322,7 @@ class TaskDoneEvent(EventFields):
 
 SystemKind = Literal[
     "claim", "claim.lost", "claim.reclaimed", "coordinator.replaced", "lead.replaced",
-    "pickup", "pickup.nudge", "state.stale", "takeover", "team.replaced", "unknown",
+    "pickup", "pickup.nudge", "state.stale", "takeover", "task.parked", "task.promoted", "team.replaced", "unknown",
 ]
 
 
@@ -321,20 +359,17 @@ class TaskDetail(TaskSummary):
     current_verdict: VerdictEvent | None
     open_findings: list[VerdictEvent]
     open_decisions: list[OpenDecision]
+    review_trail: ReviewTrail | None
 
 
 class TaskPage(Page[TaskSummary]):
     """A descending page of visible tasks."""
 
+    group_counts: dict[str, int] | None = Field(default=None, exclude_if=lambda counts: counts is None)
+
 
 class EventPage(Page[EventItem]):
     """A full-item page of visible public events."""
-
-
-class TaskQuery(BoardPageQuery):
-    """Task filters and page parameters."""
-
-    state: TaskState | None = None
 
 
 router = APIRouter()
@@ -342,26 +377,14 @@ router = APIRouter()
 TaskId = Annotated[str, Path(max_length=20)]
 
 
-@router.get("/tasks", operation_id="listTasks")
-async def list_tasks(context: OwnerContext, query: Annotated[TaskQuery, Query()]) -> TaskPage:
-    """Return visible tasks in descending task ID order."""
-    key, sign = context.cursors.page(
-        scope=context.scope, endpoint="tasks", filters={"board": query.board, "state": query.state},
-        direction="desc", before=query.before, key_type=int,
-    )
-
-    def project(db: sqlite3.Connection) -> list[tuple[int, TaskSummary]]:
-        require_board(db, context.scope, query.board)
-        return read_tasks(db, context.scope, board=query.board, state=query.state, before=key, limit=query.limit + 1, now=context.now)
-
-    rows = await context.read(project)
-    return fit_page(rows, limit=query.limit, cursor_for=lambda item: sign(item[0]), build=TaskPage.from_rows)
-
-
 @router.get("/tasks/{task_id}", operation_id="getTask", dependencies=[Depends(reject_query)])
 async def get_task(context: OwnerContext, task_id: TaskId) -> TaskDetail:
     """Return the visible task's current public handoff."""
-    result = await context.read(lambda db: read_task_detail(db, context.scope, task_id, now=context.now))
+    result, evidence = await context.read(lambda db: _read_task_detail(db, context.scope, task_id, now=context.now))
+    if evidence is not None and result.review_trail is not None:
+        with suppress(Busy):
+            result.review_trail.landing.status = await context.compute(lambda: prove_landing(evidence))
+        context.validate()
     if len(result.model_dump_json().encode("utf-8")) > RESPONSE_BYTE_BUDGET:
         raise ApiError("response_too_large")
     return result
@@ -393,7 +416,7 @@ async def list_activity(context: OwnerContext, query: Annotated[BoardPageQuery, 
 
     def project(db: sqlite3.Connection) -> list[tuple[int, EventItem]]:
         require_board(db, context.scope, query.board)
-        return read_activity(db, context.scope, board=query.board, before=key, limit=query.limit + 1)
+        return read_activity(db, context.scope, board=query.board, before=key, limit=query.limit + 1, now=context.now)
 
     rows = await context.read(project)
     return fit_page(rows, limit=query.limit, cursor_for=lambda item: sign(item[0]), build=EventPage.from_rows)
@@ -434,16 +457,27 @@ _EVENT_COLUMNS = f"""
     e.id, e.thread_id, e.type, e.created_at, e.author, c.id AS cause,
     {_payload_projection()} AS payload
 """
-_TASK_COLUMNS = """
-    t.id, t.channel, t.builder, t.reviewer,
+_TASK_STATE = """
     CASE WHEN t.state IN ('building', 'fixing') AND cl.lease_until <= ?
-         THEN 'stale' ELSE t.state END AS visible_state
+         THEN 'stale' ELSE t.state END
 """
-_TASK_BRIEF = """
+_OPEN_DECISION = """
+    t.state NOT IN ('backlog', 'done', 'cancelled') AND EXISTS (
+        SELECT 1 FROM decisions AS d
+        WHERE d.task_id=t.id AND d.answer_event_id IS NULL AND d.ask_event_id IS NOT NULL
+    )
+"""
+_TASK_COLUMNS = f"""
+    t.id, t.channel, t.builder, t.reviewer, t.task_group, t.merged_commit, {_TASK_STATE} AS visible_state,
+    {_OPEN_DECISION} AS owner_next
+"""
+_BRIEF_TEXT = """
     COALESCE((SELECT CASE WHEN json_valid(data) THEN
          CASE WHEN json_type(data, '$.text') = 'text' THEN json_extract(data, '$.text') END
-     END FROM events WHERE thread_id=t.id AND type='task.create' ORDER BY id LIMIT 1), '') AS brief,
-    latest_event.id AS latest, latest_event.created_at AS latest_at
+     END FROM events WHERE thread_id=t.id AND type='task.create' ORDER BY id LIMIT 1), '')
+"""
+_TASK_BRIEF = f"""
+    {_BRIEF_TEXT} AS brief, latest_event.id AS latest, latest_event.created_at AS latest_at
 """
 _LATEST_JOIN = """LEFT JOIN events latest_event ON latest_event.id=(
     SELECT id FROM events WHERE thread_id=t.id ORDER BY id DESC LIMIT 1
@@ -470,14 +504,22 @@ def _check_decision(payload: DecisionAskPayload) -> None:
     _check_public_text(payload.question, payload.recommendation, *payload.options)
 
 
-def _task_fields(row: sqlite3.Row) -> TaskSummary:
-    brief: str = row["brief"]
-    _check_public_text(brief, limit=MAX_BRIEF_BYTES)
+def _first_line(brief: str) -> str:
     lines = brief.splitlines()
+    return lines[0] if lines else ""
+
+
+def _title(brief: str) -> str:
+    _check_public_text(brief, limit=MAX_BRIEF_BYTES)
+    return _first_line(brief)
+
+
+def _task_fields(row: sqlite3.Row, *, title_limit: int | None = None) -> TaskSummary:
     return TaskSummary(
-        id=f"T{row['id']}", title=lines[0] if lines else "", board=row["channel"], state=row["visible_state"],
+        id=f"T{row['id']}", title=_title(row["brief"])[:title_limit], board=row["channel"], state=row["visible_state"],
         builder=row["builder"], reviewer=row["reviewer"], latest_event_id=_optional_event_id(row["latest"]),
         latest_event_at=datetime.fromtimestamp(row["latest_at"], UTC) if row["latest_at"] is not None else None,
+        task_group=row["task_group"], merged_commit=row["merged_commit"], owner_next=bool(row["owner_next"]),
     )
 
 
@@ -583,11 +625,19 @@ def read_task_detail(
     db: sqlite3.Connection, scope: BoardScope, task_id: str, *, now: float,
 ) -> TaskDetail:
     """Return a visible task's public handoff without changing expired claims."""
+    detail, _ = _read_task_detail(db, scope, task_id, now=now)
+    return detail
+
+
+def _read_task_detail(
+    db: sqlite3.Connection, scope: BoardScope, task_id: str, *, now: float,
+) -> tuple[TaskDetail, LandingEvidence | None]:
     task = _id_number(task_id, "T")
     visible, params = board_scope_clause(scope, "t.channel")
     row = db.execute(
         f"""
-        SELECT {_TASK_COLUMNS}, {_TASK_BRIEF}, channels.lead AS coordinator, req.id AS request, t.merged_commit
+        SELECT {_TASK_COLUMNS}, {_TASK_BRIEF}, channels.lead AS coordinator, req.id AS request,
+               channels.git_dir, channels.branch, t.resume_state
         FROM tasks AS t {_CLAIM_JOIN} {_LATEST_JOIN} JOIN channels ON channels.channel=t.channel
         LEFT JOIN events AS req ON req.id=t.review_request_id AND req.thread_id=t.id AND req.type='review.request'
         WHERE t.id=? AND {visible}
@@ -597,21 +647,28 @@ def read_task_detail(
     if row is None:
         raise NotFound("Unknown task")
     summary = _task_fields(row)
+    attach_activity(db, [summary], now)
     verdict = _read_verdict(db, summary.board, task, row["request"])
     findings = [verdict] if verdict is not None and verdict.payload.result == "findings" and not is_closed(summary.state) else []
-    decisions = _read_decisions(db, task) if summary.state != "cancelled" else []
+    decisions = _read_decisions(db, task) if summary.state not in {"backlog", "cancelled"} else []
     coordinator: str | None = row["coordinator"]
     next_to_act = {
         "ready": summary.builder, "building": summary.builder, "fixing": summary.builder,
         "blocked_owner": coordinator, "in_review": summary.reviewer, "passed_review": coordinator,
     }.get(summary.state)
     basis, recorder = read_closure(db, task, summary.state, row["merged_commit"])
-    return TaskDetail(
+    reviewing = summary.state == "in_review" or (summary.state == "blocked_owner" and row["resume_state"] == "in_review")
+    trail, evidence = read_review_trail(
+        db, task, pending_request=row["request"] if reviewing else None, reviewer=summary.reviewer,
+        done=summary.state == "done", git_dir=row["git_dir"], branch=row["branch"],
+    )
+    detail = TaskDetail(
         **summary.model_dump(), brief=row["brief"], coordinator=coordinator, next_to_act=next_to_act,
         review_request_id=_optional_event_id(row["request"]), current_verdict=verdict,
         open_findings=findings, open_decisions=decisions,
-        close_basis=basis, signoff_recorded_by=recorder,
+        close_basis=basis, signoff_recorded_by=recorder, review_trail=trail,
     )
+    return detail, evidence
 
 
 def _read_verdict(db: sqlite3.Connection, board: str, task: int, request: int | None) -> VerdictEvent | None:
@@ -710,24 +767,35 @@ def _activity_keys(
 
 def read_activity(
     db: sqlite3.Connection, scope: BoardScope, *, board: str | None = None,
-    before: int | None = None, limit: int,
+    before: int | None = None, limit: int, now: float,
 ) -> list[tuple[int, EventItem]]:
-    """Read an exact event-ID keyset from the visible boards."""
+    """Read a bounded event-ID page with available task context."""
     keys_sql, params = _activity_keys(scope, board, before, limit)
-    visible, scope_params = board_scope_clause(scope, "t.channel", board)
+    visible, scope_params = board_scope_clause(scope, "th.channel", board)
     rows = db.execute(
         f"""
         WITH newest AS MATERIALIZED ({keys_sql})
-        SELECT {_EVENT_COLUMNS}, t.channel, t.kind
+        SELECT {_EVENT_COLUMNS}, th.channel, th.kind, t.task_group,
+               {_TASK_STATE} AS visible_state, {_BRIEF_TEXT} AS brief, {_OPEN_DECISION} AS owner_next
         FROM newest CROSS JOIN events AS e ON e.id=newest.id
-        JOIN threads AS t ON t.id=e.thread_id
+        JOIN threads AS th ON th.id=e.thread_id
+        LEFT JOIN tasks AS t ON t.id=th.id AND th.kind='task'
+        {_CLAIM_JOIN}
         LEFT JOIN events AS c ON c.id=e.cause AND c.thread_id=e.thread_id
         WHERE {visible}
         ORDER BY e.id DESC
         """,  # noqa: S608 - Keys, trusted columns and visibility predicate bind request inputs.
-        (*params, *scope_params),
+        (*params, now, *scope_params),
     )
-    events = [(row["id"], _event_fields(row, board=row["channel"], task=row["kind"] == "task")) for row in rows]
+    events = []
+    for row in rows:
+        event = _event_fields(row, board=row["channel"], task=row["kind"] == "task")
+        if row["visible_state"] is not None:
+            event.task_title = _title(row["brief"])
+            event.task_state = row["visible_state"]
+            event.task_group = row["task_group"]
+            event.owner_next = bool(row["owner_next"])
+        events.append((row["id"], event))
     _attach_metadata(db, events)
     return events
 

@@ -1,0 +1,2 @@
+/* PREVIEW ONLY: stand-ins for the views other tasks own. Loaded by preview.tsx, never by the app. */
+.pv-slot { margin: 40px 48px; padding: 24px; border-radius: var(--radius-panel); border: 1px dashed var(--hair-2); color: var(--t3); font: 400 var(--fs-12)/1.5 var(--font-mono); }

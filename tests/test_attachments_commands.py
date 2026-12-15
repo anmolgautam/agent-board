@@ -10,12 +10,15 @@ from agent_board import cli, cli_show, cli_wait
 from agent_board.cli_parser import parser, validate
 
 
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
 @pytest.mark.parametrize(("command", "route", "fields"), [
     (["post", "T1", "Update"], "/tasks/T1/post", {"text": "Update", "claim_id": "c-1"}),
     (["ask", "T1", "reviewer", "Thoughts?"], "/tasks/T1/ask", {"text": "Thoughts?", "target": "reviewer"}),
     (["answer", "Q-1", "Looks good"], "/questions/Q-1/answer", {"text": "Looks good"}),
-    (["review", "verdict", "T1", "--commit", "0123456", "pass", "Checked"], "/tasks/T1/review/verdict",
-     {"commit": "0123456", "result": "pass", "text": "Checked"}),
+    (["review", "verdict", "T1", "--commit", COMMIT, "pass", "Checked"], "/tasks/T1/review/verdict",
+     {"commit": COMMIT, "result": "pass", "text": "Checked"}),
 ])
 def test_attachment_actions_keep_file_order_cause_and_claim(tmp_path, monkeypatch, command, route, fields):
     first = tmp_path / "report.md"
@@ -41,7 +44,7 @@ def test_attachment_actions_keep_file_order_cause_and_claim(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("command", [
-    ["review", "request", "T1", "--commit", "0123456"],
+    ["review", "request", "T1", "--commit", COMMIT],
     ["decision", "answer", "D-1", "--relayed", "Confirmed"],
     ["read", "T1"],
 ])

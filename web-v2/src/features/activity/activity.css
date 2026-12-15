@@ -1,0 +1,79 @@
+/* Activity, built to the approved mock's #activity state. Colours, radii and sizes come from tokens only. */
+.act {
+  max-width: var(--feed-list-width);
+  margin-inline: auto;
+  padding: 32px 48px 120px;
+  color: var(--t1);
+  font-size: var(--fs-13);
+  line-height: 1.45;
+}
+.act .mono { font-size: var(--fs-12); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+
+/* Groups */
+.a-group { padding: 14px 0; border-top: 1px solid var(--hair); }
+.a-group:first-child { border-top: 0; }
+.a-head { display: grid; grid-template-columns: 16px minmax(0, auto) auto 1fr; align-items: center; column-gap: 10px; min-height: 24px; }
+.a-lead { display: inline-grid; place-items: center; width: 16px; height: 16px; color: var(--t3); }
+.a-blank { width: 4px; height: 4px; border-radius: var(--radius-row); background: var(--hair-2); }
+.a-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--t1); }
+a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
+.a-id { color: var(--t3); }
+.a-more {
+  grid-row: 1; grid-column: -2 / -1; justify-self: end; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px;
+  border: 0; border-radius: var(--radius-row); background: none; color: var(--t3);
+  font: inherit; font-size: var(--fs-12); cursor: pointer;
+}
+.a-more:hover { background: var(--s3); color: var(--t2); }
+.a-chev { width: 14px; height: 14px; transition: transform 0.15s; }
+.a-more[aria-expanded="true"] .a-chev { transform: rotate(180deg); }
+
+/* Marks: colour carries meaning only. */
+.a-owner .a-lead { color: var(--owner); }
+.a-stuck .a-lead { color: var(--stuck); }
+.a-talk .a-lead { color: var(--t2); }
+.a-ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Events */
+.a-evs { margin: 0; padding: 0; list-style: none; }
+.a-ev { display: grid; grid-template-columns: var(--feed-avatar-size) minmax(0, 1fr) auto; column-gap: 10px; align-items: center; margin: 8px 0 0 26px; }
+.a-av-sys { color: var(--t3); }
+.a-av-sys .a-ico { width: 12px; height: 12px; }
+.a-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t2); }
+.a-line b { color: var(--t1); font-weight: 600; }
+.a-sha { color: var(--t2); }
+.a-age { color: var(--t3); text-align: right; white-space: nowrap; }
+/* The snippet is the shared Markdown renderer, clamped to two lines; inside a muted snippet every block reads at
+   the snippet's size, so a heading cannot break the clamp height or outshout the row. */
+.a-snip { grid-column: 2 / 4; max-width: 64ch; margin-top: 4px; font-size: var(--fs-13); line-height: 1.5; color: var(--t2); }
+.a-snip .markdown { line-height: inherit; }
+.a-snip .markdown :where(p, h1, h2, h3, h4, h5, h6, ol, ul, blockquote, pre) { margin: 0; }
+.a-snip .markdown .markdown-heading { font-size: inherit; font-weight: 600; color: var(--t2); }
+.a-snip .markdown code { font-size: var(--fs-12); padding: 1px 4px; border-radius: var(--radius-row); color: var(--t1); }
+
+/* End of the list */
+.a-end { margin-top: 32px; font-size: var(--fs-12); color: var(--t3); }
+.a-end-note { margin: 0; }
+.a-link { border: 0; padding: 0; background: none; font: inherit; color: var(--t2); cursor: pointer; text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
+.a-link:hover { color: var(--t1); }
+.a-sentinel { height: 1px; }
+.a-show { display: block; margin: 10px 0 0 60px; font-size: var(--fs-12); }
+.a-stale { margin: 0 0 16px; font-size: var(--fs-12); color: var(--t2); }
+.a-empty { margin: 0; padding: 12px 0; color: var(--t3); }
+
+/* Loading: quiet bars, no spinner. */
+.a-skel { border-radius: var(--radius-row); background: var(--s3); }
+.a-skel-title { width: 46%; height: 12px; margin-left: 26px; }
+.a-skel-line { width: 64%; height: 12px; margin: 12px 0 0 60px; }
+
+@media (max-width: 1023px) {
+  .act { margin-inline: 0; padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
+  .a-head { grid-template-columns: 16px minmax(0, 1fr) auto; }
+  .a-head .a-id { display: none; }
+  .a-ev { margin-left: 0; }
+  .a-show { margin-left: 34px; }
+  .a-skel-title, .a-skel-line { margin-left: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .a-chev { transition: none; }
+}

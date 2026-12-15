@@ -681,7 +681,8 @@ def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
         case "create":
             event = session.client.request("POST", "/tasks", channel=args.channel, brief=_brief(args.brief),
                                            builder=args.builder, reviewer=args.reviewer, owned_files=args.owned_file,
-                                           team=args.team, group=args.group, brief_path=args.brief)
+                                           team=args.team, group=args.group, brief_path=args.brief,
+                                           initial_state="backlog" if args.backlog else None)
             output.show(event, f"{_text(event, 'task_id')} created {_text(event, 'id')}")
         case "next":
             result = session.client.request("GET", "/tasks/next", channel=args.channel)
@@ -693,6 +694,10 @@ def _task(args: argparse.Namespace, session: _Session, output: _Output) -> int:
             output.show(event, cli_claim.assign_line(event))
         case "move":
             event = cli_tasks.move(session, args)
+            output.show(event, _event(event))
+        case "park" | "promote":
+            state = "backlog" if args.action == "park" else "ready"
+            event = session.client.request("POST", f"/tasks/{args.task}/state", state=state, cause=args.cause)
             output.show(event, _event(event))
         case "cancel" | "own":
             event = cli_tasks.own(session, args) if args.action == "own" else cli_tasks.cancel(session, args)

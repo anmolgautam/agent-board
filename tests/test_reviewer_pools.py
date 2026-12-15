@@ -14,7 +14,8 @@ DESK = "claude-desk-2"  # same kind as the reviewer, a different model from the 
 CURSOR = "cursor-desk"
 CODEX_DESK = "codex-desk"  # same model as the builder
 GUEST = "guest-claude"  # stand-in for a guest owner's agent until guest identities exist
-COMMIT = "a1b2c30"
+COMMIT = "a" * 40
+OTHER_COMMIT = "d" * 40
 
 
 def _call(store, actor, method, path, **values):
@@ -328,7 +329,7 @@ def test_lead_accepts_a_delta_a_pool_member_reviewed_in_a_post(review):
     assert BUILDER in accepted["recipients"]
     assert [event.type for event in board.store.read_thread(BUILDER, task, limit=50)].count("verdict") == 0
     assert board.store.handoff(BUILDER, task).state == "passed_review"
-    done = board.store.mark_done(COORDINATOR, task, merged="d4e5f60", cause=accepted["id"])
+    done = board.store.mark_done(COORDINATOR, task, merged=OTHER_COMMIT, cause=accepted["id"])
     assert done.state == "done"
 
 
@@ -343,7 +344,7 @@ def test_accept_refuses_a_commit_that_is_not_the_current_review_request(review):
     board, task, claim = review
     _reviewed_in_post(board, task, claim)
     with pytest.raises(StaleVerdict):
-        _accept(board.store, COORDINATOR, task, commit="d4e5f60")
+        _accept(board.store, COORDINATOR, task, commit=OTHER_COMMIT)
 
 
 def test_accept_refuses_before_any_review_request(board):
@@ -421,16 +422,22 @@ def test_review_authority_is_the_single_gate_for_pools_and_acceptance(review, mo
     monkeypatch.setattr(store_eligibility, "review_authority", refuse)
     with pytest.raises(NotAllowed):
         _pool(board.store, COORDINATOR, task, REVIEWER, DESK)
+    assert calls == [COORDINATOR]
+    calls.clear()
     _request(board, task, claim)
     board.store.post(REVIEWER, task, "reviewed")
     with pytest.raises(NotAllowed):
         _accept(board.store, COORDINATOR, task)
+    # Acceptance checks authority during preflight and again in the write transaction.
     assert calls == [COORDINATOR, COORDINATOR]
 
+    calls.clear()
     monkeypatch.setattr(store_eligibility, "review_authority", lambda db, actor, row: calls.append(actor))
     assert _pool(board.store, GUEST, task, REVIEWER, GUEST)["type"] == "review.pool"
+    assert calls == [GUEST]
+    calls.clear()
     assert _accept(board.store, GUEST, task)["type"] == "review.accept"
-    assert calls[2:] == [GUEST, GUEST]
+    assert calls == [GUEST, GUEST]
 
 
 # Settling a request by a pool member or by acceptance ends the review pickup for the assigned reviewer.
@@ -462,5 +469,5 @@ def test_an_accepted_review_can_record_its_pr_and_close(review):
     accepted = _accept(board.store, COORDINATOR, task)
     pr = board.store.record_pr(BUILDER, task, url="https://github.com/example/board/pull/7", head=COMMIT)
     assert (pr.type, pr.cause, pr.state) == ("pr.opened", accepted["id"], "passed_review")
-    done = board.store.mark_done(COORDINATOR, task, merged="d4e5f60", cause=accepted["id"])
+    done = board.store.mark_done(COORDINATOR, task, merged=OTHER_COMMIT, cause=accepted["id"])
     assert done.state == "done"

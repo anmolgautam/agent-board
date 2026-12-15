@@ -1,126 +1,315 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactElement } from "react";
-import { AppShell } from "../components/app-shell";
-import type { CommandItem } from "../components/command-menu";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { useTaskDetail, type TaskSummary } from "../data";
+import { LaneShell } from "../components/app-shell";
+import { CommandMenu, type CommandItem } from "../components/command-menu";
+import { ThemeToggle } from "../components/theme-toggle";
+import { ActivityView, type ActivityTask } from "../features/activity";
 import { AgentsTab } from "../features/agents";
+import { AllTasksView } from "../features/all-tasks";
+import { allTasksSearch, DEFAULT_QUERY, type GroupFilter } from "../features/all-tasks/query";
 import { DashboardTab } from "../features/dashboard";
-import { MobileNav } from "../features/nav/mobile-nav";
-import { Rail } from "../features/nav/rail";
-import { Topbar } from "../features/nav/topbar";
-import { useTaskKeys } from "../features/nav/use-task-keys";
-import { TaskView } from "../features/task";
-import { phonePane } from "./panes";
-import { navigate, routeUrl, useRoute, viewRouteOf } from "./router";
-import { useWorkspace } from "./shim/use-workspace";
+import { AllClear, type Merge } from "../features/lane/all-clear";
+import { ContextHeader } from "../features/lane/context-header";
+import { Lane, LaneGroups, type GlyphSlot } from "../features/lane/lane";
+import { filterFrom, laneSections, type LaneGroup } from "../features/lane/model";
+import { TabBar } from "../features/lane/tab-bar";
+import { BoardChoices, BoardSwitcher } from "../features/nav/board-switcher";
+import { useRowKeys } from "../features/nav/use-row-keys";
+import { StoryGlyph, TaskView } from "../features/task";
+import { navigate, routeUrl, useRoute, viewRouteOf, type Route } from "./router";
+import { ContentSkeleton, EmptyBoard, ErrorPage, NoBoards, Notice, StaleNotice, TaskPane } from "./states";
 import { DocsStub } from "./stubs/stubs";
-import { Centre } from "./centre";
-import { CentreEmpty, FoldedIssues, IssueStrip, Notice, TaskPane } from "./states";
 import { TaskData } from "./task-source";
+import { useNarrow } from "./use-narrow";
+import { useDayChange, useNow } from "./use-now";
+import { boardlessShell, ShellReads, useBoardList, useShell, type BoardList, type BoardReads, type ShellRead } from "./use-shell";
 import type { ViewRoute } from "./view-route";
+import { workspaceHome } from "./workspace-home";
 
 /**
- * What the shell mounts in the right-hand column. Defaults are the real screens; only the Docs tab is still a marked stub. Every view gets
- * `route` (see `./view-route`): the only way a view reads or changes the URL. A view typed
- * without `route` (T91's `TaskView({ taskId })`) still fits its slot and can ignore it.
+ * What the shell mounts in the content slot. Defaults are the real screens; Docs is a marked stub until its
+ * view lands. Every view gets `route` (see `./view-route`): the only way a view reads or
+ * changes the URL. A view typed without `route` (`ActivityView({ board })`) still fits its slot and ignores it.
  */
 type Mounted = { route: ViewRoute };
 type TabProps = { board?: string; taskHref?: (taskId: string) => string };
 export type Views = {
   TaskView: ComponentType<{ taskId: string } & Mounted>;
   DashboardTab: ComponentType<TabProps & Mounted>;
-  AgentsTab: ComponentType<TabProps & { selectedAgent?: string | null } & Mounted>;
+  AgentsTab: ComponentType<TabProps & { selectedAgent?: string | null; agentHref?: (name: string) => string } & Mounted>;
   DocsTab: ComponentType<Mounted>;
+  /** Owner page v2: the board timeline at `/activity` and the task list at `/all`. */
+  ActivityView: ComponentType<{ board: string; glyph?: (task: ActivityTask) => ReactNode } & Mounted>;
+  AllTasksView: ComponentType<{ board: string; glyph?: (task: TaskSummary) => ReactNode } & Mounted>;
+  /** The five-dot story glyph for lane and All tasks rows; `done` asks for the complete line of a merged task. */
+  glyph?: GlyphSlot;
 };
 
-const DEFAULTS: Views = { TaskView, DashboardTab, AgentsTab, DocsTab: DocsStub };
-export function App({ views }: { views?: Partial<Views> }): ReactElement {
-  const mounted = { ...DEFAULTS, ...views };
-  const route = useRoute();
-  const viewRoute = useMemo(() => viewRouteOf(route), [route]);
-  const { data, loadMore, status, error, issues, retry, retrying } = useWorkspace(route.board, route.space);
-  const boardId = data.board.id;
-  // The last task seen, remembered per board so a board change never carries a stale selection.
-  const [last, setLast] = useState<{ board: string; task: string } | null>(null);
-  useEffect(() => {
-    if (route.taskId) setLast({ board: boardId, task: route.taskId });
-  }, [route.taskId, boardId]);
-  const lastTask = last !== null && last.board === boardId ? last.task : null;
+/** U4's story glyph. Module-level, so every row gets the same function and is not drawn again. */
+const storyGlyph: GlyphSlot = (task, done) => <StoryGlyph state={done ? "done" : task.state} ownerNext={task.owner_next === true} />;
 
-  const selectTask = useCallback((id: string) => navigate({ view: "workspace", taskId: id }, { replace: true }), []);
-  useTaskKeys(route.view === "workspace" ? route.taskId : null, selectTask);
+const DEFAULTS: Views = { TaskView, DashboardTab, AgentsTab, DocsTab: DocsStub, ActivityView, AllTasksView, glyph: storyGlyph };
+
+const TITLES = { activity: "Activity", all: "All tasks", agents: "Agents", dashboard: "Dashboard", docs: "Docs" } as const;
+/** What Activity lists, beside its title. */
+const ACTIVITY_DETAIL = "All tasks, newest first";
+
+/** Task ids in lane order, once each: what the header's previous and next arrows walk. */
+function laneOrder(groups: readonly LaneGroup[] | null): string[] {
+  const ids = (groups === null ? [] : laneSections(groups)).flatMap((section) => section.rows.map((task) => task.id));
+  return [...new Set(ids)];
+}
+
+/**
+ * Today's merges for the all-clear line, from the Merged today preview; `total` is the exact count. The lane
+ * serves no merge time (a task's latest event can be later than its merge), so the line claims none.
+ */
+function mergesOf(groups: readonly LaneGroup[] | null): { merges: Merge[]; total: number } {
+  const merged = groups?.find((group) => group.key === "merged_today");
+  // The preview is newest first; the day line reads oldest to latest.
+  const merges = (merged?.preview ?? []).map((task) => ({ id: task.id, title: task.title, sha: task.merged_commit ?? null, at: null })).reverse();
+  return { merges, total: merged?.count ?? 0 };
+}
+
+/** The board-level failure: what happened and what to do. */
+function BoardError({ shell }: { shell: ShellRead }): ReactElement {
+  const text = shell.lane.offline || shell.offline
+    ? { title: "Board unreachable", detail: "The board did not answer. Check that it is running, then retry." }
+    : { title: "Could not load the board", detail: "The board answered with an error. Retry; if it keeps failing, check the board's log." };
+  return <ErrorPage {...text} onRetry={shell.retry} retrying={shell.retrying} />;
+}
+
+type HomeProps = { shell: ShellRead; route: Route; narrow: boolean; now: Date; glyph?: GlyphSlot };
+
+/** The Workspace with no task open: skeleton, all clear, an empty board, an error, or (phone) the lane as the page. */
+function WorkspaceHome({ shell, route, narrow, now, glyph }: HomeProps): ReactElement {
+  const groups = shell.lane.groups;
+  const needs = groups === null ? null : groups.find((group) => group.key === "needs_you");
+  const home = workspaceHome({ taskId: route.taskId, needs: groups === null ? null : (needs?.count ?? 0), firstNeeds: needs?.preview[0]?.id ?? null, narrow });
+  const open = home.show === "open" ? home.taskId : null;
+  useEffect(() => {
+    // A desktop opens the first task that needs the owner beside the lane: a replace, so Back skips the bare `/`.
+    if (open !== null) navigate({ view: "workspace", taskId: open }, { replace: true });
+  }, [open]);
+  if (shell.status === "error") return <BoardError shell={shell} />;
+  if (shell.status === "none") return <NoBoards onRefresh={shell.refreshBoards} />;
+  if (home.show === "loading" || home.show === "open") return <ContentSkeleton slow />;
+  if (shell.allCount === 0 && shell.board !== null) return <EmptyBoard board={shell.board.id} />;
+  // An empty board and a caught-up one look alike in an all-zero lane: only then wait for the count.
+  const silent = groups !== null && groups.every((group) => group.count === 0);
+  if (home.show === "all_clear" && silent && shell.overview.status === "loading") return <ContentSkeleton slow />;
+  if (home.show === "all_clear") return <AllClear {...mergesOf(groups)} now={now} />;
+  return (
+    <div className="ab-phone-lane">
+      <LaneGroups groups={groups ?? []} selectedTaskId={null} lead={shell.board?.lead ?? ""} now={now} glyph={glyph} />
+    </div>
+  );
+}
+
+function header(route: Route, shell: ShellRead, now: Date, actions: ReactNode): ReactElement {
+  const taskId = route.view === "workspace" ? route.taskId : null;
+  if (taskId !== null) {
+    const order = laneOrder(shell.lane.groups);
+    const at = order.indexOf(taskId);
+    const step = (id: string | undefined) => (id === undefined ? null : () => navigate({ view: "workspace", taskId: id }, { replace: true }));
+    // A task outside the lane previews has no place in lane order: no arrows.
+    const arrows = at === -1 ? {} : { onPrev: step(order[at - 1]), onNext: step(order[at + 1]) };
+    return <ContextHeader title={taskId} mono back {...arrows} actions={actions} />;
+  }
+  if (route.view === "workspace") {
+    return <ContextHeader title="Workspace" detail={now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })} actions={actions} />;
+  }
+  const count = route.view === "all" && shell.allCount !== null ? <span className="ln-mono">{shell.allCount}</span> : undefined;
+  const feedList = route.view === "activity" || route.view === "all";
+  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} centred={feedList} feedList={feedList} />;
+}
+
+/** Where the shell is, for its frame: the route, the screen and the clock. */
+type Place = { route: Route; views: Views; narrow: boolean; now: Date };
+
+/**
+ * The board the shell shows: the URL's; else, on a task, the task's own board; else the first visible one.
+ * `waiting`: a cold task link with no board, whose task has not answered yet (read nothing for a guessed board).
+ * Opening a task while a board is already shown keeps that board until the task answers, so the lane and its
+ * reads stay put; a task on another board then moves the shell there.
+ */
+function useBoardTarget(route: Route, list: BoardList): { board: string | undefined; waiting: boolean } {
+  const taskId = route.view === "workspace" ? route.taskId : null;
+  const implicit = useTaskDetail(taskId !== null && route.board === null ? taskId : undefined);
+  const own = implicit.data?.board;
+  const first = list.boards[0]?.id;
+  const unknown = taskId !== null && route.board === null && own === undefined && implicit.status !== "error";
+  const shown = useRef<string | undefined>(undefined);
+  const waiting = unknown && shown.current === undefined;
+  useEffect(() => {
+    // Carry a task's own board into the URL, so the lane, its links and every tab stay on it. Only when it is
+    // not the default, so a plain task link keeps its URL. A replace: Back skips the bare link.
+    if (taskId === null || route.board !== null || own === undefined || list.status === "loading" || own === first) return;
+    navigate({ view: "workspace", taskId, board: own, viewQuery: route.viewQuery, hash: route.hash }, { replace: true });
+  }, [taskId, route.board, route.viewQuery, route.hash, own, first, list.status]);
+  const board = route.board ?? (unknown ? shown.current : (own ?? first));
+  shown.current = board;
+  return { board, waiting };
+}
+
+export function App({ views }: { views?: Partial<Views> }): ReactElement {
+  const route = useRoute();
+  const list = useBoardList();
+  const target = useBoardTarget(route, list);
+  const [reads, setReads] = useState<BoardReads | null>(null);
+  const scoped = useShell(target.board ?? "", list, reads);
+  const shell = target.board === undefined ? boardlessShell(list, target.waiting) : scoped;
+  const place: Place = { route, views: { ...DEFAULTS, ...views }, narrow: useNarrow(), now: useNow() };
+  // Merged today is the browser's day: a new day reads the lane again.
+  useDayChange(place.now, shell.lane.refresh);
+  return (
+    <>
+      {/* The board-scoped reads mount only once the board is known: nothing is read for a board nobody named. */}
+      {target.board === undefined ? null : <ShellReads board={target.board} onRead={setReads} />}
+      <Frame shell={shell} place={place} />
+    </>
+  );
+}
+
+/** The lane's glyph slot as the list views take it: All tasks rows and Activity rows. */
+type ListGlyphs = { list?: (task: TaskSummary) => ReactNode; activity?: (task: ActivityTask) => ReactNode };
+
+/** An Activity row's task facts as a summary, for the lane's glyph slot (it reads the state and owner flag). */
+function summaryOf(task: ActivityTask, board: string): TaskSummary {
+  return { ...task, board, builder: null, reviewer: null, latest_event_id: null, latest_event_at: null };
+}
+
+/** What the content column shows for the route. */
+function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewRoute: ViewRoute, taskHref: (taskId: string) => string, glyphs: ListGlyphs): ReactNode {
+  const taskId = route.view === "workspace" ? route.taskId : null;
+  const board = shell.board;
+  const { DashboardTab: Dashboard, AgentsTab: Agents, DocsTab: Docs, TaskView: Task, ActivityView: Activity, AllTasksView: AllTasks } = views;
+  // Docs belong to a space, not a board: they never wait for one.
+  if (route.view === "docs") return <Docs route={viewRoute} />;
+  if (taskId !== null && board !== null) {
+    return (
+      <TaskData key={taskId} taskId={taskId}>
+        {(state) => <TaskPane state={state} taskId={taskId}><Task taskId={taskId} route={viewRoute} /></TaskPane>}
+      </TaskData>
+    );
+  }
+  if (route.view === "workspace" && taskId === null) return <WorkspaceHome shell={shell} route={route} narrow={narrow} now={now} glyph={views.glyph} />;
+  // The other views read their own data: they wait only for the board to be known.
+  if (board === null) {
+    if (shell.status === "error") return <BoardError shell={shell} />;
+    return shell.status === "none" ? <NoBoards onRefresh={shell.refreshBoards} /> : <ContentSkeleton slow />;
+  }
+  if (route.view === "activity") return <Activity board={board.id} route={viewRoute} glyph={glyphs.activity} />;
+  if (route.view === "all") return <AllTasks board={board.id} route={viewRoute} glyph={glyphs.list} />;
+  if (route.view === "dashboard") return <Dashboard board={board.id} taskHref={taskHref} route={viewRoute} />;
+  const agentHref = (name: string) => routeUrl({
+    view: "all", viewQuery: new URLSearchParams({ q: name }).toString(), space: route.space, board: route.board,
+  });
+  return <Agents board={board.id} taskHref={taskHref} agentHref={agentHref} selectedAgent={route.agent} route={viewRoute} />;
+}
+
+/** The board-level notices: a lane that failed or is catching up; a task count or board list that could not load. */
+function notices(shell: ShellRead): { lane: ReactNode; count: ReactNode } {
+  const { lane } = shell;
+  let laneNote: ReactNode = null;
+  if (lane.stale && !lane.failed) laneNote = <StaleNotice offline={false} catchingUp updatedAt={lane.updatedAt} onRetry={lane.refresh} retrying={false} />;
+  else if (lane.failed) laneNote = <StaleNotice offline={lane.offline} updatedAt={lane.updatedAt} onRetry={lane.retry} retrying={lane.retrying} />;
+  else if (shell.status === "none") laneNote = <p className="ab-note" data-compact="">No boards</p>;
+  let count: ReactNode = null;
+  // A failed Refresh on No boards keeps the empty answer it had: say the refresh failed, with Retry.
+  if (shell.status === "none" && shell.boardsFailed) {
+    count = <Notice kind="status" compact text="Could not refresh the board list." onRetry={shell.retry} retrying={shell.retrying} />;
+  } else if (shell.overview.status === "error") {
+    count = <Notice kind="status" compact text="Could not load the board's task count." onRetry={shell.overview.retry} retrying={shell.overview.retrying} />;
+  }
+  return { lane: laneNote, count };
+}
+
+function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactElement {
+  const { route, views, narrow, now } = place;
+  const board = shell.board;
+  const groups = shell.lane.groups;
+
+  const openSearch = useCallback(() => document.querySelector<HTMLButtonElement>(".ab-shell [data-command-trigger]")?.click(), []);
+  useRowKeys({ onSearch: openSearch });
 
   const items: CommandItem[] = [
-    ...data.tasks.map((task) => ({ id: task.id, title: task.title, kind: "task" as const })),
-    ...data.agents.map((agent) => ({ id: agent.name, title: agent.name, kind: "agent" as const })),
+    ...shell.tasks.map((task) => ({ id: task.id, title: task.title, kind: "task" as const })),
+    ...shell.agents.map((name) => ({ id: name, title: name, kind: "agent" as const })),
   ];
   const choose = (item: CommandItem) => {
     if (item.kind === "task") navigate({ view: "workspace", taskId: item.id });
     else navigate({ view: "agents", agent: item.id });
   };
-  const onSpace = (space: string) => navigate({ view: route.view, taskId: route.taskId, agent: route.agent, docId: route.docId, space });
-  const onBoard = (board: string) => {
-    if (board !== boardId) navigate({ view: route.view, board, space: "all" });
+  const taskId = route.view === "workspace" ? route.taskId : null;
+  const filter = (group: GroupFilter, q = "") => {
+    navigate({ view: "all", viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group, q }), hash: "" });
+  };
+  // One palette in the lane on desktop and in the header on phone.
+  const search = <CommandMenu items={items} board={board?.id} taskId={taskId ?? undefined} onChoose={choose}
+    onFilter={filter} label="Search tasks and agents" triggerText="Search" />;
+  const onBoard = (id: string) => {
+    if (id !== board?.id) navigate({ view: route.view, board: id });
   };
   const taskHref = (taskId: string) => routeUrl({ view: "workspace", taskId, space: route.space, board: route.board });
+  // One theme control per layout, so two copies never disagree: the lane's footer on a desktop, More on a phone.
+  const theme = <ThemeToggle />;
+  // One view route per URL: views may key effects on it.
+  const viewRoute = useMemo(() => viewRouteOf(route), [route]);
+  // All tasks and Activity keep the same glyph functions for as long as the lane's slot and the board are the same.
+  const slot = views.glyph;
+  const boardId = board?.id ?? "";
+  const glyphs = useMemo<ListGlyphs>(() => (slot === undefined ? {} : {
+    list: (task: TaskSummary) => slot(task, false),
+    activity: (task: ActivityTask) => slot(summaryOf(task, boardId), false),
+  }), [slot, boardId]);
+  const content = contentOf(shell, place, viewRoute, taskHref, glyphs);
 
-  const pane = phonePane(route);
-  // The list, the rail counts and Dashboard consume the same overview. Keep one
-  // notice with the visible consumer when only one column is shown.
-  const overviewPane = pane === "board" ? "board" : pane === "workspace" && route.view === "dashboard" ? "workspace" : "tasks";
-  const overview = issues.find((issue) => issue.key === "overview");
-  const sharedNotice = overview ? [{ ...overview, label: "Board overview" }] : [];
-  const ready = status === "ready";
-  const waiting = status === "loading" ? <Notice kind="status" text="Loading the board…" /> : <Notice kind="alert" text={`Could not load the board. ${error?.message ?? ""}`} onRetry={retry} retrying={retrying} />;
-  const { DashboardTab: Dashboard, AgentsTab: Agents, DocsTab: Docs, TaskView: Task } = mounted;
-  const right =
-    route.view === "dashboard" ? (
-      ready ? (
-        <>
-          {overviewPane === "workspace" && <IssueStrip issues={sharedNotice} />}
-          <Dashboard board={boardId} taskHref={taskHref} route={viewRoute} />
-        </>
-      ) : waiting
-    ) : route.view === "agents" ? (
-      ready ? <Agents board={boardId} taskHref={taskHref} selectedAgent={route.agent} route={viewRoute} /> : waiting
-    ) : route.view === "docs" ? (
-      <Docs route={viewRoute} />
-    ) : route.taskId ? (
-      <TaskData key={route.taskId} taskId={route.taskId}>
-        {(state) => <TaskPane state={state} taskId={route.taskId as string}><Task taskId={route.taskId as string} route={viewRoute} /></TaskPane>}
-      </TaskData>
-    ) : (
-      <p className="m-5 text-t2">Select a task from the list. J and K move between tasks.</p>
-    );
-  const empty = ready && issues.length === 0 && data.groups.length === 0 && data.bursts.length === 0;
-  const activity = issues.find((issue) => issue.key === "activity");
-  const centreIssues = issues.filter((issue) => issue.scope === "centre" && issue.key !== "activity" && (issue !== overview || overviewPane === "tasks"));
-  // Who is here shows its own read's state in place of its count; the other rail reads are named above the rail.
-  const presence = issues.find((issue) => issue.key === "presence") ?? null;
-  const railIssues = issues.filter((issue) => issue.scope === "rail" && issue.key !== "presence");
-  if (overviewPane === "board") railIssues.push(...sharedNotice);
-  const centre = !ready ? waiting : empty ? (
-    <CentreEmpty board={data.board.label} space={route.space} />
-  ) : (
-    <>
-      <IssueStrip issues={centreIssues} />
-      <Centre data={data} space={route.space} selectedId={route.view === "workspace" ? route.taskId : null} onSpace={onSpace} onLoadMore={loadMore} activity={activity} />
-    </>
-  );
-
+  // A failed refresh keeps what is shown and says when it was last good. A first failure names itself in the
+  // lane on a desktop; a phone hides the lane, so there it goes above the content, unless the content is
+  // already the board error with its own Retry.
+  const note = notices(shell);
+  const homeError = route.view === "workspace" && taskId === null && shell.status === "error";
+  const inLane = !narrow && groups === null;
+  const needsCount = groups === null ? null : (groups.find((group) => group.key === "needs_you")?.count ?? 0);
   return (
-    <div className="frame">
-      <Topbar data={data} route={route} workspaceTask={lastTask} items={items} onChoose={choose} />
-      <AppShell
-        pane={pane}
-        left={({ collapsed, toggle }) => (
-          <>
-            {collapsed ? <FoldedIssues issues={railIssues} /> : <IssueStrip issues={railIssues} />}
-            <Rail data={data} route={route} collapsed={collapsed} onToggle={toggle} onSpace={onSpace} onBoard={onBoard} workspaceTask={lastTask} who={presence} />
-          </>
-        )}
-        centre={centre}
-        right={right}
-      />
-      <MobileNav route={route} lastTask={lastTask} />
-    </div>
+    <LaneShell
+      lane={
+        <Lane
+          groups={groups}
+          view={route.view}
+          folded={route.view === "activity" || route.view === "all"}
+          selectedTaskId={taskId}
+          activeFilter={route.view === "all" ? filterFrom(route.viewQuery) : null}
+          lead={board?.lead ?? ""}
+          now={now}
+          allCount={shell.allCount}
+          switcher={board === null ? null : <BoardSwitcher boards={shell.boards} current={board} onBoard={onBoard} />}
+          search={narrow ? null : search}
+          working={shell.working}
+          workingMore={shell.workingMore}
+          workingRetry={shell.presence.status === "error" ? shell.presence.retry : undefined}
+          theme={narrow ? null : theme}
+          notice={inLane ? note.lane : null}
+          glyph={views.glyph}
+        />
+      }
+      header={header(route, shell, now, narrow ? search : null)}
+      content={
+        <>
+          {!inLane && !homeError ? note.lane : null}
+          {note.count}
+          {content}
+        </>
+      }
+      tabBar={
+        <TabBar
+          route={route}
+          needsCount={needsCount}
+          theme={narrow ? theme : null}
+          boards={narrow && board !== null ? <BoardChoices boards={shell.boards} current={board.id} onBoard={onBoard} /> : undefined}
+        />
+      }
+    />
   );
 }

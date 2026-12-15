@@ -13,7 +13,9 @@ from typing import cast
 
 from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store_roles import membership
+from .store_wake_approval import approval_route, pending_since
 from .store_wake_cancel import cancel_reserved
+from .store_wake_controls import leads_agent_channel
 from .store_wake_controls import disable as disable_wake_control
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -74,22 +76,27 @@ def enable(
     if not isinstance(thread_uuid, str) or not _UUID.fullmatch(thread_uuid):
         raise InvalidInput()
     current = db.execute(
-        "SELECT method, thread_uuid, state, approved_by, session_handle FROM wake_targets WHERE agent=?", (agent,)
+        "SELECT method, thread_uuid, state, approved_by, session_handle, set_at FROM wake_targets WHERE agent=?", (agent,)
     ).fetchone()
     if current is not None and current["method"] == "parent":
         raise InvalidTransition()
     holder = db.execute("SELECT agent FROM wake_targets WHERE thread_uuid=?", (thread_uuid,)).fetchone()
     if holder is not None and holder["agent"] != agent:
         raise NotAllowed()
-    kept = (
+    same_binding = (
         current is not None
         and current["method"] == method
         and (method != "claude_channel" or current["session_handle"] == session_handle)
         and current["thread_uuid"] == thread_uuid
-        and current["approved_by"] is not None
-        and current["state"] in _APPROVED_STATES
     )
+    kept = (same_binding and current["approved_by"] is not None and current["state"] in _APPROVED_STATES)
     state = "approved" if kept else "pending"
+    set_at = now
+    if state == "pending":
+        if same_binding and current["state"] == "pending":
+            set_at = float(current["set_at"])
+        else:
+            set_at = pending_since(db, agent, now)
     db.execute(
         """
         INSERT INTO wake_targets(
@@ -100,7 +107,7 @@ def enable(
             session_handle=excluded.session_handle, nonce_hash=NULL, nonce_until=NULL, set_at=excluded.set_at,
             approved_by=CASE WHEN excluded.state='approved' THEN wake_targets.approved_by ELSE NULL END
         """,
-        (agent, method, thread_uuid, state, session_handle, now),
+        (agent, method, thread_uuid, state, session_handle, set_at),
     )
     if not kept:
         cancel_reserved(db, agent)
@@ -110,8 +117,15 @@ def enable(
 def approve(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
     """Approve a pending binding as the control-channel lead."""
     _clock(now)
-    channel = _control_channel(db)
-    if channel is None or _control_lead(db, channel) != actor or membership(db, channel, actor) is None:
+    route = approval_route(db)
+    channel = route.get("control_channel")
+    if channel is None:
+        raise NotAllowed()
+    if route.get("approval_lead") != actor:
+        if leads_agent_channel(db, actor, agent) and db.execute(
+            "SELECT 1 FROM wake_targets WHERE agent=? AND state='pending'", (agent,),
+        ).fetchone() is not None:
+            raise NotAllowed(control_channel=channel)
         raise NotAllowed()
     target = db.execute("SELECT kind FROM agents WHERE name=?", (agent,)).fetchone()
     binding = db.execute("SELECT state, method FROM wake_targets WHERE agent=?", (agent,)).fetchone()
@@ -290,18 +304,6 @@ def _require_live_kind(db: sqlite3.Connection, agent: str, session_handle: str, 
         raise NotAllowed()
     if _live_handle(db, agent) != session_handle:
         raise NotAllowed()
-
-
-def _control_channel(db: sqlite3.Connection) -> str | None:
-    row = db.execute("SELECT channel FROM board_control WHERE singleton=1").fetchone()
-    return None if row is None else str(row["channel"])
-
-
-def _control_lead(db: sqlite3.Connection, channel: str) -> str | None:
-    row = db.execute("SELECT lead FROM channels WHERE channel=?", (channel,)).fetchone()
-    if row is None or row["lead"] is None:
-        return None
-    return str(row["lead"])
 
 
 def _burn(db: sqlite3.Connection, agent: str, *, failed: bool) -> None:

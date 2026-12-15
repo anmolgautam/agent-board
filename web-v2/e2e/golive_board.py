@@ -10,14 +10,22 @@ from threading import Thread
 from agent_board.paths import Paths
 from agent_board.server import create_server
 from agent_board.store import Store
-from agent_board.store_repo import Repository
+from agent_board.store_repo import Repository, git, head
+
+
+def _commit(root: Path, message: str) -> str:
+    git(root, "-c", "user.name=Board Test", "-c", "user.email=board-test@example.invalid",
+        "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", message)
+    return head(root)
 
 
 def main() -> None:
     root = Path.cwd()
     if any(Path(os.environ[name]).resolve().parent != root for name in ("HOME", "BOARD_HOME", "BOARD_STATE")):
         raise RuntimeError("isolated_paths_required")
-    subprocess.run(["git", "init", "-q"], check=True, timeout=5)  # noqa: S607 - Private temporary test repository.
+    git(root, "init", "-q")
+    history_commit = _commit(root, "Release checklist")
+    review_commit = _commit(root, "Publish the workspace")
     db = root / "board.sqlite"
     channel = "studio"
     lead, builder, reviewer = "studio-lead", "codex-builder", "claude-reviewer"
@@ -31,15 +39,15 @@ def main() -> None:
         for n in range(61):
             done = store.create_task(lead, channel, f"Release check {n + 1}", builder=builder, reviewer=reviewer, owned_files=["history.md"])
             claim = store.claim(builder, done.task_id, worktree=root)
-            req = store.review_request(builder, done.task_id, claim.id, "abc1234")
-            verdict = store.verdict(reviewer, done.task_id, "abc1234", "pass", "Checked.", cause=req.id)
-            store.mark_done(lead, done.task_id, merged="abc1234", cause=verdict.id)
+            req = store.review_request(builder, done.task_id, claim.id, history_commit)
+            verdict = store.verdict(reviewer, done.task_id, history_commit, "pass", "Checked.", cause=req.id)
+            store.mark_done(lead, done.task_id, merged=history_commit, cause=verdict.id)
         task = store.create_task(lead, channel, "Publish the workspace", builder=builder, reviewer=reviewer, owned_files=["app.tsx"])
         store.create_task(lead, channel, "Check the release notes", builder=builder, reviewer=reviewer, owned_files=["notes.md"])
         store.create_task(lead, channel, "Verify the wheel contents", builder=builder, reviewer=reviewer, owned_files=["package.py"])
         claim = store.claim(builder, task.task_id, worktree=root)
         store.post(builder, task.task_id, "The workspace is ready for review.")
-        store.review_request(builder, task.task_id, claim.id, "60f39e4" + "ab12cd34ef5" * 3)
+        store.review_request(builder, task.task_id, claim.id, review_commit)
         if os.environ.get("NAMES_LINKS_E2E"):
             store.post(reviewer, task.task_id, f"@{builder} Please compare T64 before merging.")
 
@@ -51,7 +59,7 @@ def main() -> None:
             for session in (lead_session, builder_session, reviewer_session):
                 service.record_seen(service.capture_seen(session.name, session.handle))
             # Send the one-use exchange only through the child pipe to the test process.
-            sys.stdout.write(json.dumps([service.origin, service.auth.open(owner)]) + "\n")
+            sys.stdout.write(json.dumps([service.origin, service.auth.open(owner), review_commit]) + "\n")
             sys.stdout.flush()
 
         def finish() -> None:

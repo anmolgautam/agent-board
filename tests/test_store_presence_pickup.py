@@ -23,7 +23,7 @@ def test_pickup_age_and_review_evidence_follow_open_obligations(board):
     }
     question = store.ask(BUILDER, room, f"@{REVIEWER}", "Please read the fictional notes.")
     board.clock.advance(7)
-    request = store.review_request(BUILDER, task, claim.id, "abcdef0")
+    request = store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
     store.ack(REVIEWER, [request.id])
     board.clock.advance(11)
 
@@ -47,7 +47,7 @@ def test_pickup_age_and_review_evidence_follow_open_obligations(board):
 def test_full_channel_window_preserves_observed_and_omitted_review_evidence(board):
     store = board.store
     task, claim = board.start()
-    early = store.review_request(BUILDER, task, claim.id, "abcdef0")
+    early = store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
     subjects = [board.start()[0] for _ in range(3)]
     for index in range(49):
         store.ask(BUILDER, subjects[index // 17], f"@{REVIEWER}", f"Fictional question {index}?")
@@ -56,7 +56,7 @@ def test_full_channel_window_preserves_observed_and_omitted_review_evidence(boar
 
     later = store.create_task(COORDINATOR, CHANNEL, "Later review", builder=BUILDER, reviewer=OBSERVER)
     later_claim = store.claim(BUILDER, later.task_id, worktree=board.replacement)
-    late = store.review_request(BUILDER, later.task_id, later_claim.id, "abcdef1")
+    late = store.review_request(BUILDER, later.task_id, later_claim.id, "abcdef1" + "0" * 33)
     page = store.who(BUILDER, CHANNEL)
     reviewer = _member(page, REVIEWER)
     observer = _member(page, OBSERVER)
