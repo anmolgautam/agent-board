@@ -28,6 +28,13 @@ describe("buildReplay", () => {
     ]);
   });
 
+  it("keeps the initial state unknown when the loaded history starts after the brief", () => {
+    const replay = buildReplay(story().slice(2), null);
+    expect(replay.startAt).toBe("");
+    expect(replay.steps[0]).toMatchObject({ eventId: "e-3", word: "Unknown", beat: undefined });
+    expect(replay.steps[1]?.word).toBe("In review, round 1");
+  });
+
   it("rebuilds the rail counters as of each step, with no commit counts", () => {
     const steps = buildReplay(story(), null).steps;
     expect(steps[2]).toMatchObject({ head: null, round: 0, found: 0, fixed: 0, main: null });

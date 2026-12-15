@@ -170,6 +170,15 @@ describe("ReplayBar", () => {
     expect(slider().getAttribute("aria-valuemax")).toBe("500");
   });
 
+  it("marks the first step when the earlier history was not loaded", () => {
+    render(<Harness events={story().slice(1)} />);
+    fireEvent.keyDown(slider(), { key: "Home" });
+    expect(screen.getByText("Earlier history not loaded")).toBeTruthy();
+    expect(slider().getAttribute("aria-valuetext")).toContain("Earlier history not loaded");
+    fireEvent.keyDown(slider(), { key: "ArrowRight" });
+    expect(screen.queryByText("Earlier history not loaded")).toBeNull();
+  });
+
   it("returns to the last step when another task is replayed", () => {
     const { rerender } = render(<Harness resetKey="T1" />);
     fireEvent.keyDown(slider(), { key: "Home" });

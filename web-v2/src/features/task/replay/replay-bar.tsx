@@ -69,6 +69,7 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
   };
   const clock = dayClock(step.at, nowMs, timeZone);
   const elapsed = sinceBrief(replay.startAt, step.at);
+  const stateLabel = control.index === 0 && replay.startAt === "" ? "Earlier history not loaded" : step.word;
   const lineText = step.line.map((part) => part.text).join("");
   const currentBeat = steps.reduce((found, item, index) => (item.beat !== undefined && index <= control.index ? index : found), 0);
 
@@ -89,7 +90,7 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
         <div className="task-replay-status" role="status">
           <div className="task-replay-word" data-tone={step.wordTone}>
             <i aria-hidden="true" />
-            <span>{step.word}</span>
+            <span>{stateLabel}</span>
             <span className="task-mono task-replay-wordtime">{clock}</span>
           </div>
           <div className="task-replay-line">
@@ -109,7 +110,7 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
         aria-valuemin={1}
         aria-valuemax={count}
         aria-valuenow={control.index + 1}
-        aria-valuetext={`${clock}, ${step.word}. ${lineText}`}
+        aria-valuetext={`${clock}, ${stateLabel}. ${lineText}`}
         onPointerDown={(event) => {
           dragging.current = true;
           event.currentTarget.setPointerCapture?.(event.pointerId);

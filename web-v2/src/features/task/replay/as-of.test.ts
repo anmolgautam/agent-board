@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { TaskDetail } from "../api-types";
+import { eventsFromApi } from "../from-api";
 import { detailAsOf, prAsOf } from "./as-of";
 import type { ReviewTrail } from "../api-types";
 import type { BoardEvent } from "../types";
@@ -51,6 +52,20 @@ it("takes the builder from the claim and the reviewer from the round when no ass
   expect(detailAsOf(final, events.slice(0, 2), trail)).toMatchObject({ builder: "builder-a", reviewer: null });
   expect(detailAsOf(final, events, trail)).toMatchObject({ builder: "builder-a", reviewer: "reviewer-a" });
   expect(detailAsOf(final, events)).toMatchObject({ builder: "builder-a", reviewer: null });
+});
+
+it("clears the old builder when a team reassignment leaves the builder open", () => {
+  const base = { board: "b", task_id: "T1", cause_id: null, created_at: at(0), author: "lead" };
+  const events = eventsFromApi([
+    { ...base, id: "e-1", type: "task.assign", payload: { builder: "builder-a", reviewer: "reviewer-a" } },
+    { ...base, id: "e-2", type: "claim", author: "builder-a", payload: {} },
+    { ...base, id: "e-3", type: "task.assign", payload: { builder: null, reviewer: "reviewer-b" } },
+    { ...base, id: "e-4", type: "post", payload: { text: "The new team will pick a builder." } },
+    { ...base, id: "e-5", type: "claim", author: "builder-b", payload: {} },
+  ]);
+  expect(detailAsOf(detail, events.slice(0, 2)).builder).toBe("builder-a");
+  expect(detailAsOf(detail, events.slice(0, 4))).toMatchObject({ builder: null, reviewer: "reviewer-b" });
+  expect(detailAsOf(detail, events).builder).toBe("builder-b");
 });
 
 it("has no pull request until one is shown", () => {

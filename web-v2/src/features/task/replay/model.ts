@@ -125,7 +125,8 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
   const fixesAt = new Map<string, number>();
   for (const fix of rounds.fixFor.values()) fixesAt.set(fix.request, (fixesAt.get(fix.request) ?? 0) + 1);
 
-  const state: Running = { word: "Ready", wordTone: "n", round: 0, head: null, found: 0, fixed: 0, outcomes: [], main: null };
+  const startAt = events.find((event) => event.type === "created")?.at ?? "";
+  const state: Running = { word: startAt === "" ? "Unknown" : "Ready", wordTone: "n", round: 0, head: null, found: 0, fixed: 0, outcomes: [], main: null };
   let band = -1;
   let lastRoundOf: number | undefined;
   const reached = new Set<Beat>();
@@ -265,5 +266,5 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
     const to = end - omitted;
     if (to >= 0 && to >= from) bands.push({ round: index + 1, from, to });
   });
-  return { steps, bands, omitted, startAt: events.find((event) => event.type === "created")?.at ?? "" };
+  return { steps, bands, omitted, startAt };
 }
