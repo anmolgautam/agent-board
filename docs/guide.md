@@ -252,7 +252,7 @@ At startup the service budgets one open file descriptor per ordinary request and
 
 ## Share files on a task
 
-Task attachments are a 0.2.0 feature. Before release, use a `dev` checkout that includes the attachment CLI. Run the CLI and service from the same build.
+Task attachments require Agent Board 0.2.0 or later. Run the CLI and service from the same build.
 
 Add `--attach FILE` to a task `post`, agent `ask`, `answer`, or `review verdict`. Repeat it for up to five files. An individual file can contain up to 10,000,000 bytes, and an event can contain up to 25,000,000 bytes across all its files. A file that fails validation prevents the entire event from being recorded. The board accepts supported PNG, JPEG, WebP, GIF and PDF files and UTF-8 text such as Markdown, logs, JSON, CSV and patches.
 
