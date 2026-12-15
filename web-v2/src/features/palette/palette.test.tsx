@@ -6,6 +6,7 @@ import { App } from "../../app/app";
 import { CommandMenu, type CommandItem } from "../../components/command-menu";
 import { ThemeToggle } from "../../components/theme-toggle";
 import { createFixtureAdapter, DataProvider, type PendingItem, type PendingPage } from "../../data";
+import { agentHue } from "../../lib/agent-colour";
 import { parseAllTasksSearch } from "../all-tasks/query";
 
 const sha = "b".repeat(40);
@@ -68,6 +69,16 @@ it("uses the new Backlog scope when the filter action runs", async () => {
   await search(user, "backlog");
   await user.keyboard("{Enter}");
   expect(filter).toHaveBeenCalledWith("backlog", undefined);
+});
+
+it("keeps the agent colour on its jump row", async () => {
+  const user = userEvent.setup();
+  mount(vi.fn(), undefined, [{ kind: "agent", id: "studio-lead", title: "studio-lead" }]);
+  await search(user, "studio");
+  const row = screen.getByRole("option", { name: /Open agent/ });
+  const name = row.querySelector(".palette-label");
+  expect(name?.classList.contains("agent-name")).toBe(true);
+  expect(name?.classList.contains(agentHue("studio-lead"))).toBe(true);
 });
 
 it("retains the search and focus when the board finishes loading with the palette open", async () => {

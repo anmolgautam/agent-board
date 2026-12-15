@@ -13,8 +13,12 @@ const TRAILING_PUNCTUATION = /[.,:;!?]+$/;
 class SubsetTokenizer extends Tokenizer {
   private nesting = 0;
 
-  override emStrong(): undefined {
-    return undefined;
+  constructor(private readonly emphasis = false) {
+    super();
+  }
+
+  override emStrong(src: string, maskedSrc: string, prevChar?: string): Tokens.Em | Tokens.Strong | undefined {
+    return this.emphasis ? super.emStrong(src, maskedSrc, prevChar) : undefined;
   }
 
   override blockquote(source: string): Tokens.Blockquote | undefined {
@@ -192,6 +196,32 @@ function snippetSource(text: string): string {
   const prefix = text.slice(0, SNIPPET_BYTES);
   const { read } = new TextEncoder().encodeInto(prefix, new Uint8Array(SNIPPET_BYTES));
   return prefix.slice(0, read);
+}
+
+function tokenProse(tokens: Token[]): string {
+  return tokens.map((entry) => {
+    const token = entry as MarkedToken;
+    if (token.type === "list") return token.items.map((item) => tokenProse(item.tokens)).join(" ") + " ";
+    if (token.type === "space" || token.type === "br" || token.type === "hr") return " ";
+    if (token.type === "code") return token.text + " ";
+    if (token.type === "codespan") return token.text;
+    if ("tokens" in token && Array.isArray(token.tokens)) {
+      const prose = tokenProse(token.tokens);
+      return token.type === "paragraph" || token.type === "heading" || token.type === "blockquote" ? prose + " " : prose;
+    }
+    return "text" in token && typeof token.text === "string" ? decodeReferences(token.text) : token.raw;
+  }).join("");
+}
+
+/** Extracts readable text for a short label without rendering HTML or exposing Markdown link targets. */
+export function markdownLabel(text: string): string {
+  const source = snippetSource(text.replace(/^\uFEFF/, ""));
+  try {
+    const tokens = Lexer.lex(source, { gfm: false, tokenizer: new SubsetTokenizer(true) });
+    return tokenProse(tokens).replace(/\s+/g, " ").trim();
+  } catch {
+    return source.replace(/\s+/g, " ").trim();
+  }
 }
 
 /** Renders the owner's Markdown subset as React elements. */

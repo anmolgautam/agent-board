@@ -1,6 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Icon, type IconName } from "../../components/icon";
 import { usePending, useTaskDetail, type PendingItem } from "../../data";
+import { agentHue } from "../../lib/agent-colour";
 import type { TaskDetail } from "../task/api-types";
 import { reviewTrailFromApi } from "../task/from-api";
 import { commandGroups, exactTask, makeCommands, matchedRanges, type PaletteCommand, type PaletteItem, type TaskCommits } from "./actions";
@@ -22,6 +23,7 @@ type DialogProps = {
 const ACTION_ICONS: Record<PaletteCommand["kind"], IconName> = {
   task: "arrow", agent: "users", view: "arrow", filter: "list", theme: "sun", copy: "hash", answer: "reply",
 };
+const NO_PENDING: readonly PendingItem[] = [];
 
 function markedLabel(label: string, query: string): ReactElement {
   const ranges = matchedRanges(label, query);
@@ -71,7 +73,7 @@ function trapTab(event: KeyboardEvent, root: HTMLElement): void {
   }
 }
 
-export function PaletteDialog({ id, label, items, query, setQuery, close, execute, copyAnswer, pending = [], task, board }: DialogProps & {
+export function PaletteDialog({ id, label, items, query, setQuery, close, execute, copyAnswer, pending = NO_PENDING, task, board }: DialogProps & {
   pending?: readonly PendingItem[];
   task?: TaskCommits;
   board?: string;
@@ -81,7 +83,8 @@ export function PaletteDialog({ id, label, items, query, setQuery, close, execut
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [failed, setFailed] = useState(false);
   const list = useId();
-  const groups = commandGroups(makeCommands({ items, pending, task, board: board !== undefined }), query);
+  const commands = useMemo(() => makeCommands({ items, pending, task, board: board !== undefined }), [items, pending, task, board]);
+  const groups = commandGroups(commands, query);
   const matches = groups.flatMap((group) => group.items);
   const activeIndex = matches.findIndex((command) => command.key === active);
   const index = activeIndex < 0 ? Math.max(0, matches.findIndex((command) => exactTask(command, query))) : activeIndex;
@@ -178,7 +181,9 @@ export function PaletteDialog({ id, label, items, query, setQuery, close, execut
                           >
                             <Icon name={ACTION_ICONS[command.kind]} />
                             <span className="palette-row-text">
-                              <span className="palette-label">{markedLabel(command.label, query)}</span>
+                              <span className={command.kind === "agent" ? `palette-label agent-name ${agentHue(command.agent)}` : "palette-label"}>
+                                {markedLabel(command.label, query)}
+                              </span>
                               <span className="palette-context">{command.context}</span>
                             </span>
                           </button>
@@ -208,9 +213,12 @@ export function PaletteDialog({ id, label, items, query, setQuery, close, execut
 export function BoardPalette({ board, taskId, ...props }: DialogProps & { board: string; taskId?: string }): ReactElement {
   const pending = usePending({ board, limit: 20 });
   const detail: TaskDetail | undefined = useTaskDetail(taskId).data;
-  const trail = reviewTrailFromApi(detail?.review_trail);
-  const request = detail?.review_request_id;
-  const reviewed = detail?.current_verdict?.payload.commit ?? trail?.rounds.find((round) => round.request_event_id === request)?.requested_commit;
-  const task = detail === undefined ? undefined : { id: detail.id, state: detail.state, merged: detail.merged_commit, reviewed };
+  const task = useMemo(() => {
+    if (detail === undefined) return undefined;
+    const trail = reviewTrailFromApi(detail.review_trail);
+    const reviewed = detail.current_verdict?.payload.commit
+      ?? trail?.rounds.find((round) => round.request_event_id === detail.review_request_id)?.requested_commit;
+    return { id: detail.id, state: detail.state, merged: detail.merged_commit, reviewed };
+  }, [detail]);
   return <PaletteDialog {...props} board={board} pending={pending.data?.items} task={task} />;
 }
