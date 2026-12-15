@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Glyph } from "../lane/glyphs";
 import { AllTasks, type AllTasksProps } from "./all-tasks";
 import { FIXTURE_NOW, MOCK_COUNTS, MOCK_ROWS } from "./fixtures";
 import { DEFAULT_QUERY } from "./query";
@@ -32,6 +33,17 @@ function setup(extra: Partial<AllTasksProps> = {}) {
 }
 
 const rowLinks = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>("[data-nav-row]")];
+
+it("shows a distinct glyph on a parked row", () => {
+  setup({ query: { ...DEFAULT_QUERY, group: "backlog" }, rows: [{ ...MOCK_ROWS[0], state: "backlog" }] });
+  const icon = rowLinks()[0]?.querySelector("svg.at-filter-icon");
+  const { container } = render(<Glyph name="inbox" />);
+  const inbox = container.querySelector("svg");
+  expect(icon).toBeTruthy();
+  expect(inbox).toBeTruthy();
+  expect([...icon!.querySelectorAll("path")].map((path) => path.getAttribute("d")))
+    .not.toEqual([...inbox!.querySelectorAll("path")].map((path) => path.getAttribute("d")));
+});
 
 describe("search", () => {
   it("is the / target, with the mock's placeholder", () => {
