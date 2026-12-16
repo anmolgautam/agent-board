@@ -356,7 +356,7 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
     <li>
       <Link to={{ view: "workspace", taskId: task.id }} className="at-row" data-nav-row="" data-kind={rowKind(task)}>
         <span className="at-mark" aria-hidden="true">
-          {task.state === "backlog" ? <Glyph name="inbox" className="at-filter-icon" />
+          {task.state === "backlog" ? <Glyph name="parked" className="at-filter-icon" />
             : isDiscussion(task) ? <span data-mark="discussion"><AtIcon name="talk" /></span> : glyph?.(task)}
         </span>
         <span className="at-id">{task.id}</span>

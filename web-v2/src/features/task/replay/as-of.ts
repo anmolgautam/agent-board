@@ -15,8 +15,8 @@ function peopleAsOf(shown: readonly BoardEvent[], request: BoardEvent | undefine
     if (event.namedAgents === undefined) {
       builder = event.author;
     } else {
-      builder = event.namedAgents[0] ?? builder;
-      reviewer = event.namedAgents[1] ?? reviewer;
+      builder = event.namedAgents[0] ?? null;
+      reviewer = event.namedAgents[1] ?? null;
     }
   }
   const round = request === undefined ? undefined : trail?.rounds.find((item) => item.request_event_id === request.id);

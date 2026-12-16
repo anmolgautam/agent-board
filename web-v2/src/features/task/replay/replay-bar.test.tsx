@@ -54,6 +54,25 @@ describe("ReplayBar", () => {
     expect([...container.querySelectorAll("[data-beat]")].map((beat) => beat.textContent)).toEqual(["Brief", "Claim", "Build", "Review", "Merge"]);
   });
 
+  it("keeps long tracks legible while every step remains selectable", () => {
+    const events = [
+      ...story().slice(0, 3),
+      ...Array.from({ length: 496 }, (_, index) => ({ id: `p-${index}`, type: "post" as const, at: at(index + 4), author: "a", text: "x" })),
+      story().at(-1)!,
+    ];
+    render(<Harness events={events} />);
+    const scrub = slider();
+    expect(scrub.getAttribute("aria-valuemax")).toBe("500");
+    fireEvent.keyDown(scrub, { key: "Home" });
+    expect(scrub.querySelectorAll("[data-tick]").length).toBeLessThan(24);
+    expect(scrub.querySelector('[data-tick="3"]')).toBeNull();
+    for (let step = 0; step < 3; step++) fireEvent.keyDown(scrub, { key: "ArrowRight" });
+    expect(now()).toBe(4);
+    expect(scrub.querySelector('[data-tick="3"][data-cur="true"]')).toBeTruthy();
+    fireEvent.keyDown(scrub, { key: "End" });
+    expect(now()).toBe(500);
+  });
+
   it("steps with the previous and next buttons and disables them at the ends", () => {
     render(<Harness />);
     const next = screen.getByRole("button", { name: /^Next step/ }) as HTMLButtonElement;
@@ -138,7 +157,8 @@ describe("ReplayBar", () => {
   it("snaps a pointer press or drag to the nearest tick", () => {
     render(<Harness />);
     const scrub = slider();
-    scrub.getBoundingClientRect = () => ({ left: 100, width: 1100, top: 0, height: 46, right: 1200, bottom: 46, x: 100, y: 0, toJSON: () => ({}) });
+    const axis = scrub.querySelector<HTMLElement>(".task-replay-axis")!;
+    axis.getBoundingClientRect = () => ({ left: 100, width: 1100, top: 0, height: 46, right: 1200, bottom: 46, x: 100, y: 0, toJSON: () => ({}) });
     fireEvent.pointerDown(scrub, { clientX: 100, pointerId: 1 });
     expect(now()).toBe(1);
     fireEvent.pointerMove(scrub, { clientX: 100 + 1100 * (5 / 11), pointerId: 1 });
@@ -168,6 +188,15 @@ describe("ReplayBar", () => {
     render(<Harness events={many} />);
     expect(screen.getByText("Showing the last 500 steps")).toBeTruthy();
     expect(slider().getAttribute("aria-valuemax")).toBe("500");
+  });
+
+  it("marks the first step when the earlier history was not loaded", () => {
+    render(<Harness events={story().slice(1)} />);
+    fireEvent.keyDown(slider(), { key: "Home" });
+    expect(screen.getByText("Earlier history not loaded")).toBeTruthy();
+    expect(slider().getAttribute("aria-valuetext")).toContain("Earlier history not loaded");
+    fireEvent.keyDown(slider(), { key: "ArrowRight" });
+    expect(screen.queryByText("Earlier history not loaded")).toBeNull();
   });
 
   it("returns to the last step when another task is replayed", () => {

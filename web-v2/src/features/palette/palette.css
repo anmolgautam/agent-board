@@ -75,6 +75,7 @@
 .palette-row-text { min-width: 0; display: flex; align-items: baseline; gap: 8px; }
 .palette-label, .palette-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-label { color: var(--t1); }
+.palette-label.agent-name { color: color-mix(in srgb, var(--c, var(--t2)) 55%, var(--t1)); }
 .palette-label u { text-underline-offset: 3px; }
 .palette-context { color: var(--t3); font-size: var(--fs-12); }
 

@@ -1,3 +1,4 @@
+import { markdownLabel } from "../../components/markdown";
 import type { PendingItem, TaskState } from "../../data";
 import type { GroupFilter } from "../all-tasks/query";
 
@@ -63,7 +64,7 @@ export function makeCommands({ items, pending, task, board = false }: Input): Pa
   for (const item of pending) {
     const kind = item.kind === "decision.ask" ? "Owner decision" : "Question";
     commands.push({ key: `answer:${item.id}`, group: "needs", kind: "answer", pending: item,
-      label: item.question, context: `${item.thread_id} · ${kind}`, keywords: "copy relay answer" });
+      label: markdownLabel(item.question) || item.id, context: `${item.thread_id} · ${kind}`, keywords: "copy relay answer" });
   }
   for (const item of items) {
     const key = `jump:${item.kind}:${item.id}`;

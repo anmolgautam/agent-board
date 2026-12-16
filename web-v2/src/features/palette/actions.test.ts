@@ -33,6 +33,15 @@ describe("palette matches", () => {
 });
 
 describe("palette actions", () => {
+  it("shows prose in an answer label while keeping the original question for relay", () => {
+    const item = {
+      ...pending,
+      question: "**Ship the fold** with [the checklist](https://example.invalid/checklist)?\n\nUse `v2` &amp; review *today*.",
+    };
+    const command = makeCommands({ items: [], pending: [item] })[0];
+    expect(command).toMatchObject({ label: "Ship the fold with the checklist? Use v2 & review today.", pending: item });
+  });
+
   it("copies the recorded merge SHA on completed tasks before considering the review head", () => {
     const choices = makeCommands({ items: [], task: { id: "T7", state: "done", merged: merge, reviewed: sha }, pending: [] });
     expect(choices.find(({ kind }) => kind === "copy")).toMatchObject({ text: merge, context: "Merged commit" });
