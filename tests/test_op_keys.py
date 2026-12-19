@@ -168,3 +168,56 @@ def test_recover_cannot_restore_a_lost_rotation(http_board: BoardHTTP) -> None:
     http_board.clock.advance(3600)
     with closing(Store(http_board.database, clock=http_board.clock)) as store, pytest.raises(SessionReplaced):
         store.recover(old, "claude", cwd=str(http_board.repo))
+
+
+# Fix round 1: a cause replay claims the key; keys are refused beside uploads.
+
+def _key_rows(http: BoardHTTP, key: str) -> int:
+    return _count(http, "SELECT count(*) FROM op_keys WHERE key=?", key)
+
+
+def test_a_cause_replay_claims_the_key_for_the_original_post(http_board: BoardHTTP) -> None:
+    task, _ = http_board.start()
+    cause = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": "please report"})["id"]
+    original = http_board.ok("POST", f"/tasks/{task}/post", as_agent=BUILDER, body={"text": "report", "cause": cause})
+    replayed = http_board.ok("POST", f"/tasks/{task}/post", as_agent=BUILDER, body={"text": "report", "cause": cause, "op_key": "k-c"})
+    assert replayed == original
+    assert _key_rows(http_board, "k-c") == 1
+    other = http_board.call("POST", f"/tasks/{task}/post", as_agent=BUILDER, body={"text": "different", "op_key": "k-c"})
+    assert other.data == {"error": "invalid_input", "reason": "op_key_reused"}
+    later = http_board.ok("POST", f"/tasks/{task}/post", as_agent=BUILDER, body={"text": "next", "op_key": "k-d"})["id"]
+    moved = http_board.call("POST", f"/tasks/{task}/post", as_agent=BUILDER, body={"text": "report", "cause": later, "op_key": "k-c"})
+    assert moved.data == {"error": "invalid_input", "reason": "op_key_reused"}
+    assert _posts(http_board, "different") == 0 and _posts(http_board, "report") == 1
+
+
+def test_a_cause_replay_claims_the_key_for_the_original_question(http_board: BoardHTTP) -> None:
+    task, _ = http_board.start()
+    cause = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": "ask me"})["id"]
+    body = {"target": COORDINATOR, "text": "which?", "cause": cause}
+    original = http_board.ok("POST", f"/tasks/{task}/ask", as_agent=BUILDER, body=body)
+    assert http_board.ok("POST", f"/tasks/{task}/ask", as_agent=BUILDER, body={**body, "op_key": "q-c"}) == original
+    assert _key_rows(http_board, "q-c") == 1
+    changed = http_board.call("POST", f"/tasks/{task}/ask", as_agent=BUILDER, body={**body, "text": "what?", "op_key": "q-c"})
+    assert changed.data == {"error": "invalid_input", "reason": "op_key_reused"}
+    assert _count(http_board, "SELECT count(*) FROM questions") == 1
+
+
+def test_an_op_key_is_refused_beside_an_upload_but_cause_retries_still_work(http_board: BoardHTTP) -> None:
+    from test_attachment_types import _png
+    from test_attachments_transport import _MEDIA_TYPE, _envelope
+
+    task, _ = http_board.start()
+    png = _png()
+
+    def upload(fields: dict[str, object]):
+        return http_board.call("POST", f"/tasks/{task}/post", as_agent=BUILDER, headers={"Content-Type": _MEDIA_TYPE},
+                               body=_envelope(fields, [{"filename": "a.png", "byte_size": len(png)}], png))
+
+    keyed = upload({"text": "with file", "op_key": "k-u"})
+    assert (keyed.status, keyed.data) == (400, {"error": "invalid_input", "reason": "op_key_with_attachments"})
+    assert _posts(http_board, "with file") == 0 and _key_rows(http_board, "k-u") == 0
+    cause = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": "send it"})["id"]
+    first = upload({"text": "with file", "cause": cause})
+    assert first.status == 200, first.data
+    assert upload({"text": "with file", "cause": cause}).data["id"] == first.data["id"]

@@ -235,6 +235,8 @@ class Store(IdentityStore):
         saved = self._saved_result(actor, action, number)
         if saved is not None:
             self._check_replay(saved, payload)
+            # A validated cause replay is the keyed operation's result too, so the key cannot be reused.
+            note_event(actor, saved)
         return number, saved
 
     def _check_replay(self, saved: Event, payload: dict[str, EventValue]) -> None:

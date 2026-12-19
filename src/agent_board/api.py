@@ -112,11 +112,14 @@ def _op_key(values: dict[str, object], actor: str, op: str, target: str, *,
     return OpKey(actor, op, key, digest, proof=proof), rest
 
 
-def _keyed(op_key: OpKey | None, call: Callable[[], Event],
-           render: Callable[[Event], dict[str, object]]) -> dict[str, object]:
+def _keyed(op_key: OpKey | None, call: Callable[[], Event], render: Callable[[Event], dict[str, object]], *,
+           attachments: Sequence[Prepared] = ()) -> dict[str, object]:
     """Run one event-producing write once per key, replaying the stored result on a retry."""
     if op_key is None:
         return render(call())
+    if attachments:
+        # Uploads are not part of the digest; a keyed retry could otherwise hide a changed file.
+        raise InvalidInput(reason="op_key_with_attachments")
     op_key.render = render
     try:
         with arm_op_key(op_key):
@@ -378,7 +381,8 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             op_key, values = _op_key(values, actor, "post", task)
             fields = _Fields(values, required=("text",), optional=("cause", "claim_id"))
             return _keyed(op_key, lambda: store.post(actor, task, fields.text("text"), cause=fields.optional("cause"),
-                                                            claim_id=fields.optional("claim_id"), attachments=attachments), _post_result)
+                                                            claim_id=fields.optional("claim_id"), attachments=attachments), _post_result,
+                          attachments=attachments)
         case ("POST", "tasks", task, "own"):
             fields = _Fields(values, required=("path", "claim_id", "cause"))
             return asdict(store_grants.own(store, actor, task, fields.text("claim_id"), fields.text("path"), cause=fields.text("cause")))
@@ -407,7 +411,8 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             op_key, values = _op_key(values, actor, "ask", task)
             fields = _Fields(values, required=("target", "text"), optional=("cause",))
             return _keyed(op_key, lambda: store.ask(actor, task, fields.text("target"), fields.text("text"),
-                                                           cause=fields.optional("cause"), attachments=attachments), asdict)
+                                                           cause=fields.optional("cause"), attachments=attachments), asdict,
+                          attachments=attachments)
         case ("POST", "questions", question, "answer"):
             fields = _Fields(values, required=("text",), optional=("cause",))
             return asdict(store.answer(actor, question, fields.text("text"), cause=fields.optional("cause"), attachments=attachments))

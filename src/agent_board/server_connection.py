@@ -29,7 +29,7 @@ _PROOF = re.compile(r"(c-[0-9a-f]{12})\.([0-9a-f]{64})")
 # Reasons and detail fields these refusals put in the public body. The shared allow-list
 # lives in errors.py (task A); until it lists them, ``public_refusal`` adds them here.
 _REASONS: dict[str, frozenset[str]] = {
-    "invalid_input": frozenset({"connection_unknown", "op_key_reused"}),
+    "invalid_input": frozenset({"connection_unknown", "op_key_reused", "op_key_with_attachments"}),
     "busy": frozenset({"limit_reached"}),
     "identity_conflict": frozenset({"join_reply_lost"}),
     "session_replaced": frozenset({"rotated"}),
