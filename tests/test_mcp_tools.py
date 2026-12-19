@@ -201,13 +201,26 @@ def test_rotated_resume_recovers_only_matching_saved_proof(context):
 
 
 def test_lost_join_uses_safe_name_and_repair(context):
-    from agent_board.errors import JoinReplyLost
+    from agent_board.errors import IdentityConflict
 
     def request(*args, **kwargs):
-        raise JoinReplyLost(name="codex-builder", secret="private-diagnostic")
+        raise IdentityConflict(reason="join_reply_lost", name="codex-builder", secret="private-diagnostic")
 
     context.client.request = request
     result = join(context)
-    assert result["error"] == "join_reply_lost"
+    assert (result["error"], result["reason"]) == ("identity_conflict", "join_reply_lost")
     assert "codex-builder" in result["fix"]
     assert "private-diagnostic" not in str(result)
+
+
+def test_wire_refusals_only_forward_valid_recovery_fields():
+    from agent_board.errors import IdentityConflict, SessionReplaced
+    from agent_board.server_errors import refusal
+
+    for error, expected in (
+        (IdentityConflict(reason="join_reply_lost", name="codex-builder"), {"name": "codex-builder"}),
+        (SessionReplaced(reason="rotated", handle="abcdef123456"), {"handle": "abcdef123456"}),
+        (SessionReplaced(reason="rotated", handle="f" * 64), {}),
+    ):
+        _, body, _ = refusal(error, "/join")
+        assert body == {"error": error.code, "reason": error.details["reason"], **expected}

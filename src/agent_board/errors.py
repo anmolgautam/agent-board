@@ -2,12 +2,14 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import re
 from typing import Any
 
 
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
     "invalid_input": ("vague_name",),
-    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here"),
+    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "join_reply_lost"),
+    "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
     "not_allowed": ("not_lead", "same_builder", "other_worktree", "reviewer_kind",
                     "reclaim_limit", "stale_too_old", "holds_claim", "helper"),
@@ -501,13 +503,20 @@ class McpCapacity(BoardError):
     code = "limit_reached"
 
 
-class JoinReplyLost(BoardError):
-    """A join committed before its proof could be recovered."""
-
-    code = "join_reply_lost"
-
-
 class SessionLost(BoardError):
     """The local proof for a rotated board session is unavailable."""
 
     code = "session_lost"
+
+def recovery_fields(code: str, details: dict[str, Any]) -> dict[str, str]:
+    """Select the sole public recovery field belonging to a recognized join refusal."""
+    reason = error_reason(code, details.get("reason"))
+    if reason == "join_reply_lost":
+        name = details.get("name")
+        if isinstance(name, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", name):
+            return {"name": name}
+    if reason == "rotated":
+        handle = details.get("handle")
+        if isinstance(handle, str) and re.fullmatch(r"[a-f0-9]{12}", handle):
+            return {"handle": handle}
+    return {}

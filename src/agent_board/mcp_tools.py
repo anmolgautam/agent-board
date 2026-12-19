@@ -2,12 +2,11 @@
 
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from .cli_errors import fix_line
 from .client import InvalidResponse
-from .errors import BoardError, IdentityConflict, InvalidInput, McpCapacity, NoSession, SessionLost, error_reason
+from .errors import BoardError, IdentityConflict, InvalidInput, McpCapacity, NoSession, SessionLost, error_reason, recovery_fields
 from .mcp_context import Binding, ToolContext, session_from, text
 from .store_identity import window
 from .window import KindMismatch
@@ -114,9 +113,9 @@ def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
         try:
             result = ctx.client.request(proof, "POST", "/join", fields, op_key=key)
         except BoardError as exc:
-            if mode != "resume" or exc.details.get("reason") != "rotated":
+            if mode != "resume" or exc.code != "session_replaced" or exc.details.get("reason") != "rotated":
                 raise
-            _, rotated = window(f"{name}@{text(exc.details, 'handle')}")
+            _, rotated = window(f"{name}@{text(dict(recovery_fields(exc.code, exc.details)), 'handle')}")
             try:
                 session = ctx.client.load(name, rotated)
             except (BoardError, OSError, KeyError):
@@ -263,14 +262,11 @@ def _bounded(result: _Row) -> _Row:
 
 
 def _hint(exc: BoardError) -> str | None:
-    if exc.code == "join_reply_lost":
-        name = exc.details.get("name")
-        if isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name):
+    if exc.code == "identity_conflict" and exc.details.get("reason") == "join_reply_lost":
+        name = recovery_fields(exc.code, exc.details).get("name")
+        if name:
             return f"Join again with a fresh operation key. The first agent {name} will go idle."
-    if exc.code == "wrong_repo":
-        folder = exc.details.get("folder")
-        if isinstance(folder, str) and Path(folder).name == folder and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,79}", folder):
-            return f"Start the chat in the linked checkout {folder}."
+        return _HINTS["join_reply_lost"]
     return _HINTS.get(exc.code) or fix_line(exc, None)
 
 
