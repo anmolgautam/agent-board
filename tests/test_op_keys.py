@@ -7,7 +7,7 @@ import sqlite3
 
 import pytest
 
-from agent_board import store as store_module
+from agent_board import store_records as store_module
 from agent_board.store_identity import Session
 from agent_board.store_repo import Repository
 from conftest import BUILDER, COORDINATOR

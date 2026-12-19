@@ -11,9 +11,9 @@ from typing import cast
 from .errors import InvalidInput, NotFound, WrongRepo
 from . import store_attachments, store_grants, store_repo, store_review
 from .store_repo import Repository
-from .store import Agent, OpKey, Replayed, Store
+from .store import Agent, Store
 from .store_presence import PresenceActivity
-from .store_records import Event, MoveSnapshot
+from .store_records import Event, MoveSnapshot, OpKey, Replayed, arm_op_key
 from .store_attachments import Prepared
 from .store_common import MAX_PAGE_SIZE, _check_sequence, _id_number
 from .store_identity import Session, canonical_name
@@ -112,14 +112,14 @@ def _op_key(values: dict[str, object], actor: str, op: str, target: str, *,
     return OpKey(actor, op, key, digest, proof=proof), rest
 
 
-def _keyed(store: Store, op_key: OpKey | None, call: Callable[[], Event],
+def _keyed(op_key: OpKey | None, call: Callable[[], Event],
            render: Callable[[Event], dict[str, object]]) -> dict[str, object]:
     """Run one event-producing write once per key, replaying the stored result on a retry."""
     if op_key is None:
         return render(call())
     op_key.render = render
     try:
-        with store.keyed(op_key):
+        with arm_op_key(op_key):
             return render(call())
     except Replayed as replay:
         return replay.result
@@ -205,7 +205,7 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
         if (proof is None or (name, fields.text("resume")) != (proof.name, proof.handle)
                 or values.keys() != {"name", "kind", "resume", "cwd"} or fields.optional("cwd") is None):
             raise InvalidInput()
-        with store.keyed(op_key):
+        with arm_op_key(op_key):
             if recover:
                 session = store.recover(proof, kind, cwd=fields.text("cwd"), observed=observed)
             else:
@@ -216,7 +216,7 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
         repo = _repository(fields)
         policy = JoinName("helper" if helper else "builder", fields.optional("role"), fields.optional("focus"))
         tool = fields.optional("tool")
-        with store.keyed(op_key):
+        with arm_op_key(op_key):
             session = store.join_named(policy, name, kind, tool=tool, parent=proof, repository=repo,
                                        channels=fields.array("channels") if "channels" in values else None,
                                        team=fields.optional("team"))
@@ -377,7 +377,7 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "post"):
             op_key, values = _op_key(values, actor, "post", task)
             fields = _Fields(values, required=("text",), optional=("cause", "claim_id"))
-            return _keyed(store, op_key, lambda: store.post(actor, task, fields.text("text"), cause=fields.optional("cause"),
+            return _keyed(op_key, lambda: store.post(actor, task, fields.text("text"), cause=fields.optional("cause"),
                                                             claim_id=fields.optional("claim_id"), attachments=attachments), _post_result)
         case ("POST", "tasks", task, "own"):
             fields = _Fields(values, required=("path", "claim_id", "cause"))
@@ -406,7 +406,7 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "ask"):
             op_key, values = _op_key(values, actor, "ask", task)
             fields = _Fields(values, required=("target", "text"), optional=("cause",))
-            return _keyed(store, op_key, lambda: store.ask(actor, task, fields.text("target"), fields.text("text"),
+            return _keyed(op_key, lambda: store.ask(actor, task, fields.text("target"), fields.text("text"),
                                                            cause=fields.optional("cause"), attachments=attachments), asdict)
         case ("POST", "questions", question, "answer"):
             fields = _Fields(values, required=("text",), optional=("cause",))

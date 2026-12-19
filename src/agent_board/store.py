@@ -2,9 +2,6 @@
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
-import hashlib
-from hmac import compare_digest
 import json
 from pathlib import Path
 import sqlite3
@@ -19,19 +16,19 @@ from .attachment_files import BlobFiles
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
 from .errors import (
-    AlreadyClaimed, BoardError, Busy, CauseReused, ClaimLost, IdentityConflict, InvalidInput,
-    NoClaim, NoSession, SessionReplaced, NotAllowed, NotFound, NotInTeam, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
+    AlreadyClaimed, BoardError, CauseReused, ClaimLost, InvalidInput,
+    NoClaim, NotAllowed, NotFound, NotInTeam, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
 )
 from .store_common import (
     MAX_BRIEF_BYTES as MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES as MAX_MESSAGE_BYTES,
     MAX_PAGE_SIZE as MAX_PAGE_SIZE, _canonical, _check_message, _check_sequence, _check_text,
     thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
 )
-from .store_identity import _SECRET, Agent as Agent, IdentityStore, Session
+from .store_identity import Agent as Agent, IdentityStore, Session
 from .store_records import (
     Claim as Claim, Decision as Decision, Event as Event, EventValue as EventValue,
-    Handoff as Handoff, MoveSnapshot, OpKey as OpKey, Question as Question, Startup, TaskOverview, TaskSummary as TaskSummary,
-    current_provenance, read_events, stored_event_type,
+    Handoff as Handoff, MoveSnapshot, Question as Question, Startup, TaskOverview, TaskSummary as TaskSummary,
+    current_provenance, note_event, note_session, op_key_begin, op_key_commit, read_events, stored_event_type,
 )
 from .store_migrate import initialize
 from .store_presence import PresenceActivity
@@ -43,19 +40,6 @@ from .states import closed_states_json, is_closed, lease_runs, transition
 LEASE_SECONDS = 600
 FINDINGS_GRACE_SECONDS = 1800
 _OWNER = "owner"
-# Operation keys replay for a day; under pressure new keys are refused, never evicted early.
-OP_KEY_SECONDS = 24 * 3600
-MAX_OP_KEYS = 10_000
-_OP_KEY_PRUNE_BATCH = 256
-_OP_KEY: ContextVar[OpKey | None] = ContextVar("op_key", default=None)
-
-
-class Replayed(Exception):
-    """The armed operation key already produced this result; nothing was written."""
-
-    def __init__(self, result: dict[str, object]) -> None:
-        super().__init__("replayed")
-        self.result = result
 
 
 def open_read_connection(path: str | Path, *, busy_timeout: float = 5.0) -> sqlite3.Connection:
@@ -101,6 +85,8 @@ class Store(IdentityStore):
             try:
                 self._db.row_factory = sqlite3.Row
                 initialize(self._db, Path(path), self._clock.now())
+                # Historical stores used to seed upgrades in tests predate the v14 provenance columns.
+                self._provenance = self._db.execute("PRAGMA user_version").fetchone()[0] >= 14
                 store_actions.install(self._db)
             except (sqlite3.Error, BoardError):
                 self._db.close()
@@ -112,74 +98,10 @@ class Store(IdentityStore):
             self.blobs.close()
             self._db.close()
 
-    @contextmanager
-    def keyed(self, op_key: OpKey | None) -> Iterator[None]:
-        """Arm an operation key for the next write transaction on this thread."""
-        if op_key is None:
-            yield
-            return
-        token = _OP_KEY.set(op_key)
-        try:
-            yield
-        finally:
-            _OP_KEY.reset(token)
-
-    def _op_key_begin(self, now: float) -> OpKey | None:
-        op = _OP_KEY.get()
-        if op is None or op.checked:
-            return None
-        op.checked = True
-        self._db.execute(
-            "DELETE FROM op_keys WHERE rowid IN (SELECT rowid FROM op_keys WHERE created_at <= ? ORDER BY created_at LIMIT ?)",
-            (now - OP_KEY_SECONDS, _OP_KEY_PRUNE_BATCH),
-        )
-        row = self._db.execute(
-            "SELECT digest, result_json, created_at FROM op_keys WHERE actor=? AND op=? AND key=?", (op.actor, op.op, op.key),
-        ).fetchone()
-        if row is not None and row["created_at"] <= now - OP_KEY_SECONDS:
-            self._db.execute("DELETE FROM op_keys WHERE actor=? AND op=? AND key=?", (op.actor, op.op, op.key))
-            row = None
-        if row is None:
-            if self._db.execute("SELECT count(*) FROM op_keys").fetchone()[0] >= MAX_OP_KEYS:
-                raise Busy(reason="limit_reached")
-            return op
-        if not compare_digest(row["digest"], op.digest):
-            raise InvalidInput(reason="op_key_reused")
-        result = json.loads(row["result_json"])
-        if op.op in {"post", "ask"}:
-            raise Replayed(result)
-        self._check_replay_proof(op, result)
-        if op.op == "resume":
-            raise SessionReplaced(reason="rotated", name=result["name"], handle=result["handle"])
-        raise IdentityConflict(reason="join_reply_lost", name=result["name"])
-
-    def _check_replay_proof(self, op: OpKey, result: dict[str, object]) -> None:
-        # A join or resume replay names an agent. Only the original caller's credential may see it.
-        if op.op == "join" and op.proof is not None:
-            self.authenticate(op.proof)
-        if op.op == "resume":
-            proof = op.proof
-            if proof is None or not _SECRET.fullmatch(proof.secret) or not self._db.execute(
-                "SELECT 1 FROM sessions WHERE name=? AND handle=? AND secret_hash=?",
-                (proof.name, proof.handle, hashlib.sha256(bytes.fromhex(proof.secret)).hexdigest()),
-            ).fetchone() or result.get("name") != proof.name:
-                raise NoSession()
-
     def _issue(self, name: str) -> Session:
         session = super()._issue(name)
-        op = _OP_KEY.get()
-        if op is not None and op.checked and op.result is None and op.op in {"join", "resume"}:
-            # Never the secret. A first join reports the name only; a rotation also needs the new lookup key.
-            op.result = {"name": name, "handle": session.handle} if op.op == "resume" else {"name": name}
+        note_session(session)
         return session
-
-    def _op_key_commit(self, op: OpKey, now: float) -> None:
-        if op.result is None:
-            return
-        self._db.execute(
-            "INSERT INTO op_keys(actor, op, key, digest, event_id, result_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (op.actor, op.op, op.key, op.digest, op.event_id, json.dumps(op.result, separators=(",", ":")), now),
-        )
 
     @contextmanager
     def _write(self) -> Iterator[float]:
@@ -188,12 +110,12 @@ class Store(IdentityStore):
                 with self._db:
                     self._db.execute("BEGIN IMMEDIATE")
                     now = self._clock.now()
-                    op_key = self._op_key_begin(now)
+                    op_key = op_key_begin(self._db, now, self.authenticate)
                     yield now
                     if self._written:
                         store_pickup.reconcile(self._db, self._written, now)
                     if op_key is not None:
-                        self._op_key_commit(op_key, now)
+                        op_key_commit(self._db, op_key, now)
                 ended = tuple(self._ended_claims)
             finally:
                 self._ended_claims.clear()
@@ -252,12 +174,18 @@ class Store(IdentityStore):
         self, thread_id: int, kind: str, author: str | None, state: str, now: float,
         data: dict[str, EventValue], recipients: set[str | None], *, cause: int | None = None,
     ) -> Event:
-        origin = current_provenance(author)
-        number = _new_id(self._db.execute(
-            """INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (thread_id, stored_event_type(kind), author, state, now, cause, json.dumps(data), origin.via, origin.connection),
-        ))
+        row = (thread_id, stored_event_type(kind), author, state, now, cause, json.dumps(data))
+        if self._provenance:
+            origin = current_provenance(author)
+            insert = self._db.execute(
+                """INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (*row, origin.via, origin.connection),
+            )
+        else:
+            insert = self._db.execute(
+                "INSERT INTO events(thread_id, type, author, state, created_at, cause, data) VALUES (?, ?, ?, ?, ?, ?, ?)", row,
+            )
+        number = _new_id(insert)
         if self._event_fault is not None:
             self._event_fault(f"e-{number}")
         self._db.executemany(
@@ -335,9 +263,7 @@ class Store(IdentityStore):
         return self._event(existing["result_event_id"]) if existing else None
 
     def _record_result(self, actor: str, event: Event, cause: int | None) -> Event:
-        op = _OP_KEY.get()
-        if op is not None and op.checked and op.result is None and op.render is not None and op.actor == actor:
-            op.result, op.event_id = op.render(event), _id_number(event.id, "e-")
+        note_event(actor, event)
         if cause is not None:
             self._db.execute(
                 "INSERT INTO action_results(agent, cause, action, result_event_id) VALUES (?, ?, ?, ?)",

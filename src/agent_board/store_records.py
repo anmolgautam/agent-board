@@ -1,7 +1,10 @@
 """Records returned by the board store."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
+import hashlib
+from hmac import compare_digest
 from dataclasses import dataclass, field
 import json
 import re
@@ -9,8 +12,8 @@ import sqlite3
 from typing import Literal
 
 from .store_identity import Session
-from .errors import InvalidInput, NotFound, TooLarge
-from .store_common import MAX_PAGE_SIZE, _optional_event_id, thread_subject
+from .errors import Busy, IdentityConflict, InvalidInput, NoSession, NotFound, SessionReplaced, TooLarge
+from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 
 CloseBasis = Literal["merge_verified", "lead_recorded", "owner_signoff", "closed_unmerged"]
 
@@ -263,6 +266,96 @@ class OpKey:
     checked: bool = False
     result: dict[str, object] | None = None
     event_id: int | None = None
+
+
+# Operation keys replay for a day; under pressure new keys are refused, never evicted early.
+OP_KEY_SECONDS = 24 * 3600
+MAX_OP_KEYS = 10_000
+_OP_KEY_PRUNE_BATCH = 256
+_SECRET = re.compile(r"[0-9a-f]{64}")
+_OP_KEY: ContextVar[OpKey | None] = ContextVar("op_key", default=None)
+
+
+class Replayed(Exception):
+    """The armed operation key already produced this result; nothing was written."""
+
+    def __init__(self, result: dict[str, object]) -> None:
+        super().__init__("replayed")
+        self.result = result
+
+
+@contextmanager
+def arm_op_key(op_key: OpKey | None) -> Iterator[None]:
+    """Arm an operation key for the next Store write transaction on this thread."""
+    if op_key is None:
+        yield
+        return
+    token = _OP_KEY.set(op_key)
+    try:
+        yield
+    finally:
+        _OP_KEY.reset(token)
+
+
+def op_key_begin(db: sqlite3.Connection, now: float, authenticate: Callable[[Session], object]) -> OpKey | None:
+    """At the start of the armed write: replay or refuse a used key, else claim it for this transaction."""
+    op = _OP_KEY.get()
+    if op is None or op.checked:
+        return None
+    op.checked = True
+    db.execute(
+        "DELETE FROM op_keys WHERE rowid IN (SELECT rowid FROM op_keys WHERE created_at <= ? ORDER BY created_at LIMIT ?)",
+        (now - OP_KEY_SECONDS, _OP_KEY_PRUNE_BATCH),
+    )
+    scope = (op.actor, op.op, op.key)
+    row = db.execute("SELECT digest, result_json, created_at FROM op_keys WHERE actor=? AND op=? AND key=?", scope).fetchone()
+    if row is not None and row["created_at"] <= now - OP_KEY_SECONDS:
+        db.execute("DELETE FROM op_keys WHERE actor=? AND op=? AND key=?", scope)
+        row = None
+    if row is None:
+        if db.execute("SELECT count(*) FROM op_keys").fetchone()[0] >= MAX_OP_KEYS:
+            raise Busy(reason="limit_reached")
+        return op
+    if not compare_digest(row["digest"], op.digest):
+        raise InvalidInput(reason="op_key_reused")
+    result = json.loads(row["result_json"])
+    if op.op in {"post", "ask"}:
+        raise Replayed(result)
+    # A join or resume replay names an agent. Only the original caller's credential may see it.
+    if op.op == "join" and op.proof is not None:
+        authenticate(op.proof)
+    if op.op == "resume":
+        proof = op.proof
+        if proof is None or not _SECRET.fullmatch(proof.secret) or result.get("name") != proof.name or not db.execute(
+            "SELECT 1 FROM sessions WHERE name=? AND handle=? AND secret_hash=?",
+            (proof.name, proof.handle, hashlib.sha256(bytes.fromhex(proof.secret)).hexdigest()),
+        ).fetchone():
+            raise NoSession()
+        raise SessionReplaced(reason="rotated", name=result["name"], handle=result["handle"])
+    raise IdentityConflict(reason="join_reply_lost", name=result["name"])
+
+
+def note_event(actor: str, event: Event) -> None:
+    """Record the result event of an armed post or ask while its transaction is open."""
+    op = _OP_KEY.get()
+    if op is not None and op.checked and op.result is None and op.render is not None and op.actor == actor:
+        op.result, op.event_id = op.render(event), _id_number(event.id, "e-")
+
+
+def note_session(session: Session) -> None:
+    """Record an armed join or resume result: never the secret; a rotation also keeps the new lookup key."""
+    op = _OP_KEY.get()
+    if op is not None and op.checked and op.result is None and op.op in {"join", "resume"}:
+        op.result = {"name": session.name, "handle": session.handle} if op.op == "resume" else {"name": session.name}
+
+
+def op_key_commit(db: sqlite3.Connection, op: OpKey, now: float) -> None:
+    """Store the key with its result in the operation's own transaction, if the operation produced one."""
+    if op.result is not None:
+        db.execute(
+            "INSERT INTO op_keys(actor, op, key, digest, event_id, result_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (op.actor, op.op, op.key, op.digest, op.event_id, json.dumps(op.result, separators=(",", ":")), now),
+        )
 
 
 @dataclass(frozen=True)
