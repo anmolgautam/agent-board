@@ -7,7 +7,7 @@ from typing import Any
 
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
     "invalid_input": ("vague_name",),
-    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings"),
+    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here"),
     "no_window": ("no_binding",),
     "not_allowed": ("not_lead", "same_builder", "other_worktree", "reviewer_kind",
                     "reclaim_limit", "stale_too_old", "holds_claim", "helper"),
@@ -493,3 +493,21 @@ class SlotLost(BoardError):
     """The wrapper can no longer confirm ownership of its exact ticket."""
 
     code = "slot_lost"
+
+
+class McpCapacity(BoardError):
+    """The board connection has reached its admission limit."""
+
+    code = "limit_reached"
+
+
+class JoinReplyLost(BoardError):
+    """A join committed before its proof could be recovered."""
+
+    code = "join_reply_lost"
+
+
+class SessionLost(BoardError):
+    """The local proof for a rotated board session is unavailable."""
+
+    code = "session_lost"
