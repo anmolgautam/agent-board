@@ -1,13 +1,15 @@
 """Records returned by the board store."""
 
 from collections.abc import Sequence
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 import json
+import re
 import sqlite3
 from typing import Literal
 
 from .store_identity import Session
-from .errors import NotFound, TooLarge
+from .errors import InvalidInput, NotFound, TooLarge
 from .store_common import MAX_PAGE_SIZE, _optional_event_id, thread_subject
 
 CloseBasis = Literal["merge_verified", "lead_recorded", "owner_signoff", "closed_unmerged"]
@@ -205,6 +207,31 @@ class Provenance:
 
     via: str
     connection: str | None
+
+
+VIA = frozenset({"cli", "mcp", "system", "unknown"})
+_CONNECTION_ID = re.compile(r"c-[0-9a-f]{12}")
+_PROVENANCE: ContextVar[Provenance | None] = ContextVar("event_provenance", default=None)
+
+
+def bind_provenance(value: Provenance) -> Token[Provenance | None]:
+    """Set the transport for events written by this request; reset the token in ``finally``."""
+    if value.via not in VIA or (value.connection is not None and (
+            value.via != "mcp" or _CONNECTION_ID.fullmatch(value.connection) is None)):
+        raise InvalidInput()
+    return _PROVENANCE.set(value)
+
+
+def reset_provenance(token: Token[Provenance | None]) -> None:
+    """Restore the transport that was current before ``bind_provenance``."""
+    _PROVENANCE.reset(token)
+
+
+def current_provenance(author: str | None) -> Provenance:
+    """Return what to record for a new event: authorless events are system, else the request's transport."""
+    if author is None:
+        return Provenance("system", None)
+    return _PROVENANCE.get() or Provenance("unknown", None)
 
 
 def read_provenance(db: sqlite3.Connection, numbers: Sequence[int]) -> dict[str, Provenance]:

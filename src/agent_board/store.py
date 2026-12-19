@@ -28,7 +28,7 @@ from .store_identity import Agent as Agent, IdentityStore, Session
 from .store_records import (
     Claim as Claim, Decision as Decision, Event as Event, EventValue as EventValue,
     Handoff as Handoff, MoveSnapshot, Question as Question, Startup, TaskOverview, TaskSummary as TaskSummary,
-    read_events, stored_event_type,
+    current_provenance, read_events, stored_event_type,
 )
 from .store_migrate import initialize
 from .store_presence import PresenceActivity
@@ -164,10 +164,11 @@ class Store(IdentityStore):
         self, thread_id: int, kind: str, author: str | None, state: str, now: float,
         data: dict[str, EventValue], recipients: set[str | None], *, cause: int | None = None,
     ) -> Event:
+        origin = current_provenance(author)
         number = _new_id(self._db.execute(
-            """INSERT INTO events(thread_id, type, author, state, created_at, cause, data)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (thread_id, stored_event_type(kind), author, state, now, cause, json.dumps(data)),
+            """INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (thread_id, stored_event_type(kind), author, state, now, cause, json.dumps(data), origin.via, origin.connection),
         ))
         if self._event_fault is not None:
             self._event_fault(f"e-{number}")
