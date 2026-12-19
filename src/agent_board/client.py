@@ -49,6 +49,11 @@ _RECLAIM = re.compile(r"/tasks/[^/]+/reclaim")
 _CANCEL = re.compile(r"/tasks/T[1-9][0-9]*/cancel")
 _PICKUP = re.compile(r"/events/e-[1-9][0-9]*/pickup")
 _CLAIM_CHECK_OR_RENEW = re.compile(r"/tasks/T[1-9][0-9]*/(?:renew|claim/check|claim/status)")
+# Writes the board replays exactly once per operation key (see store op_keys).
+_KEYED = re.compile(r"/join|/tasks/[^/]+/(?:post|ask)")
+# Provenance only: names the MCP process that sent a request, never who acts.
+CONNECTION_HEADER = "X-Board-Connection"
+_CONNECTION = re.compile(r"c-[0-9a-f]{12}\.[0-9a-f]{64}")
 
 
 @contextmanager
@@ -248,12 +253,14 @@ class Client:
 
     def __init__(
         self, path: Path | None = None, session: Session | None = None, *, owner_token: str | None = None,
+        connection: str | None = None,
     ) -> None:
-        if session is not None and owner_token is not None:
+        if (session is not None and owner_token is not None) or (connection is not None and _CONNECTION.fullmatch(connection) is None):
             raise InvalidInput()
         self._wait_retry_at: float | None = None
         self._session = session
         self._owner_token = owner_token
+        self._connection = connection
         self._opener = build_opener(ProxyHandler({}), _UnixHandler(path or Paths().socket), _NoRedirect())
 
     def request(
@@ -296,6 +303,24 @@ class Client:
                 self._wait_retry_at = None
                 return page
 
+    def open_connection(self) -> str:
+        """Ask the board for a process connection and return its ``id.secret`` proof."""
+        reply = self.request("POST", "/connections")
+        token = f"{reply.get('id')}.{reply.get('secret')}"
+        if reply.keys() != {"id", "secret"} or _CONNECTION.fullmatch(token) is None:
+            raise InvalidResponse()
+        return token
+
+    def close_connection(self) -> None:
+        """End this client's connection so the board frees its slot."""
+        if self._connection is None:
+            raise InvalidInput()
+        self.request("POST", "/connections/close")
+
+    def inbox(self, *, after: str | None = None, limit: int | None = None) -> dict[str, object]:
+        """Read unacked deliveries oldest first without waiting, replacing a listener or acknowledging."""
+        return self.request("GET", "/inbox", after=after, limit=limit)
+
     def request_with_attachments(
         self, path: str, fields: dict[str, object], files: attachment_envelope.FileBytes,
     ) -> dict[str, object]:
@@ -334,6 +359,8 @@ class Client:
             if (method, path) != ("GET", "/slots/who") and (method != "POST" or path not in owner_writes):
                 raise InvalidInput()
             headers["Authorization"] = f"Owner {self._owner_token}"
+        if self._connection is not None:
+            headers[CONNECTION_HEADER] = self._connection
         data: bytes | tuple[bytes, ...] | None = None
         if method == "GET" and fields:
             url += "?" + urlencode(fields)
@@ -355,6 +382,7 @@ class Client:
                 or _CLAIM_CHECK_OR_RENEW.fullmatch(path) is not None or _PICKUP.fullmatch(path) is not None
                 or _CANCEL.fullmatch(path) is not None
                 or (not reclaim and not path.startswith("/docs/") and isinstance(cause, str) and bool(cause))
+                or (_KEYED.fullmatch(path) is not None and isinstance(op_key := fields.get("op_key"), str) and bool(op_key))
             )
         )
         timeout = 40.0 if bundle or path.startswith("/attachments/") or path in {"/wait", "/wait/stream", "/wake/channel/next"} else 10.0
