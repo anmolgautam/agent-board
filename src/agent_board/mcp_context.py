@@ -24,8 +24,8 @@ class Binding:
 
     session: Session
     kind: str
-    role: str
-    channels: tuple[str, ...]
+    role: str | None
+    channels: tuple[str, ...] | None
     team: str | None
 
 
@@ -41,11 +41,13 @@ class ToolContext:
     bindings: dict[str, Binding] = field(default_factory=dict, init=False)
     enrollment: RLock = field(default_factory=RLock, init=False)
 
+    map_lock: RLock = field(default_factory=RLock, init=False)
+
     def resolve(self, name: object) -> Binding:
         """Resolve an explicit public alias without consulting local session files."""
         if not isinstance(name, str) or not name:
             raise InvalidInput()
-        with self.enrollment:
+        with self.map_lock:
             if name not in self.bindings:
                 raise IdentityConflict(reason="not_bound_here")
             return self.bindings[name]

@@ -8,7 +8,7 @@ from typing import Any
 
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
     "invalid_input": ("vague_name",),
-    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "join_reply_lost"),
+    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost"),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
     "not_allowed": ("not_lead", "same_builder", "other_worktree", "reviewer_kind",

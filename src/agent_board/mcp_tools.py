@@ -65,7 +65,7 @@ def _count(rows: list[_Row]) -> str:
 def _waiting(ctx: ToolContext, binding: Binding | None, pending: list[_Row] | None) -> str:
     try:
         if binding is None:
-            with ctx.enrollment:
+            with ctx.map_lock:
                 bindings = list(ctx.bindings.values())
             parts = [f"{b.session.name} {_count(_pending(ctx, b))}" for b in bindings]
             return "Waiting for you: " + (", ".join(parts) or "0 actions")
@@ -84,6 +84,8 @@ def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
     }
     if mode not in allowed or args.keys() - (allowed[mode] | {"mode", "kind", "op_key"}):
         raise InvalidInput()
+    if ctx.host_kind is not None and kind != ctx.host_kind:
+        raise KindMismatch()
     proof = None
     with ctx.enrollment:
         if len(ctx.bindings) >= 32 and (mode != "resume" or args.get("name") not in ctx.bindings):
@@ -92,7 +94,7 @@ def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
             name, handle = window(f"{text(args, 'name')}@{text(args, 'handle')}")
             prior = ctx.bindings.get(name)
             if prior and prior.session.handle != handle:
-                raise IdentityConflict(reason="not_bound_here")
+                raise IdentityConflict(reason="already_bound", name=name)
             try:
                 proof = ctx.client.load(name, handle)
             except (NoSession, KeyError):
@@ -101,8 +103,6 @@ def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
                 raise SessionLost()
             fields: _Row = {"kind": kind, "name": name, "resume": handle, "cwd": ctx.cwd}
         else:
-            if mode == "new" and ctx.host_kind is not None and kind != ctx.host_kind:
-                raise KindMismatch()
             fields = {"kind": kind, "role": text(args, "role"), "channels": [text(args, "channel")],
                       "repo": ctx.repo, "git_dir": ctx.git_dir}
             if "team" in args:
@@ -115,7 +115,9 @@ def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
         except BoardError as exc:
             if mode != "resume" or exc.code != "session_replaced" or exc.details.get("reason") != "rotated":
                 raise
-            _, rotated = window(f"{name}@{text(dict(recovery_fields(exc.code, exc.details)), 'handle')}")
+            rotated = recovery_fields(exc.code, exc.details).get("handle")
+            if rotated is None:
+                raise SessionLost() from None
             try:
                 session = ctx.client.load(name, rotated)
             except (BoardError, OSError, KeyError):
@@ -127,20 +129,27 @@ def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
             if mode == "resume" and session.name != name:
                 raise InvalidResponse()
             ctx.client.save(session)
-        # /join returns only a Session. Recover membership metadata from authenticated reads.
-        info = ctx.client.request(session, "GET", "/whoami", {})
-        channels = info.get("channels")
-        if info.get("name") != session.name or not isinstance(channels, list) or not channels or not all(isinstance(c, str) for c in channels):
-            raise InvalidResponse()
+        # Membership is supplementary. Delivery of an already-persisted join must survive a failed read.
+        channels = (fields["channels"][0],) if mode != "resume" else None
         role = args.get("role")
         team = args.get("team")
-        page = ctx.client.request(session, "GET", "/who", {"channel": channels[0]})
-        own = next((a for a in _rows(page.get("agents")) if a.get("name") == session.name), {})
-        roles = own.get("roles", [])
-        role = role or own.get("role") or (roles[0] if roles else "member")
-        binding = Binding(session, kind, role, tuple(channels), own.get("team", team))
-        ctx.bindings[session.name] = binding
-        return binding, {"as": session.name, "kind": kind, "role": role, "channels": channels, "team": binding.team,
+        try:
+            info = ctx.client.request(session, "GET", "/whoami", {})
+            known = info.get("channels")
+            if info.get("name") == session.name and isinstance(known, list) and known and all(isinstance(c, str) for c in known):
+                channels = tuple(known)
+            if channels:
+                page = ctx.client.request(session, "GET", "/who", {"channel": channels[0]})
+                own = next((a for a in _rows(page.get("agents")) if a.get("name") == session.name), {})
+                roles = own.get("roles", [])
+                role = role or own.get("role") or (roles[0] if roles else None)
+                team = own.get("team", team)
+        except (BoardError, OSError, TypeError, IndexError, KeyError, ValueError, AttributeError, RuntimeError):
+            pass
+        binding = Binding(session, kind, role, channels, team)
+        with ctx.map_lock:
+            ctx.bindings[session.name] = binding
+        return binding, {"as": session.name, "kind": kind, "role": role, "channels": channels, "team": team,
                          "resume": {"name": session.name, "handle": session.handle, "kind": kind}}
 
 
@@ -161,7 +170,10 @@ def _event(raw: _Row, board_text: list[_Row]) -> _Row:
 
 def _status(ctx: ToolContext, b: Binding, pending: list[_Row]) -> _Row:
     identity = ctx.client.request(b.session, "GET", "/whoami", {})
-    page = ctx.client.request(b.session, "GET", "/who", {"channel": b.channels[0]})
+    channels = identity.get("channels")
+    if not isinstance(channels, list) or not channels or not isinstance(channels[0], str):
+        raise InvalidResponse()
+    page = ctx.client.request(b.session, "GET", "/who", {"channel": channels[0]})
     members = [_only(row, "name kind role roles team status claims claims_more") for row in _rows(page.get("agents"))[:50]]
     return {"identity": _only(identity, "name kind channels joined_by"), "pending": pending,
             "team": members, "more": bool(page.get("next_before"))}
@@ -174,7 +186,7 @@ def _dispatch(ctx: ToolContext, tool: str, args: _Row, board_text: list[_Row]) -
     if tool not in _INPUTS or args.keys() - _INPUTS[tool]:
         raise InvalidInput()
     if tool == "board_status" and "as" not in args:
-        with ctx.enrollment:
+        with ctx.map_lock:
             return {"bound": [{"as": b.session.name, "kind": b.kind, "role": b.role} for b in ctx.bindings.values()]}, None, None
     b = ctx.resolve(args.get("as"))
     if tool == "board_status":
@@ -200,13 +212,22 @@ def _dispatch(ctx: ToolContext, tool: str, args: _Row, board_text: list[_Row]) -
         next_id = reply.get("next_after") if inbox else (rows[0]["id"] if len(rows) == size else None)
         return {label: rows, f"next_{cursor}": next_id}, b, None
     if tool == "board_tasks":
-        fields = {key: value for key, value in args.items() if key not in {"as", "next", "all", "unrouted"}}
+        fields = {}
+        if "channel" in args:
+            fields["channel"] = text(args, "channel")
+        if "before" in args:
+            fields["before"] = _id(args["before"], _TASK)
+        if any(flag in args and not isinstance(args[flag], bool) for flag in ("all", "next", "unrouted")):
+            raise InvalidInput()
         for flag in ("all", "unrouted"):
             if args.get(flag) is True:
                 fields[flag] = "1"
         path = "/tasks/next" if args.get("next") is True else "/tasks"
         reply = ctx.client.request(session, "GET", path, fields)
         listed = [_only(row, "id title state builder reviewer team group open_questions open_decisions findings_rounds") for row in _rows(reply.get("tasks"))]
+        for task_row in listed:
+            if "title" in task_row:
+                board_text.append({"event": None, "task": task_row["id"], "author": None, "text": task_row.pop("title")})
         return {"tasks": listed, **_only(reply, "next_before")}, b, None
     task = _id(args.get("task"), _TASK)
     if tool == "board_handoff":
@@ -262,6 +283,10 @@ def _bounded(result: _Row) -> _Row:
 
 
 def _hint(exc: BoardError) -> str | None:
+    if exc.code == "identity_conflict" and exc.details.get("reason") == "already_bound":
+        name = exc.details.get("name")
+        if isinstance(name, str) and re.fullmatch(r"[a-z0-9-]{1,32}", name):
+            return f"It is already bound here; use as {name}."
     if exc.code == "identity_conflict" and exc.details.get("reason") == "join_reply_lost":
         name = recovery_fields(exc.code, exc.details).get("name")
         if name:
@@ -276,9 +301,10 @@ def call_tool(ctx: ToolContext, name: str, args: dict[str, object]) -> dict[str,
         notes: list[_Row] = []
         data, binding, pending = _dispatch(ctx, name, args, notes)
         result: _Row = {"ok": True, "data": data, "board_text": notes, "waiting": _waiting(ctx, binding, pending)}
+        return _bounded(result)
     except BoardError as exc:
         result = {"ok": False, "error": exc.code, "reason": error_reason(exc.code, exc.details.get("reason")),
                   "fix": _hint(exc)}
-    except (KeyError, ValueError, OSError, TypeError, RuntimeError):
+    except (KeyError, ValueError, OSError, TypeError, RuntimeError, AttributeError, IndexError):
         result = {"ok": False, "error": "internal", "reason": None, "fix": None}
-    return _bounded(result)
+    return _encode(result)

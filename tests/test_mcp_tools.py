@@ -132,7 +132,8 @@ def test_bad_host_kind_does_not_enroll(context):
 def test_resume_stale_local_handle_never_loads_proof(context):
     join(context)
     result = run(context, "join", mode="resume", name="codex-builder", handle="abcdef123456", kind="codex", op_key="r")
-    assert result["reason"] == "not_bound_here"
+    assert result["reason"] == "already_bound"
+    assert "codex-builder" in result["fix"]
 
 
 def test_full_connection_refuses_before_server_io(context):
@@ -161,7 +162,10 @@ def test_task_and_question_results(context):
         return original(session, method, path, fields, op_key=op_key)
 
     context.client.request = request
-    assert run(context, "tasks", **actor, next=True)["data"]["tasks"][0]["id"] == "T2"
+    tasks = run(context, "tasks", **actor, next=True)
+    assert tasks["data"]["tasks"][0]["id"] == "T2"
+    assert "Demo issue" not in str(tasks["data"])
+    assert tasks["board_text"][0]["text"] == "Demo issue"
     question = run(context, "ask", **actor, task="T2", text="Ready?", target="helper", op_key="ask-1")
     assert question["board_text"][0]["text"] == "Ready?"
     handoff = run(context, "handoff", **actor, task="T2")
@@ -224,3 +228,145 @@ def test_wire_refusals_only_forward_valid_recovery_fields():
     ):
         _, body, _ = refusal(error, "/join")
         assert body == {"error": error.code, "reason": error.details["reason"], **expected}
+
+
+def test_enrollment_persists_proof_before_publishing_alias(context):
+    from agent_board.paths import LocalFiles
+
+    def fail_save(session):
+        assert session.name not in context.bindings
+        raise LocalFiles()
+
+    context.client.save = fail_save
+    result = join(context)
+    assert result["error"] == "local_files"
+    assert run(context, "status")["data"]["bound"] == []
+    assert run(context, "read", **{"as": "codex-builder"}, target="T1")["reason"] == "not_bound_here"
+
+
+def test_two_enrollments_cannot_both_request_the_last_slot(context):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    join(context)
+    parent = context.bindings["codex-builder"]
+    context.bindings.update({str(n): parent for n in range(30)})
+    first_entered, second_started, second_entered, release_first = (Event() for _ in range(4))
+    original = context.client.request
+
+    def request(session, method, path, fields, *, op_key=None):
+        if path == "/join":
+            if op_key == "one":
+                first_entered.set()
+                assert release_first.wait(5)
+            else:
+                second_entered.set()
+            return {"name": f"helper-{op_key}", "handle": "123456789abc", "secret": "private-proof"}
+        return original(session, method, path, fields, op_key=op_key)
+
+    def enroll(key):
+        if key == "two":
+            second_started.set()
+        return run(context, "join", mode="helper", **{"as": parent.session.name}, kind="codex",
+                   role="builder", channel="demo", op_key=key)
+
+    context.client.request = request
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(enroll, "one")
+        try:
+            assert first_entered.wait(5)
+            second = pool.submit(enroll, "two")
+            assert second_started.wait(5)
+            assert not second_entered.wait(0.25)
+        finally:
+            release_first.set()
+        assert first.result(timeout=5)["ok"]
+        assert second.result(timeout=5)["error"] == "limit_reached"
+    assert len(context.bindings) == 32
+    assert not second_entered.is_set()
+
+
+def test_all_enrollment_modes_and_ask_forward_operation_key(context):
+    joined = join(context)["data"]
+    actor = {"as": joined["as"]}
+    run(context, "join", mode="helper", **actor, channel="demo", kind="codex", role="builder", op_key="j-helper")
+    run(context, "join", mode="resume", **joined["resume"], op_key="j-resume")
+    run(context, "ask", **actor, task="T1", target="reviewer", text="Ready?", op_key="ask-unique")
+    writes = [(path, key) for _, method, path, _, key in context.client.calls if method == "POST"]
+    assert writes == [("/join", "join-1"), ("/join", "j-helper"), ("/join", "j-resume"), ("/tasks/T1/ask", "ask-unique")]
+
+
+@pytest.mark.parametrize("bad", [{"channel": {}}, {"before": 1}, {"next": "no"}, {"unrouted": 1}, {"all": None}])
+def test_tasks_refuses_invalid_filters_before_board_io(context, bad):
+    join(context)
+    context.client.calls.clear()
+    assert run(context, "tasks", **{"as": "codex-builder"}, **bad)["error"] == "invalid_input"
+    assert not context.client.calls
+
+
+@pytest.mark.parametrize("mode,extra", [("resume", {"name": "codex-builder", "handle": "abcdef123456"}),
+                                         ("helper", {"as": "codex-builder", "channel": "demo", "role": "builder"})])
+def test_host_kind_checked_in_all_modes(context, mode, extra):
+    assert run(context, "join", mode=mode, kind="claude", op_key="wrong", **extra)["error"] == "kind_mismatch"
+    assert not context.client.calls
+
+
+@pytest.mark.parametrize("failure", ["/who", "/whoami"])
+def test_enrollment_survives_metadata_failure(context, failure):
+    original = context.client.request
+
+    def request(session, method, path, fields, *, op_key=None):
+        if path == failure:
+            raise NoSession()
+        return original(session, method, path, fields, op_key=op_key)
+
+    context.client.request = request
+    joined = join(context)
+    assert joined["ok"] and joined["data"]["resume"]["handle"] == "123456789abc"
+    assert run(context, "read", **{"as": joined["data"]["as"]}, target="e-1")["ok"]
+
+
+def test_slow_enrollment_does_not_block_existing_alias(context):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    join(context)
+    entered, release = Event(), Event()
+    original = context.client.request
+
+    def request(session, method, path, fields, *, op_key=None):
+        if path == "/join":
+            entered.set()
+            assert release.wait(5)
+        return original(session, method, path, fields, op_key=op_key)
+
+    context.client.request = request
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        slow = pool.submit(join, context)
+        try:
+            assert entered.wait(5)
+            read = pool.submit(run, context, "read", **{"as": "codex-builder", "target": "e-1"})
+            assert read.result(timeout=1)["ok"]
+        finally:
+            release.set()
+        assert slow.result(timeout=5)["ok"]
+
+
+def test_malformed_rotation_handle_and_unexpected_footer_error(context, monkeypatch):
+    from agent_board import mcp_tools
+    from agent_board.errors import SessionReplaced
+
+    join(context)
+    def rotated(*args, **kwargs):
+        raise SessionReplaced(reason="rotated", handle="bad!")
+
+    context.client.request = rotated
+    result = run(context, "join", mode="resume", name="codex-builder", handle="123456789abc", kind="codex", op_key="r")
+    assert result["error"] == "session_lost"
+
+    def bad_encoding(*args):
+        raise AttributeError("private diagnostic")
+
+    monkeypatch.setattr(mcp_tools, "_bounded", bad_encoding)
+    result = run(context, "status")
+    assert result["error"] == "internal" and "private diagnostic" not in str(result)
