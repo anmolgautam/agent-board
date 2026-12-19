@@ -268,8 +268,6 @@ class _Handler(BaseHTTPRequestHandler):
             path, _, raw_query = self.path.partition("?")
             if not path.startswith("/"):
                 raise InvalidInput()
-            if isinstance(self.server, _UnixServer):
-                scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
             limit = _MAX_TASK_BODY_BYTES if write and path == "/tasks" else _MAX_BODY_BYTES
             if write and isinstance(self.server, _UnixServer) and path in {"/docs/create", "/docs/update", "/docs/restore"}:
                 limit = _MAX_DOC_REQUEST_BYTES
@@ -279,6 +277,8 @@ class _Handler(BaseHTTPRequestHandler):
                 if (not isinstance(self.server, _UnixServer) or raw_query or types != [attachment_envelope.MEDIA_TYPE]
                         or self.headers.get_all("Content-Encoding")):
                     raise InvalidInput()
+                # The attachment client reads an early refusal, so the connection is checked before streaming.
+                scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
                 result = server_attachments.upload(self, path, self._body_size(attachment_envelope.MAX_BODY))
                 self.board.notify_waiters()
                 sent = self._send(HTTPStatus.OK, result)
@@ -296,6 +296,8 @@ class _Handler(BaseHTTPRequestHandler):
             if write and query:
                 raise InvalidInput()
             values: dict[str, object] = self._body(size) if write else dict(query)
+            # Checked after the body is read: an early refusal would reset a client still sending it.
+            scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
             if not write and path.startswith("/attachments/"):
                 if query:
                     raise InvalidInput()
