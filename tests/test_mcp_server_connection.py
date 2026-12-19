@@ -204,3 +204,20 @@ def test_last_use_is_touched_at_most_once_a_minute(tmp_path) -> None:
         clock.advance(server_connection.TOUCH_SECONDS)
         server_connection.verify(store, token)
         assert store._db.execute("SELECT last_used FROM connections").fetchone()[0] == 1_000 + 10 + server_connection.TOUCH_SECONDS
+
+
+def test_request_scope_resets_the_transport_even_when_the_request_fails(tmp_path) -> None:
+    from email.message import Message
+
+    store, _ = _store(tmp_path)
+    with closing(store):
+        issued = server_connection.open_connection(store)
+        headers = Message()
+        headers[HEADER] = f"{issued['id']}.{issued['secret']}"
+        with pytest.raises(RuntimeError), server_connection.request_scope(store, headers, "/tasks/T1/post"):
+            assert current_provenance("codex-1") == Provenance("mcp", issued["id"])
+            raise RuntimeError("refused")
+        assert current_provenance("codex-1") == Provenance("unknown", None)
+        with server_connection.request_scope(store, Message(), "/whoami"):
+            assert current_provenance("codex-1") == Provenance("cli", None)
+        assert current_provenance("codex-1") == Provenance("unknown", None)
