@@ -1,6 +1,8 @@
 """Connection-local identity and transport contract for board tools."""
 
 from dataclasses import dataclass, field
+import re
+import secrets
 from threading import RLock
 from typing import Protocol
 
@@ -38,10 +40,26 @@ class ToolContext:
     repo: str
     git_dir: str
     host_kind: str | None
+    connection_id: str = field(default_factory=lambda: "c-" + secrets.token_hex(6))
     bindings: dict[str, Binding] = field(default_factory=dict, init=False)
     enrollment: RLock = field(default_factory=RLock, init=False)
 
     map_lock: RLock = field(default_factory=RLock, init=False)
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"c-[0-9a-f]{12}", self.connection_id):
+            raise InvalidInput()
+
+    def operation_key(self, args: dict[str, object]) -> str:
+        """Create one namespaced key for a write and all transport attempts for that write."""
+        if "op_key" in args:
+            supplied = args["op_key"]
+            if not isinstance(supplied, str) or not re.fullmatch(r"[A-Za-z0-9._-]{8,48}", supplied):
+                raise InvalidInput()
+            key = supplied
+        else:
+            key = secrets.token_hex(16)
+        return f"{self.connection_id}:{key}"
 
     def resolve(self, name: object) -> Binding:
         """Resolve an explicit public alias without consulting local session files."""

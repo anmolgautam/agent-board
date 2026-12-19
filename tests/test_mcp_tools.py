@@ -1,6 +1,7 @@
 """MCP tool contracts over a recording board transport."""
 
 import json
+import re
 
 import pytest
 
@@ -50,7 +51,7 @@ def run(ctx, tool, **args):
 
 
 def join(ctx):
-    return run(ctx, "join", mode="new", channel="demo", kind="codex", role="builder", op_key="join-1")
+    return run(ctx, "join", mode="new", channel="demo", kind="codex", role="builder", op_key="join-key1")
 
 
 def test_unbound_actor_never_reaches_server(context):
@@ -76,10 +77,10 @@ def test_snapshot_and_committed_write_with_failed_footer(context):
     run(context, "inbox", **actor, after="e-1")
     assert any(c[2:4] == ("/inbox", {"limit": 20, "after": "e-1"}) for c in context.client.calls)
     context.client.pending_down = True
-    posted = run(context, "post", **actor, task="T1", text="hello", op_key="write-1")
+    posted = run(context, "post", **actor, task="T1", text="hello", op_key="write-key1")
     assert posted["ok"] and posted["waiting"] == "Waiting for you: unavailable"
     assert posted["board_text"][0]["text"] == "hello"
-    assert context.client.calls[-2][4] == "write-1"
+    assert context.client.calls[-2][4] == f"{context.connection_id}:write-key1"
 
 
 def test_bounded_read_page_keeps_newest_records_and_resume_cursor(context):
@@ -108,7 +109,7 @@ def test_reject_bad_task_id_and_disallowed_fields(context):
 def test_inbox_limit_and_scoped_helpers(context):
     join(context)
     assert run(context, "inbox", **{"as": "codex-builder"}, limit=True)["error"] == "invalid_input"
-    result = run(context, "join", mode="helper", **{"as": "different"}, kind="codex", role="builder", channel="demo", op_key="j2")
+    result = run(context, "join", mode="helper", **{"as": "different"}, kind="codex", role="builder", channel="demo", op_key="helper-key")
     assert result["reason"] == "not_bound_here"
 
 
@@ -125,13 +126,13 @@ def test_unknown_error_does_not_echo_exception_text(context):
 
 
 def test_bad_host_kind_does_not_enroll(context):
-    assert run(context, "join", mode="new", kind="claude", role="builder", channel="demo", op_key="j")["error"] == "kind_mismatch"
+    assert run(context, "join", mode="new", kind="claude", role="builder", channel="demo", op_key="join-key2")["error"] == "kind_mismatch"
     assert not context.client.calls
 
 
 def test_resume_stale_local_handle_never_loads_proof(context):
     join(context)
-    result = run(context, "join", mode="resume", name="codex-builder", handle="abcdef123456", kind="codex", op_key="r")
+    result = run(context, "join", mode="resume", name="codex-builder", handle="abcdef123456", kind="codex", op_key="resume-1")
     assert result["reason"] == "already_bound"
     assert "codex-builder" in result["fix"]
 
@@ -141,7 +142,7 @@ def test_full_connection_refuses_before_server_io(context):
     for n in range(31):
         context.bindings[str(n)] = context.bindings["codex-builder"]
     context.client.calls.clear()
-    assert run(context, "join", mode="new", kind="codex", role="builder", channel="demo", op_key="j")["error"] == "limit_reached"
+    assert run(context, "join", mode="new", kind="codex", role="builder", channel="demo", op_key="join-key2")["error"] == "limit_reached"
     assert not context.client.calls
 
 
@@ -166,7 +167,7 @@ def test_task_and_question_results(context):
     assert tasks["data"]["tasks"][0]["id"] == "T2"
     assert "Demo issue" not in str(tasks["data"])
     assert tasks["board_text"][0]["text"] == "Demo issue"
-    question = run(context, "ask", **actor, task="T2", text="Ready?", target="helper", op_key="ask-1")
+    question = run(context, "ask", **actor, task="T2", text="Ready?", target="helper", op_key="ask-key1")
     assert question["board_text"][0]["text"] == "Ready?"
     handoff = run(context, "handoff", **actor, task="T2")
     assert "/private/checkout" not in str(handoff)
@@ -174,7 +175,7 @@ def test_task_and_question_results(context):
 
 
 def test_resume_without_local_proof_has_recovery_hint(context):
-    result = run(context, "join", mode="resume", name="codex-builder", handle="abcdef123456", kind="codex", op_key="r")
+    result = run(context, "join", mode="resume", name="codex-builder", handle="abcdef123456", kind="codex", op_key="resume-1")
     assert result["error"] == "session_lost"
     assert result["fix"]
 
@@ -195,7 +196,7 @@ def test_rotated_resume_recovers_only_matching_saved_proof(context):
         return original(session, method, path, fields, op_key=op_key)
 
     context.client.request = request
-    args = {"mode": "resume", "kind": "codex", "name": old.name, "handle": old.handle, "op_key": "r"}
+    args = {"mode": "resume", "kind": "codex", "name": old.name, "handle": old.handle, "op_key": "resume-1"}
     assert run(context, "join", **args)["error"] == "session_lost"
     context.client.save(fresh)
     result = run(context, "join", **args)
@@ -256,19 +257,19 @@ def test_two_enrollments_cannot_both_request_the_last_slot(context):
 
     def request(session, method, path, fields, *, op_key=None):
         if path == "/join":
-            if op_key == "one":
+            if op_key.endswith(":join-one"):
                 first_entered.set()
                 assert release_first.wait(5)
             else:
                 second_entered.set()
-            return {"name": f"helper-{op_key}", "handle": "123456789abc", "secret": "private-proof"}
+            return {"name": f"helper-{op_key.rsplit(':', 1)[-1]}", "handle": "123456789abc", "secret": "private-proof"}
         return original(session, method, path, fields, op_key=op_key)
 
     def enroll(key):
         if key == "two":
             second_started.set()
         return run(context, "join", mode="helper", **{"as": parent.session.name}, kind="codex",
-                   role="builder", channel="demo", op_key=key)
+                   role="builder", channel="demo", op_key=f"join-{key}")
 
     context.client.request = request
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -292,8 +293,8 @@ def test_all_enrollment_modes_and_ask_forward_operation_key(context):
     run(context, "join", mode="helper", **actor, channel="demo", kind="codex", role="builder", op_key="j-helper")
     run(context, "join", mode="resume", **joined["resume"], op_key="j-resume")
     run(context, "ask", **actor, task="T1", target="reviewer", text="Ready?", op_key="ask-unique")
-    writes = [(path, key) for _, method, path, _, key in context.client.calls if method == "POST"]
-    assert writes == [("/join", "join-1"), ("/join", "j-helper"), ("/join", "j-resume"), ("/tasks/T1/ask", "ask-unique")]
+    writes = [(path, key.removeprefix(context.connection_id + ":")) for _, method, path, _, key in context.client.calls if method == "POST"]
+    assert writes == [("/join", "join-key1"), ("/join", "j-helper"), ("/join", "j-resume"), ("/tasks/T1/ask", "ask-unique")]
 
 
 @pytest.mark.parametrize("bad", [{"channel": {}}, {"before": 1}, {"next": "no"}, {"unrouted": 1}, {"all": None}])
@@ -307,7 +308,7 @@ def test_tasks_refuses_invalid_filters_before_board_io(context, bad):
 @pytest.mark.parametrize("mode,extra", [("resume", {"name": "codex-builder", "handle": "abcdef123456"}),
                                          ("helper", {"as": "codex-builder", "channel": "demo", "role": "builder"})])
 def test_host_kind_checked_in_all_modes(context, mode, extra):
-    assert run(context, "join", mode=mode, kind="claude", op_key="wrong", **extra)["error"] == "kind_mismatch"
+    assert run(context, "join", mode=mode, kind="claude", op_key="wrong-key", **extra)["error"] == "kind_mismatch"
     assert not context.client.calls
 
 
@@ -361,7 +362,7 @@ def test_malformed_rotation_handle_and_unexpected_footer_error(context, monkeypa
         raise SessionReplaced(reason="rotated", handle="bad!")
 
     context.client.request = rotated
-    result = run(context, "join", mode="resume", name="codex-builder", handle="123456789abc", kind="codex", op_key="r")
+    result = run(context, "join", mode="resume", name="codex-builder", handle="123456789abc", kind="codex", op_key="resume-1")
     assert result["error"] == "session_lost"
 
     def bad_encoding(*args):
@@ -370,3 +371,35 @@ def test_malformed_rotation_handle_and_unexpected_footer_error(context, monkeypa
     monkeypatch.setattr(mcp_tools, "_bounded", bad_encoding)
     result = run(context, "status")
     assert result["error"] == "internal" and "private diagnostic" not in str(result)
+
+
+@pytest.mark.parametrize("given", [None, "", "short", "a" * 49, "invalid key", "invalid:key", 1234])
+def test_invalid_supplied_key_never_reaches_server(context, given):
+    result = run(context, "join", mode="new", channel="demo", role="builder", kind="codex", op_key=given)
+    assert result["error"] == "invalid_input"
+    assert not context.client.calls
+
+
+def test_per_connection_namespace_and_generated_write_keys(context):
+    other = ToolContext(Fake(), "/project", "/project", "/project/.git", "codex")
+    for ctx in (context, other):
+        join(ctx)
+        actor = {"as": "codex-builder"}
+        for op, kwargs in (("post", {"task": "T1", "text": "Hi"}),
+                           ("ask", {"task": "T1", "text": "Hi", "target": "helper"}),
+                           ("join", {"mode": "helper", "channel": "demo", "kind": "codex", "role": "builder"})):
+            assert run(ctx, op, **actor, **kwargs)["ok"]
+        assert run(ctx, "join", mode="resume", **{"name": "codex-builder", "handle": "123456789abc", "kind": "codex"})["ok"]
+        assert run(ctx, "join", mode="new", channel="demo", role="builder", kind="codex")["ok"]
+        keys = [call[-1] for call in ctx.client.calls if call[1] == "POST"]
+        assert keys[0] == ctx.connection_id + ":join-key1"
+        assert all(re.fullmatch(re.escape(ctx.connection_id) + r":[a-f0-9]{32}", key) for key in keys[1:])
+        assert len(set(keys)) == len(keys)
+    assert context.connection_id != other.connection_id
+
+def test_longest_public_key_fits_the_wire_limit(context):
+    ctx = ToolContext(context.client, "/project", "/project", "/project/.git", "codex", "c-123456789abc")
+    assert run(ctx, "join", mode="new", channel="demo", role="builder", kind="codex", op_key="a" * 48)["ok"]
+    wire_key = ctx.client.calls[0][-1]
+    assert wire_key == "c-123456789abc:" + "a" * 48
+    assert len(wire_key) <= 64

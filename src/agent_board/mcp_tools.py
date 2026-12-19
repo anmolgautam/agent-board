@@ -77,7 +77,8 @@ def _waiting(ctx: ToolContext, binding: Binding | None, pending: list[_Row] | No
 
 
 def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
-    mode, kind, key = (text(args, field) for field in ("mode", "kind", "op_key"))
+    mode, kind = text(args, "mode"), text(args, "kind")
+    key = ctx.operation_key(args)
     allowed = {
         "new": {"role", "channel", "team"}, "helper": {"as", "role", "channel"},
         "resume": {"name", "handle"},
@@ -252,7 +253,7 @@ def _dispatch(ctx: ToolContext, tool: str, args: _Row, board_text: list[_Row]) -
     if tool == "board_ask":
         fields["target"] = text(args, "target")
     action = tool.removeprefix("board_")
-    reply = ctx.client.request(session, "POST", f"/tasks/{task}/{action}", fields, op_key=text(args, "op_key"))
+    reply = ctx.client.request(session, "POST", f"/tasks/{task}/{action}", fields, op_key=ctx.operation_key(args))
     return _event(reply, board_text) | _only(reply, "unmatched_mentions"), b, None
 
 
