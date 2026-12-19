@@ -86,16 +86,25 @@ def _parse(raw: str) -> tuple[str, str]:
     return match[1], match[2]
 
 
+def _known(store: Store, connection: str, secret: str, now: float) -> float:
+    row = store._db.execute("SELECT secret_hash,last_used FROM connections WHERE id=?", (connection,)).fetchone()
+    if row is None or row["last_used"] <= now - PRUNE_SECONDS or not compare_digest(row["secret_hash"], _hash(secret)):
+        raise _unknown()
+    return float(row["last_used"])
+
+
 def verify(store: Store, raw: str) -> str:
     """Check a connection proof and refresh its last use; an idle one revives only into a free slot."""
     connection, secret = _parse(raw)
+    # Most requests only read. The write lock is taken at most once a minute per connection.
+    with store._read() as now:
+        if now - _known(store, connection, secret, now) < TOUCH_SECONDS:
+            return connection
     with store._write() as now:
-        row = store._db.execute("SELECT secret_hash,last_used FROM connections WHERE id=?", (connection,)).fetchone()
-        if row is None or row["last_used"] <= now - PRUNE_SECONDS or not compare_digest(row["secret_hash"], _hash(secret)):
-            raise _unknown()
-        if row["last_used"] <= now - IDLE_SECONDS and _live(store, now) >= MAX_LIVE:
+        last_used = _known(store, connection, secret, now)
+        if last_used <= now - IDLE_SECONDS and _live(store, now) >= MAX_LIVE:
             raise limit_reached()
-        if now - row["last_used"] >= TOUCH_SECONDS:
+        if now - last_used >= TOUCH_SECONDS:
             store._db.execute("UPDATE connections SET last_used=? WHERE id=?", (now, connection))
     return connection
 
