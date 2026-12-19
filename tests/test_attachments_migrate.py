@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from agent_board import store_migrate, store_schema
+from agent_board.store_schema import SCHEMA_VERSION
 from agent_board.errors import MigrationFailed
 
 
@@ -24,7 +25,7 @@ def test_archived_v12_matches_fresh_and_leaves_reopenable_backup(tmp_path):
     with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(fresh)) as new:
         store_migrate.initialize(db, path, 101)
         store_migrate.initialize(new, fresh, 101)
-        assert db.execute("PRAGMA user_version").fetchone() == (13,)
+        assert db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
         schema = "SELECT type,name,sql FROM sqlite_schema ORDER BY type,name"
         assert db.execute(schema).fetchall() == new.execute(schema).fetchall()
         for table in ("attachments", "attachment_board_usage"):
@@ -53,4 +54,4 @@ def test_failed_v13_migration_preserves_v12_and_can_retry(tmp_path):
         assert db.execute("PRAGMA user_version").fetchone() == (12,)
         assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='attachments'").fetchone() is None
         store_migrate.initialize(db, path, 103)
-        assert db.execute("PRAGMA user_version").fetchone() == (13,)
+        assert db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)

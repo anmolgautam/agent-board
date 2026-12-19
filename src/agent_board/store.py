@@ -28,7 +28,7 @@ from .store_identity import Agent as Agent, IdentityStore, Session
 from .store_records import (
     Claim as Claim, Decision as Decision, Event as Event, EventValue as EventValue,
     Handoff as Handoff, MoveSnapshot, Question as Question, Startup, TaskOverview, TaskSummary as TaskSummary,
-    read_events, stored_event_type,
+    current_provenance, note_event, note_session, op_key_begin, op_key_commit, read_events, stored_event_type,
 )
 from .store_migrate import initialize
 from .store_presence import PresenceActivity
@@ -85,6 +85,8 @@ class Store(IdentityStore):
             try:
                 self._db.row_factory = sqlite3.Row
                 initialize(self._db, Path(path), self._clock.now())
+                # Historical stores used to seed upgrades in tests predate the v14 provenance columns.
+                self._provenance = self._db.execute("PRAGMA user_version").fetchone()[0] >= 14
                 store_actions.install(self._db)
             except (sqlite3.Error, BoardError):
                 self._db.close()
@@ -96,6 +98,11 @@ class Store(IdentityStore):
             self.blobs.close()
             self._db.close()
 
+    def _issue(self, name: str) -> Session:
+        session = super()._issue(name)
+        note_session(session)
+        return session
+
     @contextmanager
     def _write(self) -> Iterator[float]:
         with _translate_busy(), self._lock:
@@ -103,9 +110,12 @@ class Store(IdentityStore):
                 with self._db:
                     self._db.execute("BEGIN IMMEDIATE")
                     now = self._clock.now()
+                    op_key = op_key_begin(self._db, now, self.authenticate)
                     yield now
                     if self._written:
                         store_pickup.reconcile(self._db, self._written, now)
+                    if op_key is not None:
+                        op_key_commit(self._db, op_key, now)
                 ended = tuple(self._ended_claims)
             finally:
                 self._ended_claims.clear()
@@ -164,11 +174,18 @@ class Store(IdentityStore):
         self, thread_id: int, kind: str, author: str | None, state: str, now: float,
         data: dict[str, EventValue], recipients: set[str | None], *, cause: int | None = None,
     ) -> Event:
-        number = _new_id(self._db.execute(
-            """INSERT INTO events(thread_id, type, author, state, created_at, cause, data)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (thread_id, stored_event_type(kind), author, state, now, cause, json.dumps(data)),
-        ))
+        row = (thread_id, stored_event_type(kind), author, state, now, cause, json.dumps(data))
+        if self._provenance:
+            origin = current_provenance(author)
+            insert = self._db.execute(
+                """INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (*row, origin.via, origin.connection),
+            )
+        else:
+            insert = self._db.execute(
+                "INSERT INTO events(thread_id, type, author, state, created_at, cause, data) VALUES (?, ?, ?, ?, ?, ?, ?)", row,
+            )
+        number = _new_id(insert)
         if self._event_fault is not None:
             self._event_fault(f"e-{number}")
         self._db.executemany(
@@ -218,6 +235,8 @@ class Store(IdentityStore):
         saved = self._saved_result(actor, action, number)
         if saved is not None:
             self._check_replay(saved, payload)
+            # A validated cause replay is the keyed operation's result too, so the key cannot be reused.
+            note_event(actor, saved)
         return number, saved
 
     def _check_replay(self, saved: Event, payload: dict[str, EventValue]) -> None:
@@ -246,6 +265,7 @@ class Store(IdentityStore):
         return self._event(existing["result_event_id"]) if existing else None
 
     def _record_result(self, actor: str, event: Event, cause: int | None) -> Event:
+        note_event(actor, event)
         if cause is not None:
             self._db.execute(
                 "INSERT INTO action_results(agent, cause, action, result_event_id) VALUES (?, ?, ?, ?)",
@@ -837,6 +857,23 @@ class Store(IdentityStore):
             self._agent(actor)
             numbers = self._db.execute(query + " ORDER BY event_id LIMIT ?", (actor, *args, size)).fetchall()
             return self._events([row["event_id"] for row in numbers])
+
+    def inbox_page(self, actor: str, *, after: str | None = None, limit: int = 20) -> tuple[list[Event], str | None]:
+        """Read unacked deliveries oldest first after an exclusive cursor, with the next cursor when more remain.
+
+        A pure read for tools: it registers no wait, replaces no listener and acknowledges nothing.
+        """
+        size = _limit(limit)
+        start = 0 if after is None else _id_number(after, "e-")
+        self.expire_due()
+        with self._read():
+            self._agent(actor)
+            numbers = [row["event_id"] for row in self._db.execute(
+                "SELECT event_id FROM inbox WHERE agent = ? AND acked_at IS NULL AND event_id > ? ORDER BY event_id LIMIT ?",
+                (actor, start, size + 1),
+            )]
+            events = self._events(numbers[:size])
+        return events, events[-1].id if len(numbers) > size else None
 
     def ack(self, actor: str, event_ids: Sequence[str]) -> int:
         """Acknowledge the caller's matching entries and return the number newly acknowledged."""

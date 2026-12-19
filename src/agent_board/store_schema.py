@@ -3,7 +3,7 @@
 from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -432,4 +432,32 @@ ATTACHMENT_TABLES = (
     live_count INTEGER NOT NULL CHECK (typeof(live_count) = 'integer' AND live_count >= 0)
 )""",
 )
-SCHEMA = (*SCHEMA_V12, *ATTACHMENT_TABLES)
+SCHEMA_V13 = (*SCHEMA_V12, *ATTACHMENT_TABLES)
+
+# v14: provenance columns stay unchecked so a later transport needs no events rebuild; the
+# writer validates the value. Rows written before v14 read as 'unknown'.
+PROVENANCE_COLUMNS = (
+    "ALTER TABLE events ADD COLUMN via TEXT NOT NULL DEFAULT 'unknown'",
+    "ALTER TABLE events ADD COLUMN connection TEXT",
+)
+V14_TABLES = (
+    """CREATE TABLE connections (
+    id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 14 AND id GLOB 'c-*' AND substr(id, 3) NOT GLOB '*[^0-9a-f]*'),
+    secret_hash TEXT NOT NULL CHECK (length(secret_hash) = 64),
+    opened_at REAL NOT NULL,
+    last_used REAL NOT NULL
+)""",
+    "CREATE INDEX connections_by_use ON connections(last_used)",
+    """CREATE TABLE op_keys (
+    actor TEXT NOT NULL,
+    op TEXT NOT NULL CHECK (op IN ('post','ask','join','resume')),
+    key TEXT NOT NULL CHECK (length(key) BETWEEN 1 AND 64),
+    digest TEXT NOT NULL CHECK (length(digest) = 64),
+    event_id INTEGER REFERENCES events(id),
+    result_json TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (actor, op, key)
+)""",
+    "CREATE INDEX op_keys_by_age ON op_keys(created_at)",
+)
+SCHEMA = (*SCHEMA_V13, *PROVENANCE_COLUMNS, *V14_TABLES)
