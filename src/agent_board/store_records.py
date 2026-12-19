@@ -1,6 +1,6 @@
 """Records returned by the board store."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 import json
@@ -243,6 +243,26 @@ def read_provenance(db: sqlite3.Connection, numbers: Sequence[int]) -> dict[str,
         (json.dumps(list(numbers)),),
     )
     return {f"e-{row[0]}": Provenance(row[1], row[2]) for row in rows}
+
+
+@dataclass(slots=True)
+class OpKey:
+    """An operation key armed for one request: the stable actor name, the operation and a digest of its arguments.
+
+    ``actor`` is the agent name (never the handle); a first join has none and uses ``""``.
+    ``proof`` lets a join or resume replay check the caller holds the original credential.
+    The Store fills ``result`` while the operation's transaction is open.
+    """
+
+    actor: str
+    op: str
+    key: str
+    digest: str
+    proof: Session | None = None
+    render: Callable[[Event], dict[str, object]] | None = None
+    checked: bool = False
+    result: dict[str, object] | None = None
+    event_id: int | None = None
 
 
 @dataclass(frozen=True)

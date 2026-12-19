@@ -2,6 +2,8 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
+import hashlib
+import json
 import re
 from time import monotonic
 from typing import cast
@@ -9,9 +11,9 @@ from typing import cast
 from .errors import InvalidInput, NotFound, WrongRepo
 from . import store_attachments, store_grants, store_repo, store_review
 from .store_repo import Repository
-from .store import Agent, Store
+from .store import Agent, OpKey, Replayed, Store
 from .store_presence import PresenceActivity
-from .store_records import MoveSnapshot
+from .store_records import Event, MoveSnapshot
 from .store_attachments import Prepared
 from .store_common import MAX_PAGE_SIZE, _check_sequence, _id_number
 from .store_identity import Session, canonical_name
@@ -90,6 +92,39 @@ def _is_text(value: object) -> bool:
     return True
 
 
+_OP_KEY = re.compile(r"[!-~]{1,64}")
+
+
+def _op_key(values: dict[str, object], actor: str, op: str, target: str, *,
+            proof: Session | None = None) -> tuple[OpKey | None, dict[str, object]]:
+    """Split an optional ``op_key`` from the fields and digest the rest canonically (sorted keys, no spaces)."""
+    if "op_key" not in values:
+        return None, values
+    key = values["op_key"]
+    if not isinstance(key, str) or _OP_KEY.fullmatch(key) is None:
+        raise InvalidInput()
+    rest = {name: value for name, value in values.items() if name != "op_key"}
+    try:
+        canonical = json.dumps({"op": op, "target": target, "args": rest}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    except (TypeError, ValueError, UnicodeEncodeError) as error:
+        raise InvalidInput() from error
+    return OpKey(actor, op, key, digest, proof=proof), rest
+
+
+def _keyed(store: Store, op_key: OpKey | None, call: Callable[[], Event],
+           render: Callable[[Event], dict[str, object]]) -> dict[str, object]:
+    """Run one event-producing write once per key, replaying the stored result on a retry."""
+    if op_key is None:
+        return render(call())
+    op_key.render = render
+    try:
+        with store.keyed(op_key):
+            return render(call())
+    except Replayed as replay:
+        return replay.result
+
+
 def _repository(fields: _Fields, *, deadline: float | None = None) -> Repository:
     root, common = fields.optional("repo"), fields.optional("git_dir")
     if not root or not common:
@@ -152,6 +187,9 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
     """Create, resume or parent a window on the Unix listener."""
     if "recover" in values and "resume" not in values:
         raise InvalidInput()
+    resuming = "resume" in values
+    actor = values.get("name") if resuming else (proof.name if proof is not None else "")
+    op_key, values = _op_key(values, actor if isinstance(actor, str) else "", "resume" if resuming else "join", "", proof=proof)
     recover, values = _flag(values, "recover")
     helper = values.get("helper", False)
     if not isinstance(helper, bool):
@@ -167,19 +205,21 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
         if (proof is None or (name, fields.text("resume")) != (proof.name, proof.handle)
                 or values.keys() != {"name", "kind", "resume", "cwd"} or fields.optional("cwd") is None):
             raise InvalidInput()
-        if recover:
-            session = store.recover(proof, kind, cwd=fields.text("cwd"), observed=observed)
-        else:
-            session = store.resume(proof, kind, cwd=fields.text("cwd"))
+        with store.keyed(op_key):
+            if recover:
+                session = store.recover(proof, kind, cwd=fields.text("cwd"), observed=observed)
+            else:
+                session = store.resume(proof, kind, cwd=fields.text("cwd"))
     else:
         if (proof is not None) != helper or "cwd" in values:
             raise InvalidInput()
         repo = _repository(fields)
         policy = JoinName("helper" if helper else "builder", fields.optional("role"), fields.optional("focus"))
         tool = fields.optional("tool")
-        session = store.join_named(policy, name, kind, tool=tool, parent=proof, repository=repo,
-                                   channels=fields.array("channels") if "channels" in values else None,
-                                   team=fields.optional("team"))
+        with store.keyed(op_key):
+            session = store.join_named(policy, name, kind, tool=tool, parent=proof, repository=repo,
+                                       channels=fields.array("channels") if "channels" in values else None,
+                                       team=fields.optional("team"))
     return asdict(session)
 
 
@@ -293,6 +333,13 @@ def dispatch(
             return _workflow(store, actor, method, path, values, proof=proof, presence=presence, attachments=attachments)
 
 
+def _post_result(event: Event) -> dict[str, object]:
+    result = asdict(event)
+    if unmatched := event.data.get("unmatched_mentions"):
+        result["unmatched_mentions"] = unmatched
+    return result
+
+
 def _flag(values: dict[str, object], name: str) -> tuple[bool, dict[str, object]]:
     value = values.get(name, False)
     if not isinstance(value, bool):
@@ -319,13 +366,10 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             fields = _Fields(values, required=("claim_id",))
             return asdict(store.renew(actor, task, fields.text("claim_id")))
         case ("POST", "tasks", task, "post"):
+            op_key, values = _op_key(values, actor, "post", task)
             fields = _Fields(values, required=("text",), optional=("cause", "claim_id"))
-            event = store.post(actor, task, fields.text("text"), cause=fields.optional("cause"),
-                               claim_id=fields.optional("claim_id"), attachments=attachments)
-            result = asdict(event)
-            if unmatched := event.data.get("unmatched_mentions"):
-                result["unmatched_mentions"] = unmatched
-            return result
+            return _keyed(store, op_key, lambda: store.post(actor, task, fields.text("text"), cause=fields.optional("cause"),
+                                                            claim_id=fields.optional("claim_id"), attachments=attachments), _post_result)
         case ("POST", "tasks", task, "own"):
             fields = _Fields(values, required=("path", "claim_id", "cause"))
             return asdict(store_grants.own(store, actor, task, fields.text("claim_id"), fields.text("path"), cause=fields.text("cause")))
@@ -351,9 +395,10 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             fields = _Fields(values, required=("relayed",))
             return asdict(store.decision_answer(actor, decision, fields.text("relayed")))
         case ("POST", "tasks", task, "ask"):
+            op_key, values = _op_key(values, actor, "ask", task)
             fields = _Fields(values, required=("target", "text"), optional=("cause",))
-            return asdict(store.ask(actor, task, fields.text("target"), fields.text("text"),
-                                    cause=fields.optional("cause"), attachments=attachments))
+            return _keyed(store, op_key, lambda: store.ask(actor, task, fields.text("target"), fields.text("text"),
+                                                           cause=fields.optional("cause"), attachments=attachments), asdict)
         case ("POST", "questions", question, "answer"):
             fields = _Fields(values, required=("text",), optional=("cause",))
             return asdict(store.answer(actor, question, fields.text("text"), cause=fields.optional("cause"), attachments=attachments))
