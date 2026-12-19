@@ -413,7 +413,7 @@ class _Handler(BaseHTTPRequestHandler):
             if (write and path != "/wait") or path.startswith("/tasks/"):
                 self.board.notify_waiters()
             if not sent:
-                if path in {"/wait", "/wait/stream", "/pending"}:
+                if path in {"/wait", "/wait/stream", "/pending", "/inbox"}:
                     server_attachments.decorate_page(self.board.store, session.name, result)
                 self._send(HTTPStatus.OK, result)
                 sent = True

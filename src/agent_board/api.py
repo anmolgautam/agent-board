@@ -248,6 +248,15 @@ def dispatch(
 
             _Fields(values)
             return wait_payload(store, actor, store.pending_actions(actor), actions=True)
+        case ("GET", "inbox"):
+            from .api_pickup import wait_payload
+
+            fields = _Fields(values, optional=("after", "limit"))
+            raw_limit = fields.optional("limit")
+            if raw_limit is not None and not (raw_limit.isascii() and raw_limit.isdecimal() and len(raw_limit) <= 6):
+                raise InvalidInput()
+            entries, next_after = store.inbox_page(actor, after=fields.optional("after"), limit=20 if raw_limit is None else int(raw_limit))
+            return {**wait_payload(store, actor, entries), "next_after": next_after}
         case ("GET", "whoami"):
             _Fields(values)
             return asdict(agent)

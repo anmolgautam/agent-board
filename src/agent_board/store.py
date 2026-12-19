@@ -930,6 +930,23 @@ class Store(IdentityStore):
             numbers = self._db.execute(query + " ORDER BY event_id LIMIT ?", (actor, *args, size)).fetchall()
             return self._events([row["event_id"] for row in numbers])
 
+    def inbox_page(self, actor: str, *, after: str | None = None, limit: int = 20) -> tuple[list[Event], str | None]:
+        """Read unacked deliveries oldest first after an exclusive cursor, with the next cursor when more remain.
+
+        A pure read for tools: it registers no wait, replaces no listener and acknowledges nothing.
+        """
+        size = _limit(limit)
+        start = 0 if after is None else _id_number(after, "e-")
+        self.expire_due()
+        with self._read():
+            self._agent(actor)
+            numbers = [row["event_id"] for row in self._db.execute(
+                "SELECT event_id FROM inbox WHERE agent = ? AND acked_at IS NULL AND event_id > ? ORDER BY event_id LIMIT ?",
+                (actor, start, size + 1),
+            )]
+            events = self._events(numbers[:size])
+        return events, events[-1].id if len(numbers) > size else None
+
     def ack(self, actor: str, event_ids: Sequence[str]) -> int:
         """Acknowledge the caller's matching entries and return the number newly acknowledged."""
         return self.ack_counts(actor, event_ids)[0]
