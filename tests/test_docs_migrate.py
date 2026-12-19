@@ -91,6 +91,9 @@ def _assert_history(source, dest):
         if table == "agents" and _version(source) < 9 <= _version(dest):
             columns = "name,kind,channels,joined_by,owner_hash"
             assert dest.execute("SELECT 1 FROM agents WHERE tool_name IS NOT NULL").fetchone() is None
+        if table == "events" and _version(source) < 14 <= _version(dest):
+            columns = "id,thread_id,type,author,state,created_at,cause,data"
+            assert dest.execute("SELECT 1 FROM events WHERE via != 'unknown' OR connection IS NOT NULL").fetchone() is None
         query = f'SELECT {columns} FROM "{table}" ORDER BY {order}'
         assert all(tuple(old) == tuple(new) for old, new in zip(source.execute(query), dest.execute(query), strict=True)), table
 
@@ -179,6 +182,8 @@ def test_v7_fresh_and_upgrade_have_equal_structure_and_preserve_existing_objects
                 info = [*info, (5, "tool_name", "TEXT", 0, None, 0)]
             if key == ("inbox", "table_info"):
                 info = [*info, (4, "directed_candidate", "INTEGER", 1, "0", 0)]
+            if key == ("events", "table_info"):
+                info = [*info, (8, "via", "TEXT", 1, "'unknown'", 0), (9, "connection", "TEXT", 0, None, 0)]
             assert metadata[key] == info
 
 

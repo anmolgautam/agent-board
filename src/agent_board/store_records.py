@@ -7,8 +7,8 @@ import sqlite3
 from typing import Literal
 
 from .store_identity import Session
-from .errors import NotFound
-from .store_common import _optional_event_id, thread_subject
+from .errors import NotFound, TooLarge
+from .store_common import MAX_PAGE_SIZE, _optional_event_id, thread_subject
 
 CloseBasis = Literal["merge_verified", "lead_recorded", "owner_signoff", "closed_unmerged"]
 
@@ -197,6 +197,25 @@ def read_events(db: sqlite3.Connection, numbers: Sequence[int]) -> list[Event]:
             thread_subject(row["kind"], row["thread_id"]),
         ))
     return events
+
+
+@dataclass(frozen=True, slots=True)
+class Provenance:
+    """How an event reached the board: ``cli``, ``mcp``, ``system`` or ``unknown`` (written before v14)."""
+
+    via: str
+    connection: str | None
+
+
+def read_provenance(db: sqlite3.Connection, numbers: Sequence[int]) -> dict[str, Provenance]:
+    """Return the recorded transport of a bounded set of events, keyed by public event id."""
+    if len(numbers) > MAX_PAGE_SIZE:
+        raise TooLarge("Too many items", limit=MAX_PAGE_SIZE)
+    rows = db.execute(
+        "SELECT id, via, connection FROM events WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        (json.dumps(list(numbers)),),
+    )
+    return {f"e-{row[0]}": Provenance(row[1], row[2]) for row in rows}
 
 
 @dataclass(frozen=True)
