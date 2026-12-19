@@ -156,7 +156,7 @@ def test_live_connections_are_capped_and_idle_ones_free_their_slot(tmp_path, mon
         assert refused.value.details["reason"] == "limit_reached"
         clock.advance(server_connection.IDLE_SECONDS - 1)
         server_connection.verify(store, f"{tokens[0]['id']}.{tokens[0]['secret']}")  # keeps one alive
-        clock.advance(2)
+        clock.advance(server_connection.TOUCH_SECONDS + 2)
         server_connection.open_connection(store)  # two idle slots were freed
         server_connection.open_connection(store)
         with pytest.raises(Busy):
@@ -168,7 +168,7 @@ def test_an_idle_connection_revives_only_when_a_slot_is_free(tmp_path, monkeypat
     store, clock = _store(tmp_path)
     with closing(store):
         first = server_connection.open_connection(store)
-        clock.advance(server_connection.IDLE_SECONDS + 1)
+        clock.advance(server_connection.EXPIRY_SECONDS + 1)
         second = server_connection.open_connection(store)
         with pytest.raises(Busy):
             server_connection.verify(store, f"{first['id']}.{first['secret']}")
@@ -186,9 +186,9 @@ def test_rows_are_pruned_a_week_after_last_use_and_total_rows_are_bounded(tmp_pa
         with pytest.raises(InvalidInput):
             server_connection.verify(store, f"{old['id']}.{old['secret']}")
         for _ in range(3):
-            clock.advance(server_connection.IDLE_SECONDS + 1)
+            clock.advance(server_connection.EXPIRY_SECONDS + 1)
             server_connection.open_connection(store)
-        clock.advance(server_connection.IDLE_SECONDS + 1)
+        clock.advance(server_connection.EXPIRY_SECONDS + 1)
         server_connection.open_connection(store)
         assert store._db.execute("SELECT count(*) FROM connections").fetchone()[0] <= 4
 
@@ -221,3 +221,28 @@ def test_request_scope_resets_the_transport_even_when_the_request_fails(tmp_path
         with server_connection.request_scope(store, Message(), "/whoami"):
             assert current_provenance("codex-1") == Provenance("cli", None)
         assert current_provenance("codex-1") == Provenance("unknown", None)
+
+
+def test_a_connection_used_within_the_coalescing_minute_is_never_expired_early(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(server_connection, "MAX_LIVE", 1)
+    store, clock = _store(tmp_path)
+    with closing(store):
+        first = server_connection.open_connection(store)
+        clock.advance(server_connection.TOUCH_SECONDS - 1)
+        server_connection.verify(store, f"{first['id']}.{first['secret']}")  # used, but not yet persisted
+        clock.advance(server_connection.IDLE_SECONDS - 1)  # 30 min minus 1 s after that use
+        with pytest.raises(Busy):
+            server_connection.open_connection(store)
+
+
+def test_close_succeeds_for_an_idle_connection_when_every_slot_is_taken(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(server_connection, "MAX_LIVE", 1)
+    store, clock = _store(tmp_path)
+    with closing(store):
+        idle = server_connection.open_connection(store)
+        clock.advance(server_connection.EXPIRY_SECONDS + 1)
+        server_connection.open_connection(store)
+        server_connection.close(store, f"{idle['id']}.{idle['secret']}")
+        assert store._db.execute("SELECT count(*) FROM connections WHERE id=?", (idle["id"],)).fetchone()[0] == 0
+        with pytest.raises(InvalidInput):
+            server_connection.close(store, f"{idle['id']}.{idle['secret']}")

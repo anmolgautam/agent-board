@@ -22,6 +22,9 @@ CONNECTION_HEADER = "X-Board-Connection"
 IDLE_SECONDS = 30 * 60
 PRUNE_SECONDS = 7 * 24 * 3600
 TOUCH_SECONDS = 60
+# Last use is persisted at most once a minute, so a connection expires 30 to 31 minutes after
+# its last request: never early, at most one touch interval late.
+EXPIRY_SECONDS = IDLE_SECONDS + TOUCH_SECONDS
 MAX_LIVE = 256
 MAX_ROWS = 4096
 _PROOF = re.compile(r"(c-[0-9a-f]{12})\.([0-9a-f]{64})")
@@ -52,7 +55,7 @@ def _hash(secret: str) -> str:
 
 
 def _live(store: Store, now: float) -> int:
-    return int(store._db.execute("SELECT count(*) FROM connections WHERE last_used > ?", (now - IDLE_SECONDS,)).fetchone()[0])
+    return int(store._db.execute("SELECT count(*) FROM connections WHERE last_used > ?", (now - EXPIRY_SECONDS,)).fetchone()[0])
 
 
 def open_connection(store: Store) -> dict[str, str]:
@@ -66,7 +69,7 @@ def open_connection(store: Store) -> dict[str, str]:
             """DELETE FROM connections WHERE id IN (
                    SELECT id FROM connections WHERE last_used <= ? ORDER BY last_used, id
                    LIMIT max(0, (SELECT count(*) FROM connections) - ? + 1))""",
-            (now - IDLE_SECONDS, MAX_ROWS),
+            (now - EXPIRY_SECONDS, MAX_ROWS),
         )
         for _ in range(8):
             issued = {"id": "c-" + secrets.token_hex(6), "secret": secrets.token_hex(32)}
@@ -102,7 +105,7 @@ def verify(store: Store, raw: str) -> str:
             return connection
     with store._write() as now:
         last_used = _known(store, connection, secret, now)
-        if last_used <= now - IDLE_SECONDS and _live(store, now) >= MAX_LIVE:
+        if last_used <= now - EXPIRY_SECONDS and _live(store, now) >= MAX_LIVE:
             raise limit_reached()
         if now - last_used >= TOUCH_SECONDS:
             store._db.execute("UPDATE connections SET last_used=? WHERE id=?", (now, connection))
@@ -110,9 +113,10 @@ def verify(store: Store, raw: str) -> str:
 
 
 def close(store: Store, raw: str) -> None:
-    """End a connection so its slot frees at once."""
-    connection = verify(store, raw)
-    with store._write():
+    """Check the proof and delete the connection in one transaction, never reviving it first."""
+    connection, secret = _parse(raw)
+    with store._write() as now:
+        _known(store, connection, secret, now)
         store._db.execute("DELETE FROM connections WHERE id=?", (connection,))
 
 
