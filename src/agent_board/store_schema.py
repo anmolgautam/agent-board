@@ -462,18 +462,42 @@ V14_TABLES = (
 )
 SCHEMA_V14 = (*SCHEMA_V13, *PROVENANCE_COLUMNS, *V14_TABLES)
 
-# Generation zero denotes a legacy target that must be verified before using dispatch.
+CHANNEL_V15_COLUMNS = (
+    "ALTER TABLE channels ADD COLUMN repo_id TEXT "
+    "CHECK (repo_id IS NULL OR (typeof(repo_id) = 'text' AND length(repo_id) = 32 AND repo_id NOT GLOB '*[^0-9a-f]*'))",
+)
+
+# Generation zero is unverified. Keep the floor on rebind so an old receipt can never name the next binding.
 WAKE_TARGET_V15_COLUMNS = (
     "ALTER TABLE wake_targets ADD COLUMN generation INTEGER NOT NULL DEFAULT 0 "
     "CHECK (typeof(generation) = 'integer' AND generation >= 0)",
+    "ALTER TABLE wake_targets ADD COLUMN generation_floor INTEGER NOT NULL DEFAULT 0 "
+    "CHECK (typeof(generation_floor) = 'integer' AND generation_floor >= 0 AND generation IN (0,generation_floor))",
     "ALTER TABLE wake_targets ADD COLUMN channel TEXT REFERENCES channels(channel)",
-    "ALTER TABLE wake_targets ADD COLUMN repo_id TEXT CHECK (repo_id IS NULL OR length(repo_id) > 0)",
+    "ALTER TABLE wake_targets ADD COLUMN repo_id TEXT "
+    "CHECK (repo_id IS NULL OR (typeof(repo_id) = 'text' AND length(repo_id) = 32 AND repo_id NOT GLOB '*[^0-9a-f]*'))",
     "ALTER TABLE wake_targets ADD COLUMN expires_at REAL "
     "CHECK (expires_at IS NULL OR (typeof(expires_at) = 'real' AND expires_at >= 0)) "
     "CHECK (generation = 0 OR (channel IS NOT NULL AND repo_id IS NOT NULL AND expires_at IS NOT NULL))",
 )
 
+# Future wake_targets rebuilds must account for the incoming wake_dispatch foreign key.
 V15_TABLES = (
+    """CREATE TRIGGER channels_repo_id_insert AFTER INSERT ON channels
+    WHEN NEW.git_dir IS NOT NULL AND NEW.repo_id IS NULL
+    BEGIN
+        UPDATE channels SET repo_id=lower(hex(randomblob(16))) WHERE channel=NEW.channel;
+    END""",
+    """CREATE TRIGGER channels_repo_id_attach AFTER UPDATE OF git_dir ON channels
+    WHEN NEW.git_dir IS NOT NULL AND NEW.repo_id IS NULL
+    BEGIN
+        UPDATE channels SET repo_id=lower(hex(randomblob(16))) WHERE channel=NEW.channel;
+    END""",
+    """CREATE TRIGGER channels_repo_id_stable BEFORE UPDATE OF repo_id ON channels
+    WHEN OLD.repo_id IS NOT NULL AND NEW.repo_id IS NOT OLD.repo_id
+    BEGIN
+        SELECT RAISE(ABORT, 'channel repository id cannot change');
+    END""",
     """CREATE TABLE wake_dispatch (
     agent TEXT NOT NULL REFERENCES wake_targets(agent) ON DELETE CASCADE,
     generation INTEGER NOT NULL CHECK (typeof(generation) = 'integer' AND generation > 0),
@@ -483,15 +507,40 @@ V15_TABLES = (
     state TEXT NOT NULL CHECK (state IN ('idle','queued','dispatching','sent','uncertain',
         'deferred','needs_permission','failed','expired','revoked')),
     attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempt_count) = 'integer' AND attempt_count >= 0),
-    retry_at REAL,
-    lease_until REAL,
+    retry_at REAL CHECK (retry_at IS NULL OR (typeof(retry_at) = 'real' AND retry_at >= 0)),
+    lease_until REAL CHECK (lease_until IS NULL OR (typeof(lease_until) = 'real' AND lease_until >= 0)),
     sent_at REAL,
     received_at REAL,
     PRIMARY KEY (agent, generation),
     CHECK (notified_event_id IS NULL OR (newest_event_id IS NOT NULL AND notified_event_id <= newest_event_id)),
-    CHECK (received_event_id IS NULL OR (newest_event_id IS NOT NULL AND received_event_id <= newest_event_id))
+    CHECK (received_event_id IS NULL OR (newest_event_id IS NOT NULL AND received_event_id <= newest_event_id)),
+    CHECK (state NOT IN ('queued','deferred') OR retry_at IS NOT NULL),
+    CHECK (state <> 'dispatching' OR lease_until IS NOT NULL)
 )""",
     "CREATE INDEX wake_dispatch_due ON wake_dispatch(state,retry_at)",
+    "CREATE UNIQUE INDEX wake_dispatch_active_binding ON wake_dispatch(agent) WHERE state NOT IN ('expired','revoked','failed')",
+    """CREATE TRIGGER wake_target_generation_floor BEFORE UPDATE OF generation,generation_floor ON wake_targets
+    WHEN NEW.generation_floor < OLD.generation_floor
+        OR (NEW.generation = 0 AND NEW.generation_floor <> OLD.generation_floor)
+        OR (NEW.generation <> OLD.generation AND NEW.generation > 0
+            AND (OLD.generation <> 0 OR NEW.generation <> OLD.generation_floor + 1))
+        OR (NEW.generation = 0 AND OLD.generation > 0
+            AND (NEW.channel IS NOT NULL OR NEW.repo_id IS NOT NULL OR NEW.expires_at IS NOT NULL))
+    BEGIN
+        SELECT RAISE(ABORT, 'wake generation must advance or be cleared with its binding');
+    END""",
+    """CREATE TRIGGER wake_target_generation_update AFTER UPDATE OF generation ON wake_targets
+    WHEN OLD.generation > 0 AND NEW.generation <> OLD.generation
+    BEGIN
+        UPDATE wake_dispatch SET state='expired', retry_at=NULL, lease_until=NULL
+            WHERE agent=OLD.agent AND generation=OLD.generation AND state NOT IN ('expired','revoked','failed');
+    END""",
+    """CREATE TRIGGER wake_target_rebind AFTER UPDATE OF method,thread_uuid,session_handle ON wake_targets
+    WHEN OLD.generation > 0 AND (NEW.method IS NOT OLD.method
+        OR NEW.thread_uuid IS NOT OLD.thread_uuid OR NEW.session_handle IS NOT OLD.session_handle)
+    BEGIN
+        UPDATE wake_targets SET generation=0, channel=NULL, repo_id=NULL, expires_at=NULL WHERE agent=NEW.agent;
+    END""",
     """CREATE TABLE wake_dispatch_attempts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     agent TEXT NOT NULL,
@@ -517,4 +566,4 @@ V15_TABLES = (
 )""",
 )
 
-SCHEMA = (*SCHEMA_V14, *WAKE_TARGET_V15_COLUMNS, *V15_TABLES)
+SCHEMA = (*SCHEMA_V14, *CHANNEL_V15_COLUMNS, *WAKE_TARGET_V15_COLUMNS, *V15_TABLES)

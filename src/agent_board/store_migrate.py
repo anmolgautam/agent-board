@@ -17,6 +17,7 @@ from .store_schema import (
     ATTACHMENT_TABLES,
     BOARD_CONTROL_TABLE,
     CHANNEL_TABLES,
+    CHANNEL_V15_COLUMNS,
     EVENT_BOARD_TRIGGERS,
     EVENT_TABLE,
     PROVENANCE_COLUMNS,
@@ -465,17 +466,27 @@ def _v13_to_v14(db: sqlite3.Connection, now: float) -> None:
 
 def _verify_v15_schema(db: sqlite3.Connection) -> None:
     columns = {row[1]: (row[2], row[3], row[4]) for row in db.execute("PRAGMA table_info(wake_targets)")}
-    expected = {"generation": ("INTEGER", 1, "0"), "channel": ("TEXT", 0, None),
+    expected = {"generation": ("INTEGER", 1, "0"), "generation_floor": ("INTEGER", 1, "0"), "channel": ("TEXT", 0, None),
                 "repo_id": ("TEXT", 0, None), "expires_at": ("REAL", 0, None)}
     if any(columns.get(name) != definition for name, definition in expected.items()):
+        raise MigrationFailed(stage="v15_schema")
+    repo_id = db.execute("SELECT type, [notnull], dflt_value FROM pragma_table_info('channels') WHERE name='repo_id'").fetchone()
+    if repo_id is None or tuple(repo_id) != ("TEXT", 0, None):
         raise MigrationFailed(stage="v15_schema")
     for statement in V15_TABLES:
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE sql=?", (statement,)).fetchone():
             raise MigrationFailed(stage="v15_schema")
+    if db.execute("SELECT 1 FROM channels WHERE git_dir IS NOT NULL AND repo_id IS NULL LIMIT 1").fetchone():
+        raise MigrationFailed(stage="v15_repo_id")
 
 
 def _v14_to_v15(db: sqlite3.Connection, now: float) -> None:
-    _statements(db, WAKE_TARGET_V15_COLUMNS + V15_TABLES)
+    _statements(db, CHANNEL_V15_COLUMNS + WAKE_TARGET_V15_COLUMNS)
+    with closing(db.execute("SELECT channel FROM channels WHERE git_dir IS NOT NULL AND repo_id IS NULL ORDER BY channel")) as attached:
+        while rows := attached.fetchmany(500):
+            db.executemany("UPDATE channels SET repo_id=? WHERE channel=? AND repo_id IS NULL",
+                           ((secrets.token_hex(16), row[0]) for row in rows))
+    _statements(db, V15_TABLES)
     _verify_v15_schema(db)
 
 

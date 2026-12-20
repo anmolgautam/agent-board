@@ -94,6 +94,10 @@ def _assert_history(source, dest):
         if table == "events" and _version(source) < 14 <= _version(dest):
             columns = "id,thread_id,type,author,state,created_at,cause,data"
             assert dest.execute("SELECT 1 FROM events WHERE via != 'unknown' OR connection IS NOT NULL").fetchone() is None
+        if table == "channels" and _version(source) < 15 <= _version(dest):
+            columns = "channel,lead,generation,git_dir,repo,branch"
+        if table == "wake_targets" and _version(source) < 15 <= _version(dest):
+            columns = "agent,method,thread_uuid,state,session_handle,approved_by,nonce_hash,nonce_until,set_at"
         query = f'SELECT {columns} FROM "{table}" ORDER BY {order}'
         assert all(tuple(old) == tuple(new) for old, new in zip(source.execute(query), dest.execute(query), strict=True)), table
 
@@ -184,9 +188,11 @@ def test_v7_fresh_and_upgrade_have_equal_structure_and_preserve_existing_objects
                 info = [*info, (4, "directed_candidate", "INTEGER", 1, "0", 0)]
             if key == ("events", "table_info"):
                 info = [*info, (8, "via", "TEXT", 1, "'unknown'", 0), (9, "connection", "TEXT", 0, None, 0)]
+            if key == ("channels", "table_info"):
+                info = [*info, (6, "repo_id", "TEXT", 0, None, 0)]
             if key == ("wake_targets", "table_info"):
-                info = [*info, (9, "generation", "INTEGER", 1, "0", 0), (10, "channel", "TEXT", 0, None, 0),
-                        (11, "repo_id", "TEXT", 0, None, 0), (12, "expires_at", "REAL", 0, None, 0)]
+                info = [*info, (9, "generation", "INTEGER", 1, "0", 0), (10, "generation_floor", "INTEGER", 1, "0", 0),
+                        (11, "channel", "TEXT", 0, None, 0), (12, "repo_id", "TEXT", 0, None, 0), (13, "expires_at", "REAL", 0, None, 0)]
             if key == ("wake_targets", "foreign_key_list"):
                 # Adding a foreign key may renumber the existing entries.
                 assert {row[1:] for row in metadata[key]} == {row[1:] for row in info} | {
