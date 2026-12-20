@@ -103,7 +103,12 @@ class _Doorbells:
             return
         outcome: store_wake_dispatch.Outcome = "uncertain"
         try:
-            outcome = self._send(job, item_count, _WAKE_TIMEOUT)
+            with self._store._read() as now:
+                current = store_wake_dispatch.can_send(self._store._db, job, now)
+            if current and not self._listener_live(key.agent, job.binding.handle):
+                outcome = self._send(job, item_count, _WAKE_TIMEOUT)
+            else:
+                outcome = "cancelled"
         finally:
             with self._store._write() as now:
                 store_wake_dispatch.finish(self._store._db, job, outcome, now)

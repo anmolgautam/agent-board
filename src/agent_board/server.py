@@ -299,7 +299,8 @@ class _Handler(BaseHTTPRequestHandler):
                 raise InvalidInput()
             values: dict[str, object] = self._body(size) if write else dict(query)
             # Checked after the body is read: an early refusal would reset a client still sending it.
-            scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
+            discover_pending = not write and path == "/pending" and query.get("mode") != "wake"
+            scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path, refresh=not discover_pending))
             if not write and path.startswith("/attachments/"):
                 if query:
                     raise InvalidInput()

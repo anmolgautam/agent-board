@@ -96,12 +96,17 @@ def _known(store: Store, connection: str, secret: str, now: float) -> float:
     return float(row["last_used"])
 
 
-def verify(store: Store, raw: str) -> str:
-    """Check a connection proof and refresh its last use; an idle one revives only into a free slot."""
+def verify(store: Store, raw: str, *, refresh: bool = True) -> str:
+    """Check a connection proof and optionally renew its activity."""
     connection, secret = _parse(raw)
     # Most requests only read. The write lock is taken at most once a minute per connection.
     with store._read() as now:
-        if now - _known(store, connection, secret, now) < TOUCH_SECONDS:
+        last_used = _known(store, connection, secret, now)
+        if now - last_used < TOUCH_SECONDS:
+            return connection
+        if not refresh:
+            if last_used <= now - EXPIRY_SECONDS and _live(store, now) >= MAX_LIVE:
+                raise limit_reached()
             return connection
     with store._write() as now:
         last_used = _known(store, connection, secret, now)
@@ -129,13 +134,13 @@ def proof(headers: Message) -> str | None:
 
 
 @contextmanager
-def request_scope(store: Store, headers: Message, path: str) -> Iterator[None]:
+def request_scope(store: Store, headers: Message, path: str, *, refresh: bool = True) -> Iterator[None]:
     """Bind the request's transport for event writes and always reset it afterwards."""
     raw = proof(headers)
     if path in {"/connections", "/connections/close"} or raw is None:
         value = Provenance("cli", None)
     else:
-        value = Provenance("mcp", verify(store, raw))
+        value = Provenance("mcp", verify(store, raw, refresh=refresh))
     token = bind_provenance(value)
     try:
         yield

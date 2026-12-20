@@ -6,7 +6,7 @@ from threading import Event, Lock
 
 import pytest
 
-from conftest import BUILDER, COORDINATOR, OWNER
+from conftest import BUILDER, COORDINATOR, OWNER, REVIEWER
 from helpers_server import http_board
 
 from agent_board import store_migrate, store_wake_dispatch as dispatch
@@ -666,3 +666,163 @@ def test_partial_receipt_stall_rings_once_after_30_seconds_of_no_progress(queue)
         assert _row(db)["state"] == "idle"
     finally:
         store.close()
+
+
+def test_discovery_validates_mcp_proof_without_expiring_unrelated_wake_rows(queue):
+    from email.message import Message
+
+    from agent_board import server_connection
+    from agent_board.errors import InvalidInput
+    from agent_board.store import Store
+    from agent_board.store_records import current_provenance
+
+    db, clock, path = queue
+    store = Store(path, clock=clock)
+    try:
+        issued = server_connection.open_connection(store)
+        header = Message()
+        header[server_connection.CONNECTION_HEADER] = issued["id"] + "." + issued["secret"]
+        with store._write() as now:
+            store._db.execute("UPDATE wake_targets SET expires_at=? WHERE agent=?", (now + 2, _AGENT))
+            assert dispatch.mark(store._db, _BINDING, 1, now)
+        clock.advance(61)
+        with server_connection.request_scope(store, header, "/pending", refresh=False):
+            assert current_provenance("actor").connection == issued["id"]
+        assert _row(db)["state"] == "queued"
+        assert db.execute("SELECT last_used FROM connections WHERE id=?", (issued["id"],)).fetchone()[0] == 100
+
+        wrong = Message()
+        wrong[server_connection.CONNECTION_HEADER] = issued["id"] + "." + "0" * 64
+        with pytest.raises(InvalidInput) as refused, server_connection.request_scope(store, wrong, "/pending", refresh=False):
+            pytest.fail("invalid proof reached discovery")
+        assert refused.value.details["reason"] == "connection_unknown"
+
+        with server_connection.request_scope(store, header, "/whoami"):
+            assert current_provenance("actor").connection == issued["id"]
+        assert _row(db)["state"] == "expired"
+    finally:
+        store.close()
+
+
+def test_receipt_fences_the_exact_returned_page_even_without_an_existing_dispatch(queue):
+    db, clock, _path = queue
+    with db:
+        assert _row(db) is None
+        assert dispatch.receipt(db, _AGENT, _HANDLE, 2, clock.now())
+        row = _row(db)
+        assert (row["newest_event_id"], row["received_event_id"], row["state"]) == (2, 2, "idle")
+
+        dispatch.mark(db, _BINDING, 3, clock.now())
+        clock.advance(2)
+        job = dispatch.begin(db, _BINDING, clock.now())
+        assert job is not None
+        assert dispatch.finish(db, job, "sent", clock.now())
+        assert dispatch.receipt(db, _AGENT, _HANDLE, 4, clock.now())
+        row = _row(db)
+        assert (row["newest_event_id"], row["received_event_id"], row["notified_event_id"], row["state"]) == (4, 4, 3, "idle")
+        assert not dispatch.receipt(db, _AGENT, _HANDLE, 3, clock.now())
+
+
+def test_authenticated_mcp_activity_renews_only_the_current_bound_session(http_board):
+    from agent_board.server_connection import CONNECTION_HEADER
+    from agent_board.store_wake import BINDING_LEASE_SECONDS, BINDING_RENEW_INTERVAL_SECONDS
+
+    with closing(sqlite3.connect(http_board.database)) as db, db:
+        channel, repo = db.execute("SELECT channel,repo_id FROM channels WHERE git_dir IS NOT NULL LIMIT 1").fetchone()
+        handle = db.execute("SELECT handle FROM sessions WHERE name=? AND ended_at IS NULL", (BUILDER,)).fetchone()[0]
+        expires = http_board.clock.now() + 60
+        db.execute(
+            """
+            INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,generation_floor,channel,repo_id,expires_at)
+            VALUES (?,'codex_queue','13131313-1313-4313-8313-131313131313','verified',?,?,1,1,?,?,?)
+            """,
+            (BUILDER, handle, http_board.clock.now(), channel, repo, expires),
+        )
+
+    def expiry():
+        with closing(sqlite3.connect(http_board.database)) as db:
+            return db.execute("SELECT expires_at FROM wake_targets WHERE agent=?", (BUILDER,)).fetchone()[0]
+
+    connection = http_board.ok("POST", "/connections", unix=True)
+    headers = {CONNECTION_HEADER: connection["id"] + "." + connection["secret"]}
+    http_board.ok("GET", "/pending", as_agent=BUILDER, headers=headers)
+    http_board.ok("GET", "/whoami", as_agent=COORDINATOR, headers=headers)
+    assert expiry() == expires
+    http_board.ok("GET", "/whoami", as_agent=BUILDER, headers=headers)
+    renewed = http_board.clock.now() + BINDING_LEASE_SECONDS
+    assert expiry() == renewed
+    http_board.clock.advance(BINDING_RENEW_INTERVAL_SECONDS - 1)
+    http_board.ok("GET", "/whoami", as_agent=BUILDER, headers=headers)
+    assert expiry() == renewed
+    http_board.clock.advance(1)
+    http_board.ok("GET", "/whoami", as_agent=BUILDER, headers=headers)
+    assert expiry() == http_board.clock.now() + BINDING_LEASE_SECONDS
+
+
+def test_foreground_listener_that_arrives_during_reservation_still_wins(queue):
+    from agent_board.paths import Paths
+    from agent_board.pickup_runtime import PickupRuntime
+    from agent_board.store import Store
+
+    db, clock, path = queue
+    store = Store(path, clock=clock)
+    runtime = PickupRuntime(store, Paths(), lambda: None)
+    waiting = False
+    launches = []
+
+    def count(_db, _agent, _channel, *, after, through):
+        nonlocal waiting
+        waiting = True
+        return through - after
+
+    def send(*job):
+        launches.append(job)
+        return "sent"
+
+    try:
+        runtime.configure_wake(lambda *_args, **_page: [], count, lambda *_: waiting, send)
+        with store._write() as now:
+            dispatch.mark(store._db, _BINDING, 1, now)
+        clock.advance(2)
+        assert runtime._doorbells is not None
+        runtime._doorbells.deliver(_BINDING)
+        assert launches == []
+        assert (_row(db)["state"], _row(db)["attempt_count"], _row(db)["notified_event_id"]) == ("queued", 0, None)
+    finally:
+        store.close()
+
+
+
+def test_migrated_claude_binding_gets_a_count_over_the_unix_socket(http_board):
+    from concurrent.futures import ThreadPoolExecutor
+
+    binding = "13131313-1313-4313-8313-131313131313"
+    instance = "24242424-2424-4242-8242-242424242424"
+    work = http_board.create()["task_id"]
+    now = http_board.clock.now()
+    with closing(sqlite3.connect(http_board.database)) as db, db:
+        channel, repo = db.execute("SELECT channel,repo_id FROM channels WHERE git_dir IS NOT NULL LIMIT 1").fetchone()
+        handle = db.execute("SELECT handle FROM sessions WHERE name=? AND ended_at IS NULL", (REVIEWER,)).fetchone()[0]
+        db.execute(
+            """
+            INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,generation_floor,channel,repo_id,expires_at)
+            VALUES (?,'claude_channel',?,'verified',?,?,1,1,?,?,?)
+            """,
+            (REVIEWER, binding, handle, now, channel, repo, now + 600),
+        )
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        response = executor.submit(http_board.ok, "POST", "/wake/channel/next", as_agent=REVIEWER,
+                                   body={"binding": binding, "instance": instance})
+        for _ in range(50):
+            if http_board.ok("GET", "/wake", as_agent=REVIEWER)["wake"] == "verified":
+                break
+        else:
+            pytest.fail("fixture connector never registered")
+        http_board.ok("POST", f"/tasks/{work}/ask", as_agent=BUILDER, body={
+            "target": REVIEWER, "text": "Can you inspect the isolated fixture?",
+        })
+        http_board.clock.advance(2)
+        assert response.result(timeout=5) == {"notification": {"count": 1}}
+    with closing(sqlite3.connect(http_board.database)) as db:
+        row = db.execute("SELECT state,received_event_id FROM wake_dispatch WHERE agent=?", (REVIEWER,)).fetchone()
+        assert row[0] in {"dispatching", "sent"} and row[1] is None

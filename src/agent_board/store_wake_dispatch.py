@@ -236,6 +236,16 @@ def _next_allowed(db: sqlite3.Connection, key: BindingKey, now: float) -> float:
     return float(recent[-1]["at"]) + _NOTICE_WINDOW if len(recent) == 2 else now
 
 
+def can_send(db: sqlite3.Connection, attempt: Dispatch, now: float) -> bool:
+    """Check the attempt is still leased and its mark has not already been received."""
+    key = attempt.binding.key
+    row = _pending(db, key)
+    return bool(
+        row is not None and row["state"] == "dispatching" and row["lease_until"] > now
+        and (row["received_event_id"] or 0) < attempt.event_id and binding(db, key, now) == attempt.binding
+    )
+
+
 def finish(db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: float) -> bool:
     """Settle one attempt without using transport acceptance as a receipt."""
     return _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
@@ -306,14 +316,19 @@ def _for_handle(db: sqlite3.Connection, agent: str, handle: str, now: float) -> 
 def receipt(db: sqlite3.Connection, agent: str, handle: str, through: int, now: float) -> bool:
     """Record authenticated pending-read progress for the current bound handle."""
     key = _for_handle(db, agent, handle, now)
-    if key is None:
+    if key is None or through <= 0:
         return False
     row = _pending(db, key)
-    if row is None or row["newest_event_id"] is None or row["state"] in {"expired", "revoked"}:
+    if row is None:
+        db.execute(
+            """INSERT INTO wake_dispatch(agent,generation,newest_event_id,received_event_id,state,received_at)
+               VALUES (?,?,?,?,'idle',?)""",
+            (key.agent, key.generation, through, through, now),
+        )
+        return True
+    if row["state"] in {"expired", "revoked"} or through <= (row["received_event_id"] or 0):
         return False
-    received = min(through, row["newest_event_id"])
-    if received <= (row["received_event_id"] or 0):
-        return False
+    newest = max(row["newest_event_id"] or 0, through)
     state, retry_at, failures = row["state"], row["retry_at"], row["attempt_count"]
     if state != "dispatching":
         latest = db.execute(
@@ -321,15 +336,15 @@ def receipt(db: sqlite3.Connection, agent: str, handle: str, through: int, now: 
                AND state IN ('sent','uncertain','needs_permission') ORDER BY id DESC LIMIT 1""",
             (key.agent, key.generation),
         ).fetchone()
-        if received == row["newest_event_id"] or (state in {"sent", "uncertain", "needs_permission"} and latest and received >= latest["event_id"]):
-            state, retry_at = _after_receipt(row["newest_event_id"], received, now)
+        if through == newest or (state in {"sent", "uncertain", "needs_permission"} and latest and through >= latest["event_id"]):
+            state, retry_at = _after_receipt(newest, through, now)
             failures = 0
         elif state == "sent":
             retry_at = now + _STALL_SECONDS
     db.execute(
-        """UPDATE wake_dispatch SET received_event_id=?,received_at=?,state=?,retry_at=?,attempt_count=?
+        """UPDATE wake_dispatch SET newest_event_id=?,received_event_id=?,received_at=?,state=?,retry_at=?,attempt_count=?
            WHERE agent=? AND generation=?""",
-        (received, now, state, retry_at, failures, key.agent, key.generation),
+        (newest, through, now, state, retry_at, failures, key.agent, key.generation),
     )
     return True
 
@@ -498,7 +513,7 @@ def channel_notice_current(
         SELECT 1 FROM wake_dispatch_attempts a
         JOIN wake_dispatch d ON (d.agent,d.generation)=(a.agent,a.generation)
         WHERE a.id=? AND a.agent=? AND a.generation=? AND a.state='dispatching'
-          AND d.state='dispatching' AND d.lease_until>?
+          AND d.state='dispatching' AND d.lease_until>? AND coalesce(d.received_event_id,0)<a.event_id
         """,
         (attempt_id, key.agent, key.generation, now),
     ).fetchone() is not None
