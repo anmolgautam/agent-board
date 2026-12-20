@@ -20,7 +20,6 @@ import sqlite3
 from threading import BoundedSemaphore, Condition, Event, Lock, Thread, current_thread, local, main_thread
 from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
-from urllib.parse import parse_qs
 
 from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
 from . import attachment_envelope, server_attachments, server_connection
@@ -57,17 +56,7 @@ _RESPONSE_WRITE_SECONDS = 5.0
 _WAIT_RECHECK_SECONDS = 1.0
 _SEEN_FLUSH_SECONDS = 30.0
 _WAIT_EVENT_TYPES = api.INBOX_EVENT_TYPES
-
-
-def _query(raw: str) -> dict[str, str]:
-    try:
-        values = parse_qs(raw, keep_blank_values=True, strict_parsing=True, max_num_fields=8,
-                          errors="strict")
-    except ValueError as error:
-        raise InvalidInput() from error
-    if any(len(items) != 1 for items in values.values()):
-        raise InvalidInput()
-    return {key: items[0] for key, items in values.items()}
+_query = server_connection.parse_query
 
 
 # The deadline is per connection, which equals per request while the server speaks HTTP/1.0.
@@ -369,29 +358,11 @@ class _Handler(BaseHTTPRequestHandler):
                 session = session_proof(self.headers) if suite_heartbeat or path == "/pending" else self._request_proof()
                 if not write and path == "/who":
                     result = server_presence.who(self.board, session, query)
-                elif not write and path == "/pending" and query.get("mode") == "wake":
-                    def send_pending(payload: dict[str, object]) -> bool:
-                        nonlocal sent
-                        sent = self._send(HTTPStatus.OK, server_attachments.decorate_page(self.board.store, session.name, payload))
-                        return sent
-
-                    try:
-                        server_wait.drain_pending(self.board.store, session, query, send_pending)
-                    except (BoardError, sqlite3.Error):
-                        if not sent:
-                            raise
-                        _LOG.warning("wake_receipt_write_failed")
-                    self.board.pickup_runtime.signal_wake()
+                elif not write and path == "/pending":
+                    sent = server_wait.respond_pending(self.board, session, query, lambda payload: self._send(
+                        HTTPStatus.OK, server_attachments.decorate_page(self.board.store, session.name, payload),
+                    ))
                     return
-                elif discover_pending:
-                    from .api_pickup import wait_payload
-                    from .store_actions import pending_snapshot
-
-                    if query:
-                        raise InvalidInput()
-                    with self.board.store.authenticated(session) as agent:
-                        entries = pending_snapshot(self.board.store, agent.name)
-                    result = wait_payload(self.board.store, session.name, entries, actions=True)
                 elif write and path == "/wake/channel/next":
                     server_wait.channel_poll(
                         self.board, session, values, lambda payload: self._send(HTTPStatus.OK, payload),

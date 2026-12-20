@@ -13,6 +13,7 @@ import hashlib
 from hmac import compare_digest
 import re
 import secrets
+from urllib.parse import parse_qs
 
 from .errors import BoardError, Busy, InvalidInput
 from .store import Store
@@ -39,6 +40,18 @@ _REASONS: dict[str, frozenset[str]] = {
 }
 _NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 _HANDLE = re.compile(r"[a-z0-9]{1,32}")
+
+
+def parse_query(raw: str) -> dict[str, str]:
+    """Decode a bounded query string and reject repeated or malformed fields."""
+    try:
+        values = parse_qs(raw, keep_blank_values=True, strict_parsing=True, max_num_fields=8,
+                          errors="strict")
+    except ValueError as error:
+        raise InvalidInput() from error
+    if any(len(items) != 1 for items in values.values()):
+        raise InvalidInput()
+    return {key: items[0] for key, items in values.items()}
 
 
 def limit_reached() -> Busy:
