@@ -90,9 +90,10 @@ def trusted(bound):
     return ctx
 
 
-def host_call(ctx, request_id, tool, args, *, thread, nested):
-    params = {"name": "board_" + tool, "arguments": args,
-              "_meta": {"threadId": thread, "x-codex-turn-metadata": {"thread_id": nested}}}
+def host_call(ctx, request_id, tool, args, *, thread=None, nested=None):
+    params = {"name": "board_" + tool, "arguments": args}
+    if thread is not None or nested is not None:
+        params["_meta"] = {"threadId": thread, "x-codex-turn-metadata": {"thread_id": nested}}
     reply = mcp_stdio._dispatch(mcp_stdio._Request(request_id, "tools/call", params), ctx)
     return json.loads(reply["result"]["content"][0]["text"])
 
@@ -127,27 +128,46 @@ def test_trusted_stdio_refuses_disagreeing_host_markers_without_mutation(trusted
     assert "manual pickup" in reply.get("fix", "").lower()
 
 
+@pytest.mark.parametrize("next_thread", [None, OTHER_THREAD], ids=["missing", "changed"])
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: stdio has no pinned host thread")
-def test_trusted_stdio_refuses_a_later_host_thread_change(trusted):
+def test_trusted_stdio_refuses_an_unproven_later_call(trusted, next_thread):
     actor = {"as": ACTOR}
     first = host_call(trusted, 1, "wake_enable", actor, thread=HANDSHAKE_THREAD, nested=HANDSHAKE_THREAD)
     assert first["ok"] and first["data"]["state"] == "pending"
     before = [call for call in trusted.client.calls if call[1] == "POST"]
-    changed = host_call(trusted, 2, "wake_enable", actor, thread=OTHER_THREAD, nested=OTHER_THREAD)
+    refused = host_call(trusted, 2, "wake_enable", actor, thread=next_thread, nested=next_thread)
     assert [call for call in trusted.client.calls if call[1] == "POST"] == before
-    assert changed.get("error") == SETUP_REFUSAL["untrusted_host"]
+    assert refused.get("error") == SETUP_REFUSAL["untrusted_host"]
+    assert "manual pickup" in refused.get("fix", "").lower()
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: unproven transport needs explicit manual guidance")
-def test_matching_metadata_on_untrusted_transport_does_not_enable(bound):
-    result = host_call(bound, 1, "wake_enable", {"as": ACTOR}, thread=HANDSHAKE_THREAD, nested=HANDSHAKE_THREAD)
+@pytest.mark.parametrize(("tool", "args"), [("wake_enable", {}), ("wake_confirm", {"nonce": NONCE})])
+def test_matching_metadata_on_untrusted_transport_cannot_set_up_wake(bound, tool, args):
+    result = host_call(bound, 1, tool, {"as": ACTOR, **args}, thread=HANDSHAKE_THREAD, nested=HANDSHAKE_THREAD)
     assert all(call[1] != "POST" for call in bound.client.calls)
     assert result.get("error") == SETUP_REFUSAL["untrusted_host"]
     assert "manual pickup" in result.get("fix", "").lower()
 
-def test_model_supplied_thread_is_refused_before_transport_io(bound):
-    assert run(bound, "wake_enable", **{"as": ACTOR, "thread": HANDSHAKE_THREAD})["error"] == "invalid_input"
-    assert not bound.client.calls
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: an argument-only thread must be treated as missing")
+def test_model_supplied_thread_cannot_change_missing_proof_outcome(bound):
+    actor = {"as": ACTOR}
+    supplied = run(bound, "wake_enable", **actor, thread=HANDSHAKE_THREAD)
+    absent = run(bound, "wake_enable", **actor)
+    assert all(call[1] != "POST" for call in bound.client.calls)
+    assert supplied == absent
+    assert supplied.get("error") == SETUP_REFUSAL["untrusted_host"]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: no authenticated enable operation")
+def test_trusted_enable_ignores_a_different_model_supplied_thread(trusted):
+    result = host_call(trusted, 1, "wake_enable", {"as": ACTOR, "thread": OTHER_THREAD},
+                       thread=HANDSHAKE_THREAD, nested=HANDSHAKE_THREAD)
+    assert result["ok"] and result["data"]["state"] == "pending"
+    assert [call[2:4] for call in trusted.client.calls if call[1] == "POST"] == [
+        ("/wake/enable", {"codex_thread": HANDSHAKE_THREAD}),
+    ]
+    assert HANDSHAKE_THREAD not in json.dumps(result) and OTHER_THREAD not in json.dumps(result)
 
 
 def test_matching_thread_on_a_new_connection_does_not_restore_board_authority(trusted):
@@ -184,19 +204,21 @@ def test_resume_refuses_to_replace_pinned_session(bound):
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP has no authenticated confirmation operation")
-def test_confirmation_obeys_separate_lead_approval_and_preserves_board_session(bound):
+def test_confirmation_obeys_separate_lead_approval_and_preserves_board_session(trusted):
     actor = {"as": ACTOR}
-    original = bound.bindings[ACTOR].session
-    assert run(bound, "wake_confirm", **actor, nonce=NONCE).get("error") == "not_allowed"
-    assert bound.client.wake_state == "pending"
+    original = trusted.bindings[ACTOR].session
+    confirmation = {**actor, "nonce": NONCE}
+    first = host_call(trusted, 1, "wake_confirm", confirmation, thread=HANDSHAKE_THREAD, nested=HANDSHAKE_THREAD)
+    assert first.get("error") == "not_allowed"
+    assert trusted.client.wake_state == "pending"
     lead = Session("codex-lead", "223456789abc", "lead-proof")
-    bound.client.request(lead, "POST", "/wake/approve", {"agent": ACTOR})
-    actual = run(bound, "wake_confirm", **actor, nonce=NONCE)
+    trusted.client.request(lead, "POST", "/wake/approve", {"agent": ACTOR})
+    actual = host_call(trusted, 2, "wake_confirm", confirmation, thread=HANDSHAKE_THREAD, nested=HANDSHAKE_THREAD)
     assert actual["ok"] and actual["data"]["state"] == "verified"
-    assert run(bound, "wake_show", **actor)["data"]["wake"] == "verified"
-    assert bound.bindings[ACTOR].session == original
-    assert [call[0] for call in bound.client.calls if call[2] == "/wake/confirm"] == [original, original]
-    assert [call[0] for call in bound.client.calls if call[2] == "/wake/approve"] == [lead]
+    assert run(trusted, "wake_show", **actor)["data"]["wake"] == "verified"
+    assert trusted.bindings[ACTOR].session == original
+    assert [call[0] for call in trusted.client.calls if call[2] == "/wake/confirm"] == [original, original]
+    assert [call[0] for call in trusted.client.calls if call[2] == "/wake/approve"] == [lead]
     assert NONCE not in json.dumps(actual) and HANDSHAKE_THREAD not in json.dumps(actual)
 
 
