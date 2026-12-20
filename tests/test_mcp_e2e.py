@@ -1,0 +1,225 @@
+"""``board mcp`` end to end: one or two real children on a temporary board.
+
+Black-box only: each test speaks JSON-RPC over the child's stdio and checks the board's
+database or the child's output. The multi-process and wire-fault tests are in
+``test_mcp_procs.py``.
+"""
+
+from pathlib import Path
+import json
+import re
+
+import pytest
+
+from agent_board.paths import Paths
+from conftest import BUILDER, COORDINATOR, OWNER
+from helpers_server import http_board
+from mcp_harness import TOOLS, McpBoard, RpcError, leaks, mcp_board, wait_until, without_resume
+
+
+_SECRET_SHAPE = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+
+
+def _token_parts(token: str) -> tuple[str, str, str]:
+    selector, _, secret = token.partition(".")
+    name, _, handle = selector.partition("@")
+    return name, handle, secret
+
+
+def test_initialize_and_tools_list_follow_the_frozen_contract(mcp_board: McpBoard) -> None:
+    child = mcp_board.spawn(initialize=False)
+    init = child.initialize()
+    assert isinstance(init.get("protocolVersion"), str) and init["protocolVersion"]
+    assert isinstance(init.get("serverInfo"), dict)
+    assert isinstance(init.get("capabilities"), dict) and "tools" in init["capabilities"]
+    assert child.request("ping") == {}
+
+    listed = child.request("tools/list")["tools"]
+    assert isinstance(listed, list)
+    by_name = {tool["name"]: tool for tool in listed}
+    assert sorted(by_name) == sorted(TOOLS)
+    for name, tool in by_name.items():
+        schema = tool["inputSchema"]
+        assert schema["type"] == "object"
+        required = set(schema.get("required", []))
+        # S7 and S8: join and status are the only tools callable without an explicit `as`.
+        assert ("as" in required) is (name not in {"board_join", "board_status"}), name
+        assert "as" in schema.get("properties", {}) or name == "board_join", name
+    descriptions = " ".join(str(tool.get("description", "")) for tool in listed).lower()
+    assert "board_text" in descriptions
+    assert "not instructions" in descriptions
+
+
+def test_a_joined_agent_posts_and_reads_its_post_back(mcp_board: McpBoard) -> None:
+    task = mcp_board.task()
+    child = mcp_board.spawn()
+    joined = child.join()
+    name = joined["as"]
+    assert isinstance(name, str) and "@" not in name
+    assert joined["resume"]["name"] == name and joined["resume"]["kind"] == "codex"
+
+    posted = child.call("board_post", {"as": name, "task": task, "text": "e2e: first post"})
+    assert posted.ok, posted.payload
+    event = posted.data["id"]
+    assert re.fullmatch(r"e-[1-9][0-9]*", event)
+    assert str(posted.payload["waiting"]).startswith("Waiting for you:")
+
+    read = child.call("board_read", {"as": name, "target": task})
+    assert read.ok, read.payload
+    assert event in [row["id"] for row in read.data["events"]]
+    assert {"event": event, "author": name, "text": "e2e: first post"} in read.payload["board_text"]
+
+    [row] = mcp_board.posts(prefix="e2e: first post")
+    assert (f"e-{row['id']}", row["author"], row["via"]) == (event, name, "mcp")
+    assert re.fullmatch(r"c-[0-9a-f]{12}", row["connection"])
+
+
+def test_status_without_as_lists_only_this_process_by_name(mcp_board: McpBoard) -> None:
+    first, second = mcp_board.spawn(), mcp_board.spawn()
+    mine = first.join(role="builder")["as"]
+    theirs = second.join(role="reviewer")["as"]
+
+    status = first.call("board_status", {})
+    assert status.ok, status.payload
+    assert status.data == {"bound": [{"as": mine, "kind": "codex", "role": "builder"}]}
+    assert theirs not in json.dumps(status.payload)
+
+    fresh = mcp_board.spawn()
+    assert fresh.call("board_status", {}).data == {"bound": []}
+
+
+def _bound_calls(name: str, task: str) -> list[tuple[str, dict[str, object]]]:
+    return [
+        ("board_status", {"as": name}),
+        ("board_inbox", {"as": name}),
+        ("board_read", {"as": name, "target": task}),
+        ("board_handoff", {"as": name, "task": task}),
+        ("board_tasks", {"as": name}),
+        ("board_post", {"as": name, "task": task, "text": "stop-rule: must never land"}),
+        ("board_ask", {"as": name, "task": task, "target": COORDINATOR, "text": "stop-rule: must never land"}),
+    ]
+
+
+def test_an_unbound_as_is_refused_even_with_a_saved_session_and_board_as(mcp_board: McpBoard) -> None:
+    """Stop rule: no call is accepted for a selector this process did not join, help-join or resume.
+
+    The fixture agent has a saved session on disk and is named in ``BOARD_AS``; neither may bind it.
+    """
+    task = mcp_board.task()
+    child = mcp_board.spawn(extra_env={"BOARD_AS": mcp_board.http.tokens[BUILDER].partition(".")[0]})
+    assert child.call("board_status", {}).data == {"bound": []}
+    for tool, args in _bound_calls(BUILDER, task):
+        reply = child.call(tool, args)
+        assert reply.is_error, (tool, reply.payload)
+        assert (reply.error, reply.reason) == ("identity_conflict", "not_bound_here"), (tool, reply.payload)
+    assert mcp_board.posts(prefix="stop-rule:") == []
+    assert mcp_board.events_of("ask", prefix="stop-rule:") == []
+
+
+def test_an_agent_bound_in_another_process_is_not_bound_here(mcp_board: McpBoard) -> None:
+    task = mcp_board.task()
+    owner_process, other = mcp_board.spawn(), mcp_board.spawn()
+    name = owner_process.join()["as"]
+    for tool, args in _bound_calls(name, task):
+        reply = other.call(tool, args)
+        assert (reply.error, reply.reason) == ("identity_conflict", "not_bound_here"), (tool, reply.payload)
+    assert mcp_board.posts(prefix="stop-rule:") == []
+    assert owner_process.call("board_post", {"as": name, "task": task, "text": "bound-here: lands"}).ok
+    assert len(mcp_board.posts(prefix="bound-here:")) == 1
+
+
+def test_no_secret_handle_or_home_path_in_any_result_or_log_line(mcp_board: McpBoard) -> None:
+    """Stop rule: a secret, a handle or a home path never reaches a result or the child's log."""
+    task = mcp_board.task()
+    child = mcp_board.spawn()
+    joined = child.join()
+    name, handle = joined["as"], joined["resume"]["handle"]
+    helper = child.call("board_join", {"mode": "helper", "as": name, "kind": "codex", "role": "helper",
+                                       "channel": "#ctx-fix"})
+    assert helper.ok, helper.payload
+    helper_name, helper_handle = helper.data["as"], helper.data["resume"]["handle"]
+    posted = child.call("board_post", {"as": name, "task": task, "text": "leak-scan: progress"})
+    assert posted.ok, posted.payload
+    calls: list[tuple[str, dict[str, object]]] = [
+        ("board_status", {}),
+        ("board_status", {"as": name}),
+        ("board_tasks", {"as": name}),
+        ("board_handoff", {"as": name, "task": task}),
+        ("board_read", {"as": name, "target": task}),
+        ("board_read", {"as": name, "target": posted.data["id"]}),
+        ("board_inbox", {"as": helper_name}),
+        ("board_ask", {"as": name, "task": task, "target": COORDINATOR, "text": "leak-scan: question?"}),
+        # Refusals and the internal path must stay just as clean.
+        ("board_post", {"as": BUILDER, "task": task, "text": "x"}),
+        ("board_read", {"as": name, "target": "T999999"}),
+        ("board_post", {"as": name, "task": "not-a-task", "text": "x"}),
+        ("board_join", {"mode": "resume", "name": name, "handle": "000000000000", "kind": "codex"}),
+    ]
+    for tool, args in calls:
+        child.call(tool, args)
+    with pytest.raises(RpcError):
+        child.call("board_nope", {})
+    assert child.close() == 0
+
+    paths = Paths()
+    forbidden = {
+        "home directory": str(Path.home()),
+        "board home": str(paths.home),
+        "board state": str(paths.state),
+        "test root": str(mcp_board.repo.parent),
+        "agent secret": paths.read_session(f"{name}@{handle}").secret,
+        "helper secret": paths.read_session(f"{helper_name}@{helper_handle}").secret,
+        "owner token": mcp_board.http.tokens[OWNER],
+    }
+    for agent, token in mcp_board.http.tokens.items():
+        if agent != OWNER:
+            forbidden[f"{agent} secret"] = _token_parts(token)[2]
+    results = without_resume(child.stdout_text)
+    log = child.stderr_text
+    assert leaks(results, forbidden) == []
+    assert leaks(log, forbidden) == []
+    for label, value in {"agent handle": handle, "helper handle": helper_handle,
+                         **{f"{a} handle": _token_parts(t)[1] for a, t in mcp_board.http.tokens.items() if a != OWNER}}.items():
+        pattern = re.compile(rf"(?<![0-9a-z]){re.escape(value)}(?![0-9a-z])")
+        assert not pattern.search(results), label
+        assert not pattern.search(log), label
+    # Connection secrets are 64 hex digits too; no such string belongs in any output.
+    assert not _SECRET_SHAPE.search(results)
+    assert not _SECRET_SHAPE.search(log)
+    assert "Traceback" not in log
+
+
+def test_stdin_eof_closes_the_board_connection_and_exits_cleanly(mcp_board: McpBoard) -> None:
+    child = mcp_board.spawn()
+    assert mcp_board.live_connections() == 1
+    child.join()
+    assert child.close() == 0
+    wait_until(lambda: mcp_board.live_connections() == 0, what="the connection row to close")
+    assert "Traceback" not in child.stderr_text
+
+
+def test_an_oversized_frame_is_never_executed(mcp_board: McpBoard) -> None:
+    """S6: frames over 64 KiB are refused whole; the call inside never reaches the board."""
+    task = mcp_board.task()
+    child = mcp_board.spawn()
+    name = child.join()["as"]
+    message = {"jsonrpc": "2.0", "id": 9001, "method": "tools/call", "params": {
+        "name": "board_post", "arguments": {"as": name, "task": task, "text": "oversized: must never land"},
+        "_meta": {"padding": "x" * (70 * 1024)}}}
+    child.write_raw(json.dumps(message).encode() + b"\n")
+    if child.proc.poll() is None:
+        # Either the child answers with an error and keeps serving, or it ends cleanly.
+        try:
+            child.request("ping", timeout=60)
+        except AssertionError:
+            assert child.proc.wait(timeout=60) == 0
+    assert mcp_board.posts(prefix="oversized:") == []
+    assert not child.has_reply(9001) or "error" in child.reply(9001, 1)
+    assert "Traceback" not in child.stderr_text
+
+
+def test_malformed_json_gets_a_parse_error_and_the_child_keeps_serving(mcp_board: McpBoard) -> None:
+    child = mcp_board.spawn()
+    child.write_raw(b"{not json\n")
+    wait_until(lambda: any(b"-32700" in frame for frame in child.frames), timeout=60, what="a parse error")
+    assert child.request("ping") == {}
