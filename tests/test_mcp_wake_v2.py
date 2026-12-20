@@ -12,7 +12,6 @@ from agent_board import cli, mcp_stdio
 from agent_board.errors import IdentityConflict, InvalidInput, NotAllowed, TooLarge
 from agent_board.mcp_context import Binding, ToolContext
 from agent_board.mcp_tools import tool_descriptors
-from agent_board.paths import Paths
 from agent_board.store_common import MAX_PAGE_SIZE, MAX_QUESTION_BYTES
 from agent_board.store_identity import Session
 from agent_board.window import WindowInfo
@@ -366,14 +365,14 @@ def test_reattach_with_matching_thread_and_no_saved_proof_is_refused():
     assert not posts(fresh)
 
 
-@pytest.mark.parametrize(("kind", "expected"), [
-    pytest.param("codex", True, marks=pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="T360: the CLI launcher does not convey attestation")),
-    ("claude", False),
-    ("cursor", False),
-    (None, False),
-])
-def test_real_cli_stdio_launcher_only_attests_codex(monkeypatch, tmp_path, kind, expected):
+@pytest.mark.parametrize(("options", "detected", "kind", "trusted"), [
+    ([], "codex", "codex", False),
+    ([], "claude", "claude", False),
+    ([], "cursor", "cursor", False),
+    ([], None, None, False),
+    (["--host", "codex"], None, "codex", True),
+], ids=["default-codex", "default-claude", "default-cursor", "default-undetected", "explicit-codex"])
+def test_real_cli_stdio_launcher_only_trusts_explicit_codex(monkeypatch, tmp_path, options, detected, kind, trusted):
     captured = []
 
     def capture_context(_stdin, _stdout, *, open_connection, close_connection):
@@ -385,15 +384,16 @@ def test_real_cli_stdio_launcher_only_attests_codex(monkeypatch, tmp_path, kind,
         patch.chdir(tmp_path)
         patch.setenv("BOARD_HOME", str(tmp_path / "home"))
         patch.setenv("BOARD_STATE", str(tmp_path / "state"))
-        patch.setattr(cli, "detect_window", lambda _env: WindowInfo(kind, None, False, False))
+        patch.setattr(cli, "detect_window", lambda _env: WindowInfo(detected, None, False, False))
         patch.setattr(mcp_stdio, "serve_stdio", capture_context)
+        patch.setattr(sys, "argv", ["board", "mcp", *options])
         patch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
         patch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO()))
-        code = cli._serve_mcp(Paths())
+        code = cli.main()
     assert code == 0
     ctx, = captured
     assert ctx.host_kind == kind
-    assert getattr(ctx, TRUST_ATTRIBUTE, False) is expected
+    assert getattr(ctx, TRUST_ATTRIBUTE, False) is trusted
 
 
 def test_default_transport_context_keeps_ordinary_access_without_wake_trust(bound):
