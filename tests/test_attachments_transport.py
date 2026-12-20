@@ -95,7 +95,14 @@ def test_room_post_with_attachment_is_refused_before_storage(http_board):
     thread = f"/tasks/{room_id}/thread"
     original = http_board.ok("GET", thread, as_agent=COORDINATOR)
 
-    refused = _post_with_attachment(http_board, room_id, COORDINATOR, _png())
+    png = _png()
+    payload = _envelope({"text": "Preview of the report"}, [{"filename": _FILENAME, "byte_size": len(png)}], png)
+    # Room uploads are refused from the headers. Declare an upload and leave
+    # the body unsent so the response must arrive before the server reads it.
+    refused = http_board.call(
+        "POST", f"/tasks/{room_id}/post", as_agent=COORDINATOR,
+        headers={"Content-Type": _MEDIA_TYPE, "Content-Length": str(len(payload))},
+    )
 
     assert refused.status == 400
     assert refused.data["error"] == "attachments_scope_unsupported"
