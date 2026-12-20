@@ -498,12 +498,6 @@ class SlotLost(BoardError):
     code = "slot_lost"
 
 
-class McpCapacity(BoardError):
-    """The board connection has reached its admission limit."""
-
-    code = "limit_reached"
-
-
 class SessionLost(BoardError):
     """The local proof for a rotated board session is unavailable."""
 
