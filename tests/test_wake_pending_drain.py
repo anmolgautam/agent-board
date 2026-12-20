@@ -5,7 +5,7 @@ import pytest
 from agent_board import server_wait
 from agent_board.errors import InvalidInput
 from conftest import BUILDER
-from helpers_server import CHANNEL
+from helpers_server import CHANNEL, http_board  # noqa: F401
 
 
 def _setup(board):
@@ -253,3 +253,29 @@ def test_sent_notice_becomes_awaiting_pickup_only_in_display(board):
     view = show()
     assert (view["binding_state"], view["delivery_state"], view["sent_at"]) == ("ready", "awaiting pickup", 40)
     assert store._db.execute("SELECT state FROM wake_dispatch").fetchone()[0] == "sent"
+
+
+def test_wire_pending_keeps_the_foreground_listener_registered(http_board, monkeypatch):
+    from threading import Event
+    from conftest import COORDINATOR, REVIEWER
+
+    task, _ = http_board.start()
+    http_board.drain(REVIEWER)
+    parked = Event()
+    original = server_wait.waiting_since
+
+    def observe(**kwargs):
+        parked.set()
+        return original(**kwargs)
+
+    monkeypatch.setattr(server_wait, "waiting_since", observe)
+    listening = http_board.background_wait(REVIEWER, timeout=5)
+    assert parked.wait(3)
+    try:
+        page = http_board.ok("GET", "/pending?mode=wake", as_agent=REVIEWER)
+        assert page["entries"] == []
+        assert listening.empty()
+    finally:
+        posted = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": "Test finished."})
+        result = listening.get(timeout=6)
+    assert [entry["id"] for entry in result["entries"]] == [posted["id"]]
