@@ -26,7 +26,7 @@ from .errors import (
 from .paths import LocalFiles, Paths, SavedClaim
 from .server import serve
 from .store import MAX_BRIEF_BYTES, MAX_PAGE_SIZE
-from .store_common import worktree_contains
+from .store_common import _id_number, worktree_contains
 from .store_repo import Repository
 from . import (
     cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
@@ -757,6 +757,14 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     if len(set(selectors)) > 1:
         raise IdentityConflict()
     selected = selectors[0] if selectors else None
+    if command == "wake" and args.action == "resume":
+        _id_number(args.task, "T")
+        result = cli_owner.owner_operation(paths, selected, lambda client: client.request(
+            "POST", "/owner/wake/resume", task=args.task, first=args.first, second=args.second,
+        ))
+        task, first, second = (_line(_text(result, field)) for field in ("task", "first", "second"))
+        output.show(result, f"Resumed wake delivery on {task} for {first} and {second}.")
+        return 0
     if command == "wake" and args.action in {"channel", "channel-setup"}:
         if flag is None or selected is None:
             raise cli_identity.ExplicitIdentity()
