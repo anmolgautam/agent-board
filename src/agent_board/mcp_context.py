@@ -10,6 +10,8 @@ from .client import InvalidResponse
 from .errors import IdentityConflict, InvalidInput
 from .store_identity import Session, window
 
+OPERATION_KEY_PATTERN = re.compile(r"[A-Za-z0-9._-]{8,48}")
+
 
 class BoardClient(Protocol):
     """One MCP connection; attach its connection proof on each board request."""
@@ -54,7 +56,7 @@ class ToolContext:
         """Create one namespaced key for a write and all transport attempts for that write."""
         if "op_key" in args:
             supplied = args["op_key"]
-            if not isinstance(supplied, str) or not re.fullmatch(r"[A-Za-z0-9._-]{8,48}", supplied):
+            if not isinstance(supplied, str) or not OPERATION_KEY_PATTERN.fullmatch(supplied):
                 raise InvalidInput()
             key = supplied
         else:

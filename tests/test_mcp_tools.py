@@ -142,7 +142,8 @@ def test_full_connection_refuses_before_server_io(context):
     for n in range(31):
         context.bindings[str(n)] = context.bindings["codex-builder"]
     context.client.calls.clear()
-    assert run(context, "join", mode="new", kind="codex", role="builder", channel="demo", op_key="join-key2")["error"] == "limit_reached"
+    result = run(context, "join", mode="new", kind="codex", role="builder", channel="demo", op_key="join-key2")
+    assert (result["error"], result["reason"]) == ("busy", "limit_reached")
     assert not context.client.calls
 
 
@@ -282,7 +283,8 @@ def test_two_enrollments_cannot_both_request_the_last_slot(context):
         finally:
             release_first.set()
         assert first.result(timeout=5)["ok"]
-        assert second.result(timeout=5)["error"] == "limit_reached"
+        refused = second.result(timeout=5)
+        assert (refused["error"], refused["reason"]) == ("busy", "limit_reached")
     assert len(context.bindings) == 32
     assert not second_entered.is_set()
 
