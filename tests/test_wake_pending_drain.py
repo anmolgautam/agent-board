@@ -422,3 +422,19 @@ def test_returned_cursor_can_be_used_when_durable_queue_lags_or_is_absent(board,
     assert pages[0]["next_after"] == f"e-{ids[1]}"
     server_wait.drain_pending(store, session, {"mode": "wake", "after": pages[0]["next_after"]}, send)
     assert [item["id"] for item in pages[1]["entries"]] == [f"e-{ids[2]}"]
+
+
+def test_expired_binding_can_continue_read_only_from_its_advertised_cursor(board):
+    session, ids = _setup(board)
+    store = board.store
+    with store._write():
+        store._db.execute("UPDATE wake_targets SET expires_at=100")
+    pages = []
+    def send(payload):
+        pages.append(payload)
+        return True
+    server_wait.drain_pending(store, session, {"mode": "wake", "limit": "1"}, send)
+    server_wait.drain_pending(store, session, {"mode": "wake", "after": pages[0]["next_after"]}, send)
+    assert pages[1]["receipt_status"] == "binding_unavailable"
+    assert [entry["id"] for entry in pages[1]["entries"]] == [f"e-{n}" for n in ids[1:]]
+    assert store._db.execute("SELECT received_event_id FROM wake_dispatch").fetchone()[0] is None
