@@ -260,7 +260,12 @@ def drain_pending(
             store_actions.wake_duty_ids(store._db, agent.name, channel, after=page_ids[-1], limit=1)
         )
         entries = store._events(page_ids)
+        helpers = store_actions.wake_parent_duties(store._db, agent.name, channel, page_ids)
     payload = api_pickup.wait_payload(store, agent.name, entries, actions=True)
+    rows = cast(list[dict[str, object]], payload["entries"])
+    for event_id, entry in zip(page_ids, rows, strict=True):
+        if event_id in helpers:
+            entry["helper_duties"] = helpers[event_id]
     payload["next_after"] = entries[-1].id if more else None
     if not generation:
         payload["receipt_status"] = "unbound" if generation == 0 else "binding_unavailable"
