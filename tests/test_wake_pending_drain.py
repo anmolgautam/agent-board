@@ -236,3 +236,20 @@ def test_thirty_second_verified_window_fits_and_an_expired_window_frees_capacity
                 assert db.execute("SELECT count(*) FROM wake_targets WHERE generation>0").fetchone()[0] == 32
                 db.execute("UPDATE wake_targets SET expires_at=102 WHERE agent='worker-0'")
             assert store_wake.confirm(db, session.name, session.handle, "test-proof", 102) == "verified"
+
+
+def test_sent_notice_becomes_awaiting_pickup_only_in_display(board):
+    from agent_board import api_wake
+
+    store = board.store
+    session, _ = _setup(board)
+    with store._write():
+        store._db.execute("UPDATE wake_dispatch SET sent_at=41")
+    def show():
+        return api_wake.dispatch(store, session.name, session.handle, "GET", "/wake", {}, wake_available=True)[0]
+    assert show()["delivery_state"] == "sent (pickup unconfirmed)"
+    with store._write():
+        store._db.execute("UPDATE wake_dispatch SET sent_at=40")
+    view = show()
+    assert (view["binding_state"], view["delivery_state"], view["sent_at"]) == ("ready", "awaiting pickup", 40)
+    assert store._db.execute("SELECT state FROM wake_dispatch").fetchone()[0] == "sent"

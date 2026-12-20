@@ -110,6 +110,13 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             suffix = f" | {explanation}" if explanation else ""
             if result.get("wake") == "pending":
                 suffix = _pending_approval(result, agent)
+            if "binding_state" in result:
+                suffix += f" | binding {_line(_text(result, 'binding_state'))}"
+                if result.get("delivery_state"):
+                    suffix += f" | {_line(_text(result, 'delivery_state'))}"
+                for key, label in (("sent_at", "sent"), ("received_at", "received"), ("expires_at", "expires")):
+                    if result.get(key) is not None:
+                        suffix += f" | {label} {_line(result[key])}"
             pauses = result.get("pauses", [])
             if not isinstance(pauses, list):
                 raise InvalidResponse()

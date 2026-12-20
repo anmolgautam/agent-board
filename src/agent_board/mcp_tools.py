@@ -309,7 +309,8 @@ def _dispatch(ctx: ToolContext, tool: str, args: _Row, board_text: list[_Row]) -
     session = b.session
     if tool == "board_wake_show":
         reply = ctx.client.request(session, "GET", "/wake", {})
-        return _only(reply, "agent wake method handshake parent_route unavailable_reason control_channel approval_lead"), b, None
+        return _only(reply, "agent wake method handshake parent_route unavailable_reason control_channel approval_lead "
+                            "binding_state delivery_state sent_at received_at expires_at pauses"), b, None
     if tool == "board_wake_disable":
         reply = ctx.client.request(session, "POST", "/wake/disable", {})
         return _only(reply, "agent state approval"), b, None

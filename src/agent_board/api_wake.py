@@ -12,6 +12,7 @@ from .store import Store
 from .store_identity import canonical_name
 from .store_pickup_read import target_for
 from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
+from .store_wake_binding import binding_status
 from .store_wake_approval import approval_route, post_pending_notice
 from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
 
@@ -38,7 +39,7 @@ def dispatch(
     db = store._db
     if (method, path) == ("GET", "/wake"):
         _Fields(values, optional=("agent",))
-        with store._read():
+        with store._read() as now:
             target = _target(values, actor)
             view = controls.show(db, actor, target)
             binding = db.execute(
@@ -58,6 +59,11 @@ def dispatch(
                 view["wake"] = "unavailable"
             if view["wake"] == "pending":
                 view.update(approval_route(db))
+            status = db.execute(
+                """SELECT w.state,w.generation,w.expires_at,d.state AS delivery,d.sent_at,d.received_at
+                   FROM wake_targets w LEFT JOIN wake_dispatch d USING(agent,generation)
+                   WHERE w.agent=? AND (w.repo_id IS NOT NULL OR w.generation_floor>0)""", (target,),
+            ).fetchone()
             pauses = db.execute(
                 """SELECT p.thread_id,p.agent_low,p.agent_high,p.paused_at FROM wake_dispatch_pauses p
                    JOIN tasks t ON t.id=p.thread_id
@@ -66,6 +72,20 @@ def dispatch(
                    ORDER BY p.paused_at,p.thread_id,p.agent_low,p.agent_high LIMIT 50""", (target, target),
             ).fetchall()
         reply: dict[str, object] = dict(view)
+        if status is not None:
+            delivery = status["delivery"]
+            if delivery == "sent":
+                delivery = ("awaiting pickup" if status["sent_at"] is not None and now - status["sent_at"] >= 60
+                            else "sent (pickup unconfirmed)")
+            elif delivery == "idle":
+                delivery = "received" if status["received_at"] is not None else None
+            else:
+                delivery = {"dispatching": "queued", "needs_permission": "needs permission",
+                            "deferred": "deferred (waiting for the window)", "expired": None,
+                            "revoked": None}.get(delivery, delivery)
+            reply.update(binding_state=binding_status(status["state"], status["generation"], status["expires_at"], now),
+                         delivery_state=delivery, sent_at=status["sent_at"], received_at=status["received_at"],
+                         expires_at=status["expires_at"])
         if pauses:
             reply["pauses"] = [{"task": f"T{p[0]}", "first": p[1], "second": p[2], "since": p[3]} for p in pauses]
         return reply, None
