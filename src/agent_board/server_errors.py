@@ -5,6 +5,7 @@ import re
 
 from .auth import Unauthorized
 from .store_signoff import blocking_reviewer
+from .errors import recovery_fields
 from .errors import (
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
@@ -59,6 +60,8 @@ def refusal(error: BoardError, path: str) -> tuple[HTTPStatus, dict[str, object]
     reason = error_reason(error.code, error.details.get("reason"))
     if reason is not None:
         details["reason"] = reason
+    if path == "/join":
+        details.update(recovery_fields(error.code, error.details))
     if reason == "vague_name":
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):

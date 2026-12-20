@@ -97,6 +97,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     if error.code == "owner_terminal_only" and args is not None and args.command in _OWNER_COMMANDS:
         return f"owner_terminal_only: Ask the owner to run {_OWNER_COMMANDS[args.command]} from a real terminal app."
     reason = error_reason(error.code, error.details.get("reason"))
+    if reason == "not_bound_here":
+        return "Join this connection or select one of its bound agent names."
     if reason in _RECOVERY_REASONS:
         return f"{error.code}: {_RECOVERY_REASONS[reason]} Fix: Ask the person who launched you for your selector."
     if (line := why_line(error.code, error.details.get("why"))) is not None:

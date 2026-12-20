@@ -19,6 +19,8 @@ from .store_schema import (
     CHANNEL_TABLES,
     EVENT_BOARD_TRIGGERS,
     EVENT_TABLE,
+    PROVENANCE_COLUMNS,
+    V14_TABLES,
     QUESTION_TABLE,
     SCHEMA,
     SCHEMA_VERSION,
@@ -70,6 +72,8 @@ def _counts(db: sqlite3.Connection, version: int) -> dict[str, int]:
         tables += ("slot_tickets", "slot_requests")
     if version >= 13:
         tables += ("attachments", "attachment_board_usage")
+    if version >= 14:
+        tables += ("connections", "op_keys")
     return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
 
 
@@ -440,7 +444,23 @@ def _v12_to_v13(db: sqlite3.Connection, now: float) -> None:
         db.execute(ddl)
 
 
-_STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11, 11: _v11_to_v12, 12: _v12_to_v13}
+def _verify_v14_schema(db: sqlite3.Connection) -> None:
+    # An authorizer can silently skip DDL. Check every v14 object before stamping the version.
+    columns = {row[1]: (row[2], row[3], row[4]) for row in db.execute("PRAGMA table_info(events)")}
+    if columns.get("via") != ("TEXT", 1, "'unknown'") or columns.get("connection") != ("TEXT", 0, None):
+        raise MigrationFailed(stage="v14_schema")
+    for statement in V14_TABLES:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE sql=?", (statement,)).fetchone():
+            raise MigrationFailed(stage="v14_schema")
+
+
+def _v13_to_v14(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, PROVENANCE_COLUMNS + V14_TABLES)
+    _verify_v14_schema(db)
+
+
+_STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11,
+          11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14}
 
 
 def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
@@ -536,6 +556,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                 _statements(db, SCHEMA)
                 _verify_v8_indexes(db)
                 _verify_slot_schema(db)
+                if SCHEMA_VERSION >= 14:
+                    _verify_v14_schema(db)
                 if SCHEMA_VERSION >= 11:
                     store_directed_index.verify(db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")

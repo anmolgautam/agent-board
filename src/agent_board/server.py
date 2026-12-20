@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Self, TypeVar, cast
 from urllib.parse import parse_qs
 
 from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
-from . import attachment_envelope, server_attachments
+from . import attachment_envelope, server_attachments, server_connection
 from .api import dispatch, join
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
@@ -263,6 +263,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _dispatch(self, *, write: bool) -> None:
         self._seen = None
         sent = False
+        scope = ExitStack()
         try:
             path, _, raw_query = self.path.partition("?")
             if not path.startswith("/"):
@@ -276,6 +277,8 @@ class _Handler(BaseHTTPRequestHandler):
                 if (not isinstance(self.server, _UnixServer) or raw_query or types != [attachment_envelope.MEDIA_TYPE]
                         or self.headers.get_all("Content-Encoding")):
                     raise InvalidInput()
+                # The attachment client reads an early refusal, so the connection is checked before streaming.
+                scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
                 result = server_attachments.upload(self, path, self._body_size(attachment_envelope.MAX_BODY))
                 self.board.notify_waiters()
                 sent = self._send(HTTPStatus.OK, result)
@@ -293,6 +296,8 @@ class _Handler(BaseHTTPRequestHandler):
             if write and query:
                 raise InvalidInput()
             values: dict[str, object] = self._body(size) if write else dict(query)
+            # Checked after the body is read: an early refusal would reset a client still sending it.
+            scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
             if not write and path.startswith("/attachments/"):
                 if query:
                     raise InvalidInput()
@@ -301,6 +306,17 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if write and path == "/attachments/prune":
                 result = server_attachments.prune(self, values)
+            elif write and path == "/connections":
+                if values:
+                    raise InvalidInput()
+                issued = server_connection.open_connection(self.board.store)
+                result = {"id": issued["id"], "secret": issued["secret"]}
+            elif write and path == "/connections/close":
+                raw = server_connection.proof(self.headers)
+                if values or raw is None:
+                    raise InvalidInput(reason="connection_unknown")
+                server_connection.close(self.board.store, raw)
+                result = {"closed": True}
             elif write and path == "/join":
                 proof = session_proof(self.headers) if "Authorization" in self.headers else None
                 result = self.board.join(values, proof)
@@ -399,7 +415,7 @@ class _Handler(BaseHTTPRequestHandler):
             if (write and path != "/wait") or path.startswith("/tasks/"):
                 self.board.notify_waiters()
             if not sent:
-                if path in {"/wait", "/wait/stream", "/pending"}:
+                if path in {"/wait", "/wait/stream", "/pending", "/inbox"}:
                     server_attachments.decorate_page(self.board.store, session.name, result)
                 self._send(HTTPStatus.OK, result)
                 sent = True
@@ -412,12 +428,14 @@ class _Handler(BaseHTTPRequestHandler):
             ):
                 self.board.notify_waiters()
             status, details, headers = server_errors.refusal(error, path)
+            server_connection.public_refusal(error, details)
             self._send(status, details, **headers)
             sent = True
         except sqlite3.Error:
             _LOG.error("storage_error")
             self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "storage_error"})
         finally:
+            scope.close()
             if self._seen is not None:
                 self.board.record_seen(self._seen)
                 if sent:

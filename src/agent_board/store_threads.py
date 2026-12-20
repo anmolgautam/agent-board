@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 import re
 import sqlite3
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from .errors import InvalidInput, NoRoute, NotAllowed, NotATask, UseDocCommand, NotFound
 from .store_actions import ROOM_MENTION as _MENTION
@@ -62,7 +62,8 @@ def _lookup_row(db: sqlite3.Connection, scope: BoardScope, subject: str) -> sqli
         ).fetchone()
     if row is None:
         raise NotFound(f"Unknown {kind}")
-    return row
+    # sqlite3 types fetchone() as Any; the row factory makes it a Row.
+    return cast(sqlite3.Row, row)
 
 
 def lookup(
