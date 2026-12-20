@@ -134,9 +134,8 @@ def test_a_full_queue_answers_busy_and_the_child_recovers(mcp_board: McpBoard, p
     refused = [child.reply(request_id) for request_id in extra]
     assert all("error" in message for message in refused), refused
     assert all("busy" in json.dumps(message["error"]).lower() for message in refused), refused
-    # The reader still answers while the queue is full (a ping may itself be refused busy).
-    ping = child.reply(child.send("ping"))
-    assert ping.get("result") == {} or "busy" in json.dumps(ping.get("error")).lower(), ping
+    # Spec 2b, S6: ping is answered on the reader thread, so a full queue never fails a health check.
+    assert child.request("ping") == {}
 
     wire.release_all()
     for request_id in held + queued:

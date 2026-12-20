@@ -14,7 +14,7 @@ import pytest
 from agent_board.paths import Paths
 from conftest import BUILDER, COORDINATOR, OWNER
 from helpers_server import http_board
-from mcp_harness import TOOLS, McpBoard, RpcError, leaks, mcp_board, wait_until, without_resume
+from mcp_harness import TOOLS, McpBoard, RpcError, UnixProxy, leaks, mcp_board, proxy, wait_until, without_resume
 
 
 _SECRET_SHAPE = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
@@ -192,10 +192,28 @@ def test_no_secret_handle_or_home_path_in_any_result_or_log_line(mcp_board: McpB
     assert "Traceback" not in log
 
 
-def test_initialize_opens_the_board_connection(mcp_board: McpBoard) -> None:
-    """S2 and brief C item 2: ``initialize`` opens the connection, before any tool call."""
-    mcp_board.spawn()
+def test_the_connection_opens_lazily_on_the_first_board_call(mcp_board: McpBoard, proxy) -> None:
+    """Spec 2b, S2: the handshake, tools/list, ping and status with no ``as`` make no board request;
+    the first board call opens the one connection."""
+    wire: UnixProxy = proxy()
+    child = mcp_board.spawn(state=wire.state)
+    child.request("tools/list")
+    assert child.request("ping") == {}
+    assert child.call("board_status", {}).data == {"bound": []}
+    assert mcp_board.live_connections() == 0
+    assert wire.seen == []
+    child.join()
     assert mcp_board.live_connections() == 1
+    assert wire.seen[0].startswith("POST /connections ")
+
+
+def test_eof_before_any_work_makes_no_board_request(mcp_board: McpBoard, proxy) -> None:
+    wire: UnixProxy = proxy()
+    child = mcp_board.spawn(state=wire.state)
+    assert child.close() == 0
+    assert wire.seen == []
+    assert mcp_board.live_connections() == 0
+    assert "Traceback" not in child.stderr_text
 
 
 def test_stdin_eof_closes_the_board_connection_and_exits_cleanly(mcp_board: McpBoard) -> None:
