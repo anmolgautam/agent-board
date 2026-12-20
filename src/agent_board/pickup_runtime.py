@@ -14,7 +14,7 @@ from .paths import Paths
 from .pickup_scheduler import PickupScheduler, WakeScheduler
 from .pickup_worker import PickupWorker
 from .presence import waiting_since
-from .store import Store
+from .store import MAX_PAGE_SIZE, Store
 from .store_identity import Session
 from .store_pickup_due import Reserve, WakeStage
 from .wake_channel_registry import ChannelNotice, ChannelRegistry
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 _WAKE_TIMEOUT = 15.0
 _WAKE_MAINTENANCE_SECONDS = 30.0
+_DOORBELL_ITEM_LIMIT = 200
 _LOG = logging.getLogger(__name__)
 _Reservation = store_wake.Reservation | HandshakeReservation
 
@@ -56,6 +57,7 @@ class _Doorbells:
         send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome],
     ) -> None:
         self._store = store
+        self._duties = duties
         self._count = count
         self._listener_live = listener_live
         self._send = send
@@ -64,19 +66,19 @@ class _Doorbells:
         store.configure_wake_dispatch(duties, self.scheduler.signal)
 
     def _scan(self) -> list[store_wake_dispatch.BindingKey]:
-        with self._store._read() as now:
-            due = store_wake_dispatch.due(self._store._db, now)
-            expiry_due = store_wake_dispatch.deferred_expiry_due(self._store._db, now)
         maintenance = monotonic() >= self._next_maintenance
-        if expiry_due or maintenance:
-            # The Store expires ended bindings before this transaction commits.
-            with self._store._write() as now:
-                if maintenance:
-                    store_wake_dispatch.recover(self._store._db, now, startup=False)
-                    store_wake_dispatch.prune(self._store._db, now)
+        with self._store._read() as now:
+            if not maintenance and not store_wake_dispatch.timers_due(self._store._db, now):
+                return store_wake_dispatch.due(self._store._db, now)
+        with self._store._write() as now:
+            store_wake_dispatch.release_stalls(self._store._db, now)
             if maintenance:
-                self._next_maintenance = monotonic() + _WAKE_MAINTENANCE_SECONDS
-        return due
+                store_wake_dispatch.recover(self._store._db, now, startup=False)
+                store_wake_dispatch.prune(self._store._db, now)
+        if maintenance:
+            self._next_maintenance = monotonic() + _WAKE_MAINTENANCE_SECONDS
+        with self._store._read() as now:
+            return store_wake_dispatch.due(self._store._db, now)
 
     def deliver(self, key: store_wake_dispatch.BindingKey) -> None:
         with self._store._read() as now:
@@ -93,7 +95,10 @@ class _Doorbells:
             if not item_count:
                 store_wake_dispatch.discard_resolved(db, key)
                 return
-            job = store_wake_dispatch.begin(db, key, now, listener_live=listener_live)
+            if item_count > _DOORBELL_ITEM_LIMIT:
+                through = self._slice_last(db, target, after)
+                item_count = _DOORBELL_ITEM_LIMIT
+            job = store_wake_dispatch.begin(db, key, now, listener_live=listener_live, through=through)
         if job is None:
             return
         outcome: store_wake_dispatch.Outcome = "uncertain"
@@ -102,6 +107,17 @@ class _Doorbells:
         finally:
             with self._store._write() as now:
                 store_wake_dispatch.finish(self._store._db, job, outcome, now)
+
+    def _slice_last(self, db: sqlite3.Connection, target: store_wake_dispatch.Binding, after: int) -> int:
+        remaining = _DOORBELL_ITEM_LIMIT
+        while remaining:
+            limit = min(remaining, MAX_PAGE_SIZE)
+            page = self._duties(db, target.key.agent, target.channel, after=after, limit=limit)
+            if len(page) != limit:
+                raise sqlite3.IntegrityError("Wake duty count changed within the dispatch transaction")
+            after = page[-1]
+            remaining -= limit
+        return after
 
     def seen(self, session: Session) -> None:
         with self._store._read() as now:

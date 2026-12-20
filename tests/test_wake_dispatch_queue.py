@@ -568,3 +568,96 @@ def test_unix_wake_routes_distinguish_pending_receipts_and_authorize_only_owner_
     assert (resumed["first"], resumed["second"], resumed["resumed"]) == (low, high, True)
     with closing(sqlite3.connect(http_board.database)) as db:
         assert db.execute("SELECT count(*) FROM wake_dispatch_pauses").fetchone()[0] == 0
+
+
+def _batched_runtime(queue):
+    from agent_board.paths import Paths
+    from agent_board.pickup_runtime import PickupRuntime
+    from agent_board.store import Store
+
+    db, clock, path = queue
+    with db:
+        db.executemany(
+            "INSERT INTO events(id,thread_id,type,state,created_at,data) VALUES (?,1,'post','',100,'{}')",
+            [(number,) for number in range(9, 232)],
+        )
+    store = Store(path, clock=clock)
+    calls = []
+
+    def duties(connection, _agent, _channel, *, after, limit):
+        return [row[0] for row in connection.execute("SELECT id FROM events WHERE id>? ORDER BY id LIMIT ?", (after, limit))]
+
+    def count(connection, _agent, _channel, *, after, through):
+        return connection.execute("SELECT count(*) FROM events WHERE id>? AND id<=?", (after, through)).fetchone()[0]
+
+    def deliver(job, count, _timeout):
+        calls.append((job.event_id, count))
+        return "sent"
+
+    runtime = PickupRuntime(store, Paths(), lambda: None)
+    runtime.configure_wake(duties, count, lambda *_: False, deliver)
+    return runtime, store, calls
+
+
+def test_burst_rings_for_200_and_then_30_without_bypassing_the_binding_rate_limit(queue):
+    db, clock, _ = queue
+    runtime, store, calls = _batched_runtime(queue)
+    doorbells = runtime._doorbells
+    assert doorbells is not None
+    try:
+        with store._write() as now:
+            dispatch.mark(store._db, _BINDING, 230, now)
+        clock.advance(2)
+        doorbells.deliver(_BINDING)
+        assert calls == [(200, 200)]
+        assert (_row(db)["newest_event_id"], _row(db)["notified_event_id"]) == (230, 200)
+
+        with store._write() as now:
+            assert dispatch.receipt(store._db, _AGENT, _HANDLE, 200, now)
+        clock.advance(2)
+        doorbells.deliver(_BINDING)
+        assert calls == [(200, 200), (230, 30)]
+        with store._write() as now:
+            assert dispatch.receipt(store._db, _AGENT, _HANDLE, 230, now)
+            assert _row(store._db)["state"] == "idle"
+            dispatch.mark(store._db, _BINDING, 231, now)
+        clock.advance(2)
+        doorbells.deliver(_BINDING)
+        assert calls == [(200, 200), (230, 30)]
+        assert _row(db)["retry_at"] == 162.0
+        clock.advance(56)
+        doorbells.deliver(_BINDING)
+        assert calls[-1] == (231, 1)
+    finally:
+        store.close()
+
+
+def test_partial_receipt_stall_rings_once_after_30_seconds_of_no_progress(queue):
+    db, clock, _ = queue
+    runtime, store, calls = _batched_runtime(queue)
+    doorbells = runtime._doorbells
+    assert doorbells is not None
+    try:
+        with store._write() as now:
+            dispatch.mark(store._db, _BINDING, 200, now)
+        clock.advance(2)
+        doorbells.deliver(_BINDING)
+        with store._write() as now:
+            assert dispatch.receipt(store._db, _AGENT, _HANDLE, 50, now)
+        clock.advance(20)
+        with store._write() as now:
+            assert dispatch.receipt(store._db, _AGENT, _HANDLE, 120, now)
+        clock.advance(29)
+        assert doorbells._scan() == []
+        clock.advance(1)
+        assert doorbells._scan() == [_BINDING]
+        doorbells.deliver(_BINDING)
+        assert calls == [(200, 200), (200, 80)]
+        clock.advance(30)
+        assert doorbells._scan() == []
+        assert (_row(db)["state"], _row(db)["received_event_id"]) == ("sent", 120)
+        with store._write() as now:
+            assert dispatch.receipt(store._db, _AGENT, _HANDLE, 200, now)
+        assert _row(db)["state"] == "idle"
+    finally:
+        store.close()

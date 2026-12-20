@@ -14,6 +14,7 @@ READY_CAPACITY = 64
 _BINDING_CAPACITY = 32
 _RETRY_SECONDS = (5.0, 15.0, 30.0)
 _NOTICE_WINDOW = 60.0
+_STALL_SECONDS = 30.0
 _RETENTION = 7 * 86400
 _PRUNE_LIMIT = 500
 _PAIR_WINDOW = 600.0
@@ -123,11 +124,25 @@ def due(db: sqlite3.Connection, now: float) -> list[BindingKey]:
     )]
 
 
-def deferred_expiry_due(db: sqlite3.Connection, now: float) -> bool:
-    """Report deferred rows that need settling without offering them to workers."""
+def timers_due(db: sqlite3.Connection, now: float) -> bool:
+    """Report a due deferred expiry or a quiet partial receipt."""
     return db.execute(
-        "SELECT 1 FROM wake_dispatch WHERE state='deferred' AND retry_at<=? LIMIT 1", (now,),
+        "SELECT 1 FROM wake_dispatch WHERE state IN ('deferred','sent') AND retry_at<=? LIMIT 1", (now,),
     ).fetchone() is not None
+
+
+def release_stalls(db: sqlite3.Connection, now: float) -> None:
+    """Offer one continuation for each partial receipt whose quiet window elapsed."""
+    db.execute(
+        """
+        UPDATE wake_dispatch SET state='queued',retry_at=?,attempt_count=0
+        WHERE (agent,generation) IN (
+            SELECT agent,generation FROM wake_dispatch WHERE state='sent' AND retry_at<=?
+            ORDER BY retry_at,agent LIMIT ?
+        )
+        """,
+        (now, now, READY_CAPACITY),
+    )
 
 
 def _pending(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
@@ -161,7 +176,9 @@ def _cancel(db: sqlite3.Connection, key: BindingKey, state: str) -> None:
     )
 
 
-def begin(db: sqlite3.Connection, key: BindingKey, now: float, *, listener_live: bool = False) -> Dispatch | None:
+def begin(
+    db: sqlite3.Connection, key: BindingKey, now: float, *, listener_live: bool = False, through: int | None = None,
+) -> Dispatch | None:
     """Lease one due mark immediately before its worker calls the host."""
     row = _pending(db, key)
     if row is None or row["state"] != "queued" or row["retry_at"] > now:
@@ -180,9 +197,12 @@ def begin(db: sqlite3.Connection, key: BindingKey, now: float, *, listener_live:
             (eligible_at, key.agent, key.generation),
         )
         return None
-    event_id = row["newest_event_id"]
-    if event_id is None:
+    newest = row["newest_event_id"]
+    if newest is None:
         _cancel(db, key, "idle")
+        return None
+    event_id = newest if through is None else through
+    if not (row["received_event_id"] or 0) < event_id <= newest:
         return None
     cursor = db.execute(
         """INSERT INTO wake_dispatch_attempts(agent,generation,event_id,at,state) VALUES (?,?,?,?,'dispatching')""",
@@ -216,15 +236,13 @@ def finish(db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: flo
 
 
 def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: int, outcome: Outcome, now: float) -> bool:
-    completed = db.execute(
-        """
-        UPDATE wake_dispatch_attempts SET state=?,at=?
-        WHERE id=? AND agent=? AND generation=? AND event_id=? AND state='dispatching'
-        """,
-        (outcome, now, attempt_id, key.agent, key.generation, event_id),
-    )
-    if completed.rowcount != 1:
+    started = db.execute(
+        """SELECT at FROM wake_dispatch_attempts WHERE id=? AND agent=? AND generation=? AND event_id=? AND state='dispatching'""",
+        (attempt_id, key.agent, key.generation, event_id),
+    ).fetchone()
+    if started is None:
         return False
+    db.execute("UPDATE wake_dispatch_attempts SET state=?,at=? WHERE id=?", (outcome, now, attempt_id))
     row = _pending(db, key)
     if row is None or row["state"] != "dispatching":
         return True
@@ -235,6 +253,7 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
         return True
     received = row["received_event_id"] or 0
     failures = row["attempt_count"]
+    received_at = row["received_at"]
     state: str = outcome
     retry_at = None
     if received >= event_id:
@@ -244,11 +263,13 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
         failures += 1
         if failures <= len(_RETRY_SECONDS):
             state, retry_at = "queued", now + _RETRY_SECONDS[failures - 1]
+    elif outcome == "sent" and received_at is not None and received_at >= started["at"]:
+        retry_at = float(received_at) + _STALL_SECONDS
     elif outcome == "deferred" and target is not None:
         retry_at = float(target["expires_at"])
     elif outcome == "cancelled":
         state, retry_at = "queued", now + COALESCE_SECONDS
-    notified = event_id if outcome == "sent" else row["notified_event_id"]
+    notified = max(event_id, row["notified_event_id"] or 0) if outcome == "sent" else row["notified_event_id"]
     sent_at = now if outcome == "sent" else row["sent_at"]
     db.execute(
         """
@@ -297,6 +318,8 @@ def receipt(db: sqlite3.Connection, agent: str, handle: str, through: int, now: 
         if received == row["newest_event_id"] or (state in {"sent", "uncertain", "needs_permission"} and latest and received >= latest["event_id"]):
             state, retry_at = _after_receipt(row["newest_event_id"], received, now)
             failures = 0
+        elif state == "sent":
+            retry_at = now + _STALL_SECONDS
     db.execute(
         """UPDATE wake_dispatch SET received_event_id=?,received_at=?,state=?,retry_at=?,attempt_count=?
            WHERE agent=? AND generation=?""",
