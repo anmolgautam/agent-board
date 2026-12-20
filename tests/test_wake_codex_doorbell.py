@@ -1,12 +1,13 @@
 """Check the Codex doorbell adapter with isolated queue fixtures."""
 
 from dataclasses import replace
+import errno
 import subprocess
 
 import pytest
 
 from agent_board.errors import InvalidInput
-from agent_board.wake_codex import DoorbellJob, WakeResult, run_wake
+from agent_board.wake_codex import DoorbellJob, HandshakeJob, WakeJob, WakeResult, run_wake
 
 _BOUND_THREAD = "13131313-1313-4313-8313-131313131313"
 _OTHER_THREAD = "24242424-2424-4242-8242-242424242424"
@@ -101,3 +102,39 @@ def test_doorbell_reports_only_transport_metadata_for_warnings_and_timeouts(door
     assert len(launches) == 1
     assert not captured.out and not captured.err
     assert detail.decode() not in repr(result)
+
+
+@pytest.mark.parametrize("error", [
+    OSError(errno.EMFILE, "too many open files"),
+    OSError(errno.EAGAIN, "resource unavailable"),
+    OSError(errno.ENOMEM, "out of memory"),
+    ValueError("spawn configuration failed"),
+    subprocess.SubprocessError("spawn failed"),
+])
+def test_doorbell_reports_confirmed_spawn_failure_separately(doorbell, monkeypatch, error):
+    def popen(*_args, **_options):
+        raise error
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert run_wake(doorbell, clock=iter((1.0, 2.0)).__next__) == WakeResult("spawn_failed", None, 1.0)
+    legacy = WakeJob(3, doorbell.thread_id, doorbell.codex_path_file, doorbell.cwd)
+    handshake = HandshakeJob(doorbell.thread_id, "w-0123456789abcdef", doorbell.codex_path_file, doorbell.cwd)
+    assert run_wake(legacy).outcome == run_wake(handshake).outcome == "unavailable"
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError(errno.ENOENT, "missing"), PermissionError(errno.EACCES, "denied")])
+def test_doorbell_stays_unavailable_if_executable_becomes_inaccessible(doorbell, monkeypatch, error):
+    def popen(*_args, **_options):
+        raise error
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert run_wake(doorbell).outcome == "unavailable"
+
+
+def test_doorbell_does_not_report_a_spawn_failure_if_child_has_started(doorbell, monkeypatch):
+    class StartedChild:
+        def wait(self, *, timeout):
+            raise OSError(errno.EMFILE, "wait failed")
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_options: StartedChild())
+    assert run_wake(doorbell, clock=iter((1.0, 2.0)).__next__) == WakeResult("failed", None, 1.0)

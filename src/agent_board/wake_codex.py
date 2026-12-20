@@ -66,7 +66,7 @@ class HandshakeJob:
 class WakeResult:
     """The subprocess outcome, with queue acceptance distinct from actual pickup."""
 
-    outcome: Literal["sent", "failed", "timeout", "unavailable"]
+    outcome: Literal["sent", "failed", "timeout", "unavailable", "spawn_failed"]
     exit_class: Literal["zero", "nonzero", "signal"] | None
     duration: float
     timed_out: bool = False
@@ -79,6 +79,12 @@ class WakeAttempt:
     request_id: int
     agent: str
     at: float
+
+
+class _SpawnError(Exception):
+    def __init__(self, *, unavailable: bool = False) -> None:
+        super().__init__()
+        self.unavailable = unavailable
 
 
 def _configured_path(path_file: Path) -> Path | None:
@@ -136,10 +142,15 @@ def _run_group(
     stderr: int, shell: bool, check: bool,
 ) -> subprocess.CompletedProcess[bytes]:
     # run_wake supplies an absolute executable, fixed arguments and shell=False.
-    process = subprocess.Popen(  # noqa: S603
-        argv, cwd=cwd, env=env, stdin=stdin, stdout=stdout, stderr=stderr,
-        shell=shell, start_new_session=True,
-    )
+    try:
+        process = subprocess.Popen(  # noqa: S603
+            argv, cwd=cwd, env=env, stdin=stdin, stdout=stdout, stderr=stderr,
+            shell=shell, start_new_session=True,
+        )
+    except (FileNotFoundError, PermissionError) as error:
+        raise _SpawnError(unavailable=True) from error
+    except (OSError, OverflowError, ValueError, subprocess.SubprocessError) as error:
+        raise _SpawnError() from error
     try:
         returncode = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -268,8 +279,12 @@ def run_wake(
         )
     except subprocess.TimeoutExpired:
         return WakeResult("timeout", None, clock() - started, timed_out=True)
-    except (OSError, OverflowError, ValueError, subprocess.SubprocessError):
+    except _SpawnError as error:
+        if isinstance(job, DoorbellJob) and not error.unavailable:
+            return WakeResult("spawn_failed", None, clock() - started)
         return WakeResult("unavailable", None, clock() - started)
+    except (OSError, OverflowError, ValueError, subprocess.SubprocessError):
+        return WakeResult("failed" if isinstance(job, DoorbellJob) else "unavailable", None, clock() - started)
     duration = clock() - started
     if process.returncode == 0:
         return WakeResult("sent", "zero", duration)
