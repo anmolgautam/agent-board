@@ -22,13 +22,17 @@ class RecoveryPolicy:
     """Configurable starting values approved in D-18."""
 
     retry_delays: tuple[int, ...] = (120, 600, 1800)
+    codex_retry_delays: tuple[int, ...] = (600, 1800)
+    minute_budget: int = 2
     hourly_budget: int = 10
     daily_budget: int = 50
     read_quiet: int = 60
     max_read_delay: int = 300
+    pickup_hold: int = 1800
     stall_after: int = 3600
     older_share: int = 50
     grant_lifetime: int = 20
+    transport_retries: int = 2
 
 
 POLICY = RecoveryPolicy()
@@ -47,26 +51,40 @@ class PendingPage:
 class RecoveryBoard:
     """Drive real dispatch and wake reads without a running worker or host."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, method: str) -> None:
         self.path = path
+        self.method = method
         self.clock = FakeClock(100)
         self.store = Store(path, clock=self.clock)
         self.sender = self.store.join("recovery-sender", "codex", channels=[_CHANNEL]).name
-        self.window = self.store.join("recovery-window", "claude", channels=[_CHANNEL])
-        self.key = dispatch.BindingKey(self.window.name, 1)
+        kind = "codex" if method == "codex_queue" else "claude"
+        self.window = self.store.join("recovery-window", kind, channels=[_CHANNEL])
         self.store.coordinator_take(self.sender, _CHANNEL)
         self.notices: list[tuple[float, dispatch.Dispatch, int]] = []
+        self.bind(1)
+        self.doorbells = self.wire(self.store)
+
+    def bind(self, generation: int) -> None:
         # Fixture-only setup of a verified binding. Tasks and dispatch use the normal store paths.
         with self.store._write() as now:
             self.store._db.execute("UPDATE channels SET git_dir='fixture.git' WHERE channel=?", (_CHANNEL,))
+            if generation > 1:
+                self.store._db.execute(
+                    "UPDATE wake_targets SET generation=0,channel=NULL,repo_id=NULL,expires_at=NULL WHERE agent=?",
+                    (self.window.name,),
+                )
             self.store._db.execute(
                 """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,
                    generation,generation_floor,channel,repo_id,expires_at)
-                   SELECT ?,'claude_channel',?,'verified',?,?,1,1,channel,repo_id,?
-                   FROM channels WHERE channel=?""",
-                (self.window.name, _THREAD, self.window.handle, now, now + store_wake.BINDING_LEASE_SECONDS, _CHANNEL),
+                   SELECT ?,?,?,'verified',?,?,?,?,channel,repo_id,?
+                   FROM channels WHERE channel=?
+                   ON CONFLICT(agent) DO UPDATE SET state=excluded.state, set_at=excluded.set_at,
+                   generation=excluded.generation, generation_floor=excluded.generation_floor,
+                   channel=excluded.channel, repo_id=excluded.repo_id, expires_at=excluded.expires_at""",
+                (self.window.name, self.method, _THREAD, self.window.handle, now, generation, generation,
+                 now + store_wake.BINDING_LEASE_SECONDS, _CHANNEL),
             )
-        self.doorbells = self.wire(self.store)
+        self.key = dispatch.BindingKey(self.window.name, generation)
 
     def wire(self, store: Store) -> _Doorbells:
         def send(job: dispatch.Dispatch, count: int, timeout: float) -> dispatch.Outcome:
@@ -136,8 +154,8 @@ class RecoveryBoard:
 
 
 @pytest.fixture
-def recovery(tmp_path: Path) -> Iterator[RecoveryBoard]:
-    board = RecoveryBoard(tmp_path / "recovery.sqlite")
+def recovery(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[RecoveryBoard]:
+    board = RecoveryBoard(tmp_path / "recovery.sqlite", getattr(request, "param", "claude_channel"))
     try:
         yield board
     finally:
@@ -181,6 +199,39 @@ def test_read_unanswered_questions_receive_a_reminder_without_new_events(recover
     latest_mark, latest_read = recovery.receipt()
     assert latest_mark == received
     assert latest_read > read_at
+
+
+@pytest.mark.parametrize("recovery", ["codex_queue"], indirect=True)
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: Codex has no slower unfinished-duty schedule")
+def test_codex_queue_skips_the_two_minute_reminder(recovery: RecoveryBoard) -> None:
+    question, = recovery.questions(1)
+    recovery.tick(dispatch.COALESCE_SECONDS)
+    assert recovery.page().ids == (question.id,)
+    first_general_check = POLICY.retry_delays[0]
+    recovery.tick(first_general_check)
+    assert len(recovery.notices) == 1, "Codex may not send the two-minute reminder"
+    recovery.tick(POLICY.codex_retry_delays[0] - first_general_check)
+    assert len(recovery.notices) == 2, "Codex should offer the unresolved work at its own first reminder deadline"
+    recovery.tick(POLICY.codex_retry_delays[1] - POLICY.codex_retry_delays[0])
+    assert len(recovery.notices) == 3, "Codex should make its second reminder at thirty minutes"
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: picked-up duties have no bounded reminder hold")
+def test_pickup_holds_reminders_for_thirty_minutes_only_once(recovery: RecoveryBoard) -> None:
+    question, = recovery.questions(1)
+    recovery.tick(dispatch.COALESCE_SECONDS)
+    assert recovery.page().ids == (question.id,)
+    pickup = recovery.store.pickup(recovery.window.name, question.id)
+
+    recovery.tick(POLICY.retry_delays[0])
+    assert len(recovery.notices) == 1, "A just-picked-up duty must not be interrupted"
+    recovery.tick(POLICY.pickup_hold - POLICY.retry_delays[0] - 1)
+    assert recovery.store.pickup(recovery.window.name, question.id).id == pickup.id
+    assert len(recovery.notices) == 1
+    recovery.tick(1)
+
+    assert len(recovery.notices) == 2, "An idempotent pickup must not renew the one-time hold"
+    assert recovery.notices[-1][1].event_id == int(question.id[2:])
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: final send check ignores just-resolved duties")
