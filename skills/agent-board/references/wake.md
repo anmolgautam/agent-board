@@ -40,6 +40,8 @@ Keep the event ID when handling a request. If an answer commits and the acknowle
 
 A ready binding receives a count such as `[Agent Board] 2 items waiting.` The notice carries no task instructions or owner authority. Run `board pending` or `board_pending` to get current actionable event IDs. Read subsequent pages using `next_after`. Plain @mentions remain in the ordinary inbox. A legacy reminder may give an event ID directly. Use your own selector to run `board show e-N`. For a request addressed to you, run `board pickup e-N`. For a code review, compare the commit on the pickup receipt with the SHA on the request. Pickup also clears its inbox delivery. Inspect `board handoff T`, then claim the assignment, answer the question, act on the owner's decision, or review that commit. Pickup tells the sender you have it. The underlying work is still owed. If the request was superseded, follow the current handoff.
 
+On taking over as lead or coordinator, run `board wait --needs-me --timeout 0` once to find inherited duties. For a retargeted review, use the current handoff’s review request ID for pickup.
+
 ## Check, revoke or reroute
 
 - A window checks itself with `board wake show`. A lead may check a member of its channel with `board wake show NAME`. Pending status names the control channel and its current lead when configured. `unavailable` means the server cannot send. Use the coordinator's listener and tell the owner. After an ambiguous write check status before retrying.
