@@ -2,8 +2,9 @@
 
 import pytest
 
-from agent_board import store_actions, store_pickup_read
+from agent_board import store_actions, store_pickup_read, store_review
 from agent_board.board_policy import BoardPolicy
+from agent_board.errors import NotAllowed
 from agent_board.store_wake_controls import binding_generation
 from conftest import BUILDER, REVIEWER
 from helpers_server import CHANNEL
@@ -136,6 +137,72 @@ def test_helper_builder_verdict_routed_to_parent_once(board):
     number = int(verdict.id[2:])
     for actor in (COORDINATOR, parent.name, helper.name):
         assert store_actions.wake_duty_ids(store._db, actor, CHANNEL, after=number-1, limit=10) == [number]
+
+
+def test_reassigned_reviewer_wakes_after_its_mark_and_picks_up_original_request(board):
+    from conftest import COORDINATOR
+
+    store = board.store
+    task, claim = board.start()
+    sha = "c" * 40
+    original = store.review_request(BUILDER, task, claim.id, sha)
+    replacement = store.join("new-reviewer", "opencode", channels=[CHANNEL], team="claude")
+    ask = store.ask(BUILDER, task, replacement.name, "Earlier question?")
+    answered = store.answer(replacement.name, ask.data["question_id"], "Already handled.")
+    assert _number(original) < _number(answered)
+    moved = store.task_assign(COORDINATOR, task, reviewer=replacement.name, cause=original.id)
+    assert moved.cause == original.id
+    assert store_actions.wake_duty_ids(store._db, replacement.name, CHANNEL, after=_number(answered), limit=50) == [_number(moved)]
+    assert store_actions.wake_duty_count(store._db, replacement.name, CHANNEL, after=_number(answered),
+                                        through=_number(moved)) == 1
+    assert _number(original) not in _duties(board, replacement.name)
+    assert _number(moved) not in _duties(board, REVIEWER)
+    with pytest.raises(NotAllowed):
+        store.pickup(REVIEWER, original.id, commit=sha)
+    assert store.pickup(replacement.name, original.id, commit=sha).cause == original.id
+    assert store.task_assign(COORDINATOR, task, reviewer=replacement.name, cause=original.id) == moved
+    assert store_actions.wake_duty_ids(store._db, replacement.name, CHANNEL, after=_number(moved), limit=50) == []
+
+
+def test_helper_review_retarget_uses_handoff_and_ignores_pool_change_without_new_primary(board):
+    from conftest import COORDINATOR
+
+    store = board.store
+    task, claim = board.start()
+    sha = "c" * 40
+    original = store.review_request(BUILDER, task, claim.id, sha)
+    parent = store.join("review-parent", "codex", channels=[CHANNEL], team="claude")
+    helper = store.join("review-helper", "opencode", parent=parent)
+    _binding(board, parent)
+    moved = store_review.set_pool(store, COORDINATOR, task, [helper.name])
+    unchanged_primary = store_review.set_pool(store, COORDINATOR, task, [helper.name, REVIEWER])
+    assert moved.cause is None
+    assert store.handoff(helper.name, task).review_request_id == original.id
+    assert store_actions.wake_duty_ids(store._db, parent.name, CHANNEL, after=_number(original), limit=50) == [_number(moved)]
+    assert store_actions.wake_duty_ids(store._db, helper.name, CHANNEL, after=_number(original), limit=50) == [_number(moved)]
+    assert store_actions.wake_duty_latest(store._db, parent.name, CHANNEL, after=_number(moved)) is None
+    assert _number(unchanged_primary) not in _duties(board, parent.name)
+    assert store_actions.wake_parent_duties(store._db, parent.name, CHANNEL, [_number(moved)]) == {
+        _number(moved): {"helper_duties": [{"agent": helper.name, "helper_unavailable": False}], "helper_duties_more": 0},
+    }
+    with pytest.raises(NotAllowed):
+        store.pickup(parent.name, original.id, commit=sha)
+    assert store.pickup(helper.name, original.id, commit=sha).cause == original.id
+    store.verdict(helper.name, task, sha, "pass", "Ready.", cause=original.id)
+    assert _number(moved) not in _duties(board, parent.name)
+
+
+def test_team_takeover_needs_me_drain_includes_inherited_question(board):
+    store = board.store
+    old = store.join("old-coordinator", "codex", channels=[CHANNEL])
+    new = store.join("new-coordinator", "codex", channels=[CHANNEL], team="codex")
+    task = board.create()
+    inherited = store.ask(BUILDER, task, "team:codex", "Team question?")
+    assert inherited.id in {entry.event.id for entry in store.wait_page(old.name, needs_me=True)}
+    slot = store.team_take(old.name, CHANNEL, "codex")
+    store.team_take(new.name, CHANNEL, "codex", replace=True, expect=f"{slot.holder}:{slot.generation}")
+    assert inherited.id in {entry.event.id for entry in store.wait_page(new.name, needs_me=True)}
+    assert inherited.id not in {entry.event.id for entry in store.wait_page(old.name, needs_me=True)}
 
 
 def test_count_uses_same_duties_and_both_event_bounds(board):

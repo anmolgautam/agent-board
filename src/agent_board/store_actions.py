@@ -62,14 +62,48 @@ visible AS MATERIALIZED (
 )
 """
 
-_REVIEWS = """
-task_review AS (
-    SELECT e.id FROM visible
+_TASK_REVIEW_SOURCE = """
+    FROM visible
     CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=visible.channel AND t.state='in_review'
     CROSS JOIN events e ON e.id=t.review_request_id AND e.thread_id=t.id AND e.type='review.request'
-    WHERE t.reviewer=:actor {event_filter} AND NOT EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id)
-    ORDER BY e.id {order} LIMIT :size
-),
+"""
+_TASK_REVIEW_OPEN = "NOT EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id)"
+
+_TASK_REVIEW = f"""
+task_review AS (
+    SELECT e.id {_TASK_REVIEW_SOURCE}
+    WHERE t.reviewer=:actor {{event_filter}} AND {_TASK_REVIEW_OPEN}
+    ORDER BY e.id {{order}} LIMIT :size
+)
+"""
+
+# Pickup uses the thread's original review request. A real reviewer change
+# advances only the wake reference past any earlier delivery mark.
+_WAKE_REVIEW_ITEMS = f"""
+wake_review_items AS (
+    SELECT coalesce((
+        SELECT moved.id FROM events moved INDEXED BY events_by_thread
+        WHERE moved.thread_id=t.id AND moved.id>e.id AND moved.type IN ('task.assign','review.pool')
+          AND json_extract(moved.data,'$.reviewer')=t.reviewer AND t.reviewer IS NOT (
+              SELECT json_extract(prior.data,'$.reviewer') FROM events prior INDEXED BY events_by_thread
+              WHERE prior.thread_id=t.id AND prior.id<moved.id AND json_type(prior.data,'$.reviewer') IS NOT NULL
+                AND prior.type IN ('task.create','task.assign','task.move','review.pool')
+              ORDER BY prior.id DESC LIMIT 1
+          )
+        ORDER BY moved.id DESC LIMIT 1
+    ),e.id) AS id,t.reviewer,t.channel {_TASK_REVIEW_SOURCE}
+    WHERE {_TASK_REVIEW_OPEN}
+)
+"""
+
+_WAKE_TASK_REVIEW = """
+task_review AS (
+    SELECT w.id FROM wake_review_items w WHERE w.reviewer=:actor {wake_review_filter}
+    ORDER BY w.id {order} LIMIT :size
+)
+"""
+
+_DOC_REVIEW = """
 doc_review AS (
     SELECT e.id FROM visible
     CROSS JOIN docs d INDEXED BY docs_status ON d.channel=visible.channel AND d.status='in_review'
@@ -254,10 +288,7 @@ parent_candidates(id, helper, channel) AS (
     WHERE q.answer_event_id IS NULL AND q.ask_event_id>0 AND t.state IS NOT 'cancelled' {{question_filter}}
       AND th.channel IN (SELECT channel FROM visible)
     UNION ALL
-    SELECT e.id,t.reviewer,t.channel FROM visible
-    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=visible.channel AND t.state='in_review'
-    CROSS JOIN events e ON e.id=t.review_request_id AND e.thread_id=t.id AND e.type='review.request'
-    WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id) {{event_filter}}
+    SELECT w.id,w.reviewer,w.channel FROM wake_review_items w WHERE w.reviewer IS NOT NULL {{wake_review_filter}}
     UNION ALL
     SELECT e.id,d.reviewer,d.channel FROM visible
     CROSS JOIN docs d INDEXED BY docs_status ON d.channel=visible.channel AND d.status='in_review'
@@ -290,7 +321,7 @@ _PARENT_TOP = TOP_PARENT_SQL.format(helper="candidate.agent", channel="w.channel
 
 _PENDING_TEMPLATE = (
     "WITH "
-    + ",\n".join((_VISIBLE, _REVIEWS, _QUESTIONS, _VERDICTS, _STALE, _PICKUPS, _NOTICES))
+    + ",\n".join((_VISIBLE, "{task_review}", _DOC_REVIEW, _QUESTIONS, _VERDICTS, _STALE, _PICKUPS, _NOTICES))
     + """
     {parent_ctes}
     SELECT id FROM task_review UNION SELECT id FROM doc_review
@@ -324,9 +355,13 @@ def _pending_query(predicate: str = "", *, directed: bool = False, wake: bool = 
         )
     """ if wake else ""
     parent_ctes = ", " + _PARENT_DUTIES.format(top_parent=_PARENT_TOP, event_filter=restrict("e.id"),
-                                              question_filter=restrict("q.ask_event_id")) if wake else ""
+                                              question_filter=restrict("q.ask_event_id"),
+                                              wake_review_filter=restrict("w.id")) if wake else ""
+    task_review = (_WAKE_REVIEW_ITEMS + ", " + _WAKE_TASK_REVIEW).format(
+        order=order, wake_review_filter=restrict("w.id"),
+    ) if wake else _TASK_REVIEW.format(order=order, event_filter=restrict("e.id"))
     return _PENDING_TEMPLATE.format(
-        lead_verdicts=lead_verdicts, parent_ctes=parent_ctes, order=order,
+        lead_verdicts=lead_verdicts, parent_ctes=parent_ctes, order=order, task_review=task_review,
         parent_ids=f"UNION SELECT id FROM (SELECT DISTINCT id FROM parent_duties ORDER BY id {order} LIMIT :size)" if wake else "",
         page="" if newest else "ORDER BY id LIMIT :size",
         event_filter=restrict("e.id"), question_filter=restrict("q.ask_event_id"),
@@ -345,9 +380,11 @@ _WAKE_COUNT = "SELECT count(*) FROM (" + _pending_query("BETWEEN :first AND :thr
 _WAKE_PAGE = _pending_query("> :after", directed=True, wake=True)
 _WAKE_LATEST = "SELECT max(id) FROM (" + _pending_query("> :after", directed=True, wake=True, newest=True) + ")"
 _PARENT_PAGE_META = (
-    "WITH " + ",\n".join((_VISIBLE, _PICKUPS.format(order="ASC", pickup_filter="AND p.request_id IN (SELECT value FROM json_each(:ids))"),
+    "WITH " + ",\n".join((_VISIBLE, _WAKE_REVIEW_ITEMS,
+                         _PICKUPS.format(order="ASC", pickup_filter="AND p.request_id IN (SELECT value FROM json_each(:ids))"),
                          _PARENT_DUTIES.format(top_parent=_PARENT_TOP, event_filter="AND e.id IN (SELECT value FROM json_each(:ids))",
-                                              question_filter="AND q.ask_event_id IN (SELECT value FROM json_each(:ids))")))
+                                              question_filter="AND q.ask_event_id IN (SELECT value FROM json_each(:ids))",
+                                              wake_review_filter="AND w.id IN (SELECT value FROM json_each(:ids))")))
     + """
     , helpers AS (
         SELECT DISTINCT p.id,p.helper,
