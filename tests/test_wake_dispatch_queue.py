@@ -455,3 +455,64 @@ def test_approved_binding_can_offer_existing_duties_and_resume_a_paused_pair(que
         assert not dispatch.resume_pair(db, 1, _AGENT, "third", clock.now(), held)
         assert dispatch.resume_pair(db, 1, "other", _AGENT, clock.now(), held)
         assert (_row(db)["state"], _row(db)["newest_event_id"]) == ("queued", 5)
+
+
+@pytest.mark.parametrize(("report", "expected"), [("sent", "sent"), ("failed", "uncertain"), ("timeout", "uncertain"), ("unavailable", "deferred")])
+def test_codex_transport_classification_preserves_uncertainty(queue, report, expected):
+    from agent_board.paths import Paths
+    from agent_board.pickup_runtime import PickupRuntime
+    from agent_board.store import Store
+    from agent_board.wake_codex import WakeResult
+
+    db, clock, path = queue
+    with db:
+        dispatch.mark(db, _BINDING, 1, clock.now())
+        clock.advance(2)
+        job = dispatch.begin(db, _BINDING, clock.now())
+        assert job is not None
+    store = Store(path, clock=clock)
+    runtime = PickupRuntime(store, Paths(), lambda: None, version_probe=lambda *_: "supported")
+    try:
+        runtime._wake_available = True
+
+        def codex(target, count, timeout):
+            assert (target, count, timeout) == (job.binding, 3, 15.0)
+            return WakeResult(report, "nonzero" if report == "failed" else None, 1.0)
+
+        assert runtime.send_doorbell(job, 3, 15.0, codex=codex) == expected
+        assert _row(db)["received_event_id"] is None
+    finally:
+        store.close()
+
+
+def test_channel_defers_absent_connector_and_retries_only_an_untaken_offer(queue, monkeypatch):
+    from agent_board.paths import Paths
+    from agent_board.pickup_runtime import PickupRuntime
+    from agent_board.store import Store
+
+    db, clock, path = queue
+    with db:
+        db.execute("UPDATE wake_targets SET method='claude_channel' WHERE agent=?", (_AGENT,))
+        dispatch.mark(db, _BINDING, 1, clock.now())
+        clock.advance(2)
+        job = dispatch.begin(db, _BINDING, clock.now())
+        assert job is not None
+    store = Store(path, clock=clock)
+    runtime = PickupRuntime(store, Paths(), lambda: None)
+
+    def never_codex(*_):
+        pytest.fail("Claude channel should not call the Codex adapter")
+
+    try:
+        assert runtime.send_doorbell(job, 3, 15.0, codex=never_codex) == "deferred"
+        for outcome, expected in (("timeout", "failed"), ("ambiguous", "uncertain"), ("sent", "sent")):
+            def offer(actor, handle, thread, notice, *, timeout, result=outcome):
+                assert (actor, handle, thread, timeout) == (_AGENT, _HANDLE, job.binding.thread, 15.0)
+                assert notice.generation == _BINDING.generation
+                assert notice.payload() == {"count": 3}
+                return result
+
+            monkeypatch.setattr(runtime.channels, "send", offer)
+            assert runtime.send_doorbell(job, 3, 15.0, codex=never_codex) == expected
+    finally:
+        store.close()

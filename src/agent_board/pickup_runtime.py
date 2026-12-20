@@ -153,6 +153,31 @@ class PickupRuntime:
         """Supply milestone doorbell routing before the server starts."""
         self._doorbells = _Doorbells(self._store, duties, count, listener_live, send)
 
+    def send_doorbell(
+        self, job: store_wake_dispatch.Dispatch, count: int, timeout: float, *,
+        codex: Callable[[store_wake_dispatch.Binding, int, float], WakeResult],
+    ) -> store_wake_dispatch.Outcome:
+        """Deliver close to the bound window and distinguish rejection from uncertain delivery."""
+        target = job.binding
+        if target.method == "claude_channel":
+            notice = ChannelNotice(job.attempt_id, count=count, generation=target.key.generation)
+            channel_outcome = self.channels.send(target.key.agent, target.handle, target.thread, notice, timeout=timeout)
+            if channel_outcome == "unavailable":
+                return "deferred"
+            if channel_outcome in {"timeout", "rate_limited"}:
+                return "failed"
+            if channel_outcome == "sent":
+                return "sent"
+            if channel_outcome == "cancelled":
+                return "cancelled"
+            return "uncertain"
+        if target.method != "codex_queue" or not self._wake_available:
+            return "deferred"
+        codex_outcome = codex(target, count, timeout).outcome
+        if codex_outcome == "unavailable":
+            return "deferred"
+        return "sent" if codex_outcome == "sent" else "uncertain"
+
     def binding_seen(self, session: Session) -> None:
         """Reoffer deferred work after authenticated activity from its bound session."""
         if self._doorbells is not None:
