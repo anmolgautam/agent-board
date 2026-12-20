@@ -78,23 +78,28 @@ doc_review AS (
 )
 """
 
-_QUESTIONS = """
+_QUESTION_TARGET = """
+    CASE q.route
+        WHEN 'agent' THEN q.route_name
+        WHEN 'lead' THEN (SELECT lead FROM channels WHERE channel=th.channel)
+        WHEN 'team' THEN (SELECT coordinator FROM teams WHERE channel=th.channel AND name=q.route_name)
+    END
+"""
+
+_QUESTIONS = f"""
 routed AS (
     SELECT q.ask_event_id AS id FROM questions q INDEXED BY questions_open_by_event
     CROSS JOIN threads th ON th.id=q.thread_id
     CROSS JOIN events e ON e.id=q.ask_event_id AND e.thread_id=th.id AND e.type='question.ask'
     LEFT JOIN tasks t ON t.id=th.id
-    WHERE q.answer_event_id IS NULL AND q.ask_event_id>0 {question_filter} AND t.state IS NOT 'cancelled'
+    WHERE q.answer_event_id IS NULL AND q.ask_event_id>0 {{question_filter}} AND t.state IS NOT 'cancelled'
       AND th.channel IN (SELECT channel FROM visible)
-      AND :actor=CASE q.route
-          WHEN 'agent' THEN q.route_name
-          WHEN 'lead' THEN (SELECT lead FROM channels WHERE channel=th.channel)
-          WHEN 'team' THEN (SELECT coordinator FROM teams WHERE channel=th.channel AND name=q.route_name)
-      END
+      AND :actor={_QUESTION_TARGET}
     ORDER BY q.ask_event_id LIMIT :size
 )
 """
 
+_VERDICT_STATES = "('building','fixing','stale','blocked_owner','passed_review','ready')"
 _VERDICTS = """
 building AS (
     SELECT t.id,t.review_request_id FROM visible
@@ -225,14 +230,71 @@ _DIRECTED_NOTICES = f"""
         WHERE child.name=json_extract(e.data,'$.target') AND child.joined_by=:actor)
 """
 
+_PARENT_DUTIES = f"""
+parent_helpers AS MATERIALIZED (
+    SELECT m.agent,w.channel FROM wake_targets w
+    CROSS JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
+    CROSS JOIN team_members parent ON parent.agent=w.agent AND parent.channel=w.channel
+    CROSS JOIN team_members m INDEXED BY team_members_by_team ON m.channel=parent.channel AND m.team=parent.team
+    WHERE w.agent=:actor AND w.generation>0 AND w.state='verified' AND m.agent<>:actor
+      AND w.channel IN (SELECT channel FROM visible)
+      AND NOT EXISTS (SELECT 1 FROM wake_targets pref WHERE pref.agent=m.agent AND pref.method='none')
+      AND :actor=({{top_parent}})
+),
+parent_candidates(id, helper, channel) AS (
+    SELECT request_id,current_target,channel FROM open_targets
+    UNION ALL
+    SELECT e.id,{_QUESTION_TARGET},th.channel
+    FROM questions q INDEXED BY questions_open_by_event
+    CROSS JOIN threads th ON th.id=q.thread_id
+    CROSS JOIN events e ON e.id=q.ask_event_id AND e.thread_id=th.id AND e.type='question.ask'
+    LEFT JOIN tasks t ON t.id=th.id
+    WHERE q.answer_event_id IS NULL AND q.ask_event_id>0 AND t.state IS NOT 'cancelled' {{question_filter}}
+      AND th.channel IN (SELECT channel FROM visible)
+    UNION ALL
+    SELECT e.id,t.reviewer,t.channel FROM visible
+    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=visible.channel AND t.state='in_review'
+    CROSS JOIN events e ON e.id=t.review_request_id AND e.thread_id=t.id AND e.type='review.request'
+    WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id) {{event_filter}}
+    UNION ALL
+    SELECT e.id,d.reviewer,d.channel FROM visible
+    CROSS JOIN docs d INDEXED BY docs_status ON d.channel=visible.channel AND d.status='in_review'
+    CROSS JOIN events e ON e.id=d.review_request_id AND e.thread_id=d.thread_id AND e.type='doc.review.request'
+    WHERE d.current_version=d.review_version {{event_filter}}
+    UNION ALL
+    SELECT e.id,t.builder,t.channel FROM visible
+    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=visible.channel
+    CROSS JOIN verdicts v ON v.request_id=t.review_request_id
+    CROSS JOIN events e ON e.id=v.event_id AND e.thread_id=t.id AND e.type='verdict'
+    WHERE t.state IN {_VERDICT_STATES} {{event_filter}}
+      AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.agent=t.builder AND i.event_id=e.id AND i.acked_at IS NOT NULL)
+    UNION ALL
+    SELECT e.id,h.agent,h.channel FROM parent_helpers h
+    CROSS JOIN inbox i INDEXED BY inbox_unacked ON i.agent=h.agent AND i.acked_at IS NULL
+    CROSS JOIN events e ON e.id=i.event_id AND e.type='question.answer'
+    CROSS JOIN threads th ON th.id=e.thread_id AND th.channel=h.channel
+    CROSS JOIN questions q ON q.id=CAST(substr(json_extract(e.data,'$.question_id'),3) AS INTEGER)
+                          AND q.thread_id=th.id AND q.answer_event_id=e.id AND q.asker=h.agent
+    WHERE e.author IS NOT h.agent {{event_filter}}
+),
+parent_duties AS (
+    SELECT c.id,c.helper FROM parent_candidates c JOIN parent_helpers h ON h.agent=c.helper AND h.channel=c.channel
+    CROSS JOIN events e ON e.id=c.id
+    WHERE e.author IS NOT :actor AND e.type NOT IN ('post','pickup.nudge')
+)
+"""
+
+_PARENT_TOP = TOP_PARENT_SQL.format(helper="m.agent", channel="w.channel")
+
 _PENDING_TEMPLATE = (
     "WITH "
     + ",\n".join((_VISIBLE, _REVIEWS, _QUESTIONS, _VERDICTS, _STALE, _PICKUPS, _NOTICES))
     + """
+    {parent_ctes}
     SELECT id FROM task_review UNION SELECT id FROM doc_review
     UNION SELECT id FROM routed UNION SELECT id FROM current_verdict
     UNION SELECT id FROM stale UNION SELECT id FROM duties UNION SELECT id FROM notices
-    {lead_verdicts}
+    {lead_verdicts} {parent_ids}
     ORDER BY id LIMIT :size
 """
 )
@@ -243,21 +305,26 @@ def _pending_query(predicate: str = "", *, directed: bool = False, wake: bool = 
     def restrict(column: str) -> str:
         return f"AND {column} {predicate}" if predicate else ""
 
-    parent_match = "child.joined_by=:actor"
-    if wake:
-        parent_match = ":actor=(" + TOP_PARENT_SQL.format(helper="pc.for_agent", channel="th.channel") + ")"
+    parent_match = "0" if wake else "child.joined_by=:actor"
     notices = _DIRECTED_NOTICES.format(parent_match=parent_match) if directed else _LEGACY_NOTICES
     if wake:
         notices = f"e.type NOT IN ('post','pickup.nudge') AND ({notices})"
-    lead_verdicts = """
-        UNION SELECT i.event_id FROM inbox i JOIN events e ON e.id=i.event_id
-        JOIN tasks t ON t.id=e.thread_id JOIN channels c ON c.channel=t.channel
-        JOIN verdicts v ON v.event_id=e.id AND v.request_id=t.review_request_id
-        WHERE i.agent=:actor AND i.acked_at IS NULL AND e.type='verdict' AND c.lead=:actor
-          AND c.channel IN (SELECT channel FROM visible)
-    """ + restrict("i.event_id") if wake else ""
+    lead_verdicts = f"""
+        UNION SELECT id FROM (
+            SELECT i.event_id AS id FROM inbox i CROSS JOIN events e ON e.id=i.event_id
+            CROSS JOIN tasks t ON t.id=e.thread_id CROSS JOIN channels c ON c.channel=t.channel
+            CROSS JOIN verdicts v ON v.event_id=e.id AND v.request_id=t.review_request_id
+            WHERE i.agent=:actor AND i.acked_at IS NULL AND e.type='verdict' AND c.lead=:actor
+              AND c.channel IN (SELECT channel FROM visible) AND t.state IN {_VERDICT_STATES}
+              {restrict('i.event_id')}
+            ORDER BY i.event_id LIMIT :size
+        )
+    """ if wake else ""
+    parent_ctes = ", " + _PARENT_DUTIES.format(top_parent=_PARENT_TOP, event_filter=restrict("e.id"),
+                                              question_filter=restrict("q.ask_event_id")) if wake else ""
     return _PENDING_TEMPLATE.format(
-        lead_verdicts=lead_verdicts,
+        lead_verdicts=lead_verdicts, parent_ctes=parent_ctes,
+        parent_ids="UNION SELECT id FROM (SELECT DISTINCT id FROM parent_duties ORDER BY id LIMIT :size)" if wake else "",
         event_filter=restrict("e.id"), question_filter=restrict("q.ask_event_id"),
         verdict_filter=restrict("v.event_id"), stale_filter=restrict("id"),
         pickup_filter=restrict("p.request_id"), notice_filter=restrict("i.event_id"),
@@ -272,6 +339,16 @@ _REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))")
 _COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after") + ")"
 _WAKE_COUNT = "SELECT count(*) FROM (" + _pending_query("BETWEEN :first AND :through", directed=True, wake=True) + ")"
 _WAKE_PAGE = _pending_query("> :after", directed=True, wake=True)
+_PARENT_PAGE_META = (
+    "WITH " + ",\n".join((_VISIBLE, _PICKUPS.format(pickup_filter="AND p.request_id IN (SELECT value FROM json_each(:ids))"),
+                         _PARENT_DUTIES.format(top_parent=_PARENT_TOP, event_filter="AND e.id IN (SELECT value FROM json_each(:ids))",
+                                              question_filter="AND q.ask_event_id IN (SELECT value FROM json_each(:ids))")))
+    + """
+    SELECT DISTINCT p.id,p.helper,
+           NOT EXISTS (SELECT 1 FROM sessions s WHERE s.name=p.helper AND s.ended_at IS NULL) AS helper_unavailable
+    FROM parent_duties p ORDER BY p.id,p.helper
+    """
+)
 _DIRECTED_PENDING = _pending_query(directed=True)
 _DIRECTED_REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))", directed=True)
 _DIRECTED_COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after", directed=True) + ")"
@@ -304,6 +381,22 @@ def wake_duty_ids(db: sqlite3.Connection, actor: str, channel: str, *, after: in
     params = {"actor": actor, "channels": json.dumps([channel]), "size": _limit(limit),
               "after": after, "include_answered": 0}
     return [row[0] for row in db.execute(_WAKE_PAGE, params)]
+
+
+def wake_parent_duties(
+    db: sqlite3.Connection, actor: str, channel: str, event_ids: Sequence[int],
+) -> dict[int, list[dict[str, str | bool]]]:
+    """Label open helper duties on a verified parent's page, including helpers with an ended session."""
+    if len(event_ids) > MAX_PAGE_SIZE:
+        raise InvalidInput()
+    if not event_ids:
+        return {}
+    labels: dict[int, list[dict[str, str | bool]]] = {}
+    params = {"actor": actor, "channels": json.dumps([channel]), "ids": json.dumps(list(event_ids)),
+              "size": len(event_ids), "include_answered": 0}
+    for row in db.execute(_PARENT_PAGE_META, params):
+        labels.setdefault(row["id"], []).append({"agent": row["helper"], "helper_unavailable": bool(row["helper_unavailable"])})
+    return labels
 
 
 def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | None = None, limit: int = MAX_PAGE_SIZE) -> list[Event]:
