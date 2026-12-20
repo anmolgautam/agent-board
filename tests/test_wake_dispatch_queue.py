@@ -17,23 +17,23 @@ _BINDING = dispatch.BindingKey(_AGENT, 1)
 
 
 @pytest.fixture
-def queue(tmp_path):
+def queue(tmp_path, request):
     path = tmp_path / "queue.sqlite"
     with closing(sqlite3.connect(path)) as db:
         db.row_factory = sqlite3.Row
         store_migrate.initialize(db, path, 100)
         clock = FakeClock(100)
         with db:
-            db.execute("INSERT INTO channels(channel) VALUES ('general')")
+            db.execute("INSERT INTO channels(channel,git_dir,repo_id) VALUES ('general','fixture.git',?)", ("b" * 32,))
             db.execute("INSERT INTO threads(id,channel,kind,name) VALUES (1,'general','room','leads')")
             db.execute("INSERT INTO agents(name,kind,channels) VALUES (?,'codex','[\"general\"]')", (_AGENT,))
             db.execute("INSERT INTO sessions(name,handle,secret_hash) VALUES (?,?,?)", (_AGENT, _HANDLE, "fixture-hash"))
             db.execute(
                 """
-                INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,channel,repo_id,expires_at)
-                VALUES (?,'codex_queue','13131313-1313-4313-8313-131313131313','verified',?,100,1,'general','repo-fixture',1000000.0)
+                INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,generation_floor,channel,repo_id,expires_at)
+                VALUES (?,?,'13131313-1313-4313-8313-131313131313','verified',?,100,1,1,'general',?,1000000.0)
                 """,
-                (_AGENT, _HANDLE),
+                (_AGENT, getattr(request, "param", "codex_queue"), _HANDLE, "b" * 32),
             )
             db.executemany(
                 "INSERT INTO events(id,thread_id,type,state,created_at,data) VALUES (?,1,'post','',100,'{}')",
@@ -414,10 +414,10 @@ def test_channel_doorbell_payload_hides_attempt_and_generation():
             ChannelNotice(42, **values)
 
 
+@pytest.mark.parametrize("queue", ["claude_channel"], indirect=True)
 def test_channel_rechecks_live_attempt_and_exact_generation_before_delivery(queue):
     db, clock, _path = queue
     with db:
-        db.execute("UPDATE wake_targets SET method='claude_channel' WHERE agent=?", (_AGENT,))
         dispatch.mark(db, _BINDING, 1, clock.now())
         clock.advance(2)
         job = dispatch.begin(db, _BINDING, clock.now())
@@ -485,6 +485,7 @@ def test_codex_transport_classification_preserves_uncertainty(queue, report, exp
         store.close()
 
 
+@pytest.mark.parametrize("queue", ["claude_channel"], indirect=True)
 def test_channel_defers_absent_connector_and_retries_only_an_untaken_offer(queue, monkeypatch):
     from agent_board.paths import Paths
     from agent_board.pickup_runtime import PickupRuntime
@@ -492,7 +493,6 @@ def test_channel_defers_absent_connector_and_retries_only_an_untaken_offer(queue
 
     db, clock, path = queue
     with db:
-        db.execute("UPDATE wake_targets SET method='claude_channel' WHERE agent=?", (_AGENT,))
         dispatch.mark(db, _BINDING, 1, clock.now())
         clock.advance(2)
         job = dispatch.begin(db, _BINDING, clock.now())
@@ -527,3 +527,13 @@ def test_nonpolling_channel_defers_doorbells_without_a_transport_failure():
     assert registry.receive(lease, timeout=0) is None
     notice = ChannelNotice(1, count=1, generation=1)
     assert registry.send(_AGENT, _HANDLE, binding, notice, timeout=0) == "unavailable"
+
+
+def test_binding_with_a_different_project_id_cannot_claim_committed_work(queue):
+    db, clock, _path = queue
+    with db:
+        assert dispatch.mark(db, _BINDING, 1, clock.now())
+        clock.advance(2)
+        db.execute("UPDATE wake_targets SET repo_id=? WHERE agent=?", ("c" * 32, _AGENT))
+        assert dispatch.begin(db, _BINDING, clock.now()) is None
+        assert _row(db)["state"] == "expired"

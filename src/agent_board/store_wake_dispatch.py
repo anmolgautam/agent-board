@@ -6,6 +6,7 @@ import sqlite3
 from typing import Literal, Protocol
 
 from .store_common import MAX_PAGE_SIZE
+from .store_wake_binding import binding_status
 
 COALESCE_SECONDS = 2.0
 ATTEMPT_LEASE_SECONDS = 20.0
@@ -57,9 +58,10 @@ class Dispatch:
 def _target(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
     target: sqlite3.Row | None = db.execute(
         """
-        SELECT w.*, s.handle AS live_handle
+        SELECT w.*, s.handle AS live_handle, c.repo_id AS attached_repo_id
         FROM wake_targets w LEFT JOIN sessions s
           ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
+        LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL
         WHERE w.agent=?
         """,
         (key.agent,),
@@ -68,11 +70,14 @@ def _target(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
 
 
 def _invalid_state(target: sqlite3.Row | None, key: BindingKey, now: float) -> str | None:
-    if target is None or target["state"] == "off":
+    if target is None:
         return "revoked"
-    if (target["generation"] != key.generation or target["state"] != "verified"
+    status = binding_status(target["state"], target["generation"], target["expires_at"], now)
+    if status == "revoked":
+        return status
+    if (status != "ready" or target["generation"] != key.generation
             or target["live_handle"] is None or target["thread_uuid"] is None
-            or target["expires_at"] is None or target["expires_at"] <= now):
+            or target["repo_id"] != target["attached_repo_id"]):
         return "expired"
     return None
 
@@ -318,7 +323,7 @@ def recover(db: sqlite3.Connection, now: float, *, startup: bool = True) -> None
         """
         SELECT a.id,a.agent,a.generation,a.event_id FROM wake_dispatch_attempts a
         JOIN wake_dispatch d ON (d.agent,d.generation)=(a.agent,a.generation)
-        WHERE a.state='dispatching' AND (? OR d.lease_until<=?)
+        WHERE a.state='dispatching' AND (? OR d.lease_until<=? OR d.state IN ('expired','revoked'))
         ORDER BY a.id LIMIT ?
         """,
         (startup, now, READY_CAPACITY),
@@ -345,8 +350,9 @@ def expire_bindings(db: sqlite3.Connection, now: float) -> int:
         SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state
         FROM wake_dispatch d JOIN wake_targets w ON w.agent=d.agent
         LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
+        LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL
         WHERE d.state NOT IN ('expired','revoked') AND
-          (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=? OR s.handle IS NULL)
+          (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=? OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)
         ORDER BY d.agent,d.generation LIMIT ?
         """,
         (now, READY_CAPACITY),
@@ -410,6 +416,7 @@ def project_events(db: sqlite3.Connection, written: Sequence[int], now: float, d
     bindings = db.execute(
         """SELECT w.agent,w.generation,w.channel FROM wake_targets w
            JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
+           JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL AND c.repo_id=w.repo_id
            WHERE w.generation>0 AND w.state='verified' AND w.expires_at>?
            ORDER BY w.agent LIMIT ?""",
         (now, _BINDING_CAPACITY),
