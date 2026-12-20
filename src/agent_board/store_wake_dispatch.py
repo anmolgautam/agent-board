@@ -1,0 +1,297 @@
+"""Store doorbell marks and transitions inside the caller's write transaction."""
+
+from dataclasses import dataclass, field
+import sqlite3
+from typing import Literal
+
+COALESCE_SECONDS = 2.0
+ATTEMPT_LEASE_SECONDS = 20.0
+READY_CAPACITY = 64
+_RETRY_SECONDS = (5.0, 15.0, 30.0)
+_NOTICE_WINDOW = 60.0
+_RETENTION = 7 * 86400
+_PRUNE_LIMIT = 500
+Outcome = Literal["sent", "failed", "uncertain", "deferred", "needs_permission", "cancelled"]
+
+
+@dataclass(frozen=True, slots=True)
+class BindingKey:
+    """A coordinator and one approved binding generation."""
+
+    agent: str
+    generation: int
+
+
+@dataclass(frozen=True, slots=True)
+class Binding:
+    """Host dispatch material for one currently valid generation."""
+
+    key: BindingKey
+    channel: str
+    method: str
+    handle: str = field(repr=False)
+    thread: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Dispatch:
+    """An attempt that has been committed before making a host call."""
+
+    attempt_id: int
+    binding: Binding
+    event_id: int
+
+
+def _target(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
+    target: sqlite3.Row | None = db.execute(
+        """
+        SELECT w.*, s.handle AS live_handle
+        FROM wake_targets w LEFT JOIN sessions s
+          ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
+        WHERE w.agent=?
+        """,
+        (key.agent,),
+    ).fetchone()
+    return target
+
+
+def _invalid_state(target: sqlite3.Row | None, key: BindingKey, now: float) -> str | None:
+    if target is None or target["generation"] != key.generation or target["state"] == "off":
+        return "revoked"
+    if (target["state"] != "verified" or target["live_handle"] is None or target["thread_uuid"] is None
+            or target["expires_at"] is None or target["expires_at"] <= now):
+        return "expired"
+    return None
+
+
+def binding(db: sqlite3.Connection, key: BindingKey, now: float) -> Binding | None:
+    """Read exact host routing material for a currently valid binding."""
+    target = _target(db, key)
+    if target is None or _invalid_state(target, key, now) is not None:
+        return None
+    return Binding(key, target["channel"], target["method"], target["live_handle"], target["thread_uuid"])
+
+
+def mark(db: sqlite3.Connection, key: BindingKey, event_id: int, now: float) -> bool:
+    """Advance a binding's actionable high-water mark once."""
+    target = binding(db, key, now)
+    if target is None or db.execute(
+        """SELECT 1 FROM events e JOIN threads t ON t.id=e.thread_id WHERE e.id=? AND t.channel=?""",
+        (event_id, target.channel),
+    ).fetchone() is None:
+        return False
+    changed = db.execute(
+        """
+        INSERT INTO wake_dispatch(agent,generation,newest_event_id,state,retry_at) VALUES (?,?,?,'queued',?)
+        ON CONFLICT(agent,generation) DO UPDATE SET
+          newest_event_id=excluded.newest_event_id,
+          state=CASE WHEN wake_dispatch.state IN ('idle','failed') THEN 'queued' ELSE wake_dispatch.state END,
+          retry_at=CASE WHEN wake_dispatch.state IN ('idle','failed') THEN excluded.retry_at ELSE wake_dispatch.retry_at END,
+          attempt_count=CASE WHEN wake_dispatch.state IN ('idle','failed') THEN 0 ELSE wake_dispatch.attempt_count END
+        WHERE wake_dispatch.state NOT IN ('expired','revoked')
+          AND (wake_dispatch.newest_event_id IS NULL OR excluded.newest_event_id>wake_dispatch.newest_event_id)
+        """,
+        (key.agent, key.generation, event_id, now + COALESCE_SECONDS),
+    )
+    return changed.rowcount == 1
+
+
+def due(db: sqlite3.Connection, now: float) -> list[BindingKey]:
+    """Read a bounded batch of eligible keys without claiming them."""
+    return [BindingKey(row["agent"], row["generation"]) for row in db.execute(
+        """SELECT agent,generation FROM wake_dispatch
+           WHERE state='queued' AND retry_at<=? ORDER BY retry_at,agent,generation LIMIT ?""",
+        (now, READY_CAPACITY),
+    )]
+
+
+def _pending(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
+    row: sqlite3.Row | None = db.execute(
+        "SELECT * FROM wake_dispatch WHERE agent=? AND generation=?", (key.agent, key.generation),
+    ).fetchone()
+    return row
+
+
+def _cancel(db: sqlite3.Connection, key: BindingKey, state: str) -> None:
+    db.execute(
+        "UPDATE wake_dispatch SET state=?,retry_at=NULL,lease_until=NULL WHERE agent=? AND generation=?",
+        (state, key.agent, key.generation),
+    )
+
+
+def begin(db: sqlite3.Connection, key: BindingKey, now: float, *, listener_live: bool = False) -> Dispatch | None:
+    """Lease one due mark immediately before its worker calls the host."""
+    row = _pending(db, key)
+    if row is None or row["state"] != "queued" or row["retry_at"] > now:
+        return None
+    target = _target(db, key)
+    invalid = _invalid_state(target, key, now)
+    if invalid is not None:
+        _cancel(db, key, invalid)
+        return None
+    if target is None:
+        return None
+    eligible_at = now + COALESCE_SECONDS if listener_live else _next_allowed(db, key, now)
+    if eligible_at > now:
+        db.execute(
+            "UPDATE wake_dispatch SET retry_at=? WHERE agent=? AND generation=?",
+            (eligible_at, key.agent, key.generation),
+        )
+        return None
+    event_id = row["newest_event_id"]
+    if event_id is None:
+        _cancel(db, key, "idle")
+        return None
+    cursor = db.execute(
+        """INSERT INTO wake_dispatch_attempts(agent,generation,event_id,at,state) VALUES (?,?,?,?,'dispatching')""",
+        (key.agent, key.generation, event_id, now),
+    )
+    db.execute(
+        """UPDATE wake_dispatch SET state='dispatching',retry_at=NULL,lease_until=?
+           WHERE agent=? AND generation=?""",
+        (now + ATTEMPT_LEASE_SECONDS, key.agent, key.generation),
+    )
+    attempt_id = cursor.lastrowid
+    if attempt_id is None:
+        raise sqlite3.IntegrityError("Wake dispatch attempt was not created")
+    return Dispatch(attempt_id, Binding(key, target["channel"], target["method"], target["live_handle"], target["thread_uuid"]), event_id)
+
+
+def _next_allowed(db: sqlite3.Connection, key: BindingKey, now: float) -> float:
+    recent = db.execute(
+        """
+        SELECT at FROM wake_dispatch_attempts WHERE agent=? AND generation=? AND at>?
+          AND state IN ('sent','uncertain','needs_permission') ORDER BY at DESC LIMIT 2
+        """,
+        (key.agent, key.generation, now - _NOTICE_WINDOW),
+    ).fetchall()
+    return float(recent[-1]["at"]) + _NOTICE_WINDOW if len(recent) == 2 else now
+
+
+def finish(db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: float) -> bool:
+    """Settle one attempt without using transport acceptance as a receipt."""
+    return _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
+
+
+def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: int, outcome: Outcome, now: float) -> bool:
+    completed = db.execute(
+        """
+        UPDATE wake_dispatch_attempts SET state=?,at=?
+        WHERE id=? AND agent=? AND generation=? AND event_id=? AND state='dispatching'
+        """,
+        (outcome, now, attempt_id, key.agent, key.generation, event_id),
+    )
+    if completed.rowcount != 1:
+        return False
+    row = _pending(db, key)
+    if row is None or row["state"] != "dispatching":
+        return True
+    invalid = _invalid_state(_target(db, key), key, now)
+    if invalid is not None:
+        _cancel(db, key, invalid)
+        return True
+    received = row["received_event_id"] or 0
+    failures = row["attempt_count"]
+    state: str = outcome
+    retry_at = None
+    if received >= event_id:
+        state, retry_at = _after_receipt(row["newest_event_id"], received, now)
+        failures = 0
+    elif outcome == "failed":
+        failures += 1
+        if failures <= len(_RETRY_SECONDS):
+            state, retry_at = "queued", now + _RETRY_SECONDS[failures - 1]
+    elif outcome == "cancelled":
+        state, retry_at = "queued", now + COALESCE_SECONDS
+    notified = event_id if outcome == "sent" else row["notified_event_id"]
+    sent_at = now if outcome == "sent" else row["sent_at"]
+    db.execute(
+        """
+        UPDATE wake_dispatch SET state=?,retry_at=?,attempt_count=?,lease_until=NULL,notified_event_id=?,sent_at=?
+        WHERE agent=? AND generation=?
+        """,
+        (state, retry_at, failures, notified, sent_at, key.agent, key.generation),
+    )
+    return True
+
+
+def _after_receipt(newest: int, received: int, now: float) -> tuple[str, float | None]:
+    if received >= newest:
+        return "idle", None
+    return "queued", now + COALESCE_SECONDS
+
+
+def _for_handle(db: sqlite3.Connection, agent: str, handle: str, now: float) -> BindingKey | None:
+    target = db.execute(
+        "SELECT generation FROM wake_targets WHERE agent=? AND generation>0 AND session_handle=?", (agent, handle),
+    ).fetchone()
+    if target is None:
+        return None
+    key = BindingKey(agent, target["generation"])
+    return key if binding(db, key, now) is not None else None
+
+
+def receipt(db: sqlite3.Connection, agent: str, handle: str, through: int, now: float) -> bool:
+    """Record authenticated pending-read progress for the current bound handle."""
+    key = _for_handle(db, agent, handle, now)
+    if key is None:
+        return False
+    row = _pending(db, key)
+    if row is None or row["newest_event_id"] is None or row["state"] in {"expired", "revoked"}:
+        return False
+    received = min(through, row["newest_event_id"])
+    if received <= (row["received_event_id"] or 0):
+        return False
+    state, retry_at, failures = row["state"], row["retry_at"], row["attempt_count"]
+    if state != "dispatching":
+        latest = db.execute(
+            """SELECT event_id FROM wake_dispatch_attempts WHERE agent=? AND generation=?
+               AND state IN ('sent','uncertain','needs_permission') ORDER BY id DESC LIMIT 1""",
+            (key.agent, key.generation),
+        ).fetchone()
+        if received == row["newest_event_id"] or (state in {"sent", "uncertain", "needs_permission"} and latest and received >= latest["event_id"]):
+            state, retry_at = _after_receipt(row["newest_event_id"], received, now)
+            failures = 0
+    db.execute(
+        """UPDATE wake_dispatch SET received_event_id=?,received_at=?,state=?,retry_at=?,attempt_count=?
+           WHERE agent=? AND generation=?""",
+        (received, now, state, retry_at, failures, key.agent, key.generation),
+    )
+    return True
+
+
+def reconnect(db: sqlite3.Connection, agent: str, handle: str, now: float) -> bool:
+    """Offer deferred work again when the same binding reconnects."""
+    key = _for_handle(db, agent, handle, now)
+    if key is None:
+        return False
+    return db.execute(
+        """UPDATE wake_dispatch SET state='queued',retry_at=?
+           WHERE agent=? AND generation=? AND state='deferred'""",
+        (now, key.agent, key.generation),
+    ).rowcount == 1
+
+
+def recover(db: sqlite3.Connection, now: float, *, startup: bool = True) -> None:
+    """Move interrupted or expired dispatch attempts to uncertainty."""
+    attempts = db.execute(
+        """
+        SELECT a.id,a.agent,a.generation,a.event_id FROM wake_dispatch_attempts a
+        JOIN wake_dispatch d ON (d.agent,d.generation)=(a.agent,a.generation)
+        WHERE a.state='dispatching' AND (? OR d.lease_until<=?)
+        ORDER BY a.id LIMIT ?
+        """,
+        (startup, now, READY_CAPACITY),
+    ).fetchall()
+    for row in attempts:
+        _finish(db, row["id"], BindingKey(row["agent"], row["generation"]), row["event_id"], "uncertain", now)
+
+
+def prune(db: sqlite3.Connection, now: float) -> int:
+    """Drop a bounded batch of expired diagnostics while preserving active attempts."""
+    return db.execute(
+        """DELETE FROM wake_dispatch_attempts WHERE id IN (
+               SELECT id FROM wake_dispatch_attempts WHERE at<=? AND state<>'dispatching' ORDER BY at,id LIMIT ?
+           )""",
+        (now - _RETENTION, _PRUNE_LIMIT),
+    ).rowcount
