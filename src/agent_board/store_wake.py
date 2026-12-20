@@ -242,10 +242,10 @@ def confirm(db: sqlite3.Connection, agent: str, session_handle: str, nonce: str,
             ).fetchone()
             if binding is None:
                 raise InvalidTransition()
-            from .store_actions import wake_duty_ids
+            from .store_actions import wake_duty_latest
 
             store_wake_dispatch.offer_pending(
-                db, store_wake_dispatch.BindingKey(owner, binding[0]), now, wake_duty_ids,
+                db, store_wake_dispatch.BindingKey(owner, binding[0]), now, wake_duty_latest,
             )
         cancel_reserved(db, owner)
     return "verified"
