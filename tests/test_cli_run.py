@@ -20,6 +20,9 @@ from conftest import init_committed_git
 from test_cli import CLI, _env
 
 
+_CHILD_START_SECONDS = 15
+
+
 @pytest.fixture
 def run_session(tmp_path, monkeypatch):
     # A real wall clock gives the subprocess the same lease clock as the server.
@@ -89,15 +92,18 @@ def _start_waiting_child(cli, task, *, ignore_term=False):
     process = subprocess.Popen([sys.executable, "-m", "agent_board.cli", "run", task, "--", sys.executable, "-c",
                                 script, str(started), str(finished)], cwd=cli.worktree, env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + _CHILD_START_SECONDS
     while not started.exists() and process.poll() is None and time.monotonic() < deadline:
         time.sleep(0.01)
+    if not started.exists():
+        stdout, stderr = _finish(process, started)
+        cli.check_output(subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr))
+        pytest.fail(
+            f"board run did not start the child within {_CHILD_START_SECONDS} seconds "
+            f"(CLI exit code {process.returncode}); stderr: {stderr.strip() or '(empty)'}",
+            pytrace=False,
+        )
     return process, started, finished
-
-
-def _child_pid(started):
-    assert started.exists(), "board run did not start the child"
-    return int(started.read_text())
 
 
 def _assert_dead(pid):
@@ -107,20 +113,25 @@ def _assert_dead(pid):
 
 def _finish(process, started):
     if process.poll() is None:
-        process.kill()
+        # Let the CLI reap its guarded child even if the child has not written its PID.
+        process.terminate()
+        try:
+            return process.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
     if started.exists():
         try:
             os.killpg(int(started.read_text()), signal.SIGKILL)
         except ProcessLookupError:
             pass
-    process.communicate(timeout=6)
+    return process.communicate(timeout=6)
 
 
 def test_run_stops_child_if_renewal_reports_lost_claim(run_session):
     cli, task, _, _, database = run_session
     process, started, finished = _start_waiting_child(cli, task)
     try:
-        pid = _child_pid(started)
+        pid = int(started.read_text())
         # Expire the live lease from an independent database connection.
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE claims SET lease_until = 0")
@@ -138,7 +149,6 @@ def test_run_interrupt_stops_child_and_returns_130(run_session):
     cli, task, _, _, _ = run_session
     process, started, finished = _start_waiting_child(cli, task)
     try:
-        assert started.exists(), "board run did not start the child"
         os.kill(process.pid, signal.SIGINT)
         stdout, stderr = process.communicate(timeout=3)
         assert process.returncode == 130
@@ -164,7 +174,7 @@ def test_run_stops_and_reaps_child_after_process_signal(run_session, sig):
     cli.env.pop("PYTHONPATH", None)
     process, started, _ = _start_waiting_child(cli, task)
     try:
-        pid = _child_pid(started)
+        pid = int(started.read_text())
         process.send_signal(sig)
         status = process.wait(timeout=7)
         _assert_dead(pid)
@@ -208,7 +218,7 @@ def test_run_stops_at_last_confirmed_lease_if_renewal_stays_busy(run_session, mo
     monkeypatch.setattr(server.store, "renew", stays_busy)
     process, started, _ = _start_waiting_child(cli, task)
     try:
-        pid = _child_pid(started)
+        pid = int(started.read_text())
         stdout, stderr = process.communicate(timeout=3)
         assert process.returncode == 1 and stderr.startswith("claim_lost")
         assert "lease expired" in stderr
@@ -224,7 +234,7 @@ def test_run_gives_term_ignoring_child_five_seconds_before_kill(run_session):
     cli, task, _, _, database = run_session
     process, started, _ = _start_waiting_child(cli, task, ignore_term=True)
     try:
-        pid = _child_pid(started)
+        pid = int(started.read_text())
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE claims SET lease_until = 0")
         before = time.monotonic()

@@ -3,7 +3,7 @@
 from agent_board.store_repo import head
 from conftest import BUILDER, COORDINATOR, REPLACEMENT
 from helpers_server import http_board  # noqa: F401
-from test_cli_run import _assert_dead, _child_pid, _finish, _start_waiting_child
+from test_cli_run import _assert_dead, _finish, _start_waiting_child
 from test_cli_run import run_session  # noqa: F401
 
 
@@ -11,7 +11,7 @@ def test_cancelling_task_stops_and_reaps_guarded_child(run_session):
     cli, task, _, server, _ = run_session
     process, started, finished = _start_waiting_child(cli, task)
     try:
-        pid = _child_pid(started)
+        pid = int(started.read_text())
         event = server.store.task_cancel("reviewer", task, "Superseded")
         assert event.type == "task.cancel"
         _, stderr = process.communicate(timeout=3)
