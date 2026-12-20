@@ -1,0 +1,96 @@
+import json
+import subprocess
+import sys
+
+import pytest
+
+from agent_board import cli, cli_parser, install, install_mcp, release
+from agent_board.paths import Paths
+
+
+class _Output:
+    def __init__(self):
+        self.payload = None
+        self.text = ""
+
+    def show(self, payload, text):
+        self.payload, self.text = payload, text
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".claude/skills").mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=5)
+    source = tmp_path / "pkg/skill"
+    (source / "scripts").mkdir(parents=True)
+    (source / "SKILL.md").write_text("# Agent Board\n")
+    gate = install.Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/gate.sh"
+    (source / "scripts/gate.sh").write_bytes(gate.read_bytes())
+    monkeypatch.setattr(release, "packaged_skill", lambda: source)
+    monkeypatch.setattr(release, "which", lambda _name: None)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("BOARD_HOME", str(tmp_path / "board-home"))
+    monkeypatch.setenv("BOARD_STATE", str(tmp_path / "board-state"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.chdir(repo)
+    return home, repo
+
+
+def _init(*extra, mcp=()):
+    args = cli_parser.parser().parse_args(["init", "--no-attach", *extra])
+    args.mcp = list(mcp)
+    out = _Output()
+    code = install.execute_cli(args, Paths(), out)
+    return code, out
+
+
+def test_init_without_the_flag_writes_no_mcp_config(world):
+    home, _ = world
+    code, out = _init()
+    assert code == 0 and "mcp" not in out.payload
+    assert not (home / ".claude.json").exists()
+
+
+def test_init_dry_run_previews_and_writes_nothing(world):
+    home, _ = world
+    code, out = _init("--dry-run", mcp=["claude", "codex"])
+    assert code == 0
+    assert "would add" in out.text.lower() and '"command": "board"' in out.text
+    assert [row["action"] for row in out.payload["mcp"]] == ["would add"] * 2
+    assert not (home / ".claude.json").exists() and not (home / ".codex").exists()
+
+
+def test_init_then_uninstall_round_trip(world, capsys, monkeypatch):
+    home, _ = world
+    code, out = _init(mcp=["claude", "grok"])
+    assert code == 0 and [row["action"] for row in out.payload["mcp"]] == ["added"] * 2
+    assert "agent-board" in json.loads((home / ".claude.json").read_text())["mcpServers"]
+    assert install_mcp.record_path(Paths().home).exists()
+    monkeypatch.setattr(sys, "argv", ["board", "uninstall", "--dry-run"])
+    assert cli.main() == 0
+    assert "Would remove" in capsys.readouterr().out
+    assert "agent-board" in json.loads((home / ".claude.json").read_text())["mcpServers"]
+    monkeypatch.setattr(sys, "argv", ["board", "uninstall"])
+    assert cli.main() == 0
+    assert "Removed" in capsys.readouterr().out
+    assert json.loads((home / ".claude.json").read_text())["mcpServers"] == {}
+    assert not install_mcp.record_path(Paths().home).exists()
+
+
+def test_uninstall_without_a_record_touches_no_config(world, capsys, monkeypatch):
+    home, _ = world
+    (home / ".claude.json").write_text('{"mcpServers": {"agent-board": {"command": "mine"}}}')
+    monkeypatch.setattr(sys, "argv", ["board", "uninstall"])
+    cli.main()
+    assert (home / ".claude.json").read_text() == '{"mcpServers": {"agent-board": {"command": "mine"}}}'
+    assert "MCP" not in capsys.readouterr().out
+
+
+def test_init_warns_about_a_shadowing_project_file(world):
+    _, repo = world
+    (repo / ".mcp.json").write_text('{"mcpServers": {"agent-board": {"command": "z"}}}')
+    _, out = _init("--dry-run", mcp=["claude"])
+    assert "shadow" in out.text

@@ -14,7 +14,7 @@ import stat
 from tempfile import TemporaryDirectory
 from typing import Literal, Protocol
 
-from . import release
+from . import install_mcp, release
 from .errors import BoardError, NotGitRoot
 from .paths import Paths
 from .store_repo import git
@@ -599,20 +599,36 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
     """Run the local installation command before resolving a board identity."""
     code = 0
     binding = None
+    mcp: tuple[install_mcp.McpChange, ...] = ()
+    record = install_mcp.record_path(paths.home)
     if args.command == "init":
         from .install_attach import setup
 
         result, binding, text, blocked = setup(args, paths)
         if blocked:
             code = 3
+        elif apps := getattr(args, "mcp", None):
+            mcp = install_mcp.configure(apps, home=Path.home(), record=record, project=_project_root(), dry_run=args.dry_run)
     elif args.command == "uninstall":
+        mcp = install_mcp.remove(record=record, dry_run=args.dry_run)
         text = uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)
     else:
         text = upgrade_installation(paths, dev=args.dev).text()
+    if mcp:
+        text = "\n".join([*(change.text() for change in mcp), text]) if args.command == "uninstall" else "\n".join([text, *(change.text() for change in mcp)])
     payload: dict[str, object] = {"text": text}
     if args.command == "init":
         payload["tools"] = [row.json() for row in result.tools]
     if binding is not None:
         payload["binding"] = binding
+    if mcp:
+        payload["mcp"] = [change.json() for change in mcp]
     output.show(payload, text)
     return code
+
+
+def _project_root() -> Path:
+    try:
+        return Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve(strict=True)
+    except NotGitRoot:
+        return Path.cwd()
