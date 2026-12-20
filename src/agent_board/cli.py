@@ -927,12 +927,13 @@ def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
     return cli_review.review(session, args)
 
 
-def _serve_mcp(paths: Paths) -> int:
+def _serve_mcp(paths: Paths, *, host: str | None = None) -> int:
     from .mcp_context import StdioClient, ToolContext
     from .mcp_stdio import serve_stdio
 
     cwd = str(Path.cwd())
-    kind = detect_window(os.environ).kind
+    trusted_codex = host == "codex"
+    kind = "codex" if trusted_codex else detect_window(os.environ).kind
     adapter = StdioClient(paths)
 
     def open_context() -> ToolContext:
@@ -941,7 +942,7 @@ def _serve_mcp(paths: Paths) -> int:
         except NotGitRoot:
             repo = None
         return ToolContext(adapter, cwd, repo.root if repo else "", repo.git_dir if repo else "", kind,
-                           connection_id=adapter.connection_id)
+                           connection_id=adapter.connection_id, trusted_codex_transport=trusted_codex)
 
     serve_stdio(sys.stdin.buffer, sys.stdout.buffer, open_connection=open_context, close_connection=lambda _: adapter.close())
     return 0
@@ -958,6 +959,8 @@ def main() -> int:
     output = _Output(args.json)
     try:
         if args.command == "mcp":
+            if args.host is not None:
+                return _serve_mcp(Paths(), host=args.host)
             return _serve_mcp(Paths())
         with check_server_build():
             return cast(int, getattr(args, "execute_local", _execute)(args, Paths(), output))
