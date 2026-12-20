@@ -18,6 +18,7 @@ from .store import Store
 from . import api_pickup, api_wake, lease_presence, server_presence, store_actions, store_directed, store_roster, store_threads
 from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
+from .store_wake_controls import binding_generation
 from .store_wake_delivery import DeliveryOutcome
 from .store_records import _PUBLIC_TYPES
 
@@ -227,6 +228,52 @@ def _action_payload(store: Store, actor: str, page: store_actions.ClassifiedPage
         row["delivery"] = entry.delivery
     actions = [entry.event.id for entry in page.entries if entry.delivery == "action"]
     return ActionPage(payload, actions, page.reported, page.pending_count, page.roster)
+
+
+def drain_pending(
+    store: Store, session: Session, query: Mapping[str, str], send: Callable[[dict[str, object]], bool],
+) -> None:
+    """Send one bounded duty page; record only a contiguous successful write by its bound session."""
+    if query.get("mode") != "wake" or query.keys() - {"mode", "after", "limit"}:
+        raise InvalidInput()
+    try:
+        limit = max(1, min(50, int(query.get("limit", "50"))))
+    except ValueError as exc:
+        raise InvalidInput() from exc
+    after = _id_number(query["after"], "e-") if "after" in query else None
+    with store._read() as now:
+        agent = store.authenticate(session)
+        channel = agent.channels[0]
+        generation = binding_generation(store._db, agent.name, channel, now)
+        dispatch = store._db.execute(
+            "SELECT received_event_id,newest_event_id FROM wake_dispatch WHERE agent=? AND generation=?",
+            (agent.name, generation),
+        ).fetchone() if generation else None
+        previous = (dispatch["received_event_id"] or 0) if dispatch else 0
+        if generation and after is not None and after != previous:
+            raise InvalidInput("Cursor does not match this session's received page", reason="invalid_cursor")
+        start = after if after is not None else previous
+        ids = store_actions.wake_duty_ids(store._db, agent.name, channel, after=start, limit=limit + 1)
+        page_ids = ids[:limit]
+        entries = store._events(page_ids)
+    payload = api_pickup.wait_payload(store, agent.name, entries, actions=True)
+    payload["next_after"] = entries[-1].id if len(ids) > limit else None
+    if not generation:
+        payload["receipt_status"] = "unbound" if generation == 0 else "binding_unavailable"
+    if not send(payload) or not generation or not page_ids or dispatch is None:
+        return
+    last = page_ids[-1]
+    if last <= previous or not dispatch["newest_event_id"] or last > dispatch["newest_event_id"]:
+        return
+    with store._write() as now:
+        if binding_generation(store._db, agent.name, channel, now) != generation:
+            return
+        store._db.execute(
+            """UPDATE wake_dispatch SET received_event_id=?, received_at=?
+               WHERE agent=? AND generation=? AND coalesce(received_event_id,0)=?
+                 AND newest_event_id>=?""",
+            (last, now, agent.name, generation, previous, last),
+        )
 
 
 def wait_timeout(query: dict[str, str]) -> float:
