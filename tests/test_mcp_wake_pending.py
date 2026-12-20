@@ -9,10 +9,18 @@ from test_mcp_tools import Fake, run
 
 
 class WakeBoard(Fake):
+    def __init__(self):
+        super().__init__()
+        self.helper_fields = {
+            "helper_duties": [{"agent": "claude-helper", "helper_unavailable": True, "session": "private-window"}],
+            "helper_duties_more": 2,
+        }
+
     def request(self, session, method, path, fields, *, op_key=None):
         if path == "/pending" and fields.get("mode") == "wake":
             self.calls.append((session, method, path, fields, op_key))
-            return {"entries": [{"id": "e-2", "type": "post", "task_id": "T1", "data": {"text": "thread prose"}}],
+            return {"entries": [{"id": "e-2", "type": "post", "task_id": "T1", "data": {"text": "thread prose"},
+                                 **self.helper_fields}],
                     "next_after": "e-2"}
         if path in {"/wake", "/wake/disable"}:
             self.calls.append((session, method, path, fields, op_key))
@@ -39,12 +47,24 @@ def test_only_explicit_pending_tool_requests_wake_receipt(bound_context):
     discovery = [call[3] for call in bound_context.client.calls if call[2] == "/pending"]
     assert discovery == [{}] * 2
     result = run(bound_context, "pending", **actor, after="e-1")
-    assert result["data"] == {"entries": [{"id": "e-2", "type": "post", "task_id": "T1"}], "next_after": "e-2"}
-    assert "thread prose" not in str(result)
+    assert result["data"] == {"entries": [{"id": "e-2", "type": "post", "task_id": "T1",
+                                         "helper_duties": [{"agent": "claude-helper", "helper_unavailable": True}],
+                                         "helper_duties_more": 2}], "next_after": "e-2"}
+    assert "thread prose" not in str(result) and "private-window" not in str(result)
     assert bound_context.client.calls[-2][1:] == (
         "GET", "/pending", {"mode": "wake", "limit": 50, "after": "e-1"}, None,
     )
     assert bound_context.client.calls[-1][3] == {}
+
+
+@pytest.mark.parametrize("metadata", [
+    {"helper_duties": [{"agent": "claude-helper", "helper_unavailable": "true"}], "helper_duties_more": 0},
+    {"helper_duties": [{"agent": "claude-helper", "helper_unavailable": True}] * 9, "helper_duties_more": 0},
+    {"helper_duties": [{"agent": "claude-helper", "helper_unavailable": True}], "helper_duties_more": -1},
+])
+def test_pending_rejects_out_of_contract_helper_metadata(bound_context, metadata):
+    bound_context.client.helper_fields = metadata
+    assert run(bound_context, "pending", **{"as": "codex-builder"})["error"] == "invalid_response"
 
 
 @pytest.mark.parametrize("args", [{"after": "bad"}, {"limit": True}, {"limit": 51}, {"mode": "wake"}])

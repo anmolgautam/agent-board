@@ -11,6 +11,7 @@ from .cli_errors import fix_line
 from .client import InvalidResponse
 from .errors import BoardError, Busy, IdentityConflict, InvalidInput, NoSession, NotGitRoot, SessionLost, error_reason, recovery_fields
 from .mcp_context import OPERATION_KEY_PATTERN, Binding, ToolContext, session_from, text
+from .store_actions import WAKE_HELPERS_PER_ENTRY
 from .store_identity import window
 from .window import KindMismatch
 
@@ -22,6 +23,7 @@ _HINTS = {
     "join_reply_lost": "The first join may have succeeded. Join with a fresh operation key.",
     "session_lost": "Join fresh to create a usable session.",
 }
+_AGENT = re.compile(r"[a-z0-9-]{1,32}")
 _EVENT = re.compile(r"e-[1-9][0-9]{0,18}")
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
 _WAKE_PAGE_SIZE = 50
@@ -160,8 +162,25 @@ def _wake_pending(ctx: ToolContext, binding: Binding, args: _Row) -> _Row:
     if "after" in args:
         fields["after"] = _id(args["after"], _EVENT)
     reply = ctx.client.request(binding.session, "GET", "/pending", fields)
-    entries = [_only(row, "id type task_id") for row in _rows(reply.get("entries"))[:size]]
+    entries = [_wake_entry(row) for row in _rows(reply.get("entries"))[:size]]
     return {"entries": entries, **_only(reply, "next_after")}
+
+
+def _wake_entry(row: _Row) -> _Row:
+    entry = _only(row, "id type task_id")
+    if "helper_duties" not in row and "helper_duties_more" not in row:
+        return entry
+    more = row.get("helper_duties_more")
+    helpers = _rows(row.get("helper_duties"))
+    if type(more) is not int or not 0 <= more < 2**63 or len(helpers) > WAKE_HELPERS_PER_ENTRY:
+        raise InvalidResponse()
+    labels = []
+    for duty in helpers:
+        agent, unavailable = duty.get("agent"), duty.get("helper_unavailable")
+        if not isinstance(agent, str) or not _AGENT.fullmatch(agent) or type(unavailable) is not bool:
+            raise InvalidResponse()
+        labels.append({"agent": agent, "helper_unavailable": unavailable})
+    return {**entry, "helper_duties": labels, "helper_duties_more": more}
 
 
 def _count(rows: list[_Row]) -> str:
@@ -408,7 +427,7 @@ def _hint(exc: BoardError) -> str | None:
             return f"Use kind {detected} for this host."
     if exc.code == "identity_conflict" and exc.details.get("reason") == "already_bound":
         name = exc.details.get("name")
-        if isinstance(name, str) and re.fullmatch(r"[a-z0-9-]{1,32}", name):
+        if isinstance(name, str) and _AGENT.fullmatch(name):
             return f"It is already bound here; use as {name}."
     if exc.code == "identity_conflict" and exc.details.get("reason") == "join_reply_lost":
         name = recovery_fields(exc.code, exc.details).get("name")
