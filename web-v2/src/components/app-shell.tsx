@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { PHONE_QUERY } from "../app/use-narrow";
 import {
   CENTRE_MAX,
   CENTRE_MIN,
@@ -36,7 +37,7 @@ function useNarrow(): boolean {
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
     if (typeof matchMedia !== "function") return;
-    const media = matchMedia("(max-width: 1023px)");
+    const media = matchMedia(PHONE_QUERY);
     const apply = () => setNarrow(media.matches);
     apply();
     media.addEventListener("change", apply);
