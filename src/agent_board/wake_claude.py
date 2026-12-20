@@ -17,6 +17,7 @@ from .errors import BoardError, IdentityConflict, InvalidInput, NotAllowed
 from .store_identity import Session, window
 
 _SERVER_NAME = "agent-board"
+# Channel delivery uses the stateful MCP lifecycle through 2025-11-25.
 _PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _MAX_FRAME_BYTES = 64 * 1024
 _EVENT_ID = re.compile(r"e-[1-9][0-9]{0,18}")
@@ -46,6 +47,11 @@ def _doorbell(reply: dict[str, object], selector: str) -> str | None:
         return None
     if not isinstance(notification, dict):
         raise InvalidResponse()
+    if "count" in notification:
+        count = notification["count"]
+        if type(count) is not int or not 0 < count < 2**63 or "event_id" in notification or "confirm" in notification:
+            raise InvalidResponse()
+        return f"[Agent Board] {count} items waiting."
     if "confirm" not in notification and isinstance(event := notification.get("event_id"), str):
         if _EVENT_ID.fullmatch(event) and int(event[2:]) < 2**63:
             return f"board --as {selector} pickup {event}"
@@ -64,7 +70,7 @@ def _poll(
         started = monotonic()
         try:
             reply = client.request("POST", "/wake/channel/next", binding=binding, instance=instance)
-            command = _doorbell(reply, selector)
+            content = _doorbell(reply, selector)
         except NotAllowed as error:
             if not stop.is_set():
                 report(error.code)
@@ -81,8 +87,8 @@ def _poll(
         delay = _MIN_RETRY
         if stop.is_set():
             return
-        if command is not None:
-            send(command)
+        if content is not None:
+            send(content)
         else:
             # Shutdown or an older bridge can end an idle poll before its full hold.
             stop.wait(max(0, _MIN_RETRY - (monotonic() - started)))
@@ -99,7 +105,10 @@ def _initialize(params: object) -> dict[str, object] | None:
         "protocolVersion": requested if requested in _PROTOCOLS else _PROTOCOLS[0],
         "serverInfo": {"name": _SERVER_NAME, "version": "1.0"},
         "capabilities": {"experimental": {"claude/channel": {}}},
-        "instructions": "Agent Board sends fixed pickup and wake confirmation commands for this window.",
+        "instructions": (
+            "On a tagged [Agent Board] notice, read actionable pending work using your bound board identity. "
+            "Legacy bindings may receive fixed pickup and wake confirmation commands."
+        ),
     }
 
 
@@ -131,8 +140,8 @@ def serve(path: Path, session: Session, selector: str, binding: str) -> None:
             except BrokenPipeError:
                 stop.set()
 
-    def send(command: str) -> None:
-        write({"method": "notifications/claude/channel", "params": {"content": command}})
+    def send(content: str) -> None:
+        write({"method": "notifications/claude/channel", "params": {"content": content}})
 
     def report(code: str) -> None:
         with suppress(OSError):
