@@ -279,3 +279,19 @@ def test_wire_pending_keeps_the_foreground_listener_registered(http_board, monke
         posted = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": "Test finished."})
         result = listening.get(timeout=6)
     assert [entry["id"] for entry in result["entries"]] == [posted["id"]]
+
+
+def test_ordinary_pending_discovery_preserves_inbox_and_delivery_marks(board):
+    from agent_board.api import dispatch
+
+    store = board.store
+    session, _ = _setup(board)
+
+    def rows():
+        return (store._db.execute("SELECT * FROM inbox ORDER BY rowid").fetchall(),
+                store._db.execute("SELECT * FROM wake_dispatch ORDER BY agent,generation").fetchall())
+
+    before = rows()
+    result = dispatch(store, store.authenticate(session), "GET", "/pending", {})
+    assert result["entries"]
+    assert rows() == before
