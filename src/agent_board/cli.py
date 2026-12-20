@@ -21,7 +21,7 @@ from urllib.parse import quote
 from .cli_parser import parser as _parser, validate as _validate
 from .client import Client, InvalidResponse, StorageError, check_server_build
 from .errors import (
-    AttachmentTypeRefused, BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, TooLarge, WorktreeMismatch,
+    AttachmentTypeRefused, BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, NotGitRoot, TooLarge, WorktreeMismatch,
 )
 from .paths import LocalFiles, Paths, SavedClaim
 from .server import serve
@@ -919,6 +919,26 @@ def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
     return cli_review.review(session, args)
 
 
+def _serve_mcp(paths: Paths) -> int:
+    from .mcp_context import StdioClient, ToolContext
+    from .mcp_stdio import serve_stdio
+
+    cwd = str(Path.cwd())
+    kind = detect_window(os.environ).kind
+    adapter = StdioClient(paths)
+
+    def open_context() -> ToolContext:
+        try:
+            repo = Repository.inspect(cwd)
+        except NotGitRoot:
+            repo = None
+        return ToolContext(adapter, cwd, repo.root if repo else "", repo.git_dir if repo else "", kind,
+                           connection_id=adapter.connection_id)
+
+    serve_stdio(sys.stdin.buffer, sys.stdout.buffer, open_connection=open_context, close_connection=lambda _: adapter.close())
+    return 0
+
+
 def main() -> int:
     """Run the installed board command and return its process exit status."""
     for stream in (sys.stdout, sys.stderr):
@@ -929,6 +949,8 @@ def main() -> int:
     _validate(parser, args)
     output = _Output(args.json)
     try:
+        if args.command == "mcp":
+            return _serve_mcp(Paths())
         with check_server_build():
             return cast(int, getattr(args, "execute_local", _execute)(args, Paths(), output))
     except KeyboardInterrupt:

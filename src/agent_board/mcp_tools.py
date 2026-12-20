@@ -8,7 +8,7 @@ from typing import Any
 
 from .cli_errors import fix_line
 from .client import InvalidResponse
-from .errors import BoardError, Busy, IdentityConflict, InvalidInput, NoSession, SessionLost, error_reason, recovery_fields
+from .errors import BoardError, Busy, IdentityConflict, InvalidInput, NoSession, NotGitRoot, SessionLost, error_reason, recovery_fields
 from .mcp_context import OPERATION_KEY_PATTERN, Binding, ToolContext, session_from, text
 from .store_identity import window
 from .window import KindMismatch
@@ -159,7 +159,8 @@ def _waiting(ctx: ToolContext, binding: Binding | None, pending: list[_Row] | No
 
 def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
     mode, kind = text(args, "mode"), text(args, "kind")
-    key = ctx.operation_key(args)
+    if not ctx.repo:
+        raise NotGitRoot()
     if mode not in _JOIN_MODES:
         raise InvalidInput()
     required, optional = _JOIN_MODES[mode]
@@ -191,6 +192,7 @@ def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
             if mode == "helper":
                 proof = ctx.resolve(args.get("as")).session
                 fields["helper"] = True
+        key = ctx.operation_key(args)
         try:
             result = ctx.client.request(proof, "POST", "/join", fields, op_key=key)
         except BoardError as exc:

@@ -1,12 +1,15 @@
 """Connection-local identity and transport contract for board tools."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import re
 import secrets
 from threading import RLock
+from time import monotonic
 from typing import Protocol
 
-from .client import InvalidResponse
+from .client import Client, InvalidResponse
+from .paths import Paths
 from .errors import IdentityConflict, InvalidInput
 from .store_identity import Session, window
 
@@ -20,6 +23,47 @@ class BoardClient(Protocol):
                 *, op_key: str | None = None) -> dict[str, object]: ...
     def load(self, name: str, handle: str) -> Session: ...
     def save(self, session: Session) -> None: ...
+
+
+_MCP_JOIN_SECONDS = 30
+
+
+class StdioClient:
+    """One lazily opened board connection shared by the stdio worker threads."""
+
+    def __init__(self, paths: Paths) -> None:
+        self._paths = paths
+        self._proof: str | None = None
+        self._lock = RLock()
+
+    def _connection(self) -> str:
+        with self._lock:
+            if self._proof is None:
+                self._proof = Client(self._paths.socket).open_connection()
+            return self._proof
+
+    def connection_id(self) -> str:
+        return self._connection().partition(".")[0]
+
+    def request(self, session: Session | None, method: str, path: str, fields: dict[str, object],
+                *, op_key: str | None = None) -> dict[str, object]:
+        deadline = monotonic() + _MCP_JOIN_SECONDS if path == "/join" else None
+        if op_key is not None:
+            fields = {**fields, "op_key": op_key}
+        client = Client(self._paths.socket, session, connection=self._connection())
+        return client.request(method, path, deadline=deadline, **fields)
+
+    def load(self, name: str, handle: str) -> Session:
+        return self._paths.read_session(f"{name}@{handle}")
+
+    def save(self, session: Session) -> None:
+        self._paths.save_session(session)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._proof is not None:
+                Client(self._paths.socket, connection=self._proof).close_connection()
+                self._proof = None
 
 
 @dataclass(frozen=True)
@@ -42,14 +86,14 @@ class ToolContext:
     repo: str
     git_dir: str
     host_kind: str | None
-    connection_id: str = field(default_factory=lambda: "c-" + secrets.token_hex(6))
+    connection_id: str | Callable[[], str] = field(default_factory=lambda: "c-" + secrets.token_hex(6))
     bindings: dict[str, Binding] = field(default_factory=dict, init=False)
     enrollment: RLock = field(default_factory=RLock, init=False)
 
     map_lock: RLock = field(default_factory=RLock, init=False)
 
     def __post_init__(self) -> None:
-        if not re.fullmatch(r"c-[0-9a-f]{12}", self.connection_id):
+        if isinstance(self.connection_id, str) and not re.fullmatch(r"c-[0-9a-f]{12}", self.connection_id):
             raise InvalidInput()
 
     def operation_key(self, args: dict[str, object]) -> str:
@@ -61,7 +105,8 @@ class ToolContext:
             key = supplied
         else:
             key = secrets.token_hex(16)
-        return f"{self.connection_id}:{key}"
+        prefix = self.connection_id() if callable(self.connection_id) else self.connection_id
+        return f"{prefix}:{key}"
 
     def resolve(self, name: object) -> Binding:
         """Resolve an explicit public alias without consulting local session files."""
