@@ -437,13 +437,18 @@ def test_channel_rechecks_live_attempt_and_exact_generation_before_delivery(queu
 def test_approved_binding_can_offer_existing_duties_and_resume_a_paused_pair(queue):
     db, clock, _ = queue
 
-    def duties(_db, _agent, _channel, *, after, limit):
-        return [number for number in (2, 3, 4) if number > after][:limit]
+    calls = []
+
+    def latest(_db, agent, channel, *, after):
+        calls.append((agent, channel, after))
+        return 4 if after < 4 else None
 
     with db:
-        assert dispatch.offer_pending(db, _BINDING, clock.now(), duties)
+        assert dispatch.offer_pending(db, _BINDING, clock.now(), latest)
+        assert calls == [(_AGENT, "general", 0)]
         assert _row(db)["newest_event_id"] == 4
-        assert not dispatch.offer_pending(db, _BINDING, clock.now(), duties)
+        assert not dispatch.offer_pending(db, _BINDING, clock.now(), latest)
+        assert calls == [(_AGENT, "general", 0), (_AGENT, "general", 4)]
         assert dispatch.receipt(db, _AGENT, _HANDLE, 4, clock.now())
         db.executemany("INSERT INTO agents(name,kind,channels) VALUES (?,'codex','[\"general\"]')", [("other",), ("third",)])
         db.execute("UPDATE events SET author='other' WHERE id=5")

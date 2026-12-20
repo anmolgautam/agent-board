@@ -28,6 +28,12 @@ class DutyQuery(Protocol):
     def __call__(self, db: sqlite3.Connection, actor: str, channel: str, *, after: int, limit: int) -> list[int]: ...
 
 
+class DutyLatest(Protocol):
+    """Read the newest current wake duty in one channel without side effects."""
+
+    def __call__(self, db: sqlite3.Connection, actor: str, channel: str, *, after: int) -> int | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class BindingKey:
     """A coordinator and one approved binding generation."""
@@ -498,9 +504,15 @@ def channel_notice_current(
     ).fetchone() is not None
 
 
-def offer_pending(db: sqlite3.Connection, key: BindingKey, now: float, duties: DutyQuery) -> bool:
-    """Offer existing unnotified work when a newly verified binding becomes ready."""
-    return _offer_pending(db, key, now, duties, lambda _: True)
+def offer_pending(db: sqlite3.Connection, key: BindingKey, now: float, latest: DutyLatest) -> bool:
+    """Offer existing unnotified work using one newest-duty lookup at verification."""
+    target = binding(db, key, now)
+    if target is None:
+        return False
+    row = _pending(db, key)
+    after = (row["newest_event_id"] or 0) if row is not None else 0
+    newest = latest(db, key.agent, target.channel, after=after)
+    return newest is not None and mark(db, key, newest, now)
 
 
 def _offer_pending(
