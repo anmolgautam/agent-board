@@ -198,23 +198,22 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
     if not isinstance(helper, bool):
         raise InvalidInput()
     fields = _Fields({key: value for key, value in values.items() if key != "helper"},
-                     required=("kind",), optional=("name", "channels", "resume", "cwd", "team", "repo", "git_dir", "tool", "role", "focus"),
+                     required=("kind",),
+                     optional=("name", "channels", "resume", "cwd", "team", "repo", "git_dir", "tool", "role", "focus", "codex_thread"),
                      arrays=("channels",))
     kind, name = fields.text("kind"), fields.optional("name")
     if name is not None and "resume" in values:
         name = canonical_name(name)
     kind = canonical_kind(kind)
+    codex_thread = fields.optional("codex_thread")
     if "resume" in values:
         if (proof is None or (name, fields.text("resume")) != (proof.name, proof.handle)
-                or values.keys() != {"name", "kind", "resume", "cwd"} or fields.optional("cwd") is None):
+                or values.keys() - {"codex_thread"} != {"name", "kind", "resume", "cwd"} or fields.optional("cwd") is None):
             raise InvalidInput()
         with arm_op_key(op_key):
-            if recover:
-                session = store.recover(proof, kind, cwd=fields.text("cwd"), observed=observed)
-            else:
-                session = store.resume(proof, kind, cwd=fields.text("cwd"))
+            session = store.resume_join(proof, kind, cwd=fields.text("cwd"), codex_thread=codex_thread, recover=recover, observed=observed)
     else:
-        if (proof is not None) != helper or "cwd" in values:
+        if (proof is not None) != helper or "cwd" in values or (helper and "codex_thread" in values):
             raise InvalidInput()
         repo = _repository(fields)
         policy = JoinName("helper" if helper else "builder", fields.optional("role"), fields.optional("focus"))
@@ -222,7 +221,7 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
         with arm_op_key(op_key):
             session = store.join_named(policy, name, kind, tool=tool, parent=proof, repository=repo,
                                        channels=fields.array("channels") if "channels" in values else None,
-                                       team=fields.optional("team"))
+                                       team=fields.optional("team"), codex_thread=codex_thread)
     return asdict(session)
 
 

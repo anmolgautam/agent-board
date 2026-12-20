@@ -9,7 +9,7 @@ from typing import Any
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
     "invalid_input": ("vague_name", "connection_unknown", "op_key_reused", "op_key_with_attachments"),
     "busy": ("limit_reached",),
-    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost"),
+    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned"),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
     "not_allowed": ("not_lead", "same_builder", "other_worktree", "reviewer_kind",
@@ -286,6 +286,12 @@ class IdentityConflict(BoardError):
     """Two different window identities were selected."""
 
     code = "identity_conflict"
+
+
+class UnsafeHostMode(BoardError):
+    """The host explicitly reported a mode without the required sandbox."""
+
+    code = "unsafe_host_mode"
 
 
 class SchemaOld(BoardError):
