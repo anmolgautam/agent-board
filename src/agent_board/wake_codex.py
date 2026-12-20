@@ -20,7 +20,8 @@ _THREAD_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _NONCE = re.compile(r"w-[0-9a-f]{16}")
 _HANDSHAKE = "Agent Board: to confirm wake for this window run: board wake confirm {nonce}"
 _MESSAGE = "Agent Board: pick up e-{number}. Run: board pickup e-{number}"
-_MAX_EVENT_NUMBER = (1 << 63) - 1
+_DOORBELL = "[Agent Board] {count} items waiting."
+_MAX_SQLITE_INTEGER = (1 << 63) - 1
 _MAX_CONFIG_BYTES = 4096
 _VERSION_BYTES = 96
 _VERSION_TIMEOUT = 2.0
@@ -36,6 +37,16 @@ class WakeJob:
     """An eligible wake and the owner-configured path file and private working directory."""
 
     event_number: int
+    thread_id: str = field(repr=False)
+    codex_path_file: Path = field(repr=False)
+    cwd: Path = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class DoorbellJob:
+    """A queued notice for one approved, already-open Codex thread."""
+
+    item_count: int
     thread_id: str = field(repr=False)
     codex_path_file: Path = field(repr=False)
     cwd: Path = field(repr=False)
@@ -218,7 +229,7 @@ def probe_codex_version(
 
 
 def run_wake(
-    job: WakeJob | HandshakeJob, *, runner: Callable[..., subprocess.CompletedProcess[bytes]] = _run_group,
+    job: WakeJob | HandshakeJob | DoorbellJob, *, runner: Callable[..., subprocess.CompletedProcess[bytes]] = _run_group,
     clock: Callable[[], float] = monotonic, timeout: float = 20.0,
 ) -> WakeResult:
     """Dispatch one validated wake with a bounded timeout and silent child output."""
@@ -226,8 +237,12 @@ def run_wake(
         if not isinstance(job.nonce, str) or not _NONCE.fullmatch(job.nonce):
             raise InvalidInput("Expected a canonical handshake code")
         message = _HANDSHAKE.format(nonce=job.nonce)
+    elif isinstance(job, DoorbellJob):
+        if type(job.item_count) is not int or not 1 <= job.item_count <= _MAX_SQLITE_INTEGER:
+            raise InvalidInput("Expected a positive item count")
+        message = _DOORBELL.format(count=job.item_count)
     else:
-        if type(job.event_number) is not int or not 1 <= job.event_number <= _MAX_EVENT_NUMBER:
+        if type(job.event_number) is not int or not 1 <= job.event_number <= _MAX_SQLITE_INTEGER:
             raise InvalidInput("Expected a positive event number")
         message = _MESSAGE.format(number=job.event_number)
     if not isinstance(job.thread_id, str) or not _THREAD_ID.fullmatch(job.thread_id):
@@ -239,7 +254,10 @@ def run_wake(
     executable = _trusted_executable(configured) if configured is not None else None
     if executable is None or configured is None:
         return WakeResult("unavailable", None, clock() - started)
-    argv = [str(executable), "queue", "--thread", job.thread_id, "--resume", "--message", message]
+    argv = [str(executable), "queue", "--thread", job.thread_id]
+    if not isinstance(job, DoorbellJob):
+        argv.append("--resume")
+    argv.extend(("--message", message))
     try:
         env = _launch_env(configured, executable)
         if env is None:
