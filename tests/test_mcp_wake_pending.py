@@ -11,6 +11,7 @@ from test_mcp_tools import Fake, run
 class WakeBoard(Fake):
     def __init__(self):
         super().__init__()
+        self.receipt = {}
         self.helper_fields = {
             "helper_duties": [{"agent": "claude-helper", "helper_unavailable": True, "session": "private-window"}],
             "helper_duties_more": 2,
@@ -21,7 +22,7 @@ class WakeBoard(Fake):
             self.calls.append((session, method, path, fields, op_key))
             return {"entries": [{"id": "e-2", "type": "post", "task_id": "T1", "data": {"text": "thread prose"},
                                  **self.helper_fields}],
-                    "next_after": "e-2"}
+                    "next_after": "e-2", **self.receipt}
         if path in {"/wake", "/wake/disable"}:
             self.calls.append((session, method, path, fields, op_key))
             if path == "/wake":
@@ -105,3 +106,10 @@ def test_wake_show_and_disable_are_self_scoped(bound_context, tool, method, path
     before = list(bound_context.client.calls)
     invalid = run(bound_context, tool, **{"as": "codex-builder", "agent": "claude-builder"})
     assert invalid["error"] == "invalid_input" and bound_context.client.calls == before
+
+
+@pytest.mark.parametrize("status", ["binding_unavailable", "unbound"])
+def test_pending_keeps_the_read_only_receipt_reason(bound_context, status):
+    bound_context.client.receipt = {"receipt_status": status}
+    output = run(bound_context, "pending", **{"as": "codex-builder"})
+    assert output["data"]["receipt_status"] == status

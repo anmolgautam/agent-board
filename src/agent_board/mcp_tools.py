@@ -163,7 +163,10 @@ def _wake_pending(ctx: ToolContext, binding: Binding, args: _Row) -> _Row:
         fields["after"] = _id(args["after"], _EVENT)
     reply = ctx.client.request(binding.session, "GET", "/pending", fields)
     entries = [_wake_entry(row) for row in _rows(reply.get("entries"))[:size]]
-    return {"entries": entries, **_only(reply, "next_after")}
+    status = reply.get("receipt_status")
+    if status is not None and status not in ("unbound", "binding_unavailable"):
+        raise InvalidResponse()
+    return {"entries": entries, **_only(reply, "next_after receipt_status")}
 
 
 def _wake_entry(row: _Row) -> _Row:
