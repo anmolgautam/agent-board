@@ -23,6 +23,22 @@ def test_wake_page_skips_mentions_without_starving_questions(board):
                              (REVIEWER, int(mention.id[2:]))).fetchone()[0] is None
 
 
+def test_pending_snapshot_does_not_expire_an_overdue_claim(board):
+    store = board.store
+    task, _ = board.start()
+    ask = store.ask(BUILDER, task, REVIEWER, "Still pending?")
+    before = store._db.execute("SELECT count(*) FROM events").fetchone()[0]
+    board.clock.advance(600)
+
+    assert [event.id for event in store_actions.pending_snapshot(store, REVIEWER)] == [ask.id]
+    assert store._db.execute("SELECT count(*) FROM events").fetchone()[0] == before
+    assert store._db.execute("SELECT state FROM tasks WHERE id=?", (int(task[1:]),)).fetchone()[0] == "building"
+
+    store_actions.pending_actions(store, REVIEWER)
+    assert store._db.execute("SELECT count(*) FROM events").fetchone()[0] > before
+    assert store._db.execute("SELECT state FROM tasks WHERE id=?", (int(task[1:]),)).fetchone()[0] == "stale"
+
+
 def test_verdict_reaches_builder_and_lead_until_each_acknowledges(board):
     from conftest import COORDINATOR
 

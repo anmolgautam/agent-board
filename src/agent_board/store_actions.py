@@ -442,6 +442,11 @@ def wake_parent_duties(
 def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | None = None, limit: int = MAX_PAGE_SIZE) -> list[Event]:
     """Return the oldest outstanding duties in the caller's current membership, optionally narrowed."""
     store.expire_due()
+    return pending_snapshot(store, actor, channel_ids, limit)
+
+
+def pending_snapshot(store: "Store", actor: str, channel_ids: Sequence[str] | None = None, limit: int = MAX_PAGE_SIZE) -> list[Event]:
+    """Read the pending projection without expiring claims or writing inbox state."""
     with store._read():
         params = _params(store, actor, channel_ids, limit)
         return store._events(_actions(store._db, params))
