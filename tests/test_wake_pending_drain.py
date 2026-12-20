@@ -132,3 +132,29 @@ def test_seven_day_lease_renews_only_for_the_live_window_before_expiry(board):
         assert binding_generation(store._db, session.name, CHANNEL, 999 + 7 * 86400 + 1) is None
         store_wake.renew_binding_lease(store._db, session.name, session.handle, 999 + 7 * 86400 + 1)
         assert binding_generation(store._db, session.name, CHANNEL, 999 + 7 * 86400 + 2) is None
+
+
+def test_owner_resume_changes_only_named_pair_on_one_task(board):
+    from agent_board import store_wake_resume
+    from agent_board.errors import NotAllowed, InvalidTransition
+    from conftest import COORDINATOR, REVIEWER
+
+    store = board.store
+    task = board.create()
+    tid = int(task[1:])
+    with store._write():
+        for peer in (COORDINATOR, REVIEWER):
+            lo, hi = sorted((peer, BUILDER))
+            store._db.execute("""INSERT INTO wake_dispatch_pauses(thread_id,agent_low,agent_high,window_started_at,
+                              send_count,last_sender,paused_at) VALUES (?,?,?,1,10,?,10)""", (tid,lo,hi,lo))
+    args = {"task": task, "first": BUILDER, "second": COORDINATOR}
+    with pytest.raises(NotAllowed):
+        store_wake_resume.resume(store, BUILDER, args)
+    with pytest.raises(InvalidTransition):
+        store_wake_resume.resume(store, "owner", {**args, "first": REVIEWER})
+    reply = store_wake_resume.resume(store, "owner", args)
+    assert reply["resumed"] is True
+    assert [tuple(r) for r in store._db.execute("SELECT agent_low,agent_high FROM wake_dispatch_pauses")] == [
+        tuple(sorted((BUILDER, REVIEWER)))]
+    events = store.read_thread(COORDINATOR, task, snapshot=True)
+    assert events[-1].author == "owner"
