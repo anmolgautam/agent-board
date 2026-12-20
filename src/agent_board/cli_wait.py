@@ -28,7 +28,7 @@ from .store_identity import canonical_name, window
 if TYPE_CHECKING:
     from .cli import _Output, _Session
 
-COMMANDS = frozenset({"wait", "listen", "ack", "pickup", "whoami"})
+COMMANDS = frozenset({"wait", "listen", "ack", "pickup", "whoami", "pending"})
 EXIT_TIMEOUT = 1
 EXIT_ERROR = 3
 EXIT_REPLACED = 4
@@ -53,6 +53,16 @@ def dispatch(args: Namespace, session: _Session, output: _Output) -> int:
     """Run one of ``COMMANDS`` for the selected window and return its exit status."""
     if args.command in {"ack", "pickup"}:
         return cli_ack.run(args, session.client, output)
+    if args.command == "pending":
+        page = session.client.request("GET", "/pending", mode="wake", after=args.after, limit=args.limit)
+        text, _ = render(page, directed=True)
+        lines = [text or "No pending actions."]
+        if page.get("next_after"):
+            lines.append(f"Continue with board pending --after {page['next_after']}")
+        if page.get("receipt_status"):
+            lines.append(f"Wake receipt: {page['receipt_status']}")
+        output.show(page, "\n".join(lines))
+        return 0
     if args.command == "whoami":
         return whoami(session, output)
     total = float(args.timeout_total if args.command == "wait" else args.timeout)

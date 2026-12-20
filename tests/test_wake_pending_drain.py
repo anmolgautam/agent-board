@@ -81,3 +81,38 @@ def test_unavailable_binding_reads_without_receipt(board):
     assert pages[0]["receipt_status"] == "binding_unavailable"
     assert [r["id"] for r in pages[0]["entries"]] == [f"e-{n}" for n in ids]
     assert store._db.execute("SELECT received_event_id FROM wake_dispatch").fetchone()[0] is None
+
+
+def test_full_fifty_item_page_advertises_continuation(board):
+    session, ids = _setup(board)
+    for batch in range(5):
+        task = board.create()
+        for index in range(10):
+            latest = board.store.ask(BUILDER, task, session.name, f"Item {batch}/{index}?")
+    with board.store._write():
+        board.store._db.execute("UPDATE wake_dispatch SET newest_event_id=?", (int(latest.id[2:]),))
+    pages = []
+    def send(payload):
+        pages.append(payload)
+        return True
+    server_wait.drain_pending(board.store, session, {"mode": "wake"}, send)
+    assert len(pages[0]["entries"]) == 50
+    assert pages[0]["next_after"] == pages[0]["entries"][-1]["id"]
+
+
+def test_cli_pending_passes_the_cursor_without_registering_a_wait():
+    from argparse import Namespace
+    from types import SimpleNamespace
+    from agent_board import cli_wait
+
+    calls = []
+    shown = []
+    class Client:
+        def request(self, method, path, **fields):
+            calls.append((method, path, fields))
+            return {"entries": [], "next_after": None, "receipt_status": "unbound"}
+
+    cli_wait.dispatch(Namespace(command="pending", limit=21, after="e-7"), SimpleNamespace(client=Client()),
+                      SimpleNamespace(show=lambda payload, text: shown.append((payload, text))))
+    assert calls == [("GET", "/pending", {"mode": "wake", "after": "e-7", "limit": 21})]
+    assert "unbound" in shown[0][1]

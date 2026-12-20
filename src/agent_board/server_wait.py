@@ -253,11 +253,13 @@ def drain_pending(
         if generation and after is not None and after != previous:
             raise InvalidInput("Cursor does not match this session's received page", reason="invalid_cursor")
         start = after if after is not None else previous
-        ids = store_actions.wake_duty_ids(store._db, agent.name, channel, after=start, limit=limit + 1)
-        page_ids = ids[:limit]
+        page_ids = store_actions.wake_duty_ids(store._db, agent.name, channel, after=start, limit=limit)
+        more = len(page_ids) == limit and bool(
+            store_actions.wake_duty_ids(store._db, agent.name, channel, after=page_ids[-1], limit=1)
+        )
         entries = store._events(page_ids)
     payload = api_pickup.wait_payload(store, agent.name, entries, actions=True)
-    payload["next_after"] = entries[-1].id if len(ids) > limit else None
+    payload["next_after"] = entries[-1].id if more else None
     if not generation:
         payload["receipt_status"] = "unbound" if generation == 0 else "binding_unavailable"
     if not send(payload) or not generation or not page_ids or dispatch is None:
