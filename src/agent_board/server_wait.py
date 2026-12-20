@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from itertools import batched
 import json
 import math
@@ -255,18 +255,22 @@ def drain_pending(
         if generation and after is not None and after != previous:
             raise InvalidInput("Cursor does not match this session's received page", reason="invalid_cursor")
         start = after if after is not None else previous
-        page_ids = store_actions.wake_duty_ids(store._db, agent.name, channel, after=start, limit=limit)
-        more = len(page_ids) == limit and bool(
-            store_actions.wake_duty_ids(store._db, agent.name, channel, after=page_ids[-1], limit=1)
+        page_ids = store_actions.wake_duty_ids(
+            store._db, agent.name, channel, after=start, limit=limit, include_parent_duties=bool(generation),
         )
+        more = len(page_ids) == limit and bool(store_actions.wake_duty_ids(
+            store._db, agent.name, channel, after=page_ids[-1], limit=1, include_parent_duties=bool(generation),
+        ))
         entries = store._events(page_ids)
-        helpers = store_actions.wake_parent_duties(store._db, agent.name, channel, page_ids)
-    payload = api_pickup.wait_payload(store, agent.name, entries, actions=True)
-    rows = cast(list[dict[str, object]], payload["entries"])
-    for event_id, entry in zip(page_ids, rows, strict=True):
+        helpers = store_actions.wake_parent_duties(store._db, agent.name, channel, page_ids) if generation else {}
+    rows = []
+    for event_id, event in zip(page_ids, entries, strict=True):
+        entry = asdict(event)
+        entry["delivery"] = "action"
         if event_id in helpers:
-            entry["helper_duties"] = helpers[event_id]
-    payload["next_after"] = entries[-1].id if more else None
+            entry.update(helpers[event_id])
+        rows.append(entry)
+    payload: dict[str, object] = {"entries": rows, "next_after": entries[-1].id if more else None}
     if not generation:
         payload["receipt_status"] = "unbound" if generation == 0 else "binding_unavailable"
     if not send(payload) or not generation or not page_ids or dispatch is None:
