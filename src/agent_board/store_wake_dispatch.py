@@ -1,6 +1,6 @@
 """Store doorbell marks and transitions inside the caller's write transaction."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 import sqlite3
 from typing import Literal, Protocol
@@ -447,3 +447,65 @@ def _allow_event(db: sqlite3.Connection, key: BindingKey, event_id: int, now: fl
         (thread_id, event_id),
     ).fetchone()
     return record_send(db, thread_id, row["author"], key.agent, transition["id"] if transition else None, now)
+
+
+
+def channel_notice_current(
+    db: sqlite3.Connection, attempt_id: int, key: BindingKey, handle: str, thread: str, now: float,
+) -> bool:
+    """Check a registered connector and its durable attempt immediately before a channel write."""
+    target = binding(db, key, now)
+    if target is None or (target.method, target.handle, target.thread) != ("claude_channel", handle, thread):
+        return False
+    return db.execute(
+        """
+        SELECT 1 FROM wake_dispatch_attempts a
+        JOIN wake_dispatch d ON (d.agent,d.generation)=(a.agent,a.generation)
+        WHERE a.id=? AND a.agent=? AND a.generation=? AND a.state='dispatching'
+          AND d.state='dispatching' AND d.lease_until>?
+        """,
+        (attempt_id, key.agent, key.generation, now),
+    ).fetchone() is not None
+
+
+def offer_pending(db: sqlite3.Connection, key: BindingKey, now: float, duties: DutyQuery) -> bool:
+    """Offer existing unnotified work when a newly verified binding becomes ready."""
+    return _offer_pending(db, key, now, duties, lambda _: True)
+
+
+def _offer_pending(
+    db: sqlite3.Connection, key: BindingKey, now: float, duties: DutyQuery, matches: Callable[[int], bool],
+) -> bool:
+    target = binding(db, key, now)
+    if target is None:
+        return False
+    row = _pending(db, key)
+    cursor = (row["newest_event_id"] or 0) if row is not None else 0
+    highest = None
+    while True:
+        page = duties(db, key.agent, target.channel, after=cursor, limit=MAX_PAGE_SIZE)
+        for event_id in page:
+            if matches(event_id):
+                highest = event_id
+        if len(page) < MAX_PAGE_SIZE:
+            break
+        cursor = page[-1]
+    return highest is not None and mark(db, key, highest, now)
+
+
+def resume_pair(db: sqlite3.Connection, thread_id: int, first: str, second: str, now: float, duties: DutyQuery) -> bool:
+    """Resume an authorized pair and reconsider its held duties on this thread."""
+    if not clear_pause(db, thread_id, first, second):
+        return False
+    for sender, recipient in ((first, second), (second, first)):
+        row = db.execute("SELECT generation FROM wake_targets WHERE agent=? AND generation>0", (recipient,)).fetchone()
+        if row is None:
+            continue
+
+        def matches(event_id: int, author: str = sender) -> bool:
+            return db.execute(
+                "SELECT 1 FROM events WHERE id=? AND thread_id=? AND author=?", (event_id, thread_id, author),
+            ).fetchone() is not None
+
+        _offer_pending(db, BindingKey(recipient, row["generation"]), now, duties, matches)
+    return True

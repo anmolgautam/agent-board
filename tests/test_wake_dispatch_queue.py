@@ -401,3 +401,57 @@ def test_runtime_sends_only_current_duties_and_keeps_transport_separate_from_rec
     finally:
         runtime.stop()
         store.close()
+
+
+def test_channel_doorbell_payload_hides_attempt_and_generation():
+    from agent_board.errors import InvalidInput
+    from agent_board.wake_channel_registry import ChannelNotice
+
+    notice = ChannelNotice(42, count=3, generation=4)
+    assert notice.payload() == {"count": 3}
+    for values in ({"count": 3}, {"count": True, "generation": 4}, {"count": 3, "generation": 4, "event_number": 1}):
+        with pytest.raises(InvalidInput):
+            ChannelNotice(42, **values)
+
+
+def test_channel_rechecks_live_attempt_and_exact_generation_before_delivery(queue):
+    db, clock, _path = queue
+    with db:
+        db.execute("UPDATE wake_targets SET method='claude_channel' WHERE agent=?", (_AGENT,))
+        dispatch.mark(db, _BINDING, 1, clock.now())
+        clock.advance(2)
+        job = dispatch.begin(db, _BINDING, clock.now())
+        assert job is not None
+        accepts = dispatch.channel_notice_current
+        args = (db, job.attempt_id, _BINDING, _HANDLE, job.binding.thread, clock.now())
+        assert accepts(*args)
+        assert not accepts(db, job.attempt_id, dispatch.BindingKey(_AGENT, 2), _HANDLE, job.binding.thread, clock.now())
+        assert not accepts(db, job.attempt_id, _BINDING, "wrong-handle", job.binding.thread, clock.now())
+        db.execute("UPDATE wake_targets SET state='off' WHERE agent=?", (_AGENT,))
+        assert not accepts(*args)
+
+
+def test_approved_binding_can_offer_existing_duties_and_resume_a_paused_pair(queue):
+    db, clock, _ = queue
+
+    def duties(_db, _agent, _channel, *, after, limit):
+        return [number for number in (2, 3, 4) if number > after][:limit]
+
+    with db:
+        assert dispatch.offer_pending(db, _BINDING, clock.now(), duties)
+        assert _row(db)["newest_event_id"] == 4
+        assert not dispatch.offer_pending(db, _BINDING, clock.now(), duties)
+        assert dispatch.receipt(db, _AGENT, _HANDLE, 4, clock.now())
+        db.executemany("INSERT INTO agents(name,kind,channels) VALUES (?,'codex','[\"general\"]')", [("other",), ("third",)])
+        db.execute("UPDATE events SET author='other' WHERE id=5")
+        db.execute("UPDATE events SET author='third' WHERE id=6")
+        for index in range(10):
+            sender, recipient = ("other", _AGENT) if index % 2 == 0 else (_AGENT, "other")
+            dispatch.record_send(db, 1, sender, recipient, 1, clock.now())
+
+        def held(_db, _agent, _channel, *, after, limit):
+            return [number for number in (5, 6) if number > after][:limit]
+
+        assert not dispatch.resume_pair(db, 1, _AGENT, "third", clock.now(), held)
+        assert dispatch.resume_pair(db, 1, "other", _AGENT, clock.now(), held)
+        assert (_row(db)["state"], _row(db)["newest_event_id"]) == ("queued", 5)

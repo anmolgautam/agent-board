@@ -16,22 +16,31 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 @dataclass(frozen=True, slots=True, repr=False)
 class ChannelNotice:
-    """The only two forms of content that can cross the channel."""
+    """A persisted attempt with one permitted channel payload."""
 
     attempt_id: int
     event_number: int | None = None
     nonce: str | None = None
+    count: int | None = None
+    generation: int | None = None
 
     def __post_init__(self) -> None:
-        if (self.event_number is None) == (self.nonce is None):
+        if sum(value is not None for value in (self.event_number, self.nonce, self.count)) != 1:
             raise InvalidInput()
+        if (self.count is None) != (self.generation is None):
+            raise InvalidInput()
+        for value in (self.count, self.generation):
+            if value is not None and (type(value) is not int or not 1 <= value < 1 << 63):
+                raise InvalidInput()
         if self.event_number is not None and (type(self.event_number) is not int or self.event_number < 1):
             raise InvalidInput()
         if self.nonce is not None and not re.fullmatch(r"w-[0-9a-f]{16}", self.nonce):
             raise InvalidInput()
 
-    def payload(self) -> dict[str, str]:
-        """Return a fixed-shape event reference or one-use handshake."""
+    def payload(self) -> dict[str, str | int]:
+        """Return only a tagged count, legacy event reference or one-use handshake payload."""
+        if self.count is not None:
+            return {"count": self.count}
         if self.nonce is not None:
             return {"confirm": self.nonce}
         return {"event_id": f"e-{self.event_number}"}
