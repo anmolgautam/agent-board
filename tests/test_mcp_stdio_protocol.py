@@ -135,14 +135,28 @@ def test_invalid_tool_call_params_are_rejected_before_dispatch(monkeypatch, para
     assert replies[42]["error"]["code"] == -32602
 
 
-def test_exact_input_cap_is_accepted_and_oversized_frame_ends_stream():
+@pytest.mark.parametrize("multiple_chunks", [False, True], ids=["one-extra-byte", "multiple-chunks"])
+def test_oversized_frame_is_discarded_and_next_frame_is_served(multiple_chunks):
+    class BoundedInput(BytesIO):
+        def readline(self, size: int = -1) -> bytes:
+            assert 1 <= size <= _INPUT_CAP + 1
+            return super().readline(size)
+
     frame = _frame("ping", "at-cap").rstrip(b"\n")
     frame += b" " * (_INPUT_CAP - len(frame) - 1) + b"\n"
-    oversized = b" " + frame
-    replies = _replies(_serve(frame + oversized + _frame("ping", "after-limit")))
+    if multiple_chunks:
+        # The final chunk looks like a request but belongs to the oversized frame.
+        oversized = b"x" * (2 * (_INPUT_CAP + 1)) + _frame("ping", "discarded-tail")
+    else:
+        oversized = b" " + frame
+    stdin = BoundedInput(_initialize() + frame + oversized + _frame("ping", "after-limit"))
+    stdout = BytesIO()
+    mcp_stdio.serve_stdio(stdin, stdout, open_connection=lambda: _CONTEXT, close_connection=lambda _: None)
+    replies = _replies(stdout.getvalue())
     assert replies["at-cap"]["result"] == {}
     assert replies[None]["error"]["code"] == -32700
-    assert "after-limit" not in replies
+    assert "discarded-tail" not in replies
+    assert replies["after-limit"]["result"] == {}
 
 
 def test_missing_final_newline_is_a_parse_error():

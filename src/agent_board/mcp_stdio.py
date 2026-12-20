@@ -108,8 +108,11 @@ def serve_stdio(
     try:
         while frame := stdin.readline(_MAX_FRAME_BYTES + 1):
             if len(frame) > _MAX_FRAME_BYTES or not frame.endswith(b"\n"):
+                # Discard chunks of this line without parsing its tail as a request.
+                while frame and not frame.endswith(b"\n"):
+                    frame = stdin.readline(_MAX_FRAME_BYTES + 1)
                 send(_error(-32700, "Parse error"))
-                break
+                continue
             try:
                 message = json.loads(frame.decode("utf-8"), parse_constant=_invalid_number)
             except (ValueError, RecursionError):
