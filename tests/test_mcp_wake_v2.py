@@ -2,16 +2,17 @@
 
 import io
 import json
+import re
 import sys
 
 import pytest
 
 from agent_board import cli, mcp_stdio
-from agent_board.errors import IdentityConflict, NotAllowed
+from agent_board.errors import IdentityConflict, InvalidInput, NotAllowed, TooLarge
 from agent_board.mcp_context import Binding, ToolContext
 from agent_board.mcp_tools import tool_descriptors
 from agent_board.paths import Paths
-from agent_board.store_common import MAX_PAGE_SIZE, _check_sequence, _id_number
+from agent_board.store_common import MAX_PAGE_SIZE, MAX_QUESTION_BYTES
 from agent_board.store_identity import Session
 from agent_board.window import WindowInfo
 from test_mcp_tools import Fake, run
@@ -25,6 +26,8 @@ ORIGINAL = Session(ACTOR, "123456789abc", "existing-proof")
 SECOND = Session(PEER, "223456789abc", "peer-proof")
 LEAD = Session("codex-lead", "323456789abc", "lead-proof")
 REPLACEMENT = Session(ACTOR, "987654321abc", "replacement-proof")
+NEW_JOIN = {"mode": "new", "kind": "codex", "channel": "demo", "role": "builder"}
+RESUME_JOIN = {"mode": "resume", "kind": "codex", "name": ACTOR, "handle": ORIGINAL.handle}
 # Provisional name for the test seam. Only the real launcher may grant trust.
 TRUST_ATTRIBUTE = "trusted_codex_transport"
 EXPECTED = {
@@ -52,6 +55,15 @@ WRITE_ACTIONS = (
 )
 
 
+def id_number(value, prefix):
+    if not isinstance(value, str) or re.fullmatch(fr"{prefix}[1-9][0-9]{{0,18}}", value) is None:
+        raise InvalidInput()
+    number = int(value[len(prefix):])
+    if number >= 2**63:
+        raise InvalidInput()
+    return number
+
+
 class WakeTransport(Fake):
     def __init__(self):
         super().__init__()
@@ -59,23 +71,55 @@ class WakeTransport(Fake):
         self.wake_state = "pending"
         self.deny = False
         self.acked = set()
-        self.reattaching = False
-        self.reattach_thread = None
+        self.committed_work = []
+
+    def join(self, session, fields):
+        thread = fields.get("codex_thread")
+        if self.wake_state != "verified":
+            target = REPLACEMENT
+        elif "resume" in fields and session == ORIGINAL and thread == HANDSHAKE_THREAD:
+            target = ORIGINAL
+        elif "resume" not in fields and thread != HANDSHAKE_THREAD:
+            target = SECOND
+        else:
+            raise IdentityConflict(reason=EXPECTED["pinned_reason"], handle=ORIGINAL.handle,
+                                   secret=ORIGINAL.secret, thread=HANDSHAKE_THREAD)
+        return {"name": target.name, "handle": target.handle, "secret": target.secret}
+
+    def work(self, session, path, fields):
+        if self.deny:
+            raise NotAllowed()
+        if path == "/ack":
+            ids = fields["event_ids"]
+            if len(ids) > MAX_PAGE_SIZE:
+                raise TooLarge()
+            incoming = {id_number(item, "e-") for item in ids}
+            newly_acked = incoming - self.acked
+            self.acked.update(incoming)
+            self.committed_work.append(path)
+            return {"acked": len(newly_acked)}
+        event = {"id": "e-9", "author": session.name, "task_id": "T1", "data": {}}
+        _, _, target, _ = path.split("/")
+        if path.endswith("/pickup"):
+            id_number(target, "e-")
+            if "commit" in fields and re.fullmatch(r"[0-9a-fA-F]{7,64}", fields["commit"]) is None:
+                raise InvalidInput()
+            self.committed_work.append(path)
+            return {"receipt": {**event, "type": "pickup"},
+                    "request": {**event, "id": target, "type": "review.request"}}
+        id_number(target, "Q-")
+        if len(fields["text"].encode("utf-8")) > MAX_QUESTION_BYTES:
+            raise TooLarge()
+        self.committed_work.append(path)
+        return {**event, "type": "question.answer"}
 
     def request(self, session, method, path, fields, *, op_key=None):
         if path == "/join":
             self.calls.append((session, method, path, fields, op_key))
-            if self.wake_state != "verified":
-                return {"name": ACTOR, "handle": REPLACEMENT.handle, "secret": REPLACEMENT.secret}
-            # The fake models the server's atomic decision. The test supplies its
-            # attestation out of band, without assuming a /join wire field.
-            if self.reattaching and session == ORIGINAL and self.reattach_thread == HANDSHAKE_THREAD:
-                return {"name": ACTOR, "handle": ORIGINAL.handle, "secret": ORIGINAL.secret}
-            raise IdentityConflict(reason=EXPECTED["pinned_reason"], handle=ORIGINAL.handle,
-                                   secret=ORIGINAL.secret, thread=HANDSHAKE_THREAD)
+            return self.join(session, fields)
         if path == "/wake":
             self.calls.append((session, method, path, fields, op_key))
-            return {"agent": session.name, "wake": self.wake_state, "thread": HANDSHAKE_THREAD,
+            return {"agent": session.name, "wake": self.wake_state,
                     "binding_state": "ready" if self.wake_state == "verified" else "awaiting_verification"}
         if path == "/wake/enable":
             self.calls.append((session, method, path, fields, op_key))
@@ -95,19 +139,9 @@ class WakeTransport(Fake):
                 raise NotAllowed()
             self.wake_state = "verified"
             return {"agent": ACTOR, "state": "verified"}
-        if any(action[2] == path for action in WRITE_ACTIONS):
+        if path == "/ack" or path.endswith(("/pickup", "/answer")):
             self.calls.append((session, method, path, fields, op_key))
-            if self.deny:
-                raise NotAllowed()
-            if path == "/ack":
-                ids = fields["event_ids"]
-                _check_sequence(ids)
-                incoming = {_id_number(item, "e-") for item in ids}
-                newly_acked = incoming - self.acked
-                self.acked.update(incoming)
-                return {"acked": len(newly_acked)}
-            return {"id": "e-9", "type": "pickup" if path.endswith("/pickup") else "question.answer",
-                    "author": session.name, "task_id": "T1", "data": {}}
+            return self.work(session, path, fields)
         return super().request(session, method, path, fields, op_key=op_key)
 
 
@@ -280,10 +314,7 @@ def test_reattach_with_matching_thread_and_no_saved_proof_is_refused():
     fresh = context(WakeTransport(), trusted=True)
     fresh.client.saved.clear()
     fresh.client.wake_state = "verified"
-    fresh.client.reattaching = True
-    fresh.client.reattach_thread = HANDSHAKE_THREAD
-    result = agreed_call(fresh, 1, "join", {"mode": "resume", "kind": "codex", "name": ACTOR,
-                                           "handle": ORIGINAL.handle})
+    result = agreed_call(fresh, 1, "join", RESUME_JOIN)
     assert_refusal(result, "missing_proof")
     assert not fresh.bindings
     assert not fresh.client.saved
@@ -349,44 +380,106 @@ def test_no_mcp_tool_exposes_approval(bound):
     assert bound.client.wake_state == "pending"
 
 
-@pytest.mark.parametrize("mode", ["new", "resume"])
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not surface the server's pinned refusal")
-def test_join_cannot_replace_pinned_session(bound, mode):
-    bound.client.wake_state = "verified"
-    original_binding = bound.bindings.copy()
-    saved = bound.client.saved.copy()
-    args = {"channel": "demo", "role": "builder"} if mode == "new" else {"name": ACTOR, "handle": ORIGINAL.handle}
-    result = run(bound, "join", mode=mode, kind="codex", **args)
-    assert bound.bindings == original_binding
-    assert bound.client.saved == saved
+def test_join_from_pinned_window_cannot_replace_session(trusted):
+    trusted.client.wake_state = "verified"
+    original_binding = trusted.bindings.copy()
+    saved = trusted.client.saved.copy()
+    result = agreed_call(trusted, 1, "join", NEW_JOIN)
+    assert trusted.bindings == original_binding
+    assert trusted.client.saved == saved
     assert_refusal(result, "pinned_join")
     assert result.get("reason") == EXPECTED["pinned_reason"]
     assert result.get("fix")
+    join, = posts(trusted)
+    assert join[:3] == (None, "POST", "/join")
+    assert join[3].get("codex_thread") == HANDSHAKE_THREAD
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: join does not distinguish Codex host windows")
+def test_new_join_from_different_window_leaves_pinned_window_untouched(trusted):
+    trusted.client.wake_state = "verified"
+    fresh = context(trusted.client, trusted=True)
+    result = agreed_call(fresh, 1, "join", NEW_JOIN, thread=OTHER_THREAD)
+    assert result["ok"]
+    assert fresh.bindings[PEER].session == SECOND
+    assert trusted.bindings[ACTOR].session == ORIGINAL
+    assert fresh.client.saved == {(ACTOR, ORIGINAL.handle): ORIGINAL, (PEER, SECOND.handle): SECOND}
+    join, = posts(fresh)
+    assert join[:3] == (None, "POST", "/join")
+    assert join[3].get("codex_thread") == OTHER_THREAD
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not surface the server's pinned refusal")
+def test_untrusted_resume_does_not_forward_matching_metadata_or_model_thread(bound):
+    bound.client.wake_state = "verified"
+    original_binding = bound.bindings.copy()
+    saved = bound.client.saved.copy()
+    result = agreed_call(bound, 1, "join", {**RESUME_JOIN, "codex_thread": HANDSHAKE_THREAD})
+    assert bound.bindings == original_binding
+    assert bound.client.saved == saved
+    assert_refusal(result, "pinned_join")
+    assert all("codex_thread" not in fields for _, _, _, fields in posts(bound))
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: re-attached connection does not enforce the host pin")
-@pytest.mark.parametrize("thread", [HANDSHAKE_THREAD, OTHER_THREAD, None], ids=["same", "wrong", "missing"])
-def test_reattach_requires_both_session_proof_and_original_thread(trusted, thread):
+def test_reattach_with_proof_and_same_thread_preserves_session_and_pins_connection(trusted):
     trusted.client.wake_state = "verified"
-    trusted.client.reattaching = True
-    trusted.client.reattach_thread = thread
     fresh = context(trusted.client, trusted=True)
     saved = fresh.client.saved.copy()
-    join_args = {"mode": "resume", "kind": "codex", "name": ACTOR, "handle": ORIGINAL.handle}
-    result = agreed_call(fresh, 1, "join", join_args, thread=thread)
+    result = agreed_call(fresh, 1, "join", RESUME_JOIN)
     assert fresh.client.saved == saved
-    if thread != HANDSHAKE_THREAD:
-        assert_refusal(result, "untrusted_host")
-        assert not fresh.bindings
-        fresh.client.reattach_thread = HANDSHAKE_THREAD
-        result = agreed_call(fresh, 2, "join", join_args)
-
     assert result["ok"]
     assert fresh.bindings[ACTOR].session == ORIGINAL
-    assert posts(fresh)[-1][:3] == (ORIGINAL, "POST", "/join")
-    assert agreed_call(fresh, 3, "wake_show", {"as": ACTOR})["data"]["wake"] == "verified"
-    changed = agreed_call(fresh, 4, "status", {"as": ACTOR}, thread=OTHER_THREAD)
+    join, = posts(fresh)
+    assert join[:3] == (ORIGINAL, "POST", "/join")
+    assert join[3].get("codex_thread") == HANDSHAKE_THREAD
+    assert agreed_call(fresh, 2, "wake_show", {"as": ACTOR})["data"]["wake"] == "verified"
+    changed = agreed_call(fresh, 3, "status", {"as": ACTOR}, thread=OTHER_THREAD)
     assert_refusal(changed, "untrusted_host")
+    assert fresh.bindings[ACTOR].session == ORIGINAL
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: join does not forward or pin the trusted thread")
+def test_agreeing_wrong_thread_reaches_board_and_requires_reconnect_before_retry(trusted):
+    trusted.client.wake_state = "verified"
+    fresh = context(trusted.client, trusted=True)
+    saved = fresh.client.saved.copy()
+    refused = agreed_call(fresh, 1, "join", RESUME_JOIN, thread=OTHER_THREAD)
+    join, = posts(fresh)
+    assert join[:3] == (ORIGINAL, "POST", "/join")
+    assert join[3].get("codex_thread") == OTHER_THREAD
+    assert_refusal(refused, "pinned_join")
+    assert not fresh.bindings
+    assert fresh.client.saved == saved
+
+    changed = agreed_call(fresh, 2, "join", RESUME_JOIN)
+    assert_refusal(changed, "untrusted_host")
+    assert posts(fresh) == [join]
+    assert not fresh.bindings
+    assert fresh.client.saved == saved
+
+    reconnected = context(trusted.client, trusted=True)
+    attached = agreed_call(reconnected, 1, "join", RESUME_JOIN)
+    assert attached["ok"]
+    assert reconnected.bindings[ACTOR].session == ORIGINAL
+    assert reconnected.client.saved == saved
+    _, retry = posts(reconnected)
+    assert retry[:3] == (ORIGINAL, "POST", "/join")
+    assert retry[3].get("codex_thread") == HANDSHAKE_THREAD
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: re-attach does not forward the trusted thread")
+def test_reattach_with_missing_markers_does_not_pin_connection(trusted):
+    trusted.client.wake_state = "verified"
+    fresh = context(trusted.client, trusted=True)
+    refused = host_call(fresh, 1, "join", RESUME_JOIN)
+    assert_refusal(refused, "untrusted_host")
+    assert not fresh.bindings
+    assert all("codex_thread" not in fields for _, _, _, fields in posts(fresh))
+
+    attached = agreed_call(fresh, 2, "join", RESUME_JOIN)
+    assert attached["ok"]
     assert fresh.bindings[ACTOR].session == ORIGINAL
 
 
@@ -426,6 +519,39 @@ def test_work_tools_use_selected_board_authorization_with_two_bindings(bound, to
     ]
 
 
+@pytest.mark.parametrize(("tool", "args", "expected"), [
+    ("pickup", {"event": "e-0"}, "invalid_input"),
+    ("pickup", {"event": f"e-{2**63}"}, "invalid_input"),
+    ("pickup", {"event": "e-7", "commit": "a" * 6}, "invalid_input"),
+    ("pickup", {"event": "e-7", "commit": "a" * 65}, "invalid_input"),
+    ("pickup", {"event": "e-7", "commit": "g" * 7}, "invalid_input"),
+    ("answer", {"question": "Q-0", "text": "Done"}, "invalid_input"),
+    ("answer", {"question": f"Q-{2**63}", "text": "Done"}, "invalid_input"),
+    ("answer", {"question": "Q-3", "text": "é" * (MAX_QUESTION_BYTES // 2) + "a"}, "oversize"),
+], ids=["event-format", "event-limit", "commit-short", "commit-long", "commit-format",
+        "question-format", "question-limit", "answer-bytes"])
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not expose pickup or answer")
+def test_work_refuses_values_outside_existing_route_limits(bound, tool, args, expected):
+    result = run(bound, tool, **{"as": ACTOR, **args})
+    assert not bound.client.committed_work
+    assert_refusal(result, expected)
+    assert f"board_{tool}" in {descriptor["name"] for descriptor in tool_descriptors()}
+
+
+@pytest.mark.parametrize(("tool", "args", "path", "fields"), [
+    ("pickup", {"event": "e-7", "commit": "a" * 7}, "/events/e-7/pickup", {"commit": "a" * 7}),
+    ("pickup", {"event": "e-7", "commit": "a" * 64}, "/events/e-7/pickup", {"commit": "a" * 64}),
+    ("answer", {"question": "Q-3", "text": "é" * (MAX_QUESTION_BYTES // 2)}, "/questions/Q-3/answer",
+     {"text": "é" * (MAX_QUESTION_BYTES // 2)}),
+], ids=["commit-minimum", "commit-maximum", "answer-byte-limit"])
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not expose pickup or answer")
+def test_work_accepts_values_at_existing_route_limits(bound, tool, args, path, fields):
+    result = run(bound, tool, **{"as": ACTOR, **args})
+    assert result["ok"]
+    assert posts(bound) == [(ORIGINAL, "POST", path, fields)]
+    assert bound.client.committed_work == [path]
+
+
 @pytest.mark.parametrize(("ids", "expected"), [
     (["e-8", "e-0"], "invalid_input"),
     (["e-8", "e-" + "1" * 20], "invalid_input"),
@@ -436,6 +562,7 @@ def test_work_tools_use_selected_board_authorization_with_two_bindings(bound, to
 def test_ack_refuses_invalid_batches_atomically(bound, ids, expected):
     result = run(bound, "ack", **{"as": ACTOR, "ids": ids})
     assert not bound.client.acked
+    assert not bound.client.committed_work
     assert_refusal(result, expected)
     assert "board_ack" in {descriptor["name"] for descriptor in tool_descriptors()}
 
