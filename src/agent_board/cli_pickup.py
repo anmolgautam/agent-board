@@ -2,6 +2,7 @@
 
 import argparse
 from collections.abc import Callable
+from datetime import UTC, datetime
 import re
 
 from .client import Client, InvalidResponse
@@ -38,6 +39,15 @@ def _text(record: dict[str, object], key: str) -> str:
     if not isinstance(value, str):
         raise InvalidResponse()
     return value
+
+
+def _timestamp(value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidResponse()
+    try:
+        return datetime.fromtimestamp(value, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (OverflowError, OSError, ValueError) as exc:
+        raise InvalidResponse() from exc
 
 
 def _wake_value(reply: dict[str, object], key: str) -> str:
@@ -116,13 +126,13 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
                     suffix += f" | {_line(_text(result, 'delivery_state'))}"
                 for key, label in (("sent_at", "sent"), ("received_at", "received"), ("expires_at", "expires")):
                     if result.get(key) is not None:
-                        suffix += f" | {label} {_line(result[key])}"
+                        suffix += f" | {label} {_timestamp(result[key])}"
             pauses = result.get("pauses", [])
             if not isinstance(pauses, list):
                 raise InvalidResponse()
             for raw in pauses:
                 pause = _record(raw)
-                suffix += f"\nPaused {_line(_text(pause, 'task'))}: {_line(_text(pause, 'first'))} / {_line(_text(pause, 'second'))} since {_line(pause.get('since'))}"
+                suffix += f"\nPaused {_line(_text(pause, 'task'))}: {_line(_text(pause, 'first'))} / {_line(_text(pause, 'second'))} since {_timestamp(pause.get('since'))}"
             return (f"{agent} wake {_wake_value(result, 'wake')}{binding} | "
                     f"handshake {_wake_value(result, 'handshake')} | parent route {_wake_value(result, 'parent_route')}{suffix}"), 0
         case "parent-route":

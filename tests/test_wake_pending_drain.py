@@ -175,6 +175,7 @@ def test_wake_show_identifies_the_paused_pair_and_task(board):
     assert payload["pauses"] == [{"task": f"T{task}", "first": low, "second": high, "since": 99.0}]
     text, _ = cli_pickup._wake_format("show", payload)
     assert f"T{task}" in text and low in text and high in text
+    assert "1970-01-01 00:01:39 UTC" in text
 
 
 def test_helper_cannot_enable_an_independent_host_doorbell(board):
