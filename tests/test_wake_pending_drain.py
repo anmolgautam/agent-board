@@ -210,3 +210,26 @@ def test_new_opt_in_requires_verification_for_each_generation(board):
             ).fetchone()
             assert generation == floor == cycle
             assert expiry == 111 + cycle + store_wake.BINDING_LEASE_SECONDS
+
+
+def test_thirty_second_verified_window_fits_and_an_expired_window_frees_capacity(board):
+    from agent_board import store_wake
+    from agent_board.errors import InvalidTransition
+
+    store = board.store
+    with store._write():
+        store._db.execute("UPDATE channels SET git_dir='fixture' WHERE channel=?", (CHANNEL,))
+    for index in range(33):
+        session = store.join(f"worker-{index}", "codex", channels=[CHANNEL])
+        with store._write():
+            db = store._db
+            thread = f"00000000-0000-0000-0000-{index:012x}"
+            store_wake.enable(db, session.name, session.handle, thread, 100)
+            db.execute("UPDATE wake_targets SET state='approved' WHERE agent=?", (session.name,))
+            store_wake.queue_handshake(db, session.name, "test-proof", 101)
+            if index == 32:
+                with pytest.raises(InvalidTransition):
+                    store_wake.confirm(db, session.name, session.handle, "test-proof", 102)
+                assert db.execute("SELECT count(*) FROM wake_targets WHERE generation>0").fetchone()[0] == 32
+                db.execute("UPDATE wake_targets SET expires_at=102 WHERE agent='worker-0'")
+            assert store_wake.confirm(db, session.name, session.handle, "test-proof", 102) == "verified"
