@@ -108,3 +108,14 @@ def test_helper_builder_verdict_routed_to_parent_once(board):
     number = int(verdict.id[2:])
     for actor in (COORDINATOR, parent.name, helper.name):
         assert store_actions.wake_duty_ids(store._db, actor, CHANNEL, after=number-1, limit=10) == [number]
+
+
+def test_count_uses_same_duties_and_both_event_bounds(board):
+    store = board.store
+    task = board.create()
+    first = store.ask(BUILDER, task, REVIEWER, "One?")
+    store.post(BUILDER, task, f"@{REVIEWER} quiet")
+    second = store.ask(BUILDER, task, REVIEWER, "Two?")
+    store.ask(BUILDER, task, REVIEWER, "Three?")
+    assert store_actions.wake_duty_count(store._db, REVIEWER, CHANNEL, after=int(first.id[2:]),
+                                         through=int(second.id[2:])) == 1

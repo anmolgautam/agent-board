@@ -270,6 +270,7 @@ def _pending_query(predicate: str = "", *, directed: bool = False, wake: bool = 
 _PENDING = _pending_query()
 _REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))")
 _COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after") + ")"
+_WAKE_COUNT = "SELECT count(*) FROM (" + _pending_query("BETWEEN :first AND :through", directed=True, wake=True) + ")"
 _WAKE_PAGE = _pending_query("> :after", directed=True, wake=True)
 _DIRECTED_PENDING = _pending_query(directed=True)
 _DIRECTED_REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))", directed=True)
@@ -287,6 +288,15 @@ def _actions(db: sqlite3.Connection, params: dict[str, str | int], *, directed: 
     if params["channels"] == "[]":
         return []
     return [row[0] for row in db.execute(_DIRECTED_PENDING if directed else _PENDING, params)]
+
+
+def wake_duty_count(db: sqlite3.Connection, actor: str, channel: str, *, after: int, through: int) -> int:
+    """Count distinct wake duties in this channel above the receipt and through the dispatch mark."""
+    if after >= through:
+        return 0
+    params = {"actor": actor, "channels": json.dumps([channel]), "size": -1, "include_answered": 0,
+              "first": after + 1, "through": through}
+    return int(db.execute(_WAKE_COUNT, params).fetchone()[0])
 
 
 def wake_duty_ids(db: sqlite3.Connection, actor: str, channel: str, *, after: int, limit: int) -> list[int]:
