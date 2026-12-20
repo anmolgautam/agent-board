@@ -37,7 +37,8 @@ RECOVER_QUIET_SECONDS = 120.0 + 30.0
 _LIVE_CODEX_PINS = """
     SELECT w.thread_uuid FROM wake_targets w
     JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle
-    WHERE w.method='codex_queue' AND w.state IN ('pending','approved','verified') AND s.ended_at IS NULL
+    WHERE w.method='codex_queue' AND s.ended_at IS NULL
+      AND ((w.state='approved' AND w.nonce_until>?) OR (w.state='verified' AND w.expires_at>?))
 """
 
 IDENTITY_SCHEMA = (
@@ -241,8 +242,8 @@ class IdentityStore(ABC):
                    tool: str | None = None, codex_thread: str | None = None) -> Session:
         """Allocate a public agent name and register it in one transaction."""
         kind = canonical_kind(kind)
-        with self._write():
-            self._match_wake_pin(kind, codex_thread)
+        with self._write() as now:
+            self._match_wake_pin(kind, codex_thread, now)
             chosen = self._allocate_name_locked(naming, name, kind, tool)
             return self._join_locked(chosen, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool)
 
@@ -357,7 +358,7 @@ class IdentityStore(ABC):
         """Reattach a pinned wake window or resume an ordinary authenticated join."""
         with self._write() as now:
             agent = self.authenticate(session)
-            if agent.kind == kind and self._match_wake_pin(kind, codex_thread, session):
+            if agent.kind == kind and self._match_wake_pin(kind, codex_thread, now, session):
                 self._verify_resume_worktree(agent.name, cwd, now)
                 return session
             if recover:
@@ -366,21 +367,21 @@ class IdentityStore(ABC):
                 raise InvalidInput()
             return self._rotate_session(session, kind, now, cwd)
 
-    def _match_wake_pin(self, kind: str, codex_thread: str | None, session: Session | None = None) -> bool:
+    def _match_wake_pin(self, kind: str, codex_thread: str | None, now: float, session: Session | None = None) -> bool:
         if codex_thread is not None and (kind != "codex" or not store_wake._UUID.fullmatch(codex_thread)):
             raise InvalidInput()
         if kind != "codex":
             return False
         if session is not None:
             pin = self._db.execute(
-                _LIVE_CODEX_PINS + " AND w.agent=? AND w.session_handle=?", (session.name, session.handle),
+                _LIVE_CODEX_PINS + " AND w.agent=? AND w.session_handle=?", (now, now, session.name, session.handle),
             ).fetchone()
             if pin is not None:
                 if codex_thread is None or pin["thread_uuid"] != codex_thread:
                     raise IdentityConflict(reason="pinned")
                 return True
         if codex_thread is not None and self._db.execute(
-            _LIVE_CODEX_PINS + " AND w.thread_uuid=?", (codex_thread,),
+            _LIVE_CODEX_PINS + " AND w.thread_uuid=?", (now, now, codex_thread),
         ).fetchone() is not None:
             raise IdentityConflict(reason="pinned")
         return False
