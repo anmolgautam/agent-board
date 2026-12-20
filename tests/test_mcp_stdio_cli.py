@@ -48,10 +48,11 @@ def test_mcp_adapter_uses_bound_session_and_deadline_only_for_join(monkeypatch, 
     assert adapter.connection_id() == proof.partition(".")[0]
     calls.clear()
     before = monotonic()
-    adapter.request(None, "POST", "/join", {"kind": "codex"}, op_key="attempt-key")
+    key = adapter.connection_id() + ":attempt-key"
+    adapter.request(None, "POST", "/join", {"kind": "codex"}, op_key=key)
     deadline = calls[1][2]["deadline"]
     assert before + 30 <= deadline <= monotonic() + 30
-    assert calls[1][2]["op_key"] == "attempt-key"
+    assert calls[1][2]["op_key"] == key
     adapter.request(session, "GET", "/whoami", {})
     assert calls[0] == (paths.socket, None, proof)
     assert calls[2] == (paths.socket, session, proof)
