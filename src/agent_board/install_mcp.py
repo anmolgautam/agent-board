@@ -4,7 +4,7 @@ Edits are textual so every byte outside the entry is kept. An entry is only ever
 added when absent, and only entries listed in the ownership record are removed.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import json
 import os
@@ -134,7 +134,7 @@ def _insert_member(text: str, start: int, key: str, value: object) -> str:
     return f"{text[:start + 1]}\n{inner}{_render(key, value, inner, unit)}\n{outer}{text[close:]}"
 
 
-def _with_json_entry(text: str, entry: dict[str, object]) -> str:
+def _with_json_entry(text: str, entry: Mapping[str, object]) -> str:
     if not text.strip():
         return json.dumps({"mcpServers": {SERVER_NAME: entry}}, indent=2) + "\n"
     top = _skip(text, 0)
