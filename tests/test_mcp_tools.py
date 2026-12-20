@@ -126,7 +126,40 @@ def test_unknown_error_does_not_echo_exception_text(context):
 
 
 def test_bad_host_kind_does_not_enroll(context):
-    assert run(context, "join", mode="new", kind="claude", role="builder", channel="demo", op_key="join-key2")["error"] == "kind_mismatch"
+    result = run(context, "join", mode="new", kind="claude", role="builder", channel="demo", op_key="join-key2")
+    assert result["error"] == "kind_mismatch"
+    assert result["fix"] == "Use kind codex for this host."
+    assert not context.client.calls
+
+
+def test_grok_kind_alias_joins_as_canonical_host_kind(context):
+    context.host_kind = "cursor"
+    result = run(context, "join", mode="new", kind="grok", role="builder", channel="demo")
+    assert result["ok"]
+    assert context.client.calls[0][2] == "/join"
+    assert context.client.calls[0][3]["kind"] == "cursor"
+    assert result["data"]["kind"] == "cursor"
+    assert result["data"]["resume"]["kind"] == "cursor"
+    assert context.bindings[result["data"]["as"]].kind == "cursor"
+
+
+def test_unknown_kind_is_refused_before_board_io(context):
+    context.host_kind = None
+    result = run(context, "join", mode="new", kind="unsupported", role="builder", channel="demo")
+    assert result["error"] == "invalid_input"
+    assert not context.client.calls
+
+
+@pytest.mark.parametrize("args", [
+    {"mode": "new", "channel": "demo"},
+    {"mode": "helper", "role": "builder", "channel": "demo"},
+    {"mode": "resume", "name": "codex-builder"},
+    {"mode": "new", "role": "builder", "channel": "demo", "as": "different"},
+    {"mode": "resume", "name": "codex-builder", "handle": "123456789abc", "role": "builder"},
+])
+def test_join_still_validates_mode_specific_inputs_before_board_io(context, args):
+    result = run(context, "join", kind="codex", **args)
+    assert result["error"] == "invalid_input"
     assert not context.client.calls
 
 

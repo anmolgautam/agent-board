@@ -1,6 +1,7 @@
 """Advertise the phase-one MCP tool inputs and public result conventions."""
 
 from agent_board import mcp_tools
+from agent_board.agent_kinds import CHOICES
 
 
 def test_descriptors_publish_each_tool_and_its_required_inputs():
@@ -20,31 +21,28 @@ def test_descriptors_publish_each_tool_and_its_required_inputs():
         required, optional = expected.pop(descriptor["name"])
         schema = descriptor["inputSchema"]
         assert schema["type"] == "object"
+        assert not {"oneOf", "anyOf", "allOf"} & schema.keys()
         assert schema["additionalProperties"] is False
         assert set(schema["required"]) == required
         assert set(schema["properties"]) == required | optional
     assert not expected
 
 
+def test_join_advertises_supported_modes_and_kinds():
+    descriptor = next(d for d in mcp_tools.tool_descriptors() if d["name"] == "board_join")
+    schema = descriptor["inputSchema"]
+    assert schema["properties"]["mode"]["enum"] == ["new", "helper", "resume"]
+    assert schema["properties"]["kind"]["enum"] == list(CHOICES)
+
+
 def test_join_describes_the_inputs_for_each_mode():
     descriptor = next(d for d in mcp_tools.tool_descriptors() if d["name"] == "board_join")
-    variants = {
-        option["properties"]["mode"]["const"]: option
-        for option in descriptor["inputSchema"]["oneOf"]
-    }
-    assert set(variants) == {"new", "helper", "resume"}
-    for mode, (required, optional) in {
-        "new": ({"role", "channel"}, {"team"}),
-        "helper": ({"as", "role", "channel"}, set()),
-        "resume": ({"name", "handle"}, set()),
-    }.items():
-        schema = variants[mode]
-        required |= {"mode", "kind"}
-        assert set(schema["required"]) == required
-        assert set(schema["properties"]) == required | optional | {"op_key"}
-        assert schema["additionalProperties"] is False
-    assert "lookup key" in descriptor["description"]
-    assert "private notes" in descriptor["description"]
+    description = descriptor["description"]
+    assert "new requires role and channel" in description
+    assert "helper requires as, role and channel" in description
+    assert "resume requires name and handle" in description
+    assert "lookup key" in description
+    assert "private notes" in description
 
 
 def test_descriptions_identify_board_data_and_task_title_items():
