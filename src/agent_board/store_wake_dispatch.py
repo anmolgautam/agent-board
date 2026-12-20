@@ -11,6 +11,8 @@ _RETRY_SECONDS = (5.0, 15.0, 30.0)
 _NOTICE_WINDOW = 60.0
 _RETENTION = 7 * 86400
 _PRUNE_LIMIT = 500
+_PAIR_WINDOW = 600.0
+_PAIR_SEND_LIMIT = 10
 Outcome = Literal["sent", "failed", "uncertain", "deferred", "needs_permission", "cancelled"]
 
 
@@ -56,9 +58,10 @@ def _target(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
 
 
 def _invalid_state(target: sqlite3.Row | None, key: BindingKey, now: float) -> str | None:
-    if target is None or target["generation"] != key.generation or target["state"] == "off":
+    if target is None or target["state"] == "off":
         return "revoked"
-    if (target["state"] != "verified" or target["live_handle"] is None or target["thread_uuid"] is None
+    if (target["generation"] != key.generation or target["state"] != "verified"
+            or target["live_handle"] is None or target["thread_uuid"] is None
             or target["expires_at"] is None or target["expires_at"] <= now):
         return "expired"
     return None
@@ -85,9 +88,9 @@ def mark(db: sqlite3.Connection, key: BindingKey, event_id: int, now: float) -> 
         INSERT INTO wake_dispatch(agent,generation,newest_event_id,state,retry_at) VALUES (?,?,?,'queued',?)
         ON CONFLICT(agent,generation) DO UPDATE SET
           newest_event_id=excluded.newest_event_id,
-          state=CASE WHEN wake_dispatch.state IN ('idle','failed') THEN 'queued' ELSE wake_dispatch.state END,
-          retry_at=CASE WHEN wake_dispatch.state IN ('idle','failed') THEN excluded.retry_at ELSE wake_dispatch.retry_at END,
-          attempt_count=CASE WHEN wake_dispatch.state IN ('idle','failed') THEN 0 ELSE wake_dispatch.attempt_count END
+          state=CASE WHEN wake_dispatch.state IN ('idle','failed','deferred','uncertain') THEN 'queued' ELSE wake_dispatch.state END,
+          retry_at=CASE WHEN wake_dispatch.state IN ('idle','failed','deferred','uncertain') THEN excluded.retry_at ELSE wake_dispatch.retry_at END,
+          attempt_count=CASE WHEN wake_dispatch.state IN ('idle','failed','deferred','uncertain') THEN 0 ELSE wake_dispatch.attempt_count END
         WHERE wake_dispatch.state NOT IN ('expired','revoked')
           AND (wake_dispatch.newest_event_id IS NULL OR excluded.newest_event_id>wake_dispatch.newest_event_id)
         """,
@@ -295,3 +298,65 @@ def prune(db: sqlite3.Connection, now: float) -> int:
            )""",
         (now - _RETENTION, _PRUNE_LIMIT),
     ).rowcount
+
+
+
+def expire_bindings(db: sqlite3.Connection, now: float) -> int:
+    """End revoked or expired generations and settle any dispatch records they own."""
+    ended = db.execute(
+        """
+        SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state
+        FROM wake_dispatch d JOIN wake_targets w ON w.agent=d.agent
+        LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
+        WHERE d.state NOT IN ('expired','revoked') AND
+          (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=? OR s.handle IS NULL)
+        ORDER BY d.agent,d.generation LIMIT ?
+        """,
+        (now, READY_CAPACITY),
+    ).fetchall()
+    for row in ended:
+        key = BindingKey(row["agent"], row["generation"])
+        _cancel(db, key, row["terminal_state"])
+        db.execute(
+            """UPDATE wake_dispatch_attempts SET state='uncertain',at=?
+               WHERE agent=? AND generation=? AND state='dispatching'""",
+            (now, key.agent, key.generation),
+        )
+    return len(ended)
+
+
+def record_send(
+    db: sqlite3.Connection, thread_id: int, sender: str, recipient: str, state_event_id: int | None, now: float,
+) -> bool:
+    """Count alternating sends and refuse additional notices for an already paused pair."""
+    if sender == recipient:
+        return True
+    pair = (thread_id, *sorted((sender, recipient)))
+    row = db.execute(
+        "SELECT * FROM wake_dispatch_pauses WHERE thread_id=? AND agent_low=? AND agent_high=?", pair,
+    ).fetchone()
+    if row is not None and row["paused_at"] is not None:
+        return False
+    if row is None or row["window_started_at"] + _PAIR_WINDOW <= now or row["last_state_event_id"] != state_event_id:
+        count, started = 1, now
+    else:
+        count, started = row["send_count"] + int(sender != row["last_sender"]), row["window_started_at"]
+    db.execute(
+        """
+        INSERT INTO wake_dispatch_pauses(thread_id,agent_low,agent_high,window_started_at,
+          send_count,last_sender,last_state_event_id,paused_at) VALUES (?,?,?,?,?,?,?,?)
+        ON CONFLICT(thread_id,agent_low,agent_high) DO UPDATE SET window_started_at=excluded.window_started_at,
+          send_count=excluded.send_count,last_sender=excluded.last_sender,last_state_event_id=excluded.last_state_event_id,
+          paused_at=excluded.paused_at
+        """,
+        (*pair, started, count, sender, state_event_id, now if count >= _PAIR_SEND_LIMIT else None),
+    )
+    return True
+
+
+def clear_pause(db: sqlite3.Connection, thread_id: int, first: str, second: str) -> bool:
+    """Clear a paused pair after the caller has authorized an owner resume."""
+    return db.execute(
+        "DELETE FROM wake_dispatch_pauses WHERE thread_id=? AND agent_low=? AND agent_high=? AND paused_at IS NOT NULL",
+        (thread_id, *sorted((first, second))),
+    ).rowcount == 1

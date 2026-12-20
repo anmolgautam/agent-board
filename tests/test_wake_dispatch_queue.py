@@ -2,11 +2,13 @@
 
 from contextlib import closing
 import sqlite3
+from threading import Event, Lock
 
 import pytest
 
 from agent_board import store_migrate, store_wake_dispatch as dispatch
 from agent_board.clock import FakeClock
+from agent_board.pickup_worker import PickupWorker
 
 
 _AGENT = "wake-builder"
@@ -194,3 +196,131 @@ def test_retention_drops_at_most_500_old_diagnostics_and_keeps_active_attempts(q
         remaining = db.execute("SELECT state FROM wake_dispatch_attempts").fetchall()
         assert [row["state"] for row in remaining] == ["dispatching"]
         assert _row(db)["newest_event_id"] == 1
+
+
+def test_fresh_work_can_ring_after_uncertain_or_deferred_transport(queue):
+    db, clock, _path = queue
+    with db:
+        dispatch.mark(db, _BINDING, 1, 100)
+        for previous, next_event, outcome in ((1, 2, "uncertain"), (2, 3, "deferred")):
+            clock.advance(2)
+            job = dispatch.begin(db, _BINDING, clock.now())
+            assert job is not None and job.event_id == previous
+            assert dispatch.finish(db, job, outcome, clock.now())
+            assert not dispatch.mark(db, _BINDING, previous, clock.now())
+            assert dispatch.due(db, clock.now()) == []
+            assert dispatch.mark(db, _BINDING, next_event, clock.now())
+            assert _row(db)["state"] == "queued"
+
+
+def test_deferred_work_stays_deferred_across_restart_and_expires_with_binding(queue):
+    db, clock, path = queue
+    with db:
+        dispatch.mark(db, _BINDING, 1, clock.now())
+        clock.advance(2)
+        job = dispatch.begin(db, _BINDING, clock.now())
+        assert job is not None
+        dispatch.finish(db, job, "deferred", clock.now())
+    clock.advance(30)
+    with closing(sqlite3.connect(path)) as reopened:
+        reopened.row_factory = sqlite3.Row
+        with reopened:
+            dispatch.recover(reopened, clock.now())
+            assert dispatch.due(reopened, clock.now()) == []
+            assert dispatch.reconnect(reopened, _AGENT, _HANDLE, clock.now())
+            assert dispatch.due(reopened, clock.now()) == [_BINDING]
+            job = dispatch.begin(reopened, _BINDING, clock.now())
+            assert job is not None
+            dispatch.finish(reopened, job, "deferred", clock.now())
+            reopened.execute("UPDATE wake_targets SET expires_at=? WHERE agent=?", (clock.now(), _AGENT))
+            assert dispatch.expire_bindings(reopened, clock.now()) == 1
+            assert _row(reopened)["state"] == "expired"
+            assert not dispatch.reconnect(reopened, _AGENT, _HANDLE, clock.now())
+
+
+def test_pair_guard_pauses_only_the_reciprocal_pair_and_thread_until_resume(queue):
+    db, clock, _path = queue
+    with db:
+        db.execute("INSERT INTO threads(id,channel,kind,name) VALUES (2,'general','room','other')")
+        db.executemany("INSERT INTO agents(name,kind,channels) VALUES (?,'codex','[\"general\"]')", [("other",), ("third",)])
+        for number in range(10):
+            sender, recipient = (_AGENT, "other") if number % 2 == 0 else ("other", _AGENT)
+            assert dispatch.record_send(db, 1, sender, recipient, 1, clock.now())
+            clock.advance(1)
+        assert not dispatch.record_send(db, 1, _AGENT, "other", 1, clock.now())
+        assert dispatch.record_send(db, 2, _AGENT, "other", 1, clock.now())
+        assert dispatch.record_send(db, 1, _AGENT, "third", 1, clock.now())
+        assert dispatch.clear_pause(db, 1, "other", _AGENT)
+        assert dispatch.record_send(db, 1, _AGENT, "other", 1, clock.now())
+
+
+def test_pair_guard_resets_count_after_progress_or_ten_minute_rollover(queue):
+    db, clock, _path = queue
+    with db:
+        db.execute("INSERT INTO agents(name,kind,channels) VALUES ('other','codex','[\"general\"]')")
+        for number in range(9):
+            sender, recipient = (_AGENT, "other") if number % 2 == 0 else ("other", _AGENT)
+            assert dispatch.record_send(db, 1, sender, recipient, 1, clock.now())
+            clock.advance(1)
+        assert dispatch.record_send(db, 1, "other", _AGENT, 2, clock.now())
+        assert db.execute("SELECT send_count FROM wake_dispatch_pauses").fetchone()[0] == 1
+        clock.advance(600)
+        assert dispatch.record_send(db, 1, _AGENT, "other", 2, clock.now())
+        assert db.execute("SELECT send_count FROM wake_dispatch_pauses").fetchone()[0] == 1
+
+
+
+def test_dispatch_pool_starts_four_workers_and_caps_waiting_jobs_at_64():
+    active, release, lock = Event(), Event(), Lock()
+    started, cancelled, overflowed = [], [], []
+
+    def process(number):
+        with lock:
+            started.append(number)
+            if len(started) == 4:
+                active.set()
+        assert release.wait(5)
+
+    pool = PickupWorker(process, cancelled.append, overflowed.append, workers=4, capacity=64)
+    assert pool.start()
+    try:
+        assert all(pool.submit(number) for number in range(4))
+        assert active.wait(5)
+        assert all(pool.submit(number) for number in range(4, 68))
+        assert not pool.submit(68)
+        assert overflowed == [68]
+        assert sorted(started) == list(range(4))
+    finally:
+        release.set()
+        assert pool.stop()
+
+
+
+def test_repeated_commit_signals_do_not_duplicate_inflight_work_or_block_other_keys():
+    from agent_board import pickup_scheduler
+
+    hung, healthy = dispatch.BindingKey("hung", 1), dispatch.BindingKey("healthy", 1)
+    started, release, delivered = Event(), Event(), Event()
+    calls = []
+    ready = [hung, healthy]
+
+    def send(key):
+        calls.append(key)
+        ready.remove(key)
+        if key == hung:
+            started.set()
+            assert release.wait(5)
+        else:
+            delivered.set()
+
+    scheduler = pickup_scheduler.WakeScheduler(lambda: [hung, *ready], send)
+    assert scheduler.start()
+    try:
+        assert started.wait(5)
+        assert delivered.wait(5)
+        for _ in range(4):
+            scheduler.tick()
+        assert calls.count(hung) == calls.count(healthy) == 1
+    finally:
+        release.set()
+        assert scheduler.stop()
