@@ -15,7 +15,7 @@ SECTIONS = [
     "Every agent:", "Builder:", "Reviewer:", "Team coordinator (the lead too):", "Lead:", "Helper:",
     "Codex window (owner opt-in):", "Owner only (agents never run these):", "Documents (not in the agent skill):",
 ]
-EVERY_AGENT = ["join", "whoami", "who", "wait", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
+EVERY_AGENT = ["join", "whoami", "who", "wait", "pending", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
 BUILDER = ["task claim", "task own", "run", "review request", "slot run", "slot who"]
 COORDINATOR = ["role take", "task create", "task assign", "task cancel"]
 LEAD = ["team create", "task park", "task promote", "review accept", "task pr", "task close", "wake approve"]
@@ -116,7 +116,7 @@ def test_every_command_sits_in_exactly_one_section():
 def test_owner_codex_and_document_sections_name_their_commands():
     sections = _sections(_help())
     owner = sections["Owner only (agents never run these):"]
-    for word in ("init", "uninstall", "upgrade", "up", "down", "open", "serve", "repo attach", "slot release --force"):
+    for word in ("init", "uninstall", "upgrade", "up", "down", "open", "serve", "repo attach", "slot release --force", "wake resume"):
         assert word in owner
     assert "wake enable | confirm | show | disable" in sections["Codex window (owner opt-in):"]
     assert "doc create | update | read" in sections["Documents (not in the agent skill):"]
