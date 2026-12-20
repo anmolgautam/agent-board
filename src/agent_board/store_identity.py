@@ -34,6 +34,12 @@ _SECRET = re.compile(r"[0-9a-f]{64}")
 # lags live requests by up to the server's 30 s flush interval, so that lag is added on top.
 RECOVER_QUIET_SECONDS = 120.0 + 30.0
 
+_LIVE_CODEX_PINS = """
+    SELECT w.thread_uuid FROM wake_targets w
+    JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle
+    WHERE w.method='codex_queue' AND w.state IN ('pending','approved','verified') AND s.ended_at IS NULL
+"""
+
 IDENTITY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS agents (
     name TEXT PRIMARY KEY NOT NULL CHECK (
@@ -232,10 +238,11 @@ class IdentityStore(ABC):
 
     def join_named(self, naming: JoinName, name: str | None, kind: str, *, channels: Sequence[str] | None = None,
                    parent: Session | None = None, team: str | None = None, repository: Repository | None = None,
-                   tool: str | None = None) -> Session:
+                   tool: str | None = None, codex_thread: str | None = None) -> Session:
         """Allocate a public agent name and register it in one transaction."""
         kind = canonical_kind(kind)
         with self._write():
+            self._match_wake_pin(kind, codex_thread)
             chosen = self._allocate_name_locked(naming, name, kind, tool)
             return self._join_locked(chosen, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool)
 
@@ -343,6 +350,41 @@ class IdentityStore(ABC):
         with self._write() as now:
             return self._replace_session(session, kind, now, cwd)
 
+    def resume_join(
+        self, session: Session, kind: str, *, cwd: str | Path, codex_thread: str | None,
+        recover: bool = False, observed: float | None = None,
+    ) -> Session:
+        """Reattach a pinned wake window or resume an ordinary authenticated join."""
+        with self._write() as now:
+            agent = self.authenticate(session)
+            if agent.kind == kind and self._match_wake_pin(kind, codex_thread, session):
+                self._verify_resume_worktree(agent.name, cwd, now)
+                return session
+            if recover:
+                self._require_quiet_window(agent, session, now, observed)
+            if agent.kind != kind:
+                raise InvalidInput()
+            return self._rotate_session(session, kind, now, cwd)
+
+    def _match_wake_pin(self, kind: str, codex_thread: str | None, session: Session | None = None) -> bool:
+        if codex_thread is not None and (kind != "codex" or not store_wake._UUID.fullmatch(codex_thread)):
+            raise InvalidInput()
+        if kind != "codex":
+            return False
+        if session is not None:
+            pin = self._db.execute(
+                _LIVE_CODEX_PINS + " AND w.agent=? AND w.session_handle=?", (session.name, session.handle),
+            ).fetchone()
+            if pin is not None:
+                if codex_thread is None or pin["thread_uuid"] != codex_thread:
+                    raise IdentityConflict(reason="pinned")
+                return True
+        if codex_thread is not None and self._db.execute(
+            _LIVE_CODEX_PINS + " AND w.thread_uuid=?", (codex_thread,),
+        ).fetchone() is not None:
+            raise IdentityConflict(reason="pinned")
+        return False
+
     def recover(
         self, session: Session, kind: str, *, cwd: str | Path | None = None, observed: float | None = None,
     ) -> Session:
@@ -355,26 +397,32 @@ class IdentityStore(ABC):
         window(f"{session.name}@{session.handle}")
         with self._write() as now:
             agent = self.authenticate(session)
-            if agent.joined_by is not None:
-                raise NotAllowed(reason="helper")
-            row = self._db.execute(
-                "SELECT last_seen FROM sessions WHERE name=? AND handle=? AND ended_at IS NULL",
-                (agent.name, session.handle),
-            ).fetchone()
-            seen = row[0] if row is not None else None
-            if seen is not None and observed is not None and not observed <= seen:
-                seen = observed
-            if seen is None or not now - seen >= RECOVER_QUIET_SECONDS:  # NaN and future times refuse too.
-                raise IdentityConflict(reason="active_elsewhere")
+            self._require_quiet_window(agent, session, now, observed)
             return self._replace_session(session, kind, now, cwd)
+
+    def _require_quiet_window(self, agent: Agent, session: Session, now: float, observed: float | None) -> None:
+        if agent.joined_by is not None:
+            raise NotAllowed(reason="helper")
+        row = self._db.execute(
+            "SELECT last_seen FROM sessions WHERE name=? AND handle=? AND ended_at IS NULL",
+            (agent.name, session.handle),
+        ).fetchone()
+        seen = row[0] if row is not None else None
+        if seen is not None and observed is not None and not observed <= seen:
+            seen = observed
+        if seen is None or not now - seen >= RECOVER_QUIET_SECONDS:  # NaN and future times refuse too.
+            raise IdentityConflict(reason="active_elsewhere")
 
     def _replace_session(self, session: Session, kind: str, now: float, cwd: str | Path | None) -> Session:
         agent = self.authenticate(session)
         if agent.kind != kind:
             raise InvalidInput()
-        self._verify_resume_worktree(agent.name, cwd, now)
+        return self._rotate_session(session, kind, now, cwd)
+
+    def _rotate_session(self, session: Session, kind: str, now: float, cwd: str | Path | None) -> Session:
+        self._verify_resume_worktree(session.name, cwd, now)
         self._db.execute("UPDATE sessions SET ended_at=?, end_reason='replaced' WHERE name=? AND handle=?",
-                         (now, agent.name, session.handle))
-        if agent.kind == "codex":
-            store_wake.invalidate_session(self._db, agent.name, now)
-        return self._issue(agent.name)
+                         (now, session.name, session.handle))
+        if kind == "codex":
+            store_wake.invalidate_session(self._db, session.name, now)
+        return self._issue(session.name)
