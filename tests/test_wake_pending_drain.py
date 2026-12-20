@@ -194,6 +194,7 @@ def test_new_opt_in_requires_verification_for_each_generation(board):
 
     store = board.store
     session = store.join("new-window", "codex", channels=[CHANNEL])
+    question = store.ask(BUILDER, board.create(), session.name, "What should happen next?")
     thread = "00000000-0000-0000-0000-000000000042"
     with store._write():
         db = store._db
@@ -210,6 +211,8 @@ def test_new_opt_in_requires_verification_for_each_generation(board):
             ).fetchone()
             assert generation == floor == cycle
             assert expiry == 111 + cycle + store_wake.BINDING_LEASE_SECONDS
+            queue = db.execute("SELECT generation,newest_event_id FROM wake_dispatch WHERE state='queued'").fetchall()
+            assert [tuple(mark) for mark in queue] == [(cycle, int(question.id[2:]))]
 
 
 def test_thirty_second_verified_window_fits_and_an_expired_window_frees_capacity(board):

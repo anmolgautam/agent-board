@@ -11,6 +11,7 @@ import re
 import sqlite3
 from typing import cast
 
+from . import store_wake_dispatch
 from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store_roles import membership
 from .store_wake_approval import approval_route, pending_since
@@ -234,10 +235,17 @@ def confirm(db: sqlite3.Connection, agent: str, session_handle: str, nonce: str,
     )
     if updated.rowcount == 1:
         if row["repo_id"] is not None:
-            db.execute(
+            binding = db.execute(
                 """UPDATE wake_targets SET generation=generation_floor+1,generation_floor=generation_floor+1,
-                   expires_at=? WHERE agent=? AND state='verified' AND generation=0 AND session_handle=?""",
+                   expires_at=? WHERE agent=? AND state='verified' AND generation=0 AND session_handle=? RETURNING generation""",
                 (now + BINDING_LEASE_SECONDS, owner, session_handle),
+            ).fetchone()
+            if binding is None:
+                raise InvalidTransition()
+            from .store_actions import wake_duty_ids
+
+            store_wake_dispatch.offer_pending(
+                db, store_wake_dispatch.BindingKey(owner, binding[0]), now, wake_duty_ids,
             )
         cancel_reserved(db, owner)
     return "verified"

@@ -1,5 +1,6 @@
 """Resume a paused pair on one task after owner-terminal authorization."""
 
+from . import store_actions, store_wake_dispatch
 from .api import _Fields
 from .errors import InvalidInput, InvalidTransition, NotAllowed
 from .store import Store
@@ -18,12 +19,7 @@ def resume(store: Store, actor: str, values: dict[str, object]) -> dict[str, obj
     if low == high:
         raise InvalidInput()
     with store._thread_write(actor, task) as (row, now):
-        removed = store._db.execute(
-            """DELETE FROM wake_dispatch_pauses
-               WHERE thread_id=? AND agent_low=? AND agent_high=? AND paused_at IS NOT NULL""",
-            (row["id"], low, high),
-        )
-        if not removed.rowcount:
+        if not store_wake_dispatch.resume_pair(store._db, row["id"], low, high, now, store_actions.wake_duty_ids):
             raise InvalidTransition("This pair is not paused on the selected task", reason="pair_not_paused")
         event = store._append(row, "post", actor, now, {"text": f"Resumed wake delivery between {low} and {high}."})
     return {"task": task, "first": low, "second": high, "resumed": True, "event": event.id}

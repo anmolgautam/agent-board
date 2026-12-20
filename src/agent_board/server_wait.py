@@ -12,6 +12,7 @@ import select
 import socket
 from typing import TYPE_CHECKING, cast
 
+from . import store_wake_dispatch
 from .errors import InvalidInput, NotAllowed, NotFound, TooManyWaiters
 from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
 from .store import Store
@@ -266,18 +267,11 @@ def drain_pending(
     if not send(payload) or not generation or not page_ids or dispatch is None:
         return
     last = page_ids[-1]
-    if last <= previous or not dispatch["newest_event_id"] or last > dispatch["newest_event_id"]:
-        return
     with store._write() as now:
         if binding_generation(store._db, agent.name, channel, now) != generation:
             return
-        store._db.execute(
-            """UPDATE wake_dispatch SET received_event_id=?, received_at=?
-               WHERE agent=? AND generation=? AND coalesce(received_event_id,0)=?
-                 AND newest_event_id>=?""",
-            (last, now, agent.name, generation, previous, last),
-        )
-        renew_binding_lease(store._db, agent.name, session.handle, now)
+        if store_wake_dispatch.receipt(store._db, agent.name, session.handle, last, now):
+            renew_binding_lease(store._db, agent.name, session.handle, now)
 
 
 def wait_timeout(query: dict[str, str]) -> float:

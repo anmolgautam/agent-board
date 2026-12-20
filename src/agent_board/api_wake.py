@@ -5,7 +5,7 @@ from hashlib import sha256
 import logging
 import sqlite3
 
-from . import store_wake, store_wake_controls as controls
+from . import store_wake_dispatch, store_wake, store_wake_controls as controls
 from .api import _Fields
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store import Store
@@ -157,6 +157,11 @@ def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> boo
     """Recheck the attempt and target after waiting, just before writing the doorbell."""
     with store._read() as now:
         db = store._db
+        if notice.generation is not None:
+            return store_wake_dispatch.channel_notice_current(
+                db, notice.attempt_id, store_wake_dispatch.BindingKey(lease.actor, notice.generation),
+                lease.handle, lease.binding, now,
+            )
         row = db.execute(
             """SELECT a.stage,a.pickup_id,w.state,w.nonce_hash,w.nonce_until FROM wake_attempts a
                JOIN wake_targets w ON w.agent=a.agent
