@@ -207,12 +207,12 @@ def test_unknown_tool_exception_returns_only_internal_and_workers_keep_serving(m
     assert detail not in output.decode() + captured.out + captured.err
 
 
-def test_four_workers_and_32_queued_requests_return_busy_without_waiting(monkeypatch):
-    workers_ready, release_workers, busy_written = Event(), Event(), Event()
+def test_full_queue_returns_busy_but_ping_still_answers_without_waiting(monkeypatch):
+    workers_ready, release_workers, ping_written = Event(), Event(), Event()
     worker_lock = Lock()
     started: list[int] = []
     first = _initialize() + b"".join(_call(number, {"number": number}) for number in range(4))
-    frames = first + b"".join(_call(number, {"number": number}) for number in range(4, 37))
+    frames = first + b"".join(_call(number, {"number": number}) for number in range(4, 37)) + _frame("ping", "health")
 
     class GatedInput(BytesIO):
         def readline(self, size: int = -1) -> bytes:
@@ -223,8 +223,8 @@ def test_four_workers_and_32_queued_requests_return_busy_without_waiting(monkeyp
     class ObservedOutput(BytesIO):
         def write(self, data) -> int:
             written = super().write(data)
-            if json.loads(bytes(data))["id"] == 36:
-                busy_written.set()
+            if json.loads(bytes(data))["id"] == "health":
+                ping_written.set()
             return written
 
     def run_tool(_, _name, arguments, **_limits):
@@ -247,7 +247,7 @@ def test_four_workers_and_32_queued_requests_return_busy_without_waiting(monkeyp
     service.start()
     try:
         assert workers_ready.wait(5)
-        assert busy_written.wait(5)
+        assert ping_written.wait(5)
         assert sorted(started) == list(range(4))
         assert not closed.is_set()
     finally:
@@ -256,4 +256,5 @@ def test_four_workers_and_32_queued_requests_return_busy_without_waiting(monkeyp
     assert not service.is_alive() and closed.is_set()
     replies = _replies(output.getvalue())
     assert replies[36]["error"]["message"] == "busy"
+    assert replies["health"] == {"jsonrpc": "2.0", "id": "health", "result": {}}
     assert all(replies[number]["result"] == {"content": []} for number in range(36))

@@ -151,8 +151,8 @@ def serve_stdio(
                     worker = Thread(target=work, args=(context,), name=f"board-mcp-{index}")
                     worker.start()
                     workers.append(worker)
-            elif context is None:
-                respond(request, None)
+            elif method == "ping" or context is None:
+                respond(request, context)
             else:
                 try:
                     requests.put_nowait(request)
