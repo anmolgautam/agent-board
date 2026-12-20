@@ -185,7 +185,7 @@ def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> boo
         row = db.execute(
             """SELECT a.stage,a.pickup_id,w.state,w.nonce_hash,w.nonce_until FROM wake_attempts a
                JOIN wake_targets w ON w.agent=a.agent
-               WHERE a.id=? AND a.agent=? AND a.state='dispatching' AND w.method='claude_channel'
+               WHERE a.id=? AND a.agent=? AND a.state='dispatching' AND w.method='claude_channel' AND w.generation=0
                  AND w.session_handle=? AND w.thread_uuid=? AND w.approved_by IS NOT NULL""",
             (notice.attempt_id, lease.actor, lease.handle, lease.binding),
         ).fetchone()

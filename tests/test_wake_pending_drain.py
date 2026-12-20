@@ -312,3 +312,30 @@ def test_wire_discovery_does_not_expire_an_overdue_claim(http_board):
         before = snapshot()
         http_board.ok("GET", "/pending", as_agent=REVIEWER)
         assert snapshot() == before
+
+
+def test_legacy_terminal_notice_is_withdrawn_after_window_migrates(board):
+    from agent_board import api_wake, store_wake
+    from agent_board.store_wake_delivery import begin_reminder
+    from agent_board.wake_channel_registry import ChannelNotice, Connector
+
+    store = board.store
+    session = store.join("terminal", "claude", channels=[CHANNEL])
+    asked = store.ask(BUILDER, board.create(), session.name, "Approve the test result?")
+    thread = "00000000-0000-0000-0000-000000000081"
+    with store._write():
+        db = store._db
+        db.execute("""INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,approved_by,set_at)
+                      VALUES (?,'claude_channel',?,'verified',?,?,100)""", (session.name, thread, session.handle, BUILDER))
+        pickup = db.execute("SELECT id FROM pickups WHERE request_id=?", (int(asked.id[2:]),)).fetchone()[0]
+        reminder = store_wake.reserve(db, pickup, "W", session.name, 4500)
+        assert reminder and begin_reminder(db, reminder, 4500)
+    lease = Connector(session.name, session.handle, thread, "test-instance", 6000)
+    notice = ChannelNotice(reminder.attempt_id, event_number=int(asked.id[2:]))
+    assert api_wake.current_notice(store, lease, notice)
+    with store._write():
+        db.execute("UPDATE channels SET git_dir='fixture' WHERE channel=?", (CHANNEL,))
+        db.execute("""UPDATE wake_targets SET generation=1,generation_floor=1,channel=?,
+                      repo_id=(SELECT repo_id FROM channels WHERE channel=?),expires_at=6500 WHERE agent=?""",
+                   (CHANNEL, CHANNEL, session.name))
+    assert not api_wake.current_notice(store, lease, notice)
