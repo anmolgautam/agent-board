@@ -131,14 +131,19 @@ class PickupScheduler:
 class WakeScheduler:
     """Offer committed due bindings to a bounded pool without duplicating an active key."""
 
-    def __init__(self, scan: Callable[[], list[BindingKey]], dispatch: Callable[[BindingKey], None]) -> None:
+    def __init__(
+        self, scan: Callable[[], list[BindingKey]], dispatch: Callable[[BindingKey], bool | None], *,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
         self._scan = scan
         self._dispatch = dispatch
+        self._clock = clock
         self._pulse = Event()
         self._stop = Event()
         self._lifecycle = Lock()
         self._ready_lock = Lock()
         self._ready: set[BindingKey] = set()
+        self._backoff_until: dict[BindingKey, float] = {}
         self._thread: Thread | None = None
         self._pool = PickupWorker(self._deliver, self._untrack, self._untrack, workers=4, capacity=READY_CAPACITY)
 
@@ -183,9 +188,12 @@ class WakeScheduler:
         except Exception:  # keep the durable queue available after an injected scan failure
             _LOG.error("wake_tick_crashed")
             return
+        with self._ready_lock:
+            now = self._clock()
+            self._backoff_until = {key: until for key, until in self._backoff_until.items() if until > now}
         for key in due:
             with self._ready_lock:
-                if key in self._ready or self._stop.is_set():
+                if key in self._ready or key in self._backoff_until or self._stop.is_set():
                     continue
                 self._ready.add(key)
             if not self._pool.submit(key):
@@ -198,11 +206,16 @@ class WakeScheduler:
             self._pulse.wait(COALESCE_SECONDS)
 
     def _deliver(self, key: BindingKey) -> None:
+        settled = None
         try:
-            self._dispatch(key)
+            settled = self._dispatch(key)
         finally:
-            self._untrack(key)
-            self.signal()
+            with self._ready_lock:
+                self._ready.discard(key)
+                if not settled and len(self._backoff_until) < READY_CAPACITY:
+                    self._backoff_until[key] = self._clock() + COALESCE_SECONDS
+            if settled:
+                self.signal()
 
     def _untrack(self, key: BindingKey) -> None:
         with self._ready_lock:
