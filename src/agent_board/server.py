@@ -312,7 +312,7 @@ class _Handler(BaseHTTPRequestHandler):
             elif write and path == "/join":
                 proof = session_proof(self.headers) if "Authorization" in self.headers else None
                 result = self.board.join(values, proof)
-                if proof is not None and "resume" in values:
+                if proof is not None and "resume" in values and result.get("handle") != proof.handle:
                     self.board.retire_window(proof)
             elif write and path == "/up":
                 result = self._up(values)
