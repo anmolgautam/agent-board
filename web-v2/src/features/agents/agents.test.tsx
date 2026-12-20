@@ -279,10 +279,13 @@ it("insets the filter chevron: native select, own arrow, room on the right", () 
   expect(css).toMatch(/\.agents-controls select:focus-visible/);
 });
 
-it("shares the header's left edge: 48 px on desktop, 16 px on a phone, never centred", () => {
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred only by the shared data frame", () => {
   const base = /\.agents-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(base).toMatch(/padding-inline:\s*48px/);
   expect(base).not.toMatch(/margin-inline:\s*auto/);
+  expect(base).not.toMatch(/max-inline-size/);
+  const styles = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../styles.css"), "utf8");
+  expect(styles).toMatch(/\.ab-main:has\(> :is\([^)]*\.agents-tab[^)]*\)\)\s*\{[^}]*--frame:\s*var\(--page-max-data\)/);
   expect(css).toMatch(/@media \(max-width: 1023px\)\s*\{\s*\.agents-tab\s*\{[^}]*padding-inline:\s*16px/);
 });
 

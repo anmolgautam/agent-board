@@ -3,7 +3,6 @@
   align-content: start;
   container: agents / inline-size;
   gap: 1rem;
-  max-inline-size: 82rem;
   min-inline-size: 0;
   padding-block: 1.5rem;
   padding-inline: 48px;

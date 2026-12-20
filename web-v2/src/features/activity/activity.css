@@ -44,7 +44,7 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 .a-age { color: var(--t3); text-align: right; white-space: nowrap; }
 /* The snippet is the shared Markdown renderer, clamped to two lines; inside a muted snippet every block reads at
    the snippet's size, so a heading cannot break the clamp height or outshout the row. */
-.a-snip { grid-column: 2 / 4; max-width: 64ch; margin-top: 4px; font-size: var(--fs-13); line-height: 1.5; color: var(--t2); }
+.a-snip { grid-column: 2 / 4; max-width: var(--measure); margin-top: 4px; font-size: var(--fs-13); line-height: 1.5; color: var(--t2); }
 .a-snip .markdown { line-height: inherit; }
 .a-snip .markdown :where(p, h1, h2, h3, h4, h5, h6, ol, ul, blockquote, pre) { margin: 0; }
 .a-snip .markdown .markdown-heading { font-size: inherit; font-weight: 600; color: var(--t2); }
