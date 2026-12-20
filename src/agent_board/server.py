@@ -381,7 +381,17 @@ class _Handler(BaseHTTPRequestHandler):
                         if not sent:
                             raise
                         _LOG.warning("wake_receipt_write_failed")
+                    self.board.pickup_runtime.signal_wake()
                     return
+                elif discover_pending:
+                    from .api_pickup import wait_payload
+                    from .store_actions import pending_snapshot
+
+                    if query:
+                        raise InvalidInput()
+                    with self.board.store.authenticated(session) as agent:
+                        entries = pending_snapshot(self.board.store, agent.name)
+                    result = wait_payload(self.board.store, session.name, entries, actions=True)
                 elif write and path == "/wake/channel/next":
                     server_wait.channel_poll(
                         self.board, session, values, lambda payload: self._send(HTTPStatus.OK, payload),
