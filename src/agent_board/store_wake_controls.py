@@ -12,6 +12,20 @@ from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store_wake_cancel import cancel_reserved
 
 
+def binding_generation(db: sqlite3.Connection, agent: str, channel: str, now: float) -> int | None:
+    """Return zero for legacy, the ready binding generation, or None for an unavailable migrated target."""
+    row = db.execute(
+        """SELECT w.generation,w.channel,w.state,w.expires_at,s.handle
+           FROM wake_targets w LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle
+             AND s.ended_at IS NULL WHERE w.agent=?""", (agent,),
+    ).fetchone()
+    if row is None or row["generation"] == 0:
+        return 0
+    if row["channel"] == channel and row["state"] == "verified" and row["expires_at"] > now and row["handle"]:
+        return int(row["generation"])
+    return None
+
+
 def disable(db: sqlite3.Connection, actor: str, agent: str, now: float) -> dict[str, str]:
     """Turn wake off and cancel this agent's reserved attempts.
 

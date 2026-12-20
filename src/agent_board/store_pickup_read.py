@@ -2,6 +2,7 @@
 
 import sqlite3
 
+from .store_wake_controls import binding_generation
 from .board_policy import BoardPolicy
 from .store_common import thread_subject
 from .store_records import PickupRow
@@ -78,25 +79,45 @@ def open_pickups(db: sqlite3.Connection, channel: str, limit: int) -> list[Picku
     ]
 
 
+# Both the copy writer and the wake projection use this membership-checked chain.
+TOP_PARENT_SQL = """
+    WITH RECURSIVE lineage(name, joined_by, team) AS (
+        SELECT a.name,a.joined_by,m.team FROM agents a JOIN team_members m ON m.agent=a.name
+        WHERE a.name={helper} AND m.channel={channel} AND a.joined_by IS NOT NULL
+        UNION
+        SELECT a.name,a.joined_by,m.team FROM lineage child JOIN agents a ON a.name=child.joined_by
+        JOIN team_members m ON m.agent=a.name AND m.channel={channel} AND m.team=child.team
+    ) SELECT name FROM lineage WHERE joined_by IS NULL LIMIT 1
+"""
+
+
 def top_parent(db: sqlite3.Connection, channel: str, helper: str) -> str | None:
     """Return the outermost joined parent while every link still belongs to this team and channel."""
-    row = db.execute(
-        """WITH RECURSIVE lineage(name, joined_by, team) AS (
-               SELECT a.name,a.joined_by,m.team FROM agents a JOIN team_members m ON m.agent=a.name
-               WHERE a.name=:helper AND m.channel=:channel AND a.joined_by IS NOT NULL
-               UNION
-               SELECT a.name,a.joined_by,m.team FROM lineage child JOIN agents a ON a.name=child.joined_by
-               JOIN team_members m ON m.agent=a.name AND m.channel=:channel AND m.team=child.team
-           ) SELECT name FROM lineage WHERE joined_by IS NULL LIMIT 1""",
-        {"channel": channel, "helper": helper},
-    ).fetchone()
+    row = db.execute(TOP_PARENT_SQL.format(helper=":helper", channel=":channel"),
+                     {"channel": channel, "helper": helper}).fetchone()
     return row[0] if row else None
 
 
 def copy_to_parent(
-    db: sqlite3.Connection, channel: str, event_id: int, helper: str, policy: BoardPolicy,
+    db: sqlite3.Connection, channel: str, event_id: int, helper: str, policy: BoardPolicy, *, now: float | None = None, migrated_only: bool = False,
 ) -> str | None:
     """Write a parent inbox row and label inside the source event transaction."""
+    root = top_parent(db, channel, helper)
+    if root is not None:
+        event = db.execute(
+            """SELECT e.author,e.created_at,e.type FROM events e JOIN threads t ON t.id=e.thread_id
+               JOIN inbox i ON i.event_id=e.id AND i.agent=? WHERE e.id=? AND t.channel=?""",
+            (helper, event_id, channel),
+        ).fetchone()
+        if event is None:
+            return None
+        generation = binding_generation(db, root, channel, now if now is not None else event["created_at"])
+        if generation != 0:
+            if not generation or event["author"] == root or event["type"] == "pickup.nudge":
+                return None
+            return _label_parent(db, root, event_id, helper)
+    if migrated_only:
+        return None
     row = db.execute(
         """
         SELECT parent_member.agent
@@ -116,7 +137,10 @@ def copy_to_parent(
     ).fetchone()
     if row is None:
         return None
-    parent: str = row[0]
+    return _label_parent(db, row[0], event_id, helper)
+
+
+def _label_parent(db: sqlite3.Connection, parent: str, event_id: int, helper: str) -> str:
     db.execute(
         "INSERT INTO inbox(agent,event_id) VALUES (?,?) ON CONFLICT DO NOTHING",
         (parent, event_id),

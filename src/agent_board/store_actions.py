@@ -12,7 +12,7 @@ from .errors import InvalidInput, NotAllowed
 from .store_identity import Session
 
 from .store_common import MAX_PAGE_SIZE, _id_number, _limit
-from .store_pickup_read import _RESOLVE_TARGETS
+from .store_pickup_read import TOP_PARENT_SQL, _RESOLVE_TARGETS
 from .store_records import Event
 
 if TYPE_CHECKING:
@@ -217,7 +217,7 @@ _DIRECTED_NOTICES = f"""
           AND q.thread_id=e.thread_id AND q.answer_event_id=e.id AND q.asker=:actor)
     OR EXISTS (
         SELECT 1 FROM parent_copies pc
-        JOIN agents child ON child.name=pc.for_agent AND child.joined_by=:actor
+        JOIN agents child ON child.name=pc.for_agent AND {{parent_match}}
         JOIN team_members member ON member.channel=th.channel AND member.agent=child.name
         WHERE pc.parent=:actor AND pc.event_id=e.id)
     OR e.type='pickup.nudge' AND EXISTS (
@@ -243,7 +243,10 @@ def _pending_query(predicate: str = "", *, directed: bool = False, wake: bool = 
     def restrict(column: str) -> str:
         return f"AND {column} {predicate}" if predicate else ""
 
-    notices = _DIRECTED_NOTICES if directed else _LEGACY_NOTICES
+    parent_match = "child.joined_by=:actor"
+    if wake:
+        parent_match = ":actor=(" + TOP_PARENT_SQL.format(helper="pc.for_agent", channel="th.channel") + ")"
+    notices = _DIRECTED_NOTICES.format(parent_match=parent_match) if directed else _LEGACY_NOTICES
     if wake:
         notices = f"e.type NOT IN ('post','pickup.nudge') AND ({notices})"
     lead_verdicts = """

@@ -50,3 +50,61 @@ def test_outermost_parent_requires_unbroken_membership(board):
     with store._write():
         store._db.execute("DELETE FROM team_members WHERE agent=? AND channel=?", (middle.name, CHANNEL))
     assert store_pickup_read.top_parent(store._db, CHANNEL, leaf.name) is None
+
+
+def _binding(board, parent, *, state="verified", expires=1000, generation=1):
+    with board.store._write():
+        board.store._db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,
+                        generation,channel,repo_id,expires_at)
+               VALUES (?,'codex_queue','fixture-thread',?,?,100,?,?,'fixture-project',?)""",
+            (parent.name, state, parent.handle, generation, CHANNEL, expires),
+        )
+
+
+def test_bound_parent_sees_nested_helper_request_and_return(board):
+    store = board.store
+    task = board.create()
+    parent = store.join("parent-session", "codex", channels=[CHANNEL])
+    middle = store.join("middle-session", "opencode", parent=parent)
+    helper = store.join("leaf-session", "codex", parent=middle)
+    _binding(board, parent)
+    ask = store.ask(BUILDER, task, helper.name, "Please check?")
+    other = store.ask(helper.name, task, BUILDER, "Need your input?")
+    answer = store.answer(BUILDER, other.data["question_id"], "Approved fixture.")
+    assert store_actions.wake_duty_ids(store._db, parent.name, CHANNEL, after=0, limit=50) == [
+        int(ask.id[2:]), int(answer.id[2:]),
+    ]
+    assert store_actions.wake_duty_ids(store._db, middle.name, CHANNEL, after=0, limit=50) == []
+    store.ack(parent.name, [ask.id])
+    assert int(ask.id[2:]) in store_actions.wake_duty_ids(store._db, helper.name, CHANNEL, after=0, limit=50)
+
+
+def test_migrated_inactive_parent_never_falls_back_to_legacy(board):
+    store = board.store
+    task = board.create()
+    parent = store.join("inactive-parent", "codex", channels=[CHANNEL])
+    helper = store.join("legacy-helper", "claude", parent=parent)
+    _binding(board, parent, expires=100)
+    store.ask(BUILDER, task, helper.name, "Expired?")
+    with store._write():
+        store._db.execute("UPDATE wake_targets SET expires_at=1000,state='off' WHERE agent=?", (parent.name,))
+    store.ask(BUILDER, task, helper.name, "Revoked?")
+    assert store._db.execute("SELECT count(*) FROM parent_copies WHERE parent=?", (parent.name,)).fetchone()[0] == 0
+
+
+def test_helper_builder_verdict_routed_to_parent_once(board):
+    from conftest import COORDINATOR
+
+    store = board.store
+    parent = store.join("verdict-parent", "codex", channels=[CHANNEL], team="claude")
+    helper = store.join("verdict-helper", "codex", parent=parent)
+    _binding(board, parent)
+    task = store.create_task(COORDINATOR, CHANNEL, "Test the verdict", builder=helper.name, reviewer=REVIEWER).task_id
+    claim = store.claim(helper.name, task, worktree=board.worktree)
+    sha = "c" * 40
+    request = store.review_request(helper.name, task, claim.id, sha)
+    verdict = store.verdict(REVIEWER, task, sha, "pass", "Ready", cause=request.id)
+    number = int(verdict.id[2:])
+    for actor in (COORDINATOR, parent.name, helper.name):
+        assert store_actions.wake_duty_ids(store._db, actor, CHANNEL, after=number-1, limit=10) == [number]
