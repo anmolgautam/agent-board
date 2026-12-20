@@ -232,29 +232,42 @@ _PENDING_TEMPLATE = (
     SELECT id FROM task_review UNION SELECT id FROM doc_review
     UNION SELECT id FROM routed UNION SELECT id FROM current_verdict
     UNION SELECT id FROM stale UNION SELECT id FROM duties UNION SELECT id FROM notices
+    {lead_verdicts}
     ORDER BY id LIMIT :size
 """
 )
 
 
-def _pending_query(predicate: str = "", *, directed: bool = False) -> str:
+def _pending_query(predicate: str = "", *, directed: bool = False, wake: bool = False) -> str:
     """Apply a fixed id predicate before each duty source's ordering and limit."""
     def restrict(column: str) -> str:
         return f"AND {column} {predicate}" if predicate else ""
 
+    notices = _DIRECTED_NOTICES if directed else _LEGACY_NOTICES
+    if wake:
+        notices = f"e.type NOT IN ('post','pickup.nudge') AND ({notices})"
+    lead_verdicts = """
+        UNION SELECT i.event_id FROM inbox i JOIN events e ON e.id=i.event_id
+        JOIN tasks t ON t.id=e.thread_id JOIN channels c ON c.channel=t.channel
+        JOIN verdicts v ON v.event_id=e.id AND v.request_id=t.review_request_id
+        WHERE i.agent=:actor AND i.acked_at IS NULL AND e.type='verdict' AND c.lead=:actor
+          AND c.channel IN (SELECT channel FROM visible)
+    """ + restrict("i.event_id") if wake else ""
     return _PENDING_TEMPLATE.format(
+        lead_verdicts=lead_verdicts,
         event_filter=restrict("e.id"), question_filter=restrict("q.ask_event_id"),
         verdict_filter=restrict("v.event_id"), stale_filter=restrict("id"),
         pickup_filter=restrict("p.request_id"), notice_filter=restrict("i.event_id"),
         notice_index="inbox_directed_unacked" if directed else "inbox_unacked",
         candidate="AND i.directed_candidate=1" if directed else "",
-        match=_DIRECTED_NOTICES if directed else _LEGACY_NOTICES, backlog_delivery=_BACKLOG_DELIVERY,
+        match=notices, backlog_delivery=_BACKLOG_DELIVERY,
     )
 
 
 _PENDING = _pending_query()
 _REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))")
 _COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after") + ")"
+_WAKE_PAGE = _pending_query("> :after", directed=True, wake=True)
 _DIRECTED_PENDING = _pending_query(directed=True)
 _DIRECTED_REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))", directed=True)
 _DIRECTED_COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after", directed=True) + ")"
@@ -271,6 +284,13 @@ def _actions(db: sqlite3.Connection, params: dict[str, str | int], *, directed: 
     if params["channels"] == "[]":
         return []
     return [row[0] for row in db.execute(_DIRECTED_PENDING if directed else _PENDING, params)]
+
+
+def wake_duty_ids(db: sqlite3.Connection, actor: str, channel: str, *, after: int, limit: int) -> list[int]:
+    """Read a bounded page of current wake duties without registering or acknowledging a listener."""
+    params = {"actor": actor, "channels": json.dumps([channel]), "size": _limit(limit),
+              "after": after, "include_answered": 0}
+    return [row[0] for row in db.execute(_WAKE_PAGE, params)]
 
 
 def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | None = None, limit: int = MAX_PAGE_SIZE) -> list[Event]:
