@@ -9,6 +9,10 @@ def test_descriptors_publish_each_tool_and_its_required_inputs():
         "board_join": ({"mode", "kind"}, {"as", "role", "channel", "team", "name", "handle", "op_key"}),
         "board_status": (set(), {"as"}),
         "board_inbox": ({"as"}, {"limit", "after"}),
+        "board_pending": ({"as"}, {"limit", "after"}),
+        "board_wake_enable": ({"as"}, set()),
+        "board_wake_show": ({"as"}, set()),
+        "board_wake_disable": ({"as"}, set()),
         "board_read": ({"as", "target"}, {"limit", "before"}),
         "board_handoff": ({"as", "task"}, set()),
         "board_tasks": ({"as"}, {"channel", "all", "unrouted", "before", "next"}),
@@ -25,6 +29,8 @@ def test_descriptors_publish_each_tool_and_its_required_inputs():
         assert schema["additionalProperties"] is False
         assert set(schema["required"]) == required
         assert set(schema["properties"]) == required | optional
+        if descriptor["name"] == "board_pending":
+            assert schema["properties"]["limit"]["default"] == 50
     assert not expected
 
 
