@@ -271,9 +271,9 @@ class RecoveryBoard:
         with self.store._write() as now:
             return dispatch.receipt(self.store._db, self.window.name, self.window.handle, mark, now if when is None else when)
 
-    def empty_forward_read(self) -> PendingPage:
-        """Request the current forward page, where no unread work has arrived."""
-        return self.page()
+    def pending_read(self) -> None:
+        """Exercise an authenticated pending read through the response path."""
+        self.page()
 
     def event_total(self) -> int:
         with self.store._read():

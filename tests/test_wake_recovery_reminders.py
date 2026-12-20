@@ -163,8 +163,8 @@ def test_only_progress_on_advertised_work_restarts_the_reminder_schedule(
 
 
 @pytest.mark.parametrize("keep_reading", [False, True], ids=["quiet-period", "delay-cap"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no bounded reminder delay for recent empty reads")
-def test_empty_pending_reads_delay_reminders_for_a_bounded_time(
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: recent pending reads do not record a bounded reminder delay")
+def test_pending_reads_delay_reminders_for_a_bounded_time(
     wake_recovery: RecoveryBoard, keep_reading: bool,
 ) -> None:
     wake_recovery.read_initial()
@@ -172,12 +172,14 @@ def test_empty_pending_reads_delay_reminders_for_a_bounded_time(
     first_due = started + POLICY.retry_delays[0]
     interval = POLICY.read_quiet // 2
     wake_recovery.tick(first_due - interval - started)
-    assert wake_recovery.empty_forward_read().ids == ()
+    wake_recovery.pending_read()
+    assert wake_recovery.latest_read_time() == wake_recovery.clock.now()
     release = first_due + (POLICY.max_read_delay if keep_reading else interval)
     if keep_reading:
         while wake_recovery.clock.now() + interval < release:
             wake_recovery.tick(interval)
-            assert wake_recovery.empty_forward_read().ids == ()
+            wake_recovery.pending_read()
+            assert wake_recovery.latest_read_time() == wake_recovery.clock.now()
     wake_recovery.tick(release - TIMING.tick - wake_recovery.clock.now())
     assert len(wake_recovery.notices) == 1, "A recent authenticated pending read should still hold the reminder"
     wake_recovery.tick(2 * TIMING.tick)
