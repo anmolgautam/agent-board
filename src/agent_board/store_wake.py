@@ -22,6 +22,7 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 _NONCE = re.compile(r"[^\s\x00-\x1f]{1,128}")
 METHOD_KIND = {"codex_queue": "codex", "claude_channel": "claude"}
 _WAKE_STAGES = ("W", "1")
+BINDING_LEASE_SECONDS = 7 * 24 * 60 * 60
 _HANDSHAKE_SECONDS = 600
 _AGENT_WINDOW_SECONDS = 300
 _BOARD_WINDOW_SECONDS = 3600
@@ -65,6 +66,17 @@ class DispatchResult:
 
     state: str
     changed: bool
+
+
+def renew_binding_lease(db: sqlite3.Connection, agent: str, handle: str, now: float) -> None:
+    """Extend an unexpired verified binding only for activity from its current session."""
+    db.execute(
+        """UPDATE wake_targets SET expires_at=max(expires_at,?)
+           WHERE agent=? AND session_handle=? AND state='verified' AND generation>0 AND expires_at>?
+           AND EXISTS (SELECT 1 FROM sessions s WHERE s.name=wake_targets.agent
+                       AND s.handle=wake_targets.session_handle AND s.ended_at IS NULL)""",
+        (now + BINDING_LEASE_SECONDS, agent, handle, now),
+    )
 
 
 def enable(

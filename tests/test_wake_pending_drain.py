@@ -116,3 +116,19 @@ def test_cli_pending_passes_the_cursor_without_registering_a_wait():
                       SimpleNamespace(show=lambda payload, text: shown.append((payload, text))))
     assert calls == [("GET", "/pending", {"mode": "wake", "after": "e-7", "limit": 21})]
     assert "unbound" in shown[0][1]
+
+
+def test_seven_day_lease_renews_only_for_the_live_window_before_expiry(board):
+    from agent_board import store_wake
+    from agent_board.store_wake_controls import binding_generation
+
+    store = board.store
+    session, _ = _setup(board)
+    with store._write():
+        store_wake.renew_binding_lease(store._db, session.name, "old", 999)
+        assert binding_generation(store._db, session.name, CHANNEL, 1001) is None
+        store_wake.renew_binding_lease(store._db, session.name, session.handle, 999)
+        assert binding_generation(store._db, session.name, CHANNEL, 999 + 7 * 86400 - 1) == 1
+        assert binding_generation(store._db, session.name, CHANNEL, 999 + 7 * 86400 + 1) is None
+        store_wake.renew_binding_lease(store._db, session.name, session.handle, 999 + 7 * 86400 + 1)
+        assert binding_generation(store._db, session.name, CHANNEL, 999 + 7 * 86400 + 2) is None

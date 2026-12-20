@@ -18,6 +18,7 @@ from .store import Store
 from . import api_pickup, api_wake, lease_presence, server_presence, store_actions, store_directed, store_roster, store_threads
 from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
+from .store_wake import renew_binding_lease
 from .store_wake_controls import binding_generation
 from .store_wake_delivery import DeliveryOutcome
 from .store_records import _PUBLIC_TYPES
@@ -276,6 +277,7 @@ def drain_pending(
                  AND newest_event_id>=?""",
             (last, now, agent.name, generation, previous, last),
         )
+        renew_binding_lease(store._db, agent.name, session.handle, now)
 
 
 def wait_timeout(query: dict[str, str]) -> float:
