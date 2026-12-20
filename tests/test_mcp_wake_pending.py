@@ -96,7 +96,6 @@ def test_wake_enable_gives_setup_guidance_without_mutating(bound_context, kind, 
     assert all(call[1] == "GET" and call[2] == "/pending" for call in bound_context.client.calls)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: a Codex binding alone does not prove the host window")
 def test_codex_wake_enable_requires_trusted_host_context(bound_context):
     result = run(bound_context, "wake_enable", **{"as": "codex-builder"})
     assert all(call[1] == "GET" and call[2] == "/pending" for call in bound_context.client.calls)
@@ -106,7 +105,6 @@ def test_codex_wake_enable_requires_trusted_host_context(bound_context):
 
 
 @pytest.mark.parametrize("kind", ["claude", "codex", "cursor"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: a tool argument thread is ignored for every host")
 def test_wake_enable_ignores_model_supplied_thread(bound_context, kind):
     actor = {"as": f"{kind}-builder"}
     calls = bound_context.client.calls
