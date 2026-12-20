@@ -341,9 +341,7 @@ def _encode(result: _Row) -> _Row:
     return {"isError": not result["ok"], "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
 
 
-def _bounded(result: _Row) -> _Row:
-    # Leave space for the outer JSON-RPC envelope and request id.
-    budget = 255 * 1024
+def _bounded(result: _Row, budget: int) -> _Row:
     while True:
         reply = _encode(result)
         if len(json.dumps(reply).encode()) <= budget:
@@ -376,13 +374,13 @@ def _hint(exc: BoardError) -> str | None:
     return _HINTS.get(exc.code) or fix_line(exc, None)
 
 
-def call_tool(ctx: ToolContext, name: str, args: dict[str, object]) -> dict[str, object]:
+def call_tool(ctx: ToolContext, name: str, args: dict[str, object], *, budget: int = 255 * 1024) -> dict[str, object]:
     """Execute a named tool and encode its bounded public result for MCP."""
     try:
         notes: list[_Row] = []
         data, binding, pending = _dispatch(ctx, name, args, notes)
         result: _Row = {"ok": True, "data": data, "board_text": notes, "waiting": _waiting(ctx, binding, pending)}
-        return _bounded(result)
+        return _bounded(result, budget)
     except BoardError as exc:
         result = {"ok": False, "error": exc.code, "reason": error_reason(exc.code, exc.details.get("reason")),
                   "fix": _hint(exc)}

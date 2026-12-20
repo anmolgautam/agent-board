@@ -1,0 +1,169 @@
+"""Serve the board tools as newline-delimited MCP JSON-RPC over stdio."""
+
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass
+import json
+from queue import Full, Queue
+from threading import Lock, Thread
+from typing import BinaryIO, Never
+
+from . import mcp_tools
+from .errors import BoardError, error_reason
+from .mcp_context import ToolContext
+from .wake_claude import _MAX_FRAME_BYTES, _PROTOCOLS
+
+_MAX_OUTPUT_BYTES = 256 * 1024
+_WORKER_COUNT = 4
+_QUEUE_SIZE = 32
+_SERVER_ERROR = -32000
+_INTERNAL_ERROR = -32603
+
+
+@dataclass(frozen=True)
+class _Request:
+    id: int | str
+    method: str
+    params: object
+
+
+def _error(code: int, message: str, request_id: int | str | None = None, *, reason: str | None = None) -> dict[str, object]:
+    error: dict[str, object] = {"code": code, "message": message}
+    if reason is not None:
+        error["data"] = {"reason": reason}
+    return {"id": request_id, "error": error}
+
+
+def _encode(message: dict[str, object]) -> bytes:
+    return json.dumps({"jsonrpc": "2.0", **message}, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+
+
+def _invalid_number(_value: str) -> Never:
+    raise ValueError
+
+
+def _dispatch(request: _Request, context: ToolContext | None) -> dict[str, object]:
+    request_id, method, params = request.id, request.method, request.params
+    if method not in {"ping", "tools/list", "tools/call"}:
+        return _error(-32601, "Method not found", request_id)
+    if not isinstance(params, dict):
+        return _error(-32602, "Invalid params", request_id)
+    if method == "ping":
+        return {"id": request_id, "result": {}}
+    if context is None:
+        return _error(_SERVER_ERROR, "not_initialized", request_id)
+    if method == "tools/list":
+        return {"id": request_id, "result": {"tools": mcp_tools.tool_descriptors()}}
+    name, arguments = params.get("name"), params.get("arguments", {})
+    if not isinstance(name, str) or not name or not isinstance(arguments, dict):
+        return _error(-32602, "Invalid params", request_id)
+    # Count the encoded ID and newline before the tool cuts a page.
+    envelope_size = len(_encode({"id": request_id, "result": {}})) - len(b"{}")
+    result = mcp_tools.call_tool(context, name, arguments, budget=_MAX_OUTPUT_BYTES - envelope_size)
+    return {"id": request_id, "result": result}
+
+
+def serve_stdio(
+    stdin: BinaryIO, stdout: BinaryIO, *, open_connection: Callable[[], ToolContext],
+    close_connection: Callable[[ToolContext], None],
+) -> None:
+    """Serve requests until EOF and close the context after accepted work finishes."""
+    output_lock = Lock()
+    requests: Queue[_Request | None] = Queue(maxsize=_QUEUE_SIZE)
+    workers: list[Thread] = []
+    context: ToolContext | None = None
+
+    def send(reply: dict[str, object]) -> None:
+        frame = _encode(reply)
+        if len(frame) > _MAX_OUTPUT_BYTES:
+            request_id = reply["id"]
+            frame = _encode(_error(_SERVER_ERROR, "too_large", request_id if isinstance(request_id, (int, str)) else None))
+            if len(frame) > _MAX_OUTPUT_BYTES:
+                frame = _encode(_error(_SERVER_ERROR, "too_large"))
+        with output_lock:
+            try:
+                remaining = memoryview(frame)
+                while remaining:
+                    count = stdout.write(remaining)
+                    if not count:
+                        return
+                    remaining = remaining[count:]
+                stdout.flush()
+            except OSError:
+                # The peer can stop reading before it closes stdin.
+                return
+
+    def respond(request: _Request, active_context: ToolContext | None) -> None:
+        try:
+            send(_dispatch(request, active_context))
+        except Exception:
+            # A tool or its result encoder can fail in an unexpected way. Neither
+            # exception text nor a traceback belongs on the protocol or in its logs.
+            send(_error(_INTERNAL_ERROR, "internal", request.id))
+
+    def work(active_context: ToolContext) -> None:
+        while (request := requests.get()) is not None:
+            respond(request, active_context)
+
+    try:
+        while frame := stdin.readline(_MAX_FRAME_BYTES + 1):
+            if len(frame) > _MAX_FRAME_BYTES or not frame.endswith(b"\n"):
+                send(_error(-32700, "Parse error"))
+                break
+            try:
+                message = json.loads(frame.decode("utf-8"), parse_constant=_invalid_number)
+            except (ValueError, RecursionError):
+                send(_error(-32700, "Parse error"))
+                continue
+            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(method := message.get("method"), str):
+                send(_error(-32600, "Invalid Request"))
+                continue
+            if "id" not in message:
+                continue
+            request_id = message["id"]
+            if type(request_id) not in {int, str}:
+                send(_error(-32600, "Invalid Request"))
+                continue
+            params = message.get("params", {})
+            request = _Request(request_id, method, params)
+            if method == "initialize":
+                if context is not None:
+                    send(_error(-32600, "Invalid Request", request_id))
+                    continue
+                if not isinstance(params, dict) or not isinstance(version := params.get("protocolVersion"), str):
+                    send(_error(-32602, "Invalid params", request_id))
+                    continue
+                try:
+                    context = open_connection()
+                except BoardError as exc:
+                    send(_error(_SERVER_ERROR, exc.code, request_id, reason=error_reason(exc.code, exc.details.get("reason"))))
+                    continue
+                except Exception:
+                    # Enrollment has not started, and the next initialize can retry.
+                    send(_error(_INTERNAL_ERROR, "internal", request_id))
+                    continue
+                send({"id": request_id, "result": {
+                    "protocolVersion": version if version in _PROTOCOLS else _PROTOCOLS[0],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "agent-board", "version": "1.0"},
+                }})
+                for index in range(_WORKER_COUNT):
+                    worker = Thread(target=work, args=(context,), name=f"board-mcp-{index}")
+                    worker.start()
+                    workers.append(worker)
+            elif context is None:
+                respond(request, None)
+            else:
+                try:
+                    requests.put_nowait(request)
+                except Full:
+                    send(_error(_SERVER_ERROR, "busy", request_id))
+    finally:
+        for _worker in workers:
+            requests.put(None)
+        for worker in workers:
+            worker.join()
+        if context is not None:
+            # No peer is waiting for a reply. The server will expire the slot.
+            with suppress(BoardError, OSError):
+                close_connection(context)
