@@ -163,6 +163,9 @@ class _Output:
                 sys.stderr,
             )
             return
+        if error.code == "identity_conflict" and error.details.get("reason") == "pinned":
+            self._print("identity_conflict: pinned. Ask the channel lead to run board wake disable NAME, then retry the join.", sys.stderr)
+            return
         if error.code == "pick_board":
             if args is not None and hasattr(args, "channel"):
                 fix = "pass --channel B"
