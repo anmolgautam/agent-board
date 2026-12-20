@@ -140,6 +140,10 @@ class WakeTransport(Fake):
                 raise NotAllowed()
             self.wake_state = "verified"
             return {"agent": ACTOR, "state": "verified"}
+        if path == "/wake/disable":
+            self.calls.append((session, method, path, fields, op_key))
+            self.wake_state = "off"
+            return {"agent": session.name, "state": "off"}
         if path == "/ack" or path.endswith(("/pickup", "/answer")):
             self.calls.append((session, method, path, fields, op_key))
             return self.work(session, path, fields)
@@ -299,8 +303,7 @@ def test_stdio_pins_in_receive_order_even_when_worker_order_differs(trusted, mon
 
 @pytest.mark.parametrize("mode_tags", [{"sandbox": "none"}, {"sandbox_mode": "danger-full-access"}],
                          ids=["sandbox-none", "danger-full-access"])
-@pytest.mark.parametrize(("tool", "extra"), [("wake_enable", {}), ("wake_confirm", {"nonce": NONCE}),
-                                             ("wake_disable", {})])
+@pytest.mark.parametrize(("tool", "extra"), [("wake_enable", {}), ("wake_confirm", {"nonce": NONCE})])
 def test_trusted_host_with_disabled_sandbox_cannot_write_wake(trusted, tool, extra, mode_tags):
     trusted.client.wake_state = "approved"
     result = agreed_call(trusted, 1, tool, {"as": ACTOR, **extra}, mode_tags=mode_tags)
@@ -308,6 +311,21 @@ def test_trusted_host_with_disabled_sandbox_cannot_write_wake(trusted, tool, ext
     assert_refusal(result, "unsafe_host_mode")
     assert result.get("fix")
     assert trusted.client.wake_state == "approved"
+
+
+def test_reported_unsafe_mode_preserves_ordinary_access_and_wake_disable(trusted):
+    trusted.client.wake_state = "verified"
+    actor = {"as": ACTOR}
+    tags = {"sandbox": "none"}
+    status = agreed_call(trusted, 1, "status", actor, mode_tags=tags)
+    assert status["ok"] and status["data"]["identity"]["name"] == ACTOR
+    assert not posts(trusted)
+
+    disabled = agreed_call(trusted, 2, "wake_disable", actor, mode_tags=tags)
+    assert disabled["ok"] and disabled["data"]["state"] == "off"
+    assert trusted.client.wake_state == "off"
+    assert posts(trusted) == [(ORIGINAL, "POST", "/wake/disable", {})]
+    assert_private(disabled)
 
 
 @pytest.mark.parametrize("mode_tags", [{}, {"sandbox": "unknown", "sandbox_mode": "unknown"}],
@@ -324,7 +342,7 @@ def test_matching_metadata_on_untrusted_transport_cannot_set_up_wake(bound, tool
     result = agreed_call(bound, 1, tool, {"as": ACTOR, **args})
     assert not posts(bound)
     assert_refusal(result, "untrusted_host")
-    assert result.get("fix")
+    assert "board mcp --host codex" in result.get("fix", "")
 
 
 @pytest.mark.parametrize(("key", "value"), MODEL_THREADS, ids=[item[0] for item in MODEL_THREADS])
@@ -424,25 +442,27 @@ def test_no_mcp_tool_exposes_approval(bound):
     assert bound.client.wake_state == "pending"
 
 
-def test_join_from_pinned_window_cannot_replace_session(trusted):
+@pytest.mark.parametrize("tags", [None, {"sandbox": "none"}], ids=["unreported", "unsafe"])
+def test_join_from_pinned_window_cannot_replace_session(trusted, tags):
     trusted.client.wake_state = "verified"
     original_binding = trusted.bindings.copy()
     saved = trusted.client.saved.copy()
-    result = agreed_call(trusted, 1, "join", NEW_JOIN)
+    result = agreed_call(trusted, 1, "join", NEW_JOIN, mode_tags=tags)
     assert trusted.bindings == original_binding
     assert trusted.client.saved == saved
     assert_refusal(result, "pinned_join")
     assert result.get("reason") == EXPECTED["pinned_reason"]
-    assert result.get("fix")
+    assert "board wake disable" in result.get("fix", "")
     join, = posts(trusted)
     assert join[:3] == (None, "POST", "/join")
     assert join[3].get("codex_thread") == HANDSHAKE_THREAD
 
 
-def test_new_join_from_different_window_leaves_pinned_window_untouched(trusted):
+@pytest.mark.parametrize("tags", [None, {"sandbox_mode": "danger-full-access"}], ids=["unreported", "unsafe"])
+def test_new_join_from_different_window_leaves_pinned_window_untouched(trusted, tags):
     trusted.client.wake_state = "verified"
     fresh = context(trusted.client, trusted=True)
-    result = agreed_call(fresh, 1, "join", NEW_JOIN, thread=OTHER_THREAD)
+    result = agreed_call(fresh, 1, "join", NEW_JOIN, thread=OTHER_THREAD, mode_tags=tags)
     assert result["ok"]
     assert fresh.bindings[PEER].session == SECOND
     assert trusted.bindings[ACTOR].session == ORIGINAL
@@ -461,6 +481,25 @@ def test_untrusted_resume_does_not_forward_matching_metadata_or_model_thread(bou
     assert bound.client.saved == saved
     assert_refusal(result, "pinned_join")
     assert all("codex_thread" not in fields for _, _, _, fields in posts(bound))
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["ordinary-resume", "wake-reattach"])
+def test_unsafe_mode_blocks_only_resume_that_would_reattach_wake(trusted, pinned):
+    trusted.client.wake_state = "verified" if pinned else "off"
+    fresh = context(trusted.client, trusted=True)
+    saved = fresh.client.saved.copy()
+    result = agreed_call(fresh, 1, "join", RESUME_JOIN, mode_tags={"sandbox_mode": "danger-full-access"})
+    assert len(posts(fresh)) == 1
+    join = posts(fresh)[0]
+    assert join[:3] == (ORIGINAL, "POST", "/join")
+    assert "codex_thread" not in join[3]
+    if pinned:
+        assert_refusal(result, "unsafe_host_mode")
+        assert not fresh.bindings
+        assert fresh.client.saved == saved
+    else:
+        assert result["ok"]
+        assert fresh.bindings[ACTOR].session == REPLACEMENT
 
 
 def test_reattach_with_proof_and_same_thread_preserves_session_and_pins_connection(trusted):

@@ -33,7 +33,7 @@ _EVENT = re.compile(r"e-[1-9][0-9]{0,18}")
 _QUESTION = re.compile(r"Q-[1-9][0-9]{0,18}")
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
 _HOST_ARGUMENTS = frozenset({"thread", "threadId", "codex_thread", "_meta"})
-_WAKE_WRITES = frozenset({"board_wake_enable", "board_wake_confirm", "board_wake_disable"})
+_WAKE_SETUP_WRITES = frozenset({"board_wake_enable", "board_wake_confirm"})
 _WAKE_PAGE_SIZE = 50
 _WAKE_SETUP = {
     "claude": "In the intended Claude Code terminal, start with board wake channel-setup and obtain approval.",
@@ -256,14 +256,15 @@ def _join(ctx: ToolContext, args: _Row, codex_call: CodexToolCall | None) -> tup
             if mode == "helper":
                 proof = ctx.resolve(args.get("as")).session
                 fields["helper"] = True
-        if kind == "codex" and mode in ("new", "resume") and codex_call is not None:
-            if codex_call.unsafe_mode:
-                raise UnsafeHostMode()
+        unsafe_resume = kind == "codex" and mode == "resume" and codex_call is not None and codex_call.unsafe_mode
+        if kind == "codex" and mode in ("new", "resume") and codex_call is not None and not unsafe_resume:
             fields["codex_thread"] = codex_call.thread
         key = ctx.operation_key(args)
         try:
             result = ctx.client.request(proof, "POST", "/join", fields, op_key=key)
         except BoardError as exc:
+            if unsafe_resume and exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
+                raise UnsafeHostMode() from None
             if mode != "resume" or exc.code != "session_replaced" or exc.details.get("reason") != "rotated":
                 raise
             rotated = recovery_fields(exc.code, exc.details).get("handle")
@@ -388,7 +389,7 @@ def _dispatch(
         return _status(ctx, b, pending), b, pending
     if tool == "board_pending":
         return _wake_pending(ctx, b, args), b, None
-    if tool in _WAKE_WRITES and codex_call is not None and codex_call.unsafe_mode:
+    if tool in _WAKE_SETUP_WRITES and codex_call is not None and codex_call.unsafe_mode:
         raise UnsafeHostMode()
     session = b.session
     if tool in ("board_pickup", "board_answer", "board_ack"):
@@ -521,9 +522,9 @@ def _hint(exc: BoardError) -> str | None:
             return f"Join again with a fresh operation key. The first agent {name} will go idle."
         return _HINTS["join_reply_lost"]
     if exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
-        return "Wake is pinned. Resume the original Board agent from the same Codex chat."
+        return "Wake is pinned. Resume from the original Codex chat or ask the channel lead to run board wake disable NAME."
     if exc.code == "identity_conflict" and exc.details.get("reason") is None:
-        return "Use manual pickup. Reopen the trusted Board MCP connection in the intended Codex chat."
+        return "Use manual pickup or configure Codex to launch board mcp --host codex and reopen the intended chat."
     return _HINTS.get(exc.code) or fix_line(exc, None)
 
 
