@@ -133,6 +133,30 @@ def test_count_uses_same_duties_and_both_event_bounds(board):
                                          through=int(second.id[2:])) == 1
 
 
+def test_latest_returns_open_helper_duty_beyond_two_pages_in_one_query(board):
+    store = board.store
+    parent, helper = _parent_helper(board)
+    for _ in range(6):
+        task = board.create()
+        for n in range(17):
+            store.ask(BUILDER, task, parent.name, f"Earlier question {n}?")
+    task = board.create()
+    latest = store.ask(BUILDER, task, helper.name, "Latest open helper question?")
+    discharged = store.ask(BUILDER, task, helper.name, "Already handled?")
+    store.answer(helper.name, discharged.data["question_id"], "Handled.")
+    first = store_actions.wake_duty_ids(store._db, parent.name, CHANNEL, after=0, limit=50)
+    second = store_actions.wake_duty_ids(store._db, parent.name, CHANNEL, after=first[-1], limit=50)
+    assert len(first) == len(second) == 50 and second[-1] < _number(latest)
+    statements = []
+    store._db.set_trace_callback(statements.append)
+    try:
+        assert store_actions.wake_duty_latest(store._db, parent.name, CHANNEL, after=0) == _number(latest)
+    finally:
+        store._db.set_trace_callback(None)
+    assert len(statements) == 1
+    assert store_actions.wake_duty_latest(store._db, parent.name, CHANNEL, after=_number(latest)) is None
+
+
 def _number(event):
     return int(event.id[2:])
 
