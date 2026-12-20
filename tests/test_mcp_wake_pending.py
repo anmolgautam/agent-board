@@ -109,12 +109,14 @@ def test_codex_wake_enable_requires_trusted_host_context(bound_context):
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: a tool argument thread is ignored for every host")
 def test_wake_enable_ignores_model_supplied_thread(bound_context, kind):
     actor = {"as": f"{kind}-builder"}
+    calls = bound_context.client.calls
+    start = len(calls)
     without_thread = run(bound_context, "wake_enable", **actor)
-    before = list(bound_context.client.calls)
+    between = len(calls)
     with_thread = run(bound_context, "wake_enable", **actor, thread=_MODEL_THREAD)
     assert _MODEL_THREAD not in str(with_thread)
     assert with_thread == without_thread
-    assert bound_context.client.calls == before + before
+    assert calls[between:] == calls[start:between]
 
 
 @pytest.mark.parametrize(("tool", "method", "path"), [
