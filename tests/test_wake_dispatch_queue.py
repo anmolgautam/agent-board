@@ -516,3 +516,14 @@ def test_channel_defers_absent_connector_and_retries_only_an_untaken_offer(queue
             assert runtime.send_doorbell(job, 3, 15.0, codex=never_codex) == expected
     finally:
         store.close()
+
+
+def test_nonpolling_channel_defers_doorbells_without_a_transport_failure():
+    from agent_board.wake_channel_registry import ChannelNotice, ChannelRegistry
+
+    registry = ChannelRegistry()
+    binding, instance = "13131313-1313-4313-8313-131313131313", "24242424-2424-4242-8242-242424242424"
+    lease = registry.register(_AGENT, _HANDLE, binding, instance, capacity=3)
+    assert registry.receive(lease, timeout=0) is None
+    notice = ChannelNotice(1, count=1, generation=1)
+    assert registry.send(_AGENT, _HANDLE, binding, notice, timeout=0) == "unavailable"

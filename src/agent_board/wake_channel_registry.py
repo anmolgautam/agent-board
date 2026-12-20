@@ -158,7 +158,11 @@ class ChannelRegistry:
                 self._changed.wait_for(lambda: offer.outcome is not None or self._closed, timeout)
                 if offer.outcome is not None:
                     return offer.outcome
-                return "ambiguous" if offer.taken else "timeout"
+                if offer.taken:
+                    return "ambiguous"
+                if notice.generation is not None and (self._closed or not lease.polling):
+                    return "unavailable"
+                return "timeout"
             finally:
                 if lease.offer is offer:
                     lease.offer = None

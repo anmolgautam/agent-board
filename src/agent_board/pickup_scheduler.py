@@ -180,6 +180,9 @@ class WakeScheduler:
         except sqlite3.Error:
             _LOG.warning("wake_tick_failed code=storage_error")
             return
+        except Exception:  # keep the durable queue available after an injected scan failure
+            _LOG.error("wake_tick_crashed")
+            return
         for key in due:
             with self._ready_lock:
                 if key in self._ready or self._stop.is_set():
