@@ -58,7 +58,17 @@ def dispatch(
                 view["wake"] = "unavailable"
             if view["wake"] == "pending":
                 view.update(approval_route(db))
-        return dict(view), None
+            pauses = db.execute(
+                """SELECT p.thread_id,p.agent_low,p.agent_high,p.paused_at FROM wake_dispatch_pauses p
+                   JOIN tasks t ON t.id=p.thread_id
+                   JOIN team_members m ON m.channel=t.channel AND m.agent=?
+                   WHERE p.paused_at IS NOT NULL AND ? IN (p.agent_low,p.agent_high)
+                   ORDER BY p.paused_at,p.thread_id,p.agent_low,p.agent_high LIMIT 50""", (target, target),
+            ).fetchall()
+        reply: dict[str, object] = dict(view)
+        if pauses:
+            reply["pauses"] = [{"task": f"T{p[0]}", "first": p[1], "second": p[2], "since": p[3]} for p in pauses]
+        return reply, None
     if method != "POST":
         raise NotFound()
     if path == "/wake/enable":

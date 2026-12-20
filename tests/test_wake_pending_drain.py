@@ -16,7 +16,7 @@ def _setup(board):
     ids = [int(r.id[2:]) for r in requests]
     with store._write():
         store._db.execute("""INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,
-                          generation,channel,repo_id,expires_at) VALUES (?,'codex_queue','fixture','verified',
+                          generation,channel,repo_id,expires_at) VALUES (?,'codex_queue','00000000-0000-0000-0000-000000000001','verified',
                           ?,100,1,?,'fixture-repo',1000)""", (session.name, session.handle, CHANNEL))
         store._db.execute("""INSERT INTO wake_dispatch(agent,generation,newest_event_id,notified_event_id,state)
                              VALUES (?,1,?,?,'sent')""", (session.name, ids[-1], ids[-1]))
@@ -158,3 +158,19 @@ def test_owner_resume_changes_only_named_pair_on_one_task(board):
         tuple(sorted((BUILDER, REVIEWER)))]
     events = store.read_thread(COORDINATOR, task, snapshot=True)
     assert events[-1].author == "owner"
+
+
+def test_wake_show_identifies_the_paused_pair_and_task(board):
+    from agent_board import api_wake, cli_pickup
+
+    store = board.store
+    session, ids = _setup(board)
+    task = store._db.execute("SELECT thread_id FROM events WHERE id=?", (ids[0],)).fetchone()[0]
+    low, high = sorted((session.name, BUILDER))
+    with store._write():
+        store._db.execute("""INSERT INTO wake_dispatch_pauses(thread_id,agent_low,agent_high,window_started_at,
+                          send_count,last_sender,paused_at) VALUES (?,?,?,1,10,?,99)""", (task,low,high,low))
+    payload, _ = api_wake.dispatch(store, session.name, session.handle, "GET", "/wake", {}, wake_available=True)
+    assert payload["pauses"] == [{"task": f"T{task}", "first": low, "second": high, "since": 99.0}]
+    text, _ = cli_pickup._wake_format("show", payload)
+    assert f"T{task}" in text and low in text and high in text

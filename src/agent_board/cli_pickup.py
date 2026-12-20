@@ -110,6 +110,12 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             suffix = f" | {explanation}" if explanation else ""
             if result.get("wake") == "pending":
                 suffix = _pending_approval(result, agent)
+            pauses = result.get("pauses", [])
+            if not isinstance(pauses, list):
+                raise InvalidResponse()
+            for raw in pauses:
+                pause = _record(raw)
+                suffix += f"\nPaused {_line(_text(pause, 'task'))}: {_line(_text(pause, 'first'))} / {_line(_text(pause, 'second'))} since {_line(pause.get('since'))}"
             return (f"{agent} wake {_wake_value(result, 'wake')}{binding} | "
                     f"handshake {_wake_value(result, 'handshake')} | parent route {_wake_value(result, 'parent_route')}{suffix}"), 0
         case "parent-route":
