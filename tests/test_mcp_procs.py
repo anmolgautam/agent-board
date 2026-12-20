@@ -49,9 +49,19 @@ def test_twenty_processes_post_and_read_with_no_lost_or_doubled_posts(mcp_board:
             reply = _post(child, name, task, f"swarm: p{index:02d} n{n}", key=f"swarm-{index:02d}-{n}")
             assert reply.ok, reply.payload
             ids.append(str(reply.data["id"]))
-        read = child.call("board_read", {"as": name, "target": task, "limit": 50})
-        assert read.ok, read.payload
-        seen = {str(item["text"]) for item in read.payload["board_text"]}
+        # Page back through the whole thread with the `before` cursor while the others keep writing.
+        seen: set[str] = set()
+        cursor: object = None
+        for _ in range(PROCESSES * POSTS_EACH // 50 + 4):
+            args: dict[str, object] = {"as": name, "target": task, "limit": 50}
+            if cursor is not None:
+                args["before"] = cursor
+            read = child.call("board_read", args)
+            assert read.ok, read.payload
+            seen |= {str(item["text"]) for item in read.payload["board_text"]}
+            cursor = read.data["next_before"]
+            if cursor is None:
+                break
         return name, ids, seen
 
     with ThreadPoolExecutor(PROCESSES) as pool:
@@ -77,7 +87,7 @@ def test_twenty_processes_post_and_read_with_no_lost_or_doubled_posts(mcp_board:
     assert all(len(connections) == 1 for connections in by_author.values())
     assert len({next(iter(c)) for c in by_author.values()}) == PROCESSES
 
-    # Read your own writes: each process's last read saw all of its own posts.
+    # Read your own writes: each process's paged read, started after its posts, saw all of them.
     for index, (_, _, seen) in enumerate(outcomes):
         own = {f"swarm: p{index:02d} n{n}" for n in range(POSTS_EACH)}
         assert own <= seen, index

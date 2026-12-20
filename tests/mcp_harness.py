@@ -36,6 +36,8 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 PROTOCOL = "2025-06-18"
 CALL_SECONDS = 120.0
 EXIT_SECONDS = 60.0
+# A held reply sends one byte this often: well inside the board client's 10 s per-read timeout.
+TRICKLE_SECONDS = 2.0
 TOOLS = ("board_join", "board_status", "board_inbox", "board_read", "board_handoff",
          "board_tasks", "board_post", "board_ask")
 # Host markers that would make the child detect a host kind; the tests pick kinds explicitly.
@@ -468,6 +470,19 @@ class UnixProxy:
             self._server.close()
         self._dir.cleanup()
 
+    @staticmethod
+    def _trickle(down: socket.socket, reply: bytes, gate: Event) -> int:
+        """Hold a reply until ``gate``, sending one header byte at a time so the child's own
+        per-read socket timeout never fires; the headers are never completed while held."""
+        limit = max(0, reply.find(b"\r\n\r\n"))
+        sent = 0
+        end = monotonic() + CALL_SECONDS * 2
+        while not gate.wait(TRICKLE_SECONDS) and monotonic() < end:
+            if sent < limit:
+                down.sendall(reply[sent:sent + 1])
+                sent += 1
+        return sent
+
     def _match(self, head: bytes) -> _Rule | None:
         with self._lock:
             for rule in self._rules:
@@ -509,7 +524,8 @@ class UnixProxy:
                 with self._lock:
                     self.held += 1
                     self._lock.notify_all()
-                rule.gate.wait(CALL_SECONDS * 2)
+                sent = self._trickle(down, reply, rule.gate)
+                reply = reply[sent:]
             down.sendall(reply)
         except OSError:
             return
