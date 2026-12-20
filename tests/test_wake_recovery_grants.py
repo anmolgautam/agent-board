@@ -1,15 +1,12 @@
 """Durable wake budgets and delivery reservation recovery contracts."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
-from threading import Barrier
+from threading import Event
 
 import pytest
 
 from agent_board import store_wake_dispatch as dispatch
-from agent_board.pickup_runtime import _Doorbells
-from agent_board.store import Store
-from test_wake_recovery_reminders import POLICY, RecoveryBoard, recovery  # noqa: F401
+from conftest import RecoveryBoard, WAKE_RECOVERY_POLICY as POLICY
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: replacing a binding resets the minute cap")
@@ -27,7 +24,9 @@ def test_minute_budget_is_per_agent_across_a_new_binding(recovery: RecoveryBoard
     assert len(recovery.notices) == POLICY.minute_budget, "A fresh binding must inherit the same agent's rolling cap"
 
     first_at = recovery.notices[0][0]
-    recovery.tick(first_at + 60 - recovery.clock.now())
+    recovery.tick(first_at + POLICY.minute_window - POLICY.tick - recovery.clock.now())
+    assert len(recovery.notices) == POLICY.minute_budget
+    recovery.tick(2 * POLICY.tick)
     assert recovery.notices[-1][1].event_id == int(next_question.id[2:])
     assert len(recovery.notices) == POLICY.minute_budget + 1
 
@@ -36,14 +35,15 @@ def test_minute_budget_is_per_agent_across_a_new_binding(recovery: RecoveryBoard
 def test_third_transport_retry_becomes_a_separately_charged_reminder(recovery: RecoveryBoard) -> None:
     original, = recovery.questions(1)
     recovery.tick(dispatch.COALESCE_SECONDS)
-    first_notice = recovery.notices[0][1].attempt_id
-    elapsed = 0
-    for deadline in POLICY.retry_delays:
-        recovery.tick(deadline - elapsed)
-        elapsed = deadline
+    first_notice = recovery.notice_id(recovery.notices[0][1])
+    started = recovery.clock.now()
+    for observed, deadline in enumerate(POLICY.retry_delays, start=1):
+        recovery.tick(started + deadline - POLICY.tick - recovery.clock.now())
+        assert len(recovery.notices) == observed
+        recovery.tick(2 * POLICY.tick)
+        assert len(recovery.notices) == observed + 1, "An unresolved notice requires a bounded re-offer"
 
-    # The current Channel notice takes this identifier from the dispatch job.
-    notice_ids = [job.attempt_id for _, job, _ in recovery.notices]
+    notice_ids = [recovery.notice_id(job) for _, job, _ in recovery.notices]
     same_notice = 1 + POLICY.transport_retries
     assert notice_ids[:same_notice] == [first_notice] * same_notice, "The first two re-sends use the same notice"
     assert len(notice_ids) == same_notice + 1 and notice_ids[-1] != first_notice, "The third retry needs a new notice"
@@ -53,86 +53,109 @@ def test_third_transport_retry_becomes_a_separately_charged_reminder(recovery: R
     # Channel writes can each start a turn, including the newly identified reminder.
     for _ in range(POLICY.hourly_budget - len(notice_ids)):
         question, = recovery.questions(1)
-        recovery.tick(61)
+        recovery.tick(POLICY.spacing("hour"))
         assert question.id in recovery.page().ids
         recovery.resolve(question)
     assert len(recovery.notices) == POLICY.hourly_budget
     recovery.questions(1)
-    recovery.tick(61)
+    recovery.tick(POLICY.spacing("hour"))
     assert len(recovery.notices) == POLICY.hourly_budget, "The third retry must consume the reminder's budget slot"
 
 
 @pytest.mark.parametrize("window", ["hour", "day"])
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no durable hourly or daily send budget")
-def test_budget_last_slot_serializes_and_survives_progress_and_restart(
+def test_budget_survives_progress_restart_and_rebinding(
     recovery: RecoveryBoard, window: str,
 ) -> None:
     cap = POLICY.hourly_budget if window == "hour" else POLICY.daily_budget
-    # Daily test sends fewer than ten times in any hour. Hourly test avoids the minute cap.
-    spacing = 61 if window == "hour" else 8 * 60
-    for _ in range(cap - 1):
+    spacing = POLICY.spacing(window)
+    for _ in range(cap):
         question, = recovery.questions(1)
         recovery.tick(spacing)
         assert recovery.page().ids == (question.id,)
         recovery.resolve(question)
-    assert len(recovery.notices) == cap - 1
-
-    last, = recovery.questions(1)
-    recovery.clock.advance(spacing)
-    gate = Barrier(2)
-    with closing(Store(recovery.path, clock=recovery.clock)) as other, ThreadPoolExecutor(max_workers=2) as pool:
-        peer = recovery.wire(other)
-
-        def send(router: _Doorbells) -> bool:
-            gate.wait(timeout=3)
-            return router.deliver(recovery.key)
-
-        contenders = [pool.submit(send, router) for router in (recovery.doorbells, peer)]
-        assert sum(future.result(timeout=5) for future in contenders) == 1
     assert len(recovery.notices) == cap
-    assert recovery.page().ids == (last.id,)
-    recovery.resolve(last)
 
-    progress_notices = len(recovery.notices)
-    newer, = recovery.questions(1)
-    recovery.tick(spacing)
-    before_restart = len(recovery.notices) - progress_notices
-    assert newer.id in recovery.page().ids
-    recovery.resolve(newer)
+    overage = []
+    states = []
+    for change in (lambda: None, recovery.restart, lambda: recovery.bind(2)):
+        change()
+        newer, = recovery.questions(1)
+        before = len(recovery.notices)
+        recovery.tick(spacing)
+        overage.append(len(recovery.notices) - before)
+        states.append(recovery.delivery_state())
+        assert newer.id in recovery.page().ids
+        recovery.resolve(newer)
+    assert overage == [0, 0, 0], "Progress, restart and rebinding must preserve the charged budget"
+    assert states == ["budget_held"] * 3
 
-    recovery.restart()
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: two binding generations can spend the same final budget slot")
+def test_last_hourly_slot_counts_an_emission_in_flight_across_rebinding(recovery: RecoveryBoard) -> None:
+    for _ in range(POLICY.hourly_budget - 1):
+        question, = recovery.questions(1)
+        recovery.tick(POLICY.spacing("hour"))
+        assert recovery.page().ids == (question.id,)
+        recovery.resolve(question)
+    assert len(recovery.notices) == POLICY.hourly_budget - 1
+
+    outside_transaction, release = Event(), Event()
+    first_key = recovery.key
+
+    def pause_first_emission(job: dispatch.Dispatch) -> None:
+        if job.binding.key == first_key:
+            outside_transaction.set()
+            assert release.wait(timeout=5)
+
+    recovery.on_send = pause_first_emission
     recovery.questions(1)
-    recovery.tick(spacing)
-    after_restart = len(recovery.notices) - progress_notices - before_restart
-    assert (before_restart, after_restart) == (0, 0), "Progress and restart must preserve the charged send budget"
+    recovery.clock.advance(POLICY.spacing("hour"))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sending = pool.submit(recovery.deliver, first_key)
+        try:
+            assert outside_transaction.wait(timeout=5), "The first contender must reach the fake host"
+            recovery.bind(2)
+            recovery.questions(1)
+            recovery.tick(dispatch.COALESCE_SECONDS)
+        finally:
+            release.set()
+        sending.result(timeout=5)
+    assert len(recovery.notices) == POLICY.hourly_budget, "The separately eligible generation overspent the last slot"
 
 
-def _reserve(board: RecoveryBoard) -> dispatch.Dispatch | None:
-    with board.store._write() as now:
-        return dispatch.begin(board.store._db, board.key, now)
-
-
-def _may_emit(board: RecoveryBoard, reservation: dispatch.Dispatch) -> bool:
-    with board.store._read() as now:
-        return dispatch.can_send(board.store._db, reservation, now)
+@pytest.mark.parametrize("recovery", ["codex_queue"], indirect=True)
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: the second Codex submission is never sent or charged")
+def test_second_unreceived_codex_submission_charges_an_independent_slot(recovery: RecoveryBoard) -> None:
+    recovery.questions(1)
+    recovery.tick(dispatch.COALESCE_SECONDS)
+    assert recovery.charged() == 1
+    recovery.tick(POLICY.codex_retry_delays[0] - POLICY.tick)
+    assert len(recovery.notices) == 1
+    recovery.tick(2 * POLICY.tick)
+    assert recovery.charged() == 2, "Two independent Codex submissions must consume two budget slots"
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: an unstarted reservation is recovered as possibly emitted")
 def test_helper_lost_before_emission_can_be_replaced_after_restart(recovery: RecoveryBoard) -> None:
     question, = recovery.questions(1)
     recovery.clock.advance(dispatch.COALESCE_SECONDS)
-    original = _reserve(recovery)
-    assert original is not None
-    assert _reserve(recovery) is None, "Only one helper may hold a live reservation"
+    winners = recovery.reserve_concurrently()
+    assert len(winners) == 1, "Two simultaneous requests must have one winner"
+    original, = winners
+    assert recovery.charged() == 0, "A grant request without emission does not spend budget"
 
-    recovery.clock.advance(POLICY.grant_lifetime)
+    recovery.clock.advance(POLICY.grant_lifetime - POLICY.tick)
+    assert recovery.reserve() is None, "The first grant still holds before its expiry"
+    recovery.clock.advance(2 * POLICY.tick)
     recovery.restart()
-    replacement = _reserve(recovery)
-
-    assert replacement is not None, "A pre-emission crash must leave the same owed notice eligible for a fresh grant"
+    winners = recovery.reserve_concurrently()
+    assert len(winners) == 1, "A pre-emission crash must leave one fresh grant for the same owed notice"
+    replacement, = winners
     assert replacement.event_id == original.event_id == int(question.id[2:])
-    assert not _may_emit(recovery, original)
-    assert _may_emit(recovery, replacement)
+    assert not recovery.may_emit(original)
+    assert recovery.may_emit(replacement)
+    assert recovery.charged() == 0
 
 
 @pytest.mark.parametrize("received_before_retry", [True, False], ids=["receipt", "no-receipt"])
@@ -142,32 +165,28 @@ def test_helper_lost_after_possible_emission_reconciles_before_regrant(
 ) -> None:
     question, = recovery.questions(1)
     recovery.clock.advance(dispatch.COALESCE_SECONDS)
-    original = _reserve(recovery)
+    original = recovery.reserve()
     assert original is not None
-    # This is the existing final check immediately before a host emission.
-    assert _may_emit(recovery, original)
-    recovery.clock.advance(POLICY.grant_lifetime)
+    assert recovery.mark_emitting(original)
+    recovery.clock.advance(POLICY.grant_lifetime + POLICY.tick)
     recovery.restart()
-    with recovery.store._read():
-        state = recovery.store._db.execute(
-            "SELECT state FROM wake_dispatch_attempts WHERE id=?", (original.attempt_id,),
-        ).fetchone()[0]
-    assert state == "uncertain"
-    assert _reserve(recovery) is None, "The recovering board must not immediately offer a second emission"
-    until_retry = POLICY.retry_delays[0] - POLICY.grant_lifetime
+    assert recovery.delivery_state() == "uncertain"
+    assert recovery.charged() == 1, "A possible emission consumes a slot even before a receipt"
+    assert recovery.reserve() is None, "The recovering board must not immediately offer a second emission"
+    until_retry = POLICY.retry_delays[0] - POLICY.grant_lifetime - 2 * POLICY.tick
+    recovery.tick(until_retry)
+    assert recovery.notices == []
     if received_before_retry:
-        recovery.tick(until_retry - 1)
-        assert recovery.notices == []
         assert recovery.page().ids == (question.id,)
-        recovery.tick(1)
+        recovery.tick(POLICY.grant_lifetime + 2 * POLICY.tick)
         assert recovery.notices == [], "A delivered notice with a receipt must not be retransmitted"
-        assert recovery.receipt()[0] == int(question.id[2:])
+        assert recovery.receipt_mark() == int(question.id[2:])
         # The duty is still open. Only a later reminder gets a fresh notice.
         recovery.tick(POLICY.retry_delays[0] + POLICY.max_read_delay)
         assert len(recovery.notices) == 1
-        assert recovery.notices[0][1].attempt_id != original.attempt_id
+        assert recovery.notice_id(recovery.notices[0][1]) != recovery.notice_id(original)
     else:
-        recovery.tick(until_retry)
+        recovery.tick(POLICY.grant_lifetime + 2 * POLICY.tick)
         assert [job.event_id for _, job, _ in recovery.notices] == [original.event_id], (
             "A possible emission without a receipt may be retried only after the wait and reconciliation"
         )
@@ -177,16 +196,15 @@ def test_helper_lost_after_possible_emission_reconciles_before_regrant(
 def test_late_helper_cannot_emit_under_a_replacement_reservation(recovery: RecoveryBoard) -> None:
     recovery.questions(1)
     recovery.clock.advance(dispatch.COALESCE_SECONDS)
-    original = _reserve(recovery)
+    original = recovery.reserve()
     assert original is not None
-    recovery.clock.advance(POLICY.grant_lifetime)
-    assert not _may_emit(recovery, original)
 
     # A definite failure before emission makes the same work eligible again.
-    with recovery.store._write() as now:
-        assert dispatch.finish(recovery.store._db, original, "failed", now)
-    recovery.clock.advance(30)
-    replacement = _reserve(recovery)
+    assert recovery.finish(original, "failed")
+    assert recovery.charged() == 0
+    recovery.clock.advance(POLICY.grant_lifetime + POLICY.tick)
+    assert not recovery.may_emit(original)
+    replacement = recovery.reserve()
     assert replacement is not None and replacement.event_id == original.event_id
-    assert _may_emit(recovery, replacement)
-    assert not _may_emit(recovery, original), "An expired holder cannot borrow the new holder's lease"
+    assert recovery.may_emit(replacement)
+    assert not recovery.may_emit(original), "An expired holder cannot borrow the new holder's lease"
