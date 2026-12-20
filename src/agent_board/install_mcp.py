@@ -7,10 +7,11 @@ before it is written, and a file that changed in the meantime is never replaced.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -114,9 +115,17 @@ def _snapshot(path: Path) -> _Snapshot:
         return _Snapshot(resolved, None)
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    target = Path(os.path.realpath(path))
-    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o600
+def _digest(raw: bytes | None) -> str:
+    return "none" if raw is None else hashlib.sha256(raw).hexdigest()
+
+
+def _write_checked(before: _Snapshot, data: bytes) -> None:
+    """Write ``data`` to the verified referent, unless the file differs from ``before`` just before the swap.
+
+    The temporary file is written and synced first so the check sits right next to the rename.
+    """
+    target = Path(before.resolved)
+    mode = stat.S_IMODE(target.stat().st_mode) if before.raw is not None else 0o600
     target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
     try:
@@ -125,17 +134,16 @@ def _atomic_write(path: Path, data: bytes) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(name, mode)
+        try:
+            current = target.read_bytes()
+        except FileNotFoundError:
+            current = None
+        if current != before.raw:
+            raise _Unsafe("The file changed while the board was working, so it was left untouched.")
         os.replace(name, target)
     except BaseException:
         Path(name).unlink(missing_ok=True)
         raise
-
-
-def _commit(path: Path, before: _Snapshot, data: bytes) -> None:
-    """Replace the file only if it is still exactly what was read."""
-    if _snapshot(path) != before:
-        raise _Unsafe("The file changed while the board was working, so it was left untouched.")
-    _atomic_write(path, data)
 
 
 @contextmanager
@@ -206,13 +214,17 @@ def _insert_member(text: str, start: int, key: str, value: object) -> tuple[str,
         end = members[-1][3]
         return f"{text[:end]},{newline}{inner}{_render(key, value, inner, unit, newline)}{text[end:]}", ""
     pad = text[start + 1:close]
-    fragment = f"{newline}{inner}{_render(key, value, inner, unit, newline)}{newline}{outer}"
-    return f"{text[:start + 1]}{fragment}{text[close:]}", pad
+    fragment = f"{newline}{inner}{_render(key, value, inner, unit, newline)}"
+    if "\n" not in pad:
+        fragment += f"{newline}{outer}"
+    return f"{text[:start + 1]}{fragment}{pad}{text[close:]}", pad
 
 
 def _with_json_entry(text: str, entry: Mapping[str, object]) -> tuple[str, dict[str, object]]:
     """Insert the entry; the second value records how to undo it byte for byte."""
-    if not text.strip():
+    if text and not text.strip():
+        raise _Unsafe("The config holds only whitespace, so it was left untouched; delete it or add the entry by hand.")
+    if not text:
         return json.dumps({"mcpServers": {SERVER_NAME: entry}}, indent=2) + "\n", {"created": True}
     top = _skip(text, 0)
     members = {key: value_start for key, _, value_start, _ in _members(text, top)[0]}
@@ -228,7 +240,8 @@ def _cut_member(text: str, start: int, key: str, pad: str) -> tuple[str, bool]:
     entries, close = _members(text, start)
     index = [i for i, member in enumerate(entries) if member[0] == key][-1]
     if len(entries) == 1:
-        return text[: start + 1] + pad + text[close:], True
+        keep = pad if pad and text[:close].endswith(pad) else ""
+        return text[: start + 1] + keep + text[close:], True
     if index == len(entries) - 1:
         return text[: entries[index - 1][3]] + text[entries[index][3]:], False
     return text[: entries[index][1]] + text[entries[index + 1][1]:], False
@@ -303,7 +316,7 @@ def _load_record(record: Path) -> list[dict[str, object]]:
 
 def _save_record(record: Path, entries: list[dict[str, object]]) -> None:
     if entries:
-        _atomic_write(record, (json.dumps({"version": 1, "entries": entries}, indent=2) + "\n").encode())
+        _write_checked(_snapshot(record), (json.dumps({"version": 1, "entries": entries}, indent=2) + "\n").encode())
     else:
         record.unlink(missing_ok=True)
 
@@ -345,15 +358,16 @@ def _existing_note(app: str, existing: object, owned: dict[str, object] | None, 
     return "An entry named agent-board exists that was not written by the board; it was left alone."
 
 
+_INLINE_HELP = (
+    "mcp_servers is an inline table here, so the board did not edit it. Add "
+    f'{SERVER_NAME} = {{ command = "{_COMMAND}", args = ["mcp"] }} inside it by hand.'
+)
+
+
 def _propose_add(app: str, snap: _Snapshot, data: dict[str, object]) -> tuple[str, dict[str, object], str]:
     """Build the new text, the record fields and the preview; refuse anything that does not verify."""
     text = snap.text
     if app == "codex":
-        if _INLINE_SERVERS.search(text):
-            raise _Unsafe(
-                "mcp_servers is an inline table here, so the board did not edit it. Add "
-                f'{SERVER_NAME} = {{ command = "{_COMMAND}", args = ["mcp"] }} inside it by hand.'
-            )
         new, written = _toml_block(text)
         fields: dict[str, object] = {"text": written}
         entry: Mapping[str, object] = _TOML_ENTRY
@@ -364,22 +378,65 @@ def _propose_add(app: str, snap: _Snapshot, data: dict[str, object]) -> tuple[st
         fields = {"entry": entry, **undo}
         wrapped = "mcpServers" not in data
         preview = json.dumps({"mcpServers": {SERVER_NAME: entry}} if wrapped else {SERVER_NAME: entry}, indent=2)
-    proposed = _parse(app, new)
-    if _servers(app, proposed).get(SERVER_NAME) != entry or _canon(app, proposed, drop=True) != _canon(app, data):
-        raise _Unsafe("The entry could not be added safely, so the file was left untouched.")
+    try:
+        proposed = _parse(app, new)
+        if _servers(app, proposed).get(SERVER_NAME) != entry or _canon(app, proposed, drop=True) != _canon(app, data):
+            raise _Unsafe("The entry could not be added safely, so the file was left untouched.")
+    except _Unsafe:
+        if app == "codex" and _INLINE_SERVERS.search(text):
+            raise _Unsafe(_INLINE_HELP) from None
+        raise
     return new, fields, preview
 
 
-def _restore(path: Path, snap: _Snapshot) -> None:
-    if snap.raw is None:
-        path.unlink(missing_ok=True)
-    else:
-        _atomic_write(path, snap.raw)
+class _Ledger:
+    """The ownership rows, saved one transition at a time so a crash leaves a row that can be reconciled."""
+
+    def __init__(self, record: Path, entries: list[dict[str, object]]) -> None:
+        self.record = record
+        self.entries = entries
+
+    def row(self, app: str, path: Path) -> dict[str, object] | None:
+        return _owned(self.entries, app, path)
+
+    def commit(self, app: str, path: Path, item: dict[str, object] | None) -> None:
+        """Replace or drop the row for ``app`` and ``path``; memory changes only if the save succeeds."""
+        others = [i for i in self.entries if not (i.get("app") == app and i.get("path") == str(path))]
+        updated = [*others, item] if item is not None else others
+        _save_record(self.record, updated)
+        self.entries = updated
+
+
+def _reconcile(ledger: _Ledger, *, dry_run: bool) -> None:
+    """Settle rows left pending or removing by a crash or a failed save, by comparing the target's bytes."""
+    updated: list[dict[str, object]] = []
+    for item in ledger.entries:
+        state = item.get("state", "installed")
+        if state == "installed":
+            updated.append(item)
+            continue
+        try:
+            current = _digest(_snapshot(Path(str(item.get("target")))).raw)
+        except OSError:
+            updated.append(item)
+            continue
+        if current == (item.get("new_sha") if state == "pending" else item.get("old_sha")):
+            updated.append({**item, "state": "installed"})
+    if updated != ledger.entries:
+        if not dry_run:
+            _save_record(ledger.record, updated)
+        ledger.entries = updated
+
+
+def _record_failure(error: Exception, done: str) -> str:
+    if isinstance(error, _Unsafe):
+        return str(error)
+    return f"Could not use the ownership record ({error.strerror or 'I/O error'}); {done}."  # type: ignore[attr-defined]
 
 
 def _add(
-    app: str, home: Path, record: Path, project: Path | None, dry_run: bool, entries: list[dict[str, object]],
-) -> tuple[McpChange, list[dict[str, object]]]:
+    app: str, home: Path, project: Path | None, dry_run: bool, ledger: _Ledger,
+) -> McpChange:
     path = home / _USER_CONFIG[app]
 
     def change(action: _Action, note: str = "", preview: str = "") -> McpChange:
@@ -391,24 +448,41 @@ def _add(
         notes = _shadows(app, data, project)
         servers = _servers(app, data)
         if SERVER_NAME in servers:
-            notes.insert(0, _existing_note(app, servers[SERVER_NAME], _owned(entries, app, path), snap.resolved))
-            return change("kept", " ".join(notes)), entries
+            notes.insert(0, _existing_note(app, servers[SERVER_NAME], ledger.row(app, path), snap.resolved))
+            return change("kept", " ".join(notes))
         new, fields, preview = _propose_add(app, snap, data)
         if dry_run:
-            return change("would add", " ".join(notes), preview), entries
-        item: dict[str, object] = {"app": app, "path": str(path), "target": snap.resolved, **fields}
-        updated = [i for i in entries if not (i.get("app") == app and i.get("path") == str(path))] + [item]
-        _commit(path, snap, new.encode())
+            return change("would add", " ".join(notes), preview)
+        payload = new.encode()
+        item: dict[str, object] = {
+            "app": app, "path": str(path), "target": snap.resolved, "state": "pending",
+            "old_sha": _digest(snap.raw), "new_sha": _digest(payload), **fields,
+        }
         try:
-            _save_record(record, updated)
-        except BaseException:
-            _restore(path, snap)
-            raise
+            ledger.commit(app, path, item)
+        except (_Unsafe, OSError) as error:
+            return change("skipped", _record_failure(error, "nothing was changed"))
+        try:
+            _write_checked(snap, payload)
+        except (_Unsafe, OSError) as error:
+            _settle(ledger, app, path, None)
+            raise error
+        try:
+            ledger.commit(app, path, {**item, "state": "installed"})
+        except (_Unsafe, OSError):
+            notes.append("The entry is in place, but the ownership record could not be finalized; the next board init or uninstall will finish it.")
     except _Unsafe as error:
-        return change("skipped", str(error)), entries
+        return change("skipped", str(error))
     except OSError as error:
-        return change("skipped", f"Could not access the file ({error.strerror or 'I/O error'}); nothing was changed."), entries
-    return change("added", " ".join(notes), preview), updated
+        return change("skipped", f"Could not access the file ({error.strerror or 'I/O error'}); nothing was changed.")
+    return change("added", " ".join(notes), preview)
+
+
+def _settle(ledger: _Ledger, app: str, path: Path, item: dict[str, object] | None) -> None:
+    """Best effort: put a row back after a failed config write; a row left behind is reconciled later."""
+    # On failure the row stays pending or removing; the next run compares the target's bytes and settles it.
+    with suppress(_Unsafe, OSError):
+        ledger.commit(app, path, item)
 
 
 def _guard(record: Path, dry_run: bool) -> AbstractContextManager[object]:
@@ -425,12 +499,9 @@ def configure(
     unique = tuple(dict.fromkeys(apps))
     try:
         with _guard(record, dry_run):
-            entries = _load_record(record)
-            changes = []
-            for app in unique:
-                result, entries = _add(app, home, record, project, dry_run, entries)
-                changes.append(result)
-            return tuple(changes)
+            ledger = _Ledger(record, _load_record(record))
+            _reconcile(ledger, dry_run=dry_run)
+            return tuple(_add(app, home, project, dry_run, ledger) for app in unique)
     except (_Unsafe, OSError) as error:
         note = str(error) if isinstance(error, _Unsafe) else "The board's ownership files could not be used; nothing was changed."
         return tuple(McpChange(app, home / _USER_CONFIG[app], "skipped", note, home=home) for app in unique)
@@ -472,32 +543,51 @@ def _drop(app: str, text: str, item: dict[str, object]) -> tuple[str | None, str
     return new, ""
 
 
-def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool) -> tuple[McpChange, bool]:
-    """Return the outcome and whether the ownership row must stay for a retry."""
+def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledger: _Ledger) -> McpChange:
+    """Remove one recorded entry, moving its row through ``removing`` so a failure can be reconciled."""
     app, path = str(item.get("app")), Path(str(item.get("path")))
 
     def change(action: _Action, note: str = "") -> McpChange:
         return McpChange(app, path, action, note, home=home)
 
+    def forget(note: str) -> McpChange:
+        if not dry_run:
+            _settle(ledger, app, path, None)
+        return change("kept", note)
+
     if app not in APPS:
-        return change("kept", "Unknown app in the ownership record."), True
+        return change("kept", "Unknown app in the ownership record.")
     try:
         snap = _snapshot(path)
         if snap.resolved != item.get("target"):
-            return change("kept", "The config now resolves to a different file than the board edited, so it was left alone."), True
+            return change("kept", "The config now resolves to a different file than the board edited, so it was left alone.")
         if snap.raw is None:
-            return change("kept", "The config file is gone; nothing to remove."), False
+            return forget("The config file is gone; nothing to remove.")
         new, reason = _drop(app, snap.text, item)
         if new is None:
-            return change("kept", reason), False
+            return forget(reason)
         if dry_run:
-            return change("would remove"), True
-        _commit(path, snap, new.encode())
+            return change("would remove")
+        payload = new.encode()
+        removing = {**item, "state": "removing", "old_sha": _digest(snap.raw), "new_sha": _digest(payload)}
+        try:
+            ledger.commit(app, path, removing)
+        except (_Unsafe, OSError) as error:
+            return change("kept", _record_failure(error, "nothing was removed"))
+        try:
+            _write_checked(snap, payload)
+        except (_Unsafe, OSError) as error:
+            _settle(ledger, app, path, item)
+            raise error
+        try:
+            ledger.commit(app, path, None)
+        except (_Unsafe, OSError):
+            return change("removed", "The entry is gone, but the ownership record could not be updated; the next run will settle it.")
     except _Unsafe as error:
-        return change("kept", str(error)), True
+        return change("kept", str(error))
     except OSError as error:
-        return change("kept", f"Could not access the file ({error.strerror or 'I/O error'}); ownership was kept for a retry."), True
-    return change("removed"), False
+        return change("kept", f"Could not access the file ({error.strerror or 'I/O error'}); ownership was kept for a retry.")
+    return change("removed")
 
 
 def remove(*, record: Path, home: Path | None = None, dry_run: bool = False) -> tuple[McpChange, ...]:
@@ -506,11 +596,9 @@ def remove(*, record: Path, home: Path | None = None, dry_run: bool = False) -> 
         return ()
     try:
         with _guard(record, dry_run):
-            entries = _load_record(record)
-            outcomes = [_remove_one(item, home, dry_run) for item in entries]
-            if not dry_run and entries:
-                _save_record(record, [item for item, (_, keep) in zip(entries, outcomes, strict=True) if keep])
-            return tuple(change for change, _ in outcomes)
+            ledger = _Ledger(record, _load_record(record))
+            _reconcile(ledger, dry_run=dry_run)
+            return tuple(_remove_one(item, home, dry_run, ledger) for item in list(ledger.entries))
     except (_Unsafe, OSError) as error:
         note = str(error) if isinstance(error, _Unsafe) else "The board's ownership files could not be used; nothing was removed."
         return (McpChange("all", record, "kept", note, home=home),)
