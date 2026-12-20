@@ -78,6 +78,21 @@ def open_pickups(db: sqlite3.Connection, channel: str, limit: int) -> list[Picku
     ]
 
 
+def top_parent(db: sqlite3.Connection, channel: str, helper: str) -> str | None:
+    """Return the outermost joined parent while every link still belongs to this team and channel."""
+    row = db.execute(
+        """WITH RECURSIVE lineage(name, joined_by, team) AS (
+               SELECT a.name,a.joined_by,m.team FROM agents a JOIN team_members m ON m.agent=a.name
+               WHERE a.name=:helper AND m.channel=:channel AND a.joined_by IS NOT NULL
+               UNION
+               SELECT a.name,a.joined_by,m.team FROM lineage child JOIN agents a ON a.name=child.joined_by
+               JOIN team_members m ON m.agent=a.name AND m.channel=:channel AND m.team=child.team
+           ) SELECT name FROM lineage WHERE joined_by IS NULL LIMIT 1""",
+        {"channel": channel, "helper": helper},
+    ).fetchone()
+    return row[0] if row else None
+
+
 def copy_to_parent(
     db: sqlite3.Connection, channel: str, event_id: int, helper: str, policy: BoardPolicy,
 ) -> str | None:

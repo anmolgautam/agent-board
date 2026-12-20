@@ -36,3 +36,17 @@ def test_verdict_reaches_builder_and_lead_until_each_acknowledges(board):
     store.ack(COORDINATOR, [verdict.id])
     assert duties(COORDINATOR) == []
     assert duties(BUILDER) == [number]
+
+
+def test_outermost_parent_requires_unbroken_membership(board):
+    from agent_board import store_pickup_read
+
+    store = board.store
+    parent = store.join("round-parent", "codex", channels=[CHANNEL])
+    middle = store.join("round-middle", "codex", parent=parent)
+    leaf = store.join("round-leaf", "opencode", parent=middle)
+    assert store_pickup_read.top_parent(store._db, CHANNEL, leaf.name) == parent.name
+    assert store_pickup_read.top_parent(store._db, CHANNEL, parent.name) is None
+    with store._write():
+        store._db.execute("DELETE FROM team_members WHERE agent=? AND channel=?", (middle.name, CHANNEL))
+    assert store_pickup_read.top_parent(store._db, CHANNEL, leaf.name) is None
