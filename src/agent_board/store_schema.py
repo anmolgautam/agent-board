@@ -3,7 +3,7 @@
 from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -460,4 +460,61 @@ V14_TABLES = (
 )""",
     "CREATE INDEX op_keys_by_age ON op_keys(created_at)",
 )
-SCHEMA = (*SCHEMA_V13, *PROVENANCE_COLUMNS, *V14_TABLES)
+SCHEMA_V14 = (*SCHEMA_V13, *PROVENANCE_COLUMNS, *V14_TABLES)
+
+# Generation zero denotes a legacy target that must be verified before using dispatch.
+WAKE_TARGET_V15_COLUMNS = (
+    "ALTER TABLE wake_targets ADD COLUMN generation INTEGER NOT NULL DEFAULT 0 "
+    "CHECK (typeof(generation) = 'integer' AND generation >= 0)",
+    "ALTER TABLE wake_targets ADD COLUMN channel TEXT REFERENCES channels(channel)",
+    "ALTER TABLE wake_targets ADD COLUMN repo_id TEXT CHECK (repo_id IS NULL OR length(repo_id) > 0)",
+    "ALTER TABLE wake_targets ADD COLUMN expires_at REAL "
+    "CHECK (expires_at IS NULL OR (typeof(expires_at) = 'real' AND expires_at >= 0)) "
+    "CHECK (generation = 0 OR (channel IS NOT NULL AND repo_id IS NOT NULL AND expires_at IS NOT NULL))",
+)
+
+V15_TABLES = (
+    """CREATE TABLE wake_dispatch (
+    agent TEXT NOT NULL REFERENCES wake_targets(agent) ON DELETE CASCADE,
+    generation INTEGER NOT NULL CHECK (typeof(generation) = 'integer' AND generation > 0),
+    newest_event_id INTEGER REFERENCES events(id),
+    notified_event_id INTEGER REFERENCES events(id),
+    received_event_id INTEGER REFERENCES events(id),
+    state TEXT NOT NULL CHECK (state IN ('idle','queued','dispatching','sent','uncertain',
+        'deferred','needs_permission','failed','expired','revoked')),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempt_count) = 'integer' AND attempt_count >= 0),
+    retry_at REAL,
+    lease_until REAL,
+    sent_at REAL,
+    received_at REAL,
+    PRIMARY KEY (agent, generation),
+    CHECK (notified_event_id IS NULL OR (newest_event_id IS NOT NULL AND notified_event_id <= newest_event_id)),
+    CHECK (received_event_id IS NULL OR (newest_event_id IS NOT NULL AND received_event_id <= newest_event_id))
+)""",
+    "CREATE INDEX wake_dispatch_due ON wake_dispatch(state,retry_at)",
+    """CREATE TABLE wake_dispatch_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    event_id INTEGER NOT NULL REFERENCES events(id),
+    at REAL NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('dispatching','sent','failed','uncertain','needs_permission','deferred','cancelled')),
+    FOREIGN KEY (agent, generation) REFERENCES wake_dispatch(agent, generation) ON DELETE CASCADE
+)""",
+    "CREATE INDEX wake_dispatch_attempts_by_binding ON wake_dispatch_attempts(agent,generation,at)",
+    "CREATE INDEX wake_dispatch_attempts_by_age ON wake_dispatch_attempts(at)",
+    """CREATE TABLE wake_dispatch_pauses (
+    thread_id INTEGER NOT NULL REFERENCES threads(id),
+    agent_low TEXT NOT NULL REFERENCES agents(name),
+    agent_high TEXT NOT NULL REFERENCES agents(name),
+    window_started_at REAL NOT NULL,
+    send_count INTEGER NOT NULL CHECK (typeof(send_count) = 'integer' AND send_count >= 0),
+    last_sender TEXT NOT NULL CHECK (last_sender IN (agent_low,agent_high)),
+    last_state_event_id INTEGER REFERENCES events(id),
+    paused_at REAL,
+    PRIMARY KEY (thread_id, agent_low, agent_high),
+    CHECK (agent_low < agent_high)
+)""",
+)
+
+SCHEMA = (*SCHEMA_V14, *WAKE_TARGET_V15_COLUMNS, *V15_TABLES)

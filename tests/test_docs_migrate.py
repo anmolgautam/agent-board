@@ -184,6 +184,15 @@ def test_v7_fresh_and_upgrade_have_equal_structure_and_preserve_existing_objects
                 info = [*info, (4, "directed_candidate", "INTEGER", 1, "0", 0)]
             if key == ("events", "table_info"):
                 info = [*info, (8, "via", "TEXT", 1, "'unknown'", 0), (9, "connection", "TEXT", 0, None, 0)]
+            if key == ("wake_targets", "table_info"):
+                info = [*info, (9, "generation", "INTEGER", 1, "0", 0), (10, "channel", "TEXT", 0, None, 0),
+                        (11, "repo_id", "TEXT", 0, None, 0), (12, "expires_at", "REAL", 0, None, 0)]
+            if key == ("wake_targets", "foreign_key_list"):
+                # Adding a foreign key may renumber the existing entries.
+                assert {row[1:] for row in metadata[key]} == {row[1:] for row in info} | {
+                    (0, "channels", "channel", "channel", "NO ACTION", "NO ACTION", "NONE"),
+                }
+                continue
             assert metadata[key] == info
 
 
