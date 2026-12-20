@@ -22,6 +22,7 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 _NONCE = re.compile(r"[^\s\x00-\x1f]{1,128}")
 METHOD_KIND = {"codex_queue": "codex", "claude_channel": "claude"}
 _WAKE_STAGES = ("W", "1")
+MAX_ACTIVE_BINDINGS = 32
 BINDING_LEASE_SECONDS = 7 * 24 * 60 * 60
 _HANDSHAKE_SECONDS = 600
 _AGENT_WINDOW_SECONDS = 300
@@ -89,8 +90,14 @@ def enable(
         raise NotAllowed("Helpers receive wake through their coordinator", reason="helper_uses_parent")
     if not isinstance(thread_uuid, str) or not _UUID.fullmatch(thread_uuid):
         raise InvalidInput()
+    project = db.execute(
+        """SELECT c.channel,c.repo_id FROM agents a
+           JOIN channels c ON c.channel=json_extract(a.channels,'$[0]')
+           JOIN team_members m ON m.channel=c.channel AND m.agent=a.name
+           WHERE a.name=? AND c.repo_id IS NOT NULL""", (agent,),
+    ).fetchone()
     current = db.execute(
-        "SELECT method, thread_uuid, state, approved_by, session_handle, set_at FROM wake_targets WHERE agent=?", (agent,)
+        "SELECT method,thread_uuid,state,approved_by,session_handle,set_at,repo_id,channel FROM wake_targets WHERE agent=?", (agent,)
     ).fetchone()
     if current is not None and current["method"] == "parent":
         raise InvalidTransition()
@@ -100,7 +107,8 @@ def enable(
     same_binding = (
         current is not None
         and current["method"] == method
-        and (method != "claude_channel" or current["session_handle"] == session_handle)
+        and ((method != "claude_channel" and project is None) or current["session_handle"] == session_handle)
+        and (project is None or (current["repo_id"], current["channel"]) == (project["repo_id"], project["channel"]))
         and current["thread_uuid"] == thread_uuid
     )
     kept = (same_binding and current["approved_by"] is not None and current["state"] in _APPROVED_STATES)
@@ -123,6 +131,10 @@ def enable(
         """,
         (agent, method, thread_uuid, state, session_handle, set_at),
     )
+    # Closing the old generation also expires its outstanding dispatch in this transaction.
+    db.execute("UPDATE wake_targets SET generation=0,channel=NULL,repo_id=NULL,expires_at=NULL WHERE agent=?", (agent,))
+    if project is not None:
+        db.execute("UPDATE wake_targets SET channel=?,repo_id=? WHERE agent=?", (*project, agent))
     if not kept:
         cancel_reserved(db, agent)
     return state
@@ -182,7 +194,7 @@ def confirm(db: sqlite3.Connection, agent: str, session_handle: str, nonce: str,
         raise InvalidInput()
     digest = hashlib.sha256(nonce.encode()).hexdigest()
     row = db.execute(
-        """SELECT agent, state, session_handle, nonce_until FROM wake_targets WHERE nonce_hash=?""",
+        """SELECT agent, state, session_handle, nonce_until, channel, repo_id FROM wake_targets WHERE nonce_hash=?""",
         (digest,),
     ).fetchone()
     if row is None:
@@ -201,12 +213,32 @@ def confirm(db: sqlite3.Connection, agent: str, session_handle: str, nonce: str,
     if row["nonce_until"] is None or float(row["nonce_until"]) <= now:
         _burn(db, owner, failed=False)
         return "expired"
+    if row["repo_id"] is not None:
+        project = db.execute(
+            """SELECT 1 FROM channels c JOIN team_members m USING(channel)
+               WHERE m.agent=? AND c.channel=? AND c.repo_id=?""", (owner, row["channel"], row["repo_id"]),
+        ).fetchone()
+        if project is None:
+            _burn(db, owner, failed=True)
+            return "failed"
+        active = db.execute(
+            """SELECT count(*) FROM wake_targets w JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle
+               WHERE s.ended_at IS NULL AND w.generation>0 AND w.state='verified' AND w.expires_at>?""", (now,),
+        ).fetchone()[0]
+        if active >= MAX_ACTIVE_BINDINGS:
+            raise InvalidTransition("Active wake binding limit reached", reason="wake_binding_limit")
     updated = db.execute(
         """UPDATE wake_targets SET state='verified', nonce_hash=NULL, nonce_until=NULL
            WHERE agent=? AND state='approved'""",
         (owner,),
     )
     if updated.rowcount == 1:
+        if row["repo_id"] is not None:
+            db.execute(
+                """UPDATE wake_targets SET generation=generation_floor+1,generation_floor=generation_floor+1,
+                   expires_at=? WHERE agent=? AND state='verified' AND generation=0 AND session_handle=?""",
+                (now + BINDING_LEASE_SECONDS, owner, session_handle),
+            )
         cancel_reserved(db, owner)
     return "verified"
 

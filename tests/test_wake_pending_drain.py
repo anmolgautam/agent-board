@@ -15,9 +15,10 @@ def _setup(board):
     requests = [store.ask(BUILDER, task, session.name, f"Question {n}?") for n in range(3)]
     ids = [int(r.id[2:]) for r in requests]
     with store._write():
+        store._db.execute("UPDATE channels SET git_dir='fixture' WHERE channel=?", (CHANNEL,))
         store._db.execute("""INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,
-                          generation,channel,repo_id,expires_at) VALUES (?,'codex_queue','00000000-0000-0000-0000-000000000001','verified',
-                          ?,100,1,?,'fixture-repo',1000)""", (session.name, session.handle, CHANNEL))
+                          generation,generation_floor,channel,repo_id,expires_at) VALUES (?,'codex_queue','00000000-0000-0000-0000-000000000001','verified',
+                          ?,100,1,1,?,(SELECT repo_id FROM channels WHERE channel=?),1000)""", (session.name, session.handle, CHANNEL, CHANNEL))
         store._db.execute("""INSERT INTO wake_dispatch(agent,generation,newest_event_id,notified_event_id,state)
                              VALUES (?,1,?,?,'sent')""", (session.name, ids[-1], ids[-1]))
     return session, ids
@@ -186,3 +187,26 @@ def test_helper_cannot_enable_an_independent_host_doorbell(board):
         with store._write() as now:
             store_wake.enable(store._db, child.name, child.handle, "00000000-0000-0000-0000-000000000002", now)
     assert not store._db.execute("SELECT 1 FROM wake_targets WHERE agent=?", (child.name,)).fetchone()
+
+
+def test_new_opt_in_requires_verification_for_each_generation(board):
+    from agent_board import store_wake
+
+    store = board.store
+    session = store.join("new-window", "codex", channels=[CHANNEL])
+    thread = "00000000-0000-0000-0000-000000000042"
+    with store._write():
+        db = store._db
+        db.execute("UPDATE channels SET git_dir='fixture' WHERE channel=?", (CHANNEL,))
+        for cycle in (1, 2):
+            store_wake.enable(db, session.name, session.handle, thread, 100 + cycle)
+            row = db.execute("SELECT channel,repo_id,generation FROM wake_targets WHERE agent=?", (session.name,)).fetchone()
+            assert row["channel"] == CHANNEL and row["repo_id"] and row["generation"] == 0
+            db.execute("UPDATE wake_targets SET state='approved',approved_by=? WHERE agent=?", (BUILDER, session.name))
+            store_wake.queue_handshake(db, session.name, "fixture-proof", 110 + cycle)
+            assert store_wake.confirm(db, session.name, session.handle, "fixture-proof", 111 + cycle) == "verified"
+            generation, floor, expiry = db.execute(
+                "SELECT generation,generation_floor,expires_at FROM wake_targets WHERE agent=?", (session.name,)
+            ).fetchone()
+            assert generation == floor == cycle
+            assert expiry == 111 + cycle + store_wake.BINDING_LEASE_SECONDS
