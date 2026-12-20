@@ -295,3 +295,20 @@ def test_ordinary_pending_discovery_preserves_inbox_and_delivery_marks(board):
     result = dispatch(store, store.authenticate(session), "GET", "/pending", {})
     assert result["entries"]
     assert rows() == before
+
+
+def test_wire_discovery_does_not_expire_an_overdue_claim(http_board):
+    from contextlib import closing
+    import sqlite3
+    from conftest import REVIEWER
+
+    http_board.start()
+    http_board.clock.advance(601)
+    with closing(sqlite3.connect(http_board.database)) as db:
+        def snapshot():
+            return (db.execute("SELECT * FROM inbox ORDER BY rowid").fetchall(),
+                    db.execute("SELECT * FROM wake_dispatch ORDER BY agent,generation").fetchall(),
+                    db.execute("SELECT max(id) FROM events").fetchone())
+        before = snapshot()
+        http_board.ok("GET", "/pending", as_agent=REVIEWER)
+        assert snapshot() == before
