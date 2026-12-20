@@ -236,17 +236,17 @@ def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
 
 
 def _event(raw: _Row, board_text: list[_Row]) -> _Row:
-    row = _only(raw, "id type task_id author state created_at cause recipients delivery subject")
+    row = _only(raw, "id type task_id author state created_at cause recipients delivery")
     fields = raw.get("data", {})
     if isinstance(fields, dict):
         row["data"] = _only(fields, "commit result task question_id decision_id target request status")
         for key in ("text", "question", "answer", "reason", "recommendation", "title", "brief"):
             if isinstance(fields.get(key), str):
                 board_text.append({"event": row.get("id"), "author": row.get("author"), "text": fields[key]})
-    if isinstance(row.get("subject"), str) and row["subject"]:
-        if not any(t["event"] == row.get("id") and t["text"] == row["subject"] for t in board_text):
-            board_text.append({"event": row.get("id"), "author": row.get("author"), "text": row["subject"]})
-    row.pop("subject", None)
+    subject = raw.get("subject")
+    if isinstance(subject, str) and subject and subject != row.get("task_id"):
+        if not any(t["event"] == row.get("id") and t["text"] == subject for t in board_text):
+            board_text.append({"event": row.get("id"), "author": row.get("author"), "text": subject})
     return row
 
 

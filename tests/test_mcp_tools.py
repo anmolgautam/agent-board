@@ -31,7 +31,8 @@ class Fake:
             return {"entries": [{"id": "e-1", "task_id": "T1", "type": "post", "data": {"text": "private note"}}]}
         if path == "/inbox":
             return {"entries": [], "next_after": None}
-        return {"id": "e-2", "type": "post", "author": session.name, "data": {"text": "hello"}}
+        return {"id": "e-2", "type": "post", "task_id": "T1", "subject": "T1", "author": session.name,
+                "data": {"text": "hello"}}
 
     def save(self, session):
         self.saved[(session.name, session.handle)] = session
@@ -79,8 +80,30 @@ def test_snapshot_and_committed_write_with_failed_footer(context):
     context.client.pending_down = True
     posted = run(context, "post", **actor, task="T1", text="hello", op_key="write-key1")
     assert posted["ok"] and posted["waiting"] == "Waiting for you: unavailable"
-    assert posted["board_text"][0]["text"] == "hello"
+    assert posted["data"]["task_id"] == "T1"
+    assert posted["board_text"] == [{"event": "e-2", "author": "codex-builder", "text": "hello"}]
     assert context.client.calls[-2][4] == f"{context.connection_id}:write-key1"
+
+
+def test_read_keeps_identical_messages_from_distinct_events(context):
+    join(context)
+    original = context.client.request
+
+    def request(session, method, path, fields, *, op_key=None):
+        if path == "/tasks/T1/thread":
+            return {"events": [
+                {"id": event, "type": "post", "task_id": "T1", "subject": "T1", "author": "helper",
+                 "data": {"text": "hello"}}
+                for event in ("e-2", "e-3")
+            ]}
+        return original(session, method, path, fields, op_key=op_key)
+
+    context.client.request = request
+    result = run(context, "read", **{"as": "codex-builder"}, target="T1")
+    assert result["board_text"] == [
+        {"event": "e-2", "author": "helper", "text": "hello"},
+        {"event": "e-3", "author": "helper", "text": "hello"},
+    ]
 
 
 def test_bounded_read_page_keeps_newest_records_and_resume_cursor(context):
