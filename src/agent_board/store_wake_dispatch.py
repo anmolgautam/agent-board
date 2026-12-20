@@ -273,7 +273,11 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     ).fetchone()
     if started is None:
         return False
-    db.execute("UPDATE wake_dispatch_attempts SET state=?,at=? WHERE id=?", (outcome, now, attempt_id))
+    settled = db.execute(
+        "UPDATE wake_dispatch_attempts SET state=?,at=? WHERE id=? AND state='dispatching'", (outcome, now, attempt_id),
+    )
+    if settled.rowcount != 1:
+        return False
     row = _pending(db, key)
     if row is None or row["state"] != "dispatching":
         return True
@@ -307,7 +311,7 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     db.execute(
         """
         UPDATE wake_dispatch SET state=?,retry_at=?,attempt_count=?,lease_until=NULL,notified_event_id=?,sent_at=?
-        WHERE agent=? AND generation=?
+        WHERE agent=? AND generation=? AND state='dispatching'
         """,
         (state, retry_at, failures, notified, sent_at, key.agent, key.generation),
     )
@@ -348,12 +352,15 @@ def receipt(db: sqlite3.Connection, agent: str, handle: str, through: int, now: 
     newest = max(row["newest_event_id"] or 0, through)
     state, retry_at, failures = row["state"], row["retry_at"], row["attempt_count"]
     if state != "dispatching":
-        latest = db.execute(
-            """SELECT event_id FROM wake_dispatch_attempts WHERE agent=? AND generation=?
-               AND state IN ('sent','uncertain','needs_permission') ORDER BY id DESC LIMIT 1""",
-            (key.agent, key.generation),
-        ).fetchone()
-        if through == newest or (state in {"sent", "uncertain", "needs_permission"} and latest and through >= latest["event_id"]):
+        advertised = row["notified_event_id"] if state == "sent" else None
+        if state in {"uncertain", "needs_permission"} and through < newest:
+            latest = db.execute(
+                """SELECT event_id FROM wake_dispatch_attempts WHERE agent=? AND generation=?
+                   AND state IN ('uncertain','needs_permission') ORDER BY id DESC LIMIT 1""",
+                (key.agent, key.generation),
+            ).fetchone()
+            advertised = latest["event_id"] if latest is not None else None
+        if through == newest or (advertised is not None and through >= advertised):
             state, retry_at = _after_receipt(newest, through, now)
             failures = 0
         elif state == "sent":

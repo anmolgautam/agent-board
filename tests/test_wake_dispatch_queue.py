@@ -952,3 +952,59 @@ def test_terminal_dispatch_retention_shares_the_batch_cap_and_preserves_current_
         assert dispatch.prune(db, clock.now()) == 500
         assert dispatch.prune(db, clock.now()) == 6
         assert [row[0] for row in db.execute("SELECT generation FROM wake_dispatch ORDER BY generation")] == [1, 507]
+
+
+def test_successful_notice_can_be_received_after_its_diagnostics_are_pruned(queue):
+    db, clock, _ = queue
+    with db:
+        dispatch.mark(db, _BINDING, 1, clock.now())
+        clock.advance(2)
+        job = dispatch.begin(db, _BINDING, clock.now())
+        assert job is not None
+        assert dispatch.finish(db, job, "sent", clock.now())
+        dispatch.mark(db, _BINDING, 2, clock.now())
+        clock.advance(7 * 86400 + 1)
+        assert dispatch.prune(db, clock.now()) == 1
+        assert dispatch.receipt(db, _AGENT, _HANDLE, 1, clock.now())
+        assert (_row(db)["state"], _row(db)["retry_at"]) == ("queued", clock.now() + 2)
+
+
+def test_reassigned_review_queues_the_move_once_for_the_new_binding(board):
+    from agent_board import store_actions
+    from helpers_server import CHANNEL
+
+    store = board.store
+    task, claim = board.start()
+    request = store.review_request(BUILDER, task, claim.id, "c" * 40)
+    replacement = store.join("new-reviewer", "claude", channels=[CHANNEL], team="claude")
+    ask = store.ask(BUILDER, task, replacement.name, "Earlier question?")
+    answered = store.answer(replacement.name, ask.data["question_id"], "Already handled.")
+    previous = int(answered.id[2:])
+    bindings = ((REVIEWER, "13131313-1313-4313-8313-131313131313"),
+                (replacement.name, "24242424-2424-4242-8242-242424242424"))
+    with store._write() as now:
+        db = store._db
+        db.execute("UPDATE channels SET git_dir=? WHERE channel=?", (str(board.worktree / ".git"), CHANNEL))
+        for reviewer, thread in bindings:
+            handle = db.execute("SELECT handle FROM sessions WHERE name=? AND ended_at IS NULL", (reviewer,)).fetchone()[0]
+            db.execute(
+                """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,
+                                             generation_floor,channel,repo_id,expires_at)
+                   SELECT ?, 'claude_channel', ?, 'verified', ?, ?, 1, 1, channel, repo_id, ?
+                   FROM channels WHERE channel=?""",
+                (reviewer, thread, handle, now, now + 600, CHANNEL),
+            )
+            assert dispatch.receipt(db, reviewer, handle, previous, now)
+
+    signals = []
+    store.configure_wake_dispatch(store_actions.wake_duty_ids, lambda: signals.append(True))
+    moved = store.task_assign(COORDINATOR, task, reviewer=replacement.name, cause=request.id)
+    moved_id = int(moved.id[2:])
+    assert moved_id > previous
+    assert store.task_assign(COORDINATOR, task, reviewer=replacement.name, cause=request.id) == moved
+    assert signals == [True]
+    rows = store._db.execute("SELECT agent, newest_event_id, received_event_id, state FROM wake_dispatch")
+    assert {row[0]: tuple(row)[1:] for row in rows} == {
+        REVIEWER: (previous, previous, "idle"),
+        replacement.name: (moved_id, previous, "queued"),
+    }
