@@ -90,7 +90,7 @@ def serve_stdio(
 
     def close(active_context: ToolContext) -> None:
         # Shutdown has no peer for a reply. Keep cleanup exceptions out of the process logs.
-        with suppress(Exception):
+        with suppress(BoardError, OSError):
             close_connection(active_context)
 
     def send(reply: dict[str, object]) -> None:
