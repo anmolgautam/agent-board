@@ -234,6 +234,35 @@ def _action_payload(store: Store, actor: str, page: store_actions.ClassifiedPage
     return ActionPage(payload, actions, page.reported, page.pending_count, page.roster)
 
 
+def respond_pending(
+    board: "BoardService", session: Session, query: Mapping[str, str], send: Callable[[dict[str, object]], bool],
+) -> bool:
+    """Send ordinary pending duties or a bounded wake page for the current session."""
+    store = board.store
+    if query.get("mode") != "wake":
+        if query:
+            raise InvalidInput()
+        with store.authenticated(session) as agent:
+            entries = store.pending_actions(agent.name)
+        return send(api_pickup.wait_payload(store, session.name, entries, actions=True))
+
+    sent = False
+
+    def write_page(payload: dict[str, object]) -> bool:
+        nonlocal sent
+        sent = send(payload)
+        return sent
+
+    try:
+        drain_pending(store, session, query, write_page)
+    except (BoardError, sqlite3.Error):
+        if not sent:
+            raise
+        logging.getLogger(__name__).warning("wake_receipt_write_failed")
+    board.pickup_runtime.signal_wake()
+    return sent
+
+
 def drain_pending(
     store: Store, session: Session, query: Mapping[str, str], send: Callable[[dict[str, object]], bool],
 ) -> None:

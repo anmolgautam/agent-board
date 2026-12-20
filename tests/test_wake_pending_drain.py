@@ -298,21 +298,21 @@ def test_ordinary_pending_discovery_preserves_inbox_and_delivery_marks(board):
     assert rows() == before
 
 
-def test_wire_discovery_does_not_expire_an_overdue_claim(http_board):
+def test_wire_discovery_shows_expired_claim_on_idle_board(http_board):
     from contextlib import closing
     import sqlite3
-    from conftest import REVIEWER
+    from agent_board.store import LEASE_SECONDS
 
-    http_board.start()
-    http_board.clock.advance(601)
+    task, claim = http_board.start()
+    http_board.clock.advance(LEASE_SECONDS + 1)
     with closing(sqlite3.connect(http_board.database)) as db:
-        def snapshot():
-            return (db.execute("SELECT * FROM inbox ORDER BY rowid").fetchall(),
-                    db.execute("SELECT * FROM wake_dispatch ORDER BY agent,generation").fetchall(),
-                    db.execute("SELECT max(id) FROM events").fetchone())
-        before = snapshot()
-        http_board.ok("GET", "/pending", as_agent=REVIEWER)
-        assert snapshot() == before
+        state = "SELECT state FROM tasks WHERE id=?"
+        task_number = (int(task[1:]),)
+        assert db.execute(state, task_number).fetchone() == ("building",)
+        page = http_board.ok("GET", "/pending", as_agent=BUILDER)
+        stale = [entry for entry in page["entries"] if entry["type"] == "state.stale"]
+        assert [(entry["task_id"], entry["data"]["claim_id"], entry["delivery"]) for entry in stale] == [(task, claim, "action")]
+        assert db.execute(state, task_number).fetchone() == ("stale",)
 
 
 def test_legacy_terminal_notice_is_withdrawn_after_window_migrates(board):
