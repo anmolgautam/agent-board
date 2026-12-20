@@ -465,8 +465,14 @@ def test_approved_binding_can_offer_existing_duties_and_resume_a_paused_pair(que
         assert (_row(db)["state"], _row(db)["newest_event_id"]) == ("queued", 5)
 
 
-@pytest.mark.parametrize(("report", "expected"), [("sent", "sent"), ("failed", "uncertain"), ("timeout", "uncertain"), ("unavailable", "deferred")])
-def test_codex_transport_classification_preserves_uncertainty(queue, report, expected):
+@pytest.mark.parametrize(("report", "exit_class", "expected"), [
+    ("sent", "zero", "sent"),
+    ("failed", "nonzero", "uncertain"),
+    pytest.param("failed", None, "uncertain", id="unknown-post-launch-error"),
+    ("timeout", None, "uncertain"),
+    ("unavailable", None, "deferred"),
+])
+def test_codex_transport_classification_preserves_uncertainty(queue, report, exit_class, expected):
     from agent_board.paths import Paths
     from agent_board.pickup_runtime import PickupRuntime
     from agent_board.store import Store
@@ -485,10 +491,17 @@ def test_codex_transport_classification_preserves_uncertainty(queue, report, exp
 
         def codex(target, count, timeout):
             assert (target, count, timeout) == (job.binding, 3, 15.0)
-            return WakeResult(report, "nonzero" if report == "failed" else None, 1.0)
+            return WakeResult(report, exit_class, 1.0)
 
-        assert runtime.send_doorbell(job, 3, 15.0, codex=codex) == expected
+        outcome = runtime.send_doorbell(job, 3, 15.0, codex=codex)
+        assert outcome == expected
+        with db:
+            assert dispatch.finish(db, job, outcome, clock.now())
         assert _row(db)["received_event_id"] is None
+        if expected == "uncertain":
+            clock.advance(31)
+            assert _row(db)["state"] == "uncertain"
+            assert dispatch.due(db, clock.now()) == []
     finally:
         store.close()
 
