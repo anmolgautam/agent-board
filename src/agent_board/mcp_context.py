@@ -36,8 +36,10 @@ class StdioClient:
         self._proof: str | None = None
         self._lock = RLock()
 
-    def _connection(self) -> str:
+    def _connection(self, *, expected_id: str | None = None) -> str:
         with self._lock:
+            if expected_id is not None and (self._proof is None or self._proof.partition(".")[0] != expected_id):
+                raise InvalidInput(reason="connection_unknown")
             if self._proof is None:
                 self._proof = Client(self._paths.socket).open_connection()
             return self._proof
@@ -48,10 +50,23 @@ class StdioClient:
     def request(self, session: Session | None, method: str, path: str, fields: dict[str, object],
                 *, op_key: str | None = None) -> dict[str, object]:
         deadline = monotonic() + _MCP_JOIN_SECONDS if path == "/join" else None
+        expected_id = None
         if op_key is not None:
             fields = {**fields, "op_key": op_key}
-        client = Client(self._paths.socket, session, connection=self._connection())
-        return client.request(method, path, deadline=deadline, **fields)
+            prefix, separator, _ = op_key.partition(":")
+            if separator:
+                expected_id = prefix
+        proof = self._connection(expected_id=expected_id)
+        client = Client(self._paths.socket, session, connection=proof)
+        try:
+            return client.request(method, path, deadline=deadline, **fields)
+        except InvalidInput as error:
+            if error.details.get("reason") == "connection_unknown":
+                with self._lock:
+                    # A slow refusal must not clear a connection another worker already reopened.
+                    if self._proof == proof:
+                        self._proof = None
+            raise
 
     def load(self, name: str, handle: str) -> Session:
         return self._paths.read_session(f"{name}@{handle}")

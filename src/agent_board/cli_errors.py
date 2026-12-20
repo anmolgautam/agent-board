@@ -36,6 +36,11 @@ _RECOVERY_REASONS = {
     "helper": "This identity belongs to a helper.",
     "no_binding": "This window has no binding for that identity.",
 }
+_MCP_REFUSAL_HINTS = {
+    "limit_reached": "Use an existing agent if joining, or wait for board capacity before trying again.",
+    "op_key_reused": "Use a new op_key for a different write.",
+    "connection_unknown": "The next board call can use a fresh connection. Use board_read to check the task before resending a write.",
+}
 
 
 def _validated_id(value: object, pattern: re.Pattern[str], placeholder: str) -> str:
@@ -99,6 +104,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     reason = error_reason(error.code, error.details.get("reason"))
     if reason == "not_bound_here":
         return "Join this connection or select one of its bound agent names."
+    if reason in _MCP_REFUSAL_HINTS:
+        return _MCP_REFUSAL_HINTS[reason]
     if reason in _RECOVERY_REASONS:
         return f"{error.code}: {_RECOVERY_REASONS[reason]} Fix: Ask the person who launched you for your selector."
     if (line := why_line(error.code, error.details.get("why"))) is not None:
