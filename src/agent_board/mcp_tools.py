@@ -9,9 +9,13 @@ from typing import Any
 from .agent_kinds import CHOICES, KINDS, canonical_kind
 from .cli_errors import fix_line
 from .client import InvalidResponse
-from .errors import BoardError, Busy, IdentityConflict, InvalidInput, NoSession, NotGitRoot, SessionLost, error_reason, recovery_fields
-from .mcp_context import OPERATION_KEY_PATTERN, Binding, ToolContext, session_from, text
+from .errors import (
+    BoardError, Busy, IdentityConflict, InvalidInput, NoSession, NotGitRoot, SessionLost, TooLarge, UnsafeHostMode,
+    error_reason, recovery_fields,
+)
+from .mcp_context import OPERATION_KEY_PATTERN, Binding, CodexToolCall, ToolContext, session_from, text
 from .store_actions import WAKE_HELPERS_PER_ENTRY
+from .store_common import MAX_PAGE_SIZE, MAX_QUESTION_BYTES, REVIEW_COMMIT_SHA
 from .store_identity import window
 from .window import KindMismatch
 
@@ -22,14 +26,17 @@ _HINTS = {
     "kind_mismatch": "Use the agent kind detected for this host.",
     "join_reply_lost": "The first join may have succeeded. Join with a fresh operation key.",
     "session_lost": "Join fresh to create a usable session.",
+    "unsafe_host_mode": "Restart this chat in its normal sandbox before changing wake setup.",
 }
 _AGENT = re.compile(r"[a-z0-9-]{1,32}")
 _EVENT = re.compile(r"e-[1-9][0-9]{0,18}")
+_QUESTION = re.compile(r"Q-[1-9][0-9]{0,18}")
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
+_HOST_ARGUMENTS = frozenset({"thread", "threadId", "codex_thread", "_meta"})
+_WAKE_WRITES = frozenset({"board_wake_enable", "board_wake_confirm", "board_wake_disable"})
 _WAKE_PAGE_SIZE = 50
 _WAKE_SETUP = {
     "claude": "In the intended Claude Code terminal, start with board wake channel-setup and obtain approval.",
-    "codex": "In the intended Codex window, use board wake enable with the privately verified thread and obtain approval.",
 }
 
 
@@ -63,9 +70,14 @@ _TOOLS = {
         "A verified binding receives a delivery receipt. Work and acknowledgments remain due.",
         ("as",), ("limit", "after"), default_limit=_WAKE_PAGE_SIZE,
     ),
-    "board_wake_enable": _Tool("Get the private host setup steps for this bound agent.", ("as",)),
-    "board_wake_show": _Tool("Show wake status for this bound agent.", ("as",)),
+    "board_wake_enable": _Tool("Request wake setup in this Codex chat or show the host setup steps.", ("as",)),
+    "board_wake_confirm": _Tool("Confirm wake using the nonce in this chat's handshake notice.", ("as", "nonce")),
+    "board_wake_show": _Tool("Show wake status and whether the Codex host reported its mode. "
+                             "A not_attested value means mode not attested.", ("as",)),
     "board_wake_disable": _Tool("Turn off wake for this bound agent.", ("as",)),
+    "board_pickup": _Tool("Record pickup of a current directed event.", ("as", "event"), ("commit",)),
+    "board_answer": _Tool("Answer an open question addressed to this agent.", ("as", "question", "text"), ("cause",)),
+    "board_ack": _Tool("Acknowledge selected deliveries in this agent's inbox.", ("as", "ids")),
     "board_read": _Tool(
         "Read a task thread using a task ID, or read one event using an event ID. "
         "Use limit and before only for task threads.",
@@ -95,6 +107,10 @@ _PROPERTIES: dict[str, dict[str, object]] = {
     "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
     "after": {"type": "string", "pattern": f"^{_EVENT.pattern}$"},
     "cause": {"type": "string", "pattern": f"^{_EVENT.pattern}$"},
+    "event": {"type": "string", "pattern": f"^{_EVENT.pattern}$"},
+    "question": {"type": "string", "pattern": f"^{_QUESTION.pattern}$"},
+    "commit": {"type": "string", "pattern": f"^{REVIEW_COMMIT_SHA.pattern}$"},
+    "ids": {"type": "array", "maxItems": MAX_PAGE_SIZE, "items": {"type": "string", "pattern": f"^{_EVENT.pattern}$"}},
     "task": {"type": "string", "pattern": f"^{_TASK.pattern}$"},
     "all": {"type": "boolean", "description": "Include completed tasks."},
     "unrouted": {"type": "boolean", "description": "List tasks with no team. Supply channel."},
@@ -204,7 +220,7 @@ def _waiting(ctx: ToolContext, binding: Binding | None, pending: list[_Row] | No
         return "Waiting for you: unavailable"
 
 
-def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
+def _join(ctx: ToolContext, args: _Row, codex_call: CodexToolCall | None) -> tuple[Binding, _Row]:
     mode, kind = text(args, "mode"), text(args, "kind")
     if not ctx.repo:
         raise NotGitRoot()
@@ -240,6 +256,10 @@ def _join(ctx: ToolContext, args: _Row) -> tuple[Binding, _Row]:
             if mode == "helper":
                 proof = ctx.resolve(args.get("as")).session
                 fields["helper"] = True
+        if kind == "codex" and mode in ("new", "resume") and codex_call is not None:
+            if codex_call.unsafe_mode:
+                raise UnsafeHostMode()
+            fields["codex_thread"] = codex_call.thread
         key = ctx.operation_key(args)
         try:
             result = ctx.client.request(proof, "POST", "/join", fields, op_key=key)
@@ -310,9 +330,52 @@ def _status(ctx: ToolContext, b: Binding, pending: list[_Row]) -> _Row:
             "team": members, "more": bool(page.get("next_before"))}
 
 
-def _dispatch(ctx: ToolContext, tool: str, args: _Row, board_text: list[_Row]) -> tuple[_Row, Binding | None, list[_Row] | None]:
+def _action_id(value: object, pattern: re.Pattern[str]) -> str:
+    identifier = _id(value, pattern)
+    if int(identifier[2:]) >= 2**63:
+        raise InvalidInput()
+    return identifier
+
+
+def _work(
+    ctx: ToolContext, binding: Binding, tool: str, args: _Row, board_text: list[_Row],
+) -> _Row:
+    session = binding.session
+    if tool == "board_pickup":
+        event = _action_id(args.get("event"), _EVENT)
+        fields: dict[str, object] = {"commit": _id(args["commit"], REVIEW_COMMIT_SHA)} if "commit" in args else {}
+        reply = ctx.client.request(session, "POST", f"/events/{event}/pickup", fields)
+        receipt, original = reply.get("receipt"), reply.get("request")
+        if not isinstance(receipt, dict) or not isinstance(original, dict):
+            raise InvalidResponse()
+        return {"receipt": _event(receipt, board_text), "request": _event(original, board_text)}
+    if tool == "board_answer":
+        question = _action_id(args.get("question"), _QUESTION)
+        answer = text(args, "text")
+        try:
+            size = len(answer.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise InvalidInput() from None
+        if size > MAX_QUESTION_BYTES:
+            raise TooLarge()
+        fields = {"text": answer}
+        if "cause" in args:
+            fields["cause"] = _action_id(args["cause"], _EVENT)
+        return _event(ctx.client.request(session, "POST", f"/questions/{question}/answer", fields), board_text)
+    ids = args.get("ids")
+    if not isinstance(ids, list):
+        raise InvalidInput()
+    if len(ids) > MAX_PAGE_SIZE:
+        raise TooLarge()
+    reply = ctx.client.request(session, "POST", "/ack", {"event_ids": [_action_id(item, _EVENT) for item in ids]})
+    return _only(reply, "acked skipped")
+
+
+def _dispatch(
+    ctx: ToolContext, tool: str, args: _Row, board_text: list[_Row], codex_call: CodexToolCall | None,
+) -> tuple[_Row, Binding | None, list[_Row] | None]:
     if tool == "board_join":
-        binding, data = _join(ctx, args)
+        binding, data = _join(ctx, args, codex_call)
         return data, binding, None
     if tool not in _INPUTS or args.keys() - _INPUTS[tool]:
         raise InvalidInput()
@@ -325,14 +388,34 @@ def _dispatch(ctx: ToolContext, tool: str, args: _Row, board_text: list[_Row]) -
         return _status(ctx, b, pending), b, pending
     if tool == "board_pending":
         return _wake_pending(ctx, b, args), b, None
+    if tool in _WAKE_WRITES and codex_call is not None and codex_call.unsafe_mode:
+        raise UnsafeHostMode()
+    session = b.session
+    if tool in ("board_pickup", "board_answer", "board_ack"):
+        return _work(ctx, b, tool, args, board_text), b, None
     if tool == "board_wake_enable":
+        if b.kind == "codex":
+            if codex_call is None:
+                raise IdentityConflict()
+            reply = ctx.client.request(session, "POST", "/wake/enable", {"codex_thread": codex_call.thread})
+            return _only(reply, "agent state handshake approval approval_lead control_channel"), b, None
         setup = _WAKE_SETUP.get(b.kind, "Use manual pickup. This host has no supported wake setup here.")
         return {"state": "setup_required", "setup": setup}, b, None
-    session = b.session
+    if tool == "board_wake_confirm":
+        if b.kind != "codex" or codex_call is None:
+            raise IdentityConflict()
+        nonce = text(args, "nonce")
+        if not nonce.isprintable():
+            raise InvalidInput()
+        reply = ctx.client.request(session, "POST", "/wake/confirm", {"nonce": nonce})
+        return _only(reply, "agent state"), b, None
     if tool == "board_wake_show":
         reply = ctx.client.request(session, "GET", "/wake", {})
-        return _only(reply, "agent wake method handshake parent_route unavailable_reason control_channel approval_lead "
-                            "binding_state delivery_state sent_at received_at expires_at pauses"), b, None
+        data = _only(reply, "agent wake method handshake parent_route unavailable_reason control_channel approval_lead "
+                            "binding_state delivery_state sent_at received_at expires_at pauses")
+        if b.kind == "codex":
+            data["host_mode"] = "reported" if codex_call is not None and codex_call.mode_reported else "not_attested"
+        return data, b, None
     if tool == "board_wake_disable":
         reply = ctx.client.request(session, "POST", "/wake/disable", {})
         return _only(reply, "agent state approval"), b, None
@@ -437,14 +520,25 @@ def _hint(exc: BoardError) -> str | None:
         if name:
             return f"Join again with a fresh operation key. The first agent {name} will go idle."
         return _HINTS["join_reply_lost"]
+    if exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
+        return "Wake is pinned. Resume the original Board agent from the same Codex chat."
+    if exc.code == "identity_conflict" and exc.details.get("reason") is None:
+        return "Use manual pickup. Reopen the trusted Board MCP connection in the intended Codex chat."
     return _HINTS.get(exc.code) or fix_line(exc, None)
 
 
-def call_tool(ctx: ToolContext, name: str, args: dict[str, object], *, budget: int = 255 * 1024) -> dict[str, object]:
+def call_tool(
+    ctx: ToolContext, name: str, args: dict[str, object], *, budget: int = 255 * 1024,
+    codex_call: CodexToolCall | IdentityConflict | None = None,
+) -> dict[str, object]:
     """Execute a named tool and encode its bounded public result for MCP."""
     try:
+        if isinstance(codex_call, IdentityConflict):
+            raise codex_call
+        if _HOST_ARGUMENTS & args.keys():
+            args = {key: value for key, value in args.items() if key not in _HOST_ARGUMENTS}
         notes: list[_Row] = []
-        data, binding, pending = _dispatch(ctx, name, args, notes)
+        data, binding, pending = _dispatch(ctx, name, args, notes, codex_call)
         result: _Row = {"ok": True, "data": data, "board_text": notes, "waiting": _waiting(ctx, binding, pending)}
         return _bounded(result, budget)
     except BoardError as exc:

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import json
 import os
 from queue import Full, Queue
@@ -11,8 +11,8 @@ from threading import Lock, Thread, current_thread, main_thread
 from typing import BinaryIO, Never
 
 from . import mcp_tools
-from .errors import BoardError, error_reason
-from .mcp_context import ToolContext
+from .errors import BoardError, IdentityConflict, error_reason
+from .mcp_context import CodexToolCall, ToolContext
 from .wake_claude import _MAX_FRAME_BYTES, _PROTOCOLS
 
 _MAX_OUTPUT_BYTES = 256 * 1024
@@ -28,7 +28,8 @@ _CLOSE_GRACE_SECONDS = 2
 class _Request:
     id: int | str
     method: str
-    params: object
+    params: object = field(repr=False)
+    codex_call: CodexToolCall | IdentityConflict | None = field(default=None, repr=False)
 
 
 def _error(code: int, message: str, request_id: int | str | None = None, *, reason: str | None = None) -> dict[str, object]:
@@ -44,6 +45,21 @@ def _encode(message: dict[str, object]) -> bytes:
 
 def _invalid_number(_value: str) -> Never:
     raise ValueError
+
+
+def _pin_request(request: _Request, context: ToolContext) -> _Request:
+    params = request.params
+    if (request.codex_call is not None or not isinstance(context, ToolContext)
+            or not context.trusted_codex_transport or context.host_kind != "codex"
+            or request.method != "tools/call" or not isinstance(params, dict)):
+        return request
+    name = params.get("name")
+    if not isinstance(name, str) or not name or not isinstance(params.get("arguments", {}), dict):
+        return request
+    try:
+        return replace(request, codex_call=context.pin_codex_call(params.get("_meta")))
+    except IdentityConflict as exc:
+        return replace(request, codex_call=exc)
 
 
 def _dispatch(request: _Request, context: ToolContext | None) -> dict[str, object]:
@@ -63,7 +79,9 @@ def _dispatch(request: _Request, context: ToolContext | None) -> dict[str, objec
         return _error(-32602, "Invalid params", request_id)
     # Count the encoded ID and newline before the tool cuts a page.
     envelope_size = len(_encode({"id": request_id, "result": {}})) - len(b"{}")
-    result = mcp_tools.call_tool(context, name, arguments, budget=_MAX_OUTPUT_BYTES - envelope_size)
+    codex_call = _pin_request(request, context).codex_call
+    result = mcp_tools.call_tool(context, name, arguments, budget=_MAX_OUTPUT_BYTES - envelope_size,
+                                 codex_call=codex_call)
     return {"id": request_id, "result": result}
 
 
@@ -188,7 +206,8 @@ def serve_stdio(
                 respond(request, context)
             else:
                 try:
-                    requests.put_nowait(request)
+                    # Bind in frame order, before workers can run tools out of order.
+                    requests.put_nowait(_pin_request(request, context))
                 except Full:
                     send(_error(_SERVER_ERROR, "busy", request_id))
         # EOF drains accepted requests. A shutdown signal can interrupt the drain.

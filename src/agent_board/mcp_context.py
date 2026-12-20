@@ -14,6 +14,7 @@ from .errors import IdentityConflict, InvalidInput
 from .store_identity import Session, window
 
 OPERATION_KEY_PATTERN = re.compile(r"[A-Za-z0-9._-]{8,48}")
+_CODEX_THREAD = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 class BoardClient(Protocol):
@@ -96,6 +97,15 @@ class Binding:
     team: str | None
 
 
+@dataclass(frozen=True)
+class CodexToolCall:
+    """Host identity and diagnostic mode evidence captured for one stdio tool call."""
+
+    thread: str = field(repr=False)
+    unsafe_mode: bool = False
+    mode_reported: bool = False
+
+
 @dataclass
 class ToolContext:
     """Facts supplied by the transport and the identities enrolled on this connection."""
@@ -106,14 +116,39 @@ class ToolContext:
     git_dir: str
     host_kind: str | None
     connection_id: str | Callable[[], str] = field(default_factory=lambda: "c-" + secrets.token_hex(6))
+    trusted_codex_transport: bool = field(default=False, kw_only=True)
     bindings: dict[str, Binding] = field(default_factory=dict, init=False)
     enrollment: RLock = field(default_factory=RLock, init=False)
 
     map_lock: RLock = field(default_factory=RLock, init=False)
+    _pinned_codex_thread: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if isinstance(self.connection_id, str) and not re.fullmatch(r"c-[0-9a-f]{12}", self.connection_id):
             raise InvalidInput()
+
+    def pin_codex_call(self, metadata: object) -> CodexToolCall:
+        """Pin the first agreeing host thread without using tool arguments or Board state."""
+        if not self.trusted_codex_transport or self.host_kind != "codex" or not isinstance(metadata, dict):
+            raise IdentityConflict()
+        thread = metadata.get("threadId")
+        turn = metadata.get("x-codex-turn-metadata")
+        if (not isinstance(thread, str) or not _CODEX_THREAD.fullmatch(thread)
+                or not isinstance(turn, dict) or turn.get("thread_id") != thread):
+            raise IdentityConflict()
+        with self.map_lock:
+            if self._pinned_codex_thread is None:
+                self._pinned_codex_thread = thread
+            elif self._pinned_codex_thread != thread:
+                raise IdentityConflict()
+        backend = turn.get("sandbox")
+        mode = turn.get("sandbox_mode")
+        return CodexToolCall(
+            thread,
+            unsafe_mode=backend == "none" or mode == "danger-full-access",
+            mode_reported=isinstance(backend, str) and backend not in ("", "unknown")
+            and mode in ("read-only", "workspace-write", "danger-full-access", "external-sandbox"),
+        )
 
     def operation_key(self, args: dict[str, object]) -> str:
         """Create one namespaced key for a write and all transport attempts for that write."""

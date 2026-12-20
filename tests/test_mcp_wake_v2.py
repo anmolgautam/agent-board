@@ -4,6 +4,7 @@ import io
 import json
 import re
 import sys
+from threading import Event
 
 import pytest
 
@@ -32,6 +33,7 @@ RESUME_JOIN = {"mode": "resume", "kind": "codex", "name": ACTOR, "handle": ORIGI
 TRUST_ATTRIBUTE = "trusted_codex_transport"
 EXPECTED = {
     "untrusted_host": "identity_conflict",
+    "unsafe_host_mode": "unsafe_host_mode",
     "pinned_join": "identity_conflict",
     "pinned_reason": "pinned",
     "unknown_binding": "not_bound_here",
@@ -145,16 +147,9 @@ class WakeTransport(Fake):
         return super().request(session, method, path, fields, op_key=op_key)
 
 
-class TrustedLaunchContext(ToolContext):
-    """Test-only stand-in for a launcher that attests its private stdio transport."""
-
-
-setattr(TrustedLaunchContext, TRUST_ATTRIBUTE, True)
-
-
 def context(transport, *, kind="codex", trusted=False, bound=False):
-    factory = TrustedLaunchContext if trusted else ToolContext
-    ctx = factory(transport, "/project", "/project", "/project/.git", kind)
+    ctx = ToolContext(transport, "/project", "/project", "/project/.git", kind,
+                      trusted_codex_transport=trusted)
     if bound:
         ctx.bindings[ACTOR] = Binding(ORIGINAL, "codex", "builder", ("demo",), None)
     return ctx
@@ -184,13 +179,13 @@ def assert_refusal(result, expected):
     assert result.get("error") == EXPECTED[expected]
 
 
-def host_call(ctx, request_id, tool, args, *, thread=None, nested=None):
+def host_call(ctx, request_id, tool, args, *, thread=None, nested=None, mode_tags=None):
     params = {"name": "board_" + tool, "arguments": args}
     metadata = {}
     if thread is not None:
         metadata["threadId"] = thread
     if nested is not None:
-        metadata["x-codex-turn-metadata"] = {"thread_id": nested}
+        metadata["x-codex-turn-metadata"] = {"thread_id": nested, **(mode_tags or {})}
     if metadata:
         params["_meta"] = metadata
     reply = mcp_stdio._dispatch(mcp_stdio._Request(request_id, "tools/call", params), ctx)
@@ -200,15 +195,14 @@ def host_call(ctx, request_id, tool, args, *, thread=None, nested=None):
     return result
 
 
-def agreed_call(ctx, request_id, tool, args, *, thread=HANDSHAKE_THREAD):
-    return host_call(ctx, request_id, tool, args, thread=thread, nested=thread)
+def agreed_call(ctx, request_id, tool, args, *, thread=HANDSHAKE_THREAD, mode_tags=None):
+    return host_call(ctx, request_id, tool, args, thread=thread, nested=thread, mode_tags=mode_tags)
 
 
 def posts(ctx):
     return [call[:4] for call in ctx.client.calls if call[1] == "POST"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not run the v2 work chain")
 def test_one_pinned_connection_runs_the_work_chain(trusted):
     actor = {"as": ACTOR}
     enabled = agreed_call(trusted, 1, "wake_enable", actor)
@@ -241,7 +235,6 @@ def test_one_pinned_connection_runs_the_work_chain(trusted):
     (None, OTHER_THREAD),
     (None, None),
 ], ids=["disagreement", "missing-nested", "missing-top-level", "missing-metadata"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP ignores markers and cannot establish a valid pin")
 def test_first_call_requires_both_markers_and_refusal_does_not_pin(trusted, thread, nested):
     reply = host_call(trusted, 1, "wake_enable", {"as": ACTOR}, thread=thread, nested=nested)
     assert not posts(trusted)
@@ -260,7 +253,6 @@ def test_first_call_requires_both_markers_and_refusal_does_not_pin(trusted, thre
     ("pickup", {"event": "e-7"}, OTHER_THREAD),
     ("status", {}, OTHER_THREAD),
 ], ids=["enable-missing", "enable-changed", "work-missing", "work-changed", "read-changed"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: stdio has no pinned host thread")
 def test_trusted_stdio_refuses_an_unproven_later_call(trusted, tool, extra, next_thread):
     actor = {"as": ACTOR}
     first = agreed_call(trusted, 1, "wake_enable", actor)
@@ -272,7 +264,62 @@ def test_trusted_stdio_refuses_an_unproven_later_call(trusted, tool, extra, next
     assert refused.get("fix")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: unproven transport needs explicit manual guidance")
+def test_stdio_pins_in_receive_order_even_when_worker_order_differs(trusted, monkeypatch):
+    def frame(request_id, method, params):
+        return mcp_stdio._encode({"id": request_id, "method": method, "params": params})
+
+    def tool_params(thread):
+        return {"name": "board_status", "arguments": {}, "_meta": {
+            "threadId": thread, "x-codex-turn-metadata": {"thread_id": thread},
+        }}
+
+    input_stream = io.BytesIO(frame(0, "initialize", {"protocolVersion": "2025-11-25"})
+                              + frame(1, "tools/call", tool_params(HANDSHAKE_THREAD))
+                              + frame(2, "tools/call", tool_params(OTHER_THREAD)))
+    output = io.BytesIO()
+    second_finished = Event()
+    dispatch = mcp_stdio._dispatch
+
+    def delayed_first(request, ctx):
+        if request.id == 1:
+            assert second_finished.wait(timeout=3)
+        try:
+            return dispatch(request, ctx)
+        finally:
+            if request.id == 2:
+                second_finished.set()
+
+    monkeypatch.setattr(mcp_stdio, "_dispatch", delayed_first)
+    mcp_stdio.serve_stdio(input_stream, output, open_connection=lambda: trusted, close_connection=lambda _: None)
+    replies = {reply["id"]: reply for reply in map(json.loads, output.getvalue().splitlines())}
+    first = json.loads(replies[1]["result"]["content"][0]["text"])
+    second = json.loads(replies[2]["result"]["content"][0]["text"])
+    assert first["ok"]
+    assert_refusal(second, "untrusted_host")
+
+
+@pytest.mark.parametrize("mode_tags", [{"sandbox": "none"}, {"sandbox_mode": "danger-full-access"}],
+                         ids=["sandbox-none", "danger-full-access"])
+@pytest.mark.parametrize(("tool", "extra"), [("wake_enable", {}), ("wake_confirm", {"nonce": NONCE}),
+                                             ("wake_disable", {})])
+def test_trusted_host_with_disabled_sandbox_cannot_write_wake(trusted, tool, extra, mode_tags):
+    trusted.client.wake_state = "approved"
+    result = agreed_call(trusted, 1, tool, {"as": ACTOR, **extra}, mode_tags=mode_tags)
+    assert not posts(trusted)
+    assert_refusal(result, "unsafe_host_mode")
+    assert result.get("fix")
+    assert trusted.client.wake_state == "approved"
+
+
+@pytest.mark.parametrize("mode_tags", [{}, {"sandbox": "unknown", "sandbox_mode": "unknown"}],
+                         ids=["absent", "unknown"])
+def test_wake_show_discloses_missing_or_unknown_mode_evidence(trusted, mode_tags):
+    result = agreed_call(trusted, 1, "wake_show", {"as": ACTOR}, mode_tags=mode_tags)
+    assert result["ok"]
+    assert result["data"].get("host_mode") == "not_attested"
+    assert not posts(trusted)
+
+
 @pytest.mark.parametrize(("tool", "args"), [("wake_enable", {}), ("wake_confirm", {"nonce": NONCE})])
 def test_matching_metadata_on_untrusted_transport_cannot_set_up_wake(bound, tool, args):
     result = agreed_call(bound, 1, tool, {"as": ACTOR, **args})
@@ -281,7 +328,6 @@ def test_matching_metadata_on_untrusted_transport_cannot_set_up_wake(bound, tool
     assert result.get("fix")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: ordinary model arguments are not excluded from proof")
 @pytest.mark.parametrize(("key", "value"), MODEL_THREADS, ids=[item[0] for item in MODEL_THREADS])
 def test_model_supplied_thread_cannot_change_missing_proof_outcome(bound, key, value):
     actor = {"as": ACTOR}
@@ -292,7 +338,6 @@ def test_model_supplied_thread_cannot_change_missing_proof_outcome(bound, key, v
     assert_refusal(supplied, "untrusted_host")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: no authenticated enable operation")
 @pytest.mark.parametrize(("key", "value"), MODEL_THREADS, ids=[item[0] for item in MODEL_THREADS])
 def test_trusted_enable_ignores_a_different_model_supplied_thread(trusted, key, value):
     result = agreed_call(trusted, 1, "wake_enable", {"as": ACTOR, key: value})
@@ -358,7 +403,6 @@ def test_default_transport_context_keeps_ordinary_access_without_wake_trust(boun
     assert not posts(bound)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP has no Codex-only setup gate")
 def test_attestation_flag_alone_cannot_change_non_codex_transport_kind():
     ctx = context(WakeTransport(), kind="claude", trusted=True, bound=True)
     result = agreed_call(ctx, 1, "wake_enable", {"as": ACTOR})
@@ -380,7 +424,6 @@ def test_no_mcp_tool_exposes_approval(bound):
     assert bound.client.wake_state == "pending"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not surface the server's pinned refusal")
 def test_join_from_pinned_window_cannot_replace_session(trusted):
     trusted.client.wake_state = "verified"
     original_binding = trusted.bindings.copy()
@@ -396,7 +439,6 @@ def test_join_from_pinned_window_cannot_replace_session(trusted):
     assert join[3].get("codex_thread") == HANDSHAKE_THREAD
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: join does not distinguish Codex host windows")
 def test_new_join_from_different_window_leaves_pinned_window_untouched(trusted):
     trusted.client.wake_state = "verified"
     fresh = context(trusted.client, trusted=True)
@@ -410,7 +452,6 @@ def test_new_join_from_different_window_leaves_pinned_window_untouched(trusted):
     assert join[3].get("codex_thread") == OTHER_THREAD
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not surface the server's pinned refusal")
 def test_untrusted_resume_does_not_forward_matching_metadata_or_model_thread(bound):
     bound.client.wake_state = "verified"
     original_binding = bound.bindings.copy()
@@ -422,7 +463,6 @@ def test_untrusted_resume_does_not_forward_matching_metadata_or_model_thread(bou
     assert all("codex_thread" not in fields for _, _, _, fields in posts(bound))
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: re-attached connection does not enforce the host pin")
 def test_reattach_with_proof_and_same_thread_preserves_session_and_pins_connection(trusted):
     trusted.client.wake_state = "verified"
     fresh = context(trusted.client, trusted=True)
@@ -440,7 +480,6 @@ def test_reattach_with_proof_and_same_thread_preserves_session_and_pins_connecti
     assert fresh.bindings[ACTOR].session == ORIGINAL
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: join does not forward or pin the trusted thread")
 def test_agreeing_wrong_thread_reaches_board_and_requires_reconnect_before_retry(trusted):
     trusted.client.wake_state = "verified"
     fresh = context(trusted.client, trusted=True)
@@ -469,12 +508,12 @@ def test_agreeing_wrong_thread_reaches_board_and_requires_reconnect_before_retry
     assert retry[3].get("codex_thread") == HANDSHAKE_THREAD
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: re-attach does not forward the trusted thread")
 def test_reattach_with_missing_markers_does_not_pin_connection(trusted):
     trusted.client.wake_state = "verified"
     fresh = context(trusted.client, trusted=True)
     refused = host_call(fresh, 1, "join", RESUME_JOIN)
     assert_refusal(refused, "untrusted_host")
+    assert not posts(fresh)
     assert not fresh.bindings
     assert all("codex_thread" not in fields for _, _, _, fields in posts(fresh))
 
@@ -483,7 +522,6 @@ def test_reattach_with_missing_markers_does_not_pin_connection(trusted):
     assert fresh.bindings[ACTOR].session == ORIGINAL
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP has no authenticated confirmation operation")
 def test_confirmation_obeys_separate_lead_approval_and_preserves_board_session(trusted):
     confirmation = {"as": ACTOR, "nonce": NONCE}
     first = agreed_call(trusted, 1, "wake_confirm", confirmation)
@@ -498,7 +536,6 @@ def test_confirmation_obeys_separate_lead_approval_and_preserves_board_session(t
     assert [call[0] for call in posts(trusted) if call[2] == "/wake/approve"] == [LEAD]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not expose pickup, answer or acknowledgement")
 @pytest.mark.parametrize(("tool", "args", "path", "fields"), WRITE_ACTIONS)
 def test_work_tools_use_selected_board_authorization_with_two_bindings(bound, tool, args, path, fields):
     other = context(bound.client)
@@ -530,7 +567,6 @@ def test_work_tools_use_selected_board_authorization_with_two_bindings(bound, to
     ("answer", {"question": "Q-3", "text": "é" * (MAX_QUESTION_BYTES // 2) + "a"}, "oversize"),
 ], ids=["event-format", "event-limit", "commit-short", "commit-long", "commit-format",
         "question-format", "question-limit", "answer-bytes"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not expose pickup or answer")
 def test_work_refuses_values_outside_existing_route_limits(bound, tool, args, expected):
     result = run(bound, tool, **{"as": ACTOR, **args})
     assert not bound.client.committed_work
@@ -544,7 +580,6 @@ def test_work_refuses_values_outside_existing_route_limits(bound, tool, args, ex
     ("answer", {"question": "Q-3", "text": "é" * (MAX_QUESTION_BYTES // 2)}, "/questions/Q-3/answer",
      {"text": "é" * (MAX_QUESTION_BYTES // 2)}),
 ], ids=["commit-minimum", "commit-maximum", "answer-byte-limit"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not expose pickup or answer")
 def test_work_accepts_values_at_existing_route_limits(bound, tool, args, path, fields):
     result = run(bound, tool, **{"as": ACTOR, **args})
     assert result["ok"]
@@ -558,7 +593,6 @@ def test_work_accepts_values_at_existing_route_limits(bound, tool, args, path, f
     ([f"e-{number}" for number in range(1, MAX_PAGE_SIZE + 2)], "oversize"),
     ([f"e-{number}" for number in range(1, MAX_PAGE_SIZE * 10 + 1)], "oversize"),
 ], ids=["malformed-id", "overlong-id", "count-limit", "larger-batch"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not expose acknowledgement")
 def test_ack_refuses_invalid_batches_atomically(bound, ids, expected):
     result = run(bound, "ack", **{"as": ACTOR, "ids": ids})
     assert not bound.client.acked
@@ -567,7 +601,6 @@ def test_ack_refuses_invalid_batches_atomically(bound, ids, expected):
     assert "board_ack" in {descriptor["name"] for descriptor in tool_descriptors()}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: MCP does not expose acknowledgement")
 def test_ack_accepts_one_batch_at_the_existing_store_limit(bound):
     ids = [f"e-{number}" for number in range(1, MAX_PAGE_SIZE + 1)]
     result = run(bound, "ack", **{"as": ACTOR, "ids": ids})
