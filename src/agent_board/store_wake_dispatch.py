@@ -1,12 +1,16 @@
 """Store doorbell marks and transitions inside the caller's write transaction."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import sqlite3
-from typing import Literal
+from typing import Literal, Protocol
+
+from .store_common import MAX_PAGE_SIZE
 
 COALESCE_SECONDS = 2.0
 ATTEMPT_LEASE_SECONDS = 20.0
 READY_CAPACITY = 64
+_BINDING_CAPACITY = 32
 _RETRY_SECONDS = (5.0, 15.0, 30.0)
 _NOTICE_WINDOW = 60.0
 _RETENTION = 7 * 86400
@@ -14,6 +18,12 @@ _PRUNE_LIMIT = 500
 _PAIR_WINDOW = 600.0
 _PAIR_SEND_LIMIT = 10
 Outcome = Literal["sent", "failed", "uncertain", "deferred", "needs_permission", "cancelled"]
+
+
+class DutyQuery(Protocol):
+    """Read ascending current wake duties in one channel without side effects."""
+
+    def __call__(self, db: sqlite3.Connection, actor: str, channel: str, *, after: int, limit: int) -> list[int]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,11 +118,35 @@ def due(db: sqlite3.Connection, now: float) -> list[BindingKey]:
     )]
 
 
+def deferred_expiry_due(db: sqlite3.Connection, now: float) -> bool:
+    """Report deferred rows that need settling without offering them to workers."""
+    return db.execute(
+        "SELECT 1 FROM wake_dispatch WHERE state='deferred' AND retry_at<=? LIMIT 1", (now,),
+    ).fetchone() is not None
+
+
 def _pending(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
     row: sqlite3.Row | None = db.execute(
         "SELECT * FROM wake_dispatch WHERE agent=? AND generation=?", (key.agent, key.generation),
     ).fetchone()
     return row
+
+
+def due_marks(db: sqlite3.Connection, key: BindingKey, now: float) -> tuple[int, int] | None:
+    """Report the received and newest marks for a due binding."""
+    row = _pending(db, key)
+    if row is None or row["state"] != "queued" or row["retry_at"] > now or row["newest_event_id"] is None:
+        return None
+    return int(row["received_event_id"] or 0), int(row["newest_event_id"])
+
+
+def discard_resolved(db: sqlite3.Connection, key: BindingKey) -> None:
+    """Settle queued work whose duties no longer exist, without fabricating a receipt."""
+    db.execute(
+        """UPDATE wake_dispatch SET state='idle',retry_at=NULL,attempt_count=0
+           WHERE agent=? AND generation=? AND state='queued'""",
+        (key.agent, key.generation),
+    )
 
 
 def _cancel(db: sqlite3.Connection, key: BindingKey, state: str) -> None:
@@ -189,7 +223,8 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     row = _pending(db, key)
     if row is None or row["state"] != "dispatching":
         return True
-    invalid = _invalid_state(_target(db, key), key, now)
+    target = _target(db, key)
+    invalid = _invalid_state(target, key, now)
     if invalid is not None:
         _cancel(db, key, invalid)
         return True
@@ -204,6 +239,8 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
         failures += 1
         if failures <= len(_RETRY_SECONDS):
             state, retry_at = "queued", now + _RETRY_SECONDS[failures - 1]
+    elif outcome == "deferred" and target is not None:
+        retry_at = float(target["expires_at"])
     elif outcome == "cancelled":
         state, retry_at = "queued", now + COALESCE_SECONDS
     notified = event_id if outcome == "sent" else row["notified_event_id"]
@@ -360,3 +397,53 @@ def clear_pause(db: sqlite3.Connection, thread_id: int, first: str, second: str)
         "DELETE FROM wake_dispatch_pauses WHERE thread_id=? AND agent_low=? AND agent_high=? AND paused_at IS NOT NULL",
         (thread_id, *sorted((first, second))),
     ).rowcount == 1
+
+
+
+def project_events(db: sqlite3.Connection, written: Sequence[int], now: float, duties: DutyQuery) -> bool:
+    """Project the completed event transaction's current duties onto ready bindings."""
+    if not written:
+        return False
+    event_ids = set(written)
+    first, last = min(event_ids), max(event_ids)
+    progressed = False
+    bindings = db.execute(
+        """SELECT w.agent,w.generation,w.channel FROM wake_targets w
+           JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
+           WHERE w.generation>0 AND w.state='verified' AND w.expires_at>?
+           ORDER BY w.agent LIMIT ?""",
+        (now, _BINDING_CAPACITY),
+    ).fetchall()
+    for target in bindings:
+        key = BindingKey(target["agent"], target["generation"])
+        highest = None
+        cursor = first - 1
+        while cursor < last:
+            page = duties(db, key.agent, target["channel"], after=cursor, limit=MAX_PAGE_SIZE)
+            for event_id in page:
+                if event_id in event_ids and _allow_event(db, key, event_id, now):
+                    highest = event_id
+            if len(page) < MAX_PAGE_SIZE:
+                break
+            cursor = page[-1]
+        if highest is not None and mark(db, key, highest, now):
+            progressed = True
+    return progressed
+
+
+def _allow_event(db: sqlite3.Connection, key: BindingKey, event_id: int, now: float) -> bool:
+    row = db.execute("SELECT author,thread_id FROM events WHERE id=?", (event_id,)).fetchone()
+    if row is None or row["author"] is None or row["author"] == key.agent:
+        return row is not None
+    thread_id = row["thread_id"]
+    transition = db.execute(
+        """
+        SELECT e.id FROM events e WHERE e.thread_id=? AND e.id<=? AND e.state IS NOT (
+          SELECT preceding.state FROM events preceding
+          WHERE preceding.thread_id=e.thread_id AND preceding.id<e.id ORDER BY preceding.id DESC LIMIT 1
+        )
+        ORDER BY e.id DESC LIMIT 1
+        """,
+        (thread_id, event_id),
+    ).fetchone()
+    return record_send(db, thread_id, row["author"], key.agent, transition["id"] if transition else None, now)

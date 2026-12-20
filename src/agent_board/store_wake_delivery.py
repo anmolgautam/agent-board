@@ -59,7 +59,7 @@ def begin_reminder(
         SELECT p.request_id, w.thread_uuid, w.method, w.session_handle
         FROM wake_attempts a JOIN pickups p ON p.id=a.pickup_id
         JOIN wake_targets w ON w.agent=a.agent
-        WHERE a.id=? AND a.agent=? AND p.id=?
+        WHERE a.id=? AND a.agent=? AND p.id=? AND w.generation=0
         """,
         (reservation.attempt_id, reservation.agent, reservation.pickup_id),
     ).fetchone()

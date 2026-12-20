@@ -11,7 +11,7 @@ from typing import cast
 
 from . import store_pr, store_reclaim, store_repo, store_review, store_transfer
 from .store_repo import Repository
-from . import store_actions, store_attachments
+from . import store_actions, store_attachments, store_wake_dispatch
 from .attachment_files import BlobFiles
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
@@ -78,6 +78,7 @@ class Store(IdentityStore):
         self._on_claim_end = on_claim_end
         self._ended_claims: list[Claim] = []
         self._written: list[store_pickup.Written] = []
+        self._wake_projection: tuple[store_wake_dispatch.DutyQuery, Callable[[], None]] | None = None
         with _translate_busy():
             self._db = sqlite3.connect(
                 path, timeout=busy_timeout, isolation_level=None, check_same_thread=False,
@@ -86,7 +87,8 @@ class Store(IdentityStore):
                 self._db.row_factory = sqlite3.Row
                 initialize(self._db, Path(path), self._clock.now())
                 # Historical stores used to seed upgrades in tests predate the v14 provenance columns.
-                self._provenance = self._db.execute("PRAGMA user_version").fetchone()[0] >= 14
+                version = self._db.execute("PRAGMA user_version").fetchone()[0]
+                self._provenance, self._wake_schema = version >= 14, version >= 15
                 store_actions.install(self._db)
             except (sqlite3.Error, BoardError):
                 self._db.close()
@@ -103,8 +105,14 @@ class Store(IdentityStore):
         note_session(session)
         return session
 
+    def configure_wake_dispatch(self, duties: store_wake_dispatch.DutyQuery, signal: Callable[[], None]) -> None:
+        """Connect transaction-end wake projection to the runtime scheduler."""
+        with self._lock:
+            self._wake_projection = duties, signal
+
     @contextmanager
     def _write(self) -> Iterator[float]:
+        wake_signal = None
         with _translate_busy(), self._lock:
             try:
                 with self._db:
@@ -116,10 +124,19 @@ class Store(IdentityStore):
                         store_pickup.reconcile(self._db, self._written, now)
                     if op_key is not None:
                         op_key_commit(self._db, op_key, now)
+                    if self._wake_schema:
+                        expired = store_wake_dispatch.expire_bindings(self._db, now)
+                        if self._wake_projection is not None:
+                            duties, signal = self._wake_projection
+                            events = [written[0] for written in self._written]
+                            if store_wake_dispatch.project_events(self._db, events, now, duties) or expired:
+                                wake_signal = signal
                 ended = tuple(self._ended_claims)
             finally:
                 self._ended_claims.clear()
                 self._written.clear()
+        if wake_signal is not None:
+            wake_signal()
         if self._on_claim_end is not None:
             for claim in ended:
                 self._on_claim_end(claim)

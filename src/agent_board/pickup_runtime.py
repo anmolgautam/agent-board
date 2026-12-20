@@ -6,19 +6,22 @@ import logging
 import sqlite3
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from typing import Protocol
 
-from . import store_wake, store_wake_delivery
+from . import store_wake, store_wake_delivery, store_wake_dispatch
 from .paths import Paths
-from .pickup_scheduler import PickupScheduler
+from .pickup_scheduler import PickupScheduler, WakeScheduler
 from .pickup_worker import PickupWorker
 from .store import Store
+from .store_identity import Session
 from .store_pickup_due import Reserve, WakeStage
 from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
 from .wake_codex import HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
 
 _WAKE_TIMEOUT = 15.0
+_WAKE_MAINTENANCE_SECONDS = 30.0
 _LOG = logging.getLogger(__name__)
 _Reservation = store_wake.Reservation | HandshakeReservation
 
@@ -34,6 +37,82 @@ class ReminderRunner(Protocol):
     """Run an eligible reminder using the local adapter's fixed template."""
 
     def __call__(self, job: WakeJob | HandshakeJob, *, timeout: float) -> WakeResult: ...
+
+
+class DutyCount(Protocol):
+    """Count current duties through the attempted mark without acknowledging them."""
+
+    def __call__(self, db: sqlite3.Connection, actor: str, channel: str, *, after: int, through: int) -> int: ...
+
+
+class _Doorbells:
+    def __init__(
+        self, store: Store, duties: store_wake_dispatch.DutyQuery, count: DutyCount,
+        listener_live: Callable[[str, str], bool],
+        send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome],
+    ) -> None:
+        self._store = store
+        self._count = count
+        self._listener_live = listener_live
+        self._send = send
+        self._next_maintenance = 0.0
+        self.scheduler = WakeScheduler(self._scan, self.deliver)
+        store.configure_wake_dispatch(duties, self.scheduler.signal)
+
+    def _scan(self) -> list[store_wake_dispatch.BindingKey]:
+        with self._store._read() as now:
+            due = store_wake_dispatch.due(self._store._db, now)
+            expiry_due = store_wake_dispatch.deferred_expiry_due(self._store._db, now)
+        maintenance = monotonic() >= self._next_maintenance
+        if expiry_due or maintenance:
+            # The Store expires ended bindings before this transaction commits.
+            with self._store._write() as now:
+                if maintenance:
+                    store_wake_dispatch.recover(self._store._db, now, startup=False)
+                    store_wake_dispatch.prune(self._store._db, now)
+            if maintenance:
+                self._next_maintenance = monotonic() + _WAKE_MAINTENANCE_SECONDS
+        return due
+
+    def deliver(self, key: store_wake_dispatch.BindingKey) -> None:
+        with self._store._read() as now:
+            target = store_wake_dispatch.binding(self._store._db, key, now)
+        listener_live = target is not None and self._listener_live(key.agent, target.handle)
+        with self._store._write() as now:
+            db = self._store._db
+            marks = store_wake_dispatch.due_marks(db, key, now)
+            target = store_wake_dispatch.binding(db, key, now)
+            if marks is None or target is None:
+                return
+            after, through = marks
+            item_count = self._count(db, key.agent, target.channel, after=after, through=through)
+            if not item_count:
+                store_wake_dispatch.discard_resolved(db, key)
+                return
+            job = store_wake_dispatch.begin(db, key, now, listener_live=listener_live)
+        if job is None:
+            return
+        outcome: store_wake_dispatch.Outcome = "uncertain"
+        try:
+            outcome = self._send(job, item_count, _WAKE_TIMEOUT)
+        finally:
+            with self._store._write() as now:
+                store_wake_dispatch.finish(self._store._db, job, outcome, now)
+
+    def seen(self, session: Session) -> None:
+        with self._store._read():
+            deferred = self._store._db.execute(
+                """SELECT 1 FROM wake_dispatch d JOIN wake_targets w ON w.agent=d.agent AND w.generation=d.generation
+                   WHERE d.agent=? AND w.session_handle=? AND d.state='deferred'""",
+                (session.name, session.handle),
+            ).fetchone()
+        if deferred is None:
+            return
+        with self._store._write() as now:
+            self._store.authenticate(session)
+            ready = store_wake_dispatch.reconnect(self._store._db, session.name, session.handle, now)
+        if ready:
+            self.scheduler.signal()
 
 
 class PickupRuntime:
@@ -58,6 +137,7 @@ class PickupRuntime:
         self._started = False
         self._closing = False
         self._wake_available = False
+        self._doorbells: _Doorbells | None = None
         self.channels = ChannelRegistry()
         self._reserve = reserve
         self._worker: PickupWorker[_Reservation] = PickupWorker(self._dispatch, self._cancel, self._overflow)
@@ -66,6 +146,23 @@ class PickupRuntime:
             notify_waiters, self._submit, self._cancel,
         )
 
+    def configure_wake(
+        self, duties: store_wake_dispatch.DutyQuery, count: DutyCount, listener_live: Callable[[str, str], bool],
+        send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome],
+    ) -> None:
+        """Supply milestone doorbell routing before the server starts."""
+        self._doorbells = _Doorbells(self._store, duties, count, listener_live, send)
+
+    def binding_seen(self, session: Session) -> None:
+        """Reoffer deferred work after authenticated activity from its bound session."""
+        if self._doorbells is not None:
+            self._doorbells.seen(session)
+
+    def signal_wake(self) -> None:
+        """Recheck the durable wake queue after an external committed operation."""
+        if self._doorbells is not None:
+            self._doorbells.scheduler.signal()
+
     def _enabled_reserver(self) -> Reserve | None:
         return self._reserve_connected if self._wake_available or self.channels.active() else None
 
@@ -73,8 +170,10 @@ class PickupRuntime:
         self, db: sqlite3.Connection, pickup_id: int, stage: WakeStage, agent: str, now: float,
     ) -> object | None:
         target = db.execute(
-            "SELECT method,session_handle,thread_uuid FROM wake_targets WHERE agent=?", (agent,),
+            "SELECT method,session_handle,thread_uuid,generation FROM wake_targets WHERE agent=?", (agent,),
         ).fetchone()
+        if target is not None and target["generation"] > 0:
+            return None
         if target is not None and target["method"] == "claude_channel":
             if not self.channel_connected(agent, target["session_handle"], target["thread_uuid"]):
                 return None
@@ -102,12 +201,14 @@ class PickupRuntime:
                 _LOG.info("wake_runtime_%s", version)
             elif version == "unsupported":
                 _LOG.warning("wake_runtime_%s", version)
-            with self._store._write():
+            with self._store._write() as now:
                 store_wake.recover_startup(self._store._db)
+                if self._doorbells is not None:
+                    store_wake_dispatch.recover(self._store._db, now)
             if not self._worker.start():
                 self._closing = True
                 return False
-            if self._scheduler.start():
+            if self._scheduler.start() and (self._doorbells is None or self._doorbells.scheduler.start()):
                 self._started = True
                 return True
             self._closing = True
@@ -141,7 +242,8 @@ class PickupRuntime:
     def _stop_components(self) -> bool:
         scheduler_stopped = self._scheduler.stop()
         worker_stopped = self._worker.stop()
-        return scheduler_stopped and worker_stopped
+        wake_stopped = self._doorbells is None or self._doorbells.scheduler.stop()
+        return scheduler_stopped and worker_stopped and wake_stopped
 
     def enqueue_handshake(self, reservation: HandshakeReservation) -> bool:
         """Offer a committed and still-current handshake to the worker."""

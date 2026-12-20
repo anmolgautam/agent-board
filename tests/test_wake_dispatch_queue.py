@@ -99,6 +99,7 @@ def test_disconnected_binding_defers_until_the_same_handle_reconnects(queue):
         assert job is not None
         assert dispatch.finish(db, job, "deferred", clock.now())
         assert (_row(db)["state"], _row(db)["attempt_count"]) == ("deferred", 0)
+        assert _row(db)["retry_at"] == 1000000.0
         clock.advance(61)
         assert dispatch.due(db, clock.now()) == []
         assert not dispatch.reconnect(db, _AGENT, "wrong-handle", clock.now())
@@ -234,6 +235,7 @@ def test_deferred_work_stays_deferred_across_restart_and_expires_with_binding(qu
             dispatch.finish(reopened, job, "deferred", clock.now())
             reopened.execute("UPDATE wake_targets SET expires_at=? WHERE agent=?", (clock.now(), _AGENT))
             assert dispatch.expire_bindings(reopened, clock.now()) == 1
+            assert dispatch.due(reopened, clock.now()) == []
             assert _row(reopened)["state"] == "expired"
             assert not dispatch.reconnect(reopened, _AGENT, _HANDLE, clock.now())
 
@@ -324,3 +326,78 @@ def test_repeated_commit_signals_do_not_duplicate_inflight_work_or_block_other_k
     finally:
         release.set()
         assert scheduler.stop()
+
+
+def test_store_marks_actionable_work_in_the_event_transaction_and_signals_after_commit(queue):
+    from agent_board.store import Store
+
+    db, clock, path = queue
+    observed = []
+
+    def duties(connection, _agent, _channel, *, after, limit):
+        return [row[0] for row in connection.execute(
+            "SELECT id FROM events WHERE type='post' AND json_extract(data,'$.wake') AND id>? ORDER BY id LIMIT ?", (after, limit),
+        )]
+
+    def signalled():
+        observed.append(_row(db)["newest_event_id"])
+
+    store = Store(path, clock=clock)
+    try:
+        store.configure_wake_dispatch(duties, signalled)
+        with store._write() as now:
+            store._write_event(1, "post", None, "", now, {}, {_AGENT})
+        assert observed == []
+        with pytest.raises(RuntimeError, match="roll back"):
+            with store._write() as now:
+                store._write_event(1, "post", None, "", now, {"wake": True}, {_AGENT})
+                raise RuntimeError("roll back")
+        assert _row(db) is None
+        assert observed == []
+        with store._write() as now:
+            event = store._write_event(1, "post", None, "", now, {"wake": True}, {_AGENT})
+            assert observed == []
+        assert observed == [int(event.id[2:])]
+    finally:
+        store.close()
+
+
+def test_runtime_sends_only_current_duties_and_keeps_transport_separate_from_receipt(queue):
+    from agent_board.paths import Paths
+    from agent_board.pickup_runtime import PickupRuntime
+    from agent_board.store import Store
+
+    db, clock, path = queue
+    store = Store(path, clock=clock)
+    calls = []
+
+    def duties(_db, _agent, _channel, *, after, limit):
+        return [number for number in [1, 2] if number > after][:limit]
+
+    def count(_db, agent, channel, *, after, through):
+        assert (agent, channel) == (_AGENT, "general")
+        return sum(after < number <= through for number in [1, 2])
+
+    def deliver(job, item_count, timeout):
+        calls.append((job.event_id, item_count, timeout))
+        return "sent"
+
+    runtime = PickupRuntime(store, Paths(), lambda: None, version_probe=lambda *_: "unavailable")
+    try:
+        runtime.configure_wake(duties, count, lambda *_: False, deliver)
+        with store._write() as now:
+            dispatch.mark(store._db, _BINDING, 2, now)
+        clock.advance(2)
+        runtime._doorbells.deliver(_BINDING)
+        assert calls == [(2, 2, 15.0)]
+        assert (_row(db)["notified_event_id"], _row(db)["received_event_id"]) == (2, None)
+        with store._write() as now:
+            dispatch.receipt(store._db, _AGENT, _HANDLE, 2, now)
+            dispatch.mark(store._db, _BINDING, 3, now)
+        clock.advance(2)
+        runtime._doorbells.deliver(_BINDING)
+        assert calls == [(2, 2, 15.0)]
+        assert (_row(db)["state"], _row(db)["received_event_id"]) == ("idle", 2)
+    finally:
+        runtime.stop()
+        store.close()
