@@ -7,18 +7,22 @@ import sqlite3
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from . import store_wake, store_wake_delivery, store_wake_dispatch
+from . import store_actions, store_wake, store_wake_delivery, store_wake_dispatch
 from .paths import Paths
 from .pickup_scheduler import PickupScheduler, WakeScheduler
 from .pickup_worker import PickupWorker
+from .presence import waiting_since
 from .store import Store
 from .store_identity import Session
 from .store_pickup_due import Reserve, WakeStage
 from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
-from .wake_codex import HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
+from .wake_codex import DoorbellJob, HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
+
+if TYPE_CHECKING:
+    from .server import BoardService
 
 _WAKE_TIMEOUT = 15.0
 _WAKE_MAINTENANCE_SECONDS = 30.0
@@ -100,16 +104,17 @@ class _Doorbells:
                 store_wake_dispatch.finish(self._store._db, job, outcome, now)
 
     def seen(self, session: Session) -> None:
-        with self._store._read():
-            deferred = self._store._db.execute(
-                """SELECT 1 FROM wake_dispatch d JOIN wake_targets w ON w.agent=d.agent AND w.generation=d.generation
-                   WHERE d.agent=? AND w.session_handle=? AND d.state='deferred'""",
-                (session.name, session.handle),
+        with self._store._read() as now:
+            active = self._store._db.execute(
+                """SELECT 1 FROM wake_targets WHERE agent=? AND session_handle=?
+                   AND generation>0 AND state='verified' AND expires_at>?""",
+                (session.name, session.handle, now),
             ).fetchone()
-        if deferred is None:
+        if active is None:
             return
         with self._store._write() as now:
             self._store.authenticate(session)
+            store_wake.renew_binding_lease(self._store._db, session.name, session.handle, now)
             ready = store_wake_dispatch.reconnect(self._store._db, session.name, session.handle, now)
         if ready:
             self.scheduler.signal()
@@ -152,6 +157,24 @@ class PickupRuntime:
     ) -> None:
         """Supply milestone doorbell routing before the server starts."""
         self._doorbells = _Doorbells(self._store, duties, count, listener_live, send)
+
+    def configure_host_wake(self, board: "BoardService") -> None:
+        """Connect production socket presence, duty projection and host adapters."""
+        def live_listener(actor: str, handle: str) -> bool:
+            with board._changed:
+                ticket = board._waits.get(actor)
+                return (ticket is not None and ticket.handle == handle) or waiting_since(
+                    live_handle=handle, monotonic_now=board._episode_clock(), last_wait=board._last_wait.get(actor),
+                ) is not None
+
+        def send_codex(target: store_wake_dispatch.Binding, count: int, timeout: float) -> WakeResult:
+            job = DoorbellJob(count, target.thread, self._paths.codex_path_file, self._paths.state)
+            return run_wake(job, timeout=timeout)
+
+        self.configure_wake(
+            store_actions.wake_duty_ids, store_actions.wake_duty_count, live_listener,
+            lambda job, count, timeout: self.send_doorbell(job, count, timeout, codex=send_codex),
+        )
 
     def send_doorbell(
         self, job: store_wake_dispatch.Dispatch, count: int, timeout: float, *,

@@ -204,6 +204,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _request_proof(self) -> Session:
         proof = session_proof(self.headers)
         lease_presence.renew_due(self.board.store, proof)
+        if isinstance(self.board.pickup_runtime, PickupRuntime):
+            self.board.pickup_runtime.binding_seen(proof)
         return proof
 
     def _up(self, values: dict[str, object]) -> dict[str, object]:
@@ -340,6 +342,12 @@ class _Handler(BaseHTTPRequestHandler):
             elif write and path == "/slots/force-release":
                 host = self.board.auth.owner_for_proof(self._owner_token())
                 result = dispatch(self.board.store, host, "POST", "/slots/release", values)
+            elif write and path == "/owner/wake/resume":
+                from .store_wake_resume import resume
+
+                host = self.board.auth.owner_for_proof(self._owner_token())
+                result = resume(self.board.store, host.name, values)
+                self.board.pickup_runtime.signal_wake()
             elif write and path == "/down":
                 if values:
                     raise InvalidInput()
@@ -357,9 +365,22 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 # A suite heartbeat proves liveness only after its held ticket matches.
                 suite_heartbeat = write and path == "/slots/renew" and values.get("name") == "suite"
-                session = session_proof(self.headers) if suite_heartbeat else self._request_proof()
+                session = session_proof(self.headers) if suite_heartbeat or path == "/pending" else self._request_proof()
                 if not write and path == "/who":
                     result = server_presence.who(self.board, session, query)
+                elif not write and path == "/pending" and query.get("mode") == "wake":
+                    def send_pending(payload: dict[str, object]) -> bool:
+                        nonlocal sent
+                        sent = self._send(HTTPStatus.OK, server_attachments.decorate_page(self.board.store, session.name, payload))
+                        return sent
+
+                    try:
+                        server_wait.drain_pending(self.board.store, session, query, send_pending)
+                    except (BoardError, sqlite3.Error):
+                        if not sent:
+                            raise
+                        _LOG.warning("wake_receipt_write_failed")
+                    return
                 elif write and path == "/wake/channel/next":
                     server_wait.channel_poll(
                         self.board, session, values, lambda payload: self._send(HTTPStatus.OK, payload),
@@ -953,6 +974,8 @@ def create_server(
             paths.socket.chmod(0o600)
             server.unix = unix
             server.pickup_runtime = _make_runtime(store, paths, server.notify_waiters)
+            if isinstance(server.pickup_runtime, PickupRuntime):
+                server.pickup_runtime.configure_host_wake(server)
             server.listeners = listeners.pop_all()
             server.resources = resources.pop_all()
             return server

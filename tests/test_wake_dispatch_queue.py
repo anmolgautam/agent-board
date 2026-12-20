@@ -6,6 +6,9 @@ from threading import Event, Lock
 
 import pytest
 
+from conftest import BUILDER, COORDINATOR, OWNER
+from helpers_server import http_board
+
 from agent_board import store_migrate, store_wake_dispatch as dispatch
 from agent_board.clock import FakeClock
 from agent_board.pickup_worker import PickupWorker
@@ -537,3 +540,31 @@ def test_binding_with_a_different_project_id_cannot_claim_committed_work(queue):
         db.execute("UPDATE wake_targets SET repo_id=? WHERE agent=?", ("c" * 32, _AGENT))
         assert dispatch.begin(db, _BINDING, clock.now()) is None
         assert _row(db)["state"] == "expired"
+
+
+
+def test_unix_wake_routes_distinguish_pending_receipts_and_authorize_only_owner_resume(http_board):
+    task = http_board.create()["task_id"]
+    plain = http_board.ok("GET", "/pending", as_agent=BUILDER)
+    assert "receipt_status" not in plain
+    wake = http_board.ok("GET", "/pending?mode=wake", as_agent=BUILDER)
+    assert wake["receipt_status"] == "unbound"
+
+    low, high = sorted((BUILDER, COORDINATOR))
+    with closing(sqlite3.connect(http_board.database)) as db, db:
+        db.execute(
+            """INSERT INTO wake_dispatch_pauses
+               (thread_id,agent_low,agent_high,window_started_at,send_count,last_sender,paused_at)
+               VALUES (?,?,?,100,10,?,100)""",
+            (int(task[1:]), low, high, low),
+        )
+    values = {"task": task, "first": high, "second": low}
+    agent_refusal = http_board.call("POST", "/owner/wake/resume", as_agent=BUILDER, body=values)
+    assert agent_refusal.status in {401, 403}
+    owner = {"Authorization": f"Owner {http_board.tokens[OWNER]}"}
+    web_refusal = http_board.call("POST", "/owner/wake/resume", headers=owner, body=values)
+    assert web_refusal.status in {401, 403, 404, 405}
+    resumed = http_board.ok("POST", "/owner/wake/resume", headers=owner, unix=True, body=values)
+    assert (resumed["first"], resumed["second"], resumed["resumed"]) == (low, high, True)
+    with closing(sqlite3.connect(http_board.database)) as db:
+        assert db.execute("SELECT count(*) FROM wake_dispatch_pauses").fetchone()[0] == 0
