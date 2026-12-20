@@ -24,6 +24,7 @@ _NONCE = re.compile(r"[^\s\x00-\x1f]{1,128}")
 METHOD_KIND = {"codex_queue": "codex", "claude_channel": "claude"}
 _WAKE_STAGES = ("W", "1")
 MAX_ACTIVE_BINDINGS = 32
+BINDING_RENEW_INTERVAL_SECONDS = 600
 BINDING_LEASE_SECONDS = 7 * 24 * 60 * 60
 _HANDSHAKE_SECONDS = 600
 _AGENT_WINDOW_SECONDS = 300
@@ -75,9 +76,10 @@ def renew_binding_lease(db: sqlite3.Connection, agent: str, handle: str, now: fl
     db.execute(
         """UPDATE wake_targets SET expires_at=max(expires_at,?)
            WHERE agent=? AND session_handle=? AND state='verified' AND generation>0 AND expires_at>?
+           AND expires_at<=?
            AND EXISTS (SELECT 1 FROM sessions s WHERE s.name=wake_targets.agent
                        AND s.handle=wake_targets.session_handle AND s.ended_at IS NULL)""",
-        (now + BINDING_LEASE_SECONDS, agent, handle, now),
+        (now + BINDING_LEASE_SECONDS, agent, handle, now, now + BINDING_LEASE_SECONDS - BINDING_RENEW_INTERVAL_SECONDS),
     )
 
 
@@ -242,6 +244,7 @@ def confirm(db: sqlite3.Connection, agent: str, session_handle: str, nonce: str,
             ).fetchone()
             if binding is None:
                 raise InvalidTransition()
+            # The duty projection imports Session from store_identity, which imports this module.
             from .store_actions import wake_duty_latest
 
             store_wake_dispatch.offer_pending(

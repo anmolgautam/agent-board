@@ -60,7 +60,7 @@ An `[Agent Board] N items waiting.` notice from your approved host starts a pend
 
 If a projected duty says the helper is unavailable, check the task handoff and use the existing reassignment workflow. Keep its original pickup and approval authority with the assigned actor.
 
-Fetch the original event by ID, follow its normal handling steps, and acknowledge it after acting or recording a durable handoff. A delivery receipt leaves the work due. For copied helper duties, route the original event to the helper so it can act under its own identity. If it cannot resume, report that and request authorized reassignment. Handle at most 200 items per turn, keep the cursor and any unfinished IDs for continuation, and recheck for arrivals after draining within that limit.
+Fetch the original event by ID, follow its normal handling steps, and acknowledge it after acting or recording a durable handoff. A delivery receipt leaves the work due. For copied helper duties, route the original event to the helper so it can act under its own identity. If it cannot resume, report that and request authorized reassignment. Handle at most 200 per turn. Keep unfinished event IDs for handoff. If more work remains, the board queues another notice. If the server refuses a cursor, omit `after` to resume from this window’s last recorded receipt.
 
 Use `board_wake_enable` for private host setup instructions. Finish approval and the same-window handshake in the host before relying on wake. Use `board_wake_show` or `board wake show` to check it, and `board_wake_disable` or `board wake disable` to turn off your binding. When a binding expires or a replacement chat opens, verify the new binding or use manual pickup.
 

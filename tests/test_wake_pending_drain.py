@@ -96,7 +96,7 @@ def test_full_fifty_item_page_advertises_continuation(board):
     def send(payload):
         pages.append(payload)
         return True
-    server_wait.drain_pending(board.store, session, {"mode": "wake"}, send)
+    server_wait.drain_pending(board.store, session, {"mode": "wake", "limit": "501"}, send)
     assert len(pages[0]["entries"]) == 50
     assert pages[0]["next_after"] == pages[0]["entries"][-1]["id"]
 
@@ -339,3 +339,85 @@ def test_legacy_terminal_notice_is_withdrawn_after_window_migrates(board):
                       repo_id=(SELECT repo_id FROM channels WHERE channel=?),expires_at=6500 WHERE agent=?""",
                    (CHANNEL, CHANNEL, session.name))
     assert not api_wake.current_notice(store, lease, notice)
+
+
+def test_cli_accepts_the_documented_pending_cursor():
+    from agent_board import cli_parser
+
+    args = cli_parser.parser().parse_args(["pending", "--after", "e-17", "--limit", "23"])
+    assert (args.command, args.after, args.limit) == ("pending", "e-17", 23)
+
+
+def test_cli_resumes_a_pair_through_the_owner_client(monkeypatch, capsys):
+    import sys
+    from agent_board import cli, cli_owner
+
+    calls = []
+    class OwnerClient:
+        def request(self, method, path, **values):
+            calls.append((method, path, values))
+            return {"task": "T9", "first": "codex-helper", "second": "claude-lead", "resumed": True, "event": "e-32"}
+
+    def owner_operation(paths, selected, operation):
+        assert selected is None
+        return operation(OwnerClient())
+
+    monkeypatch.setattr(cli_owner, "owner_operation", owner_operation)
+    monkeypatch.setattr(sys, "argv", ["board", "wake", "resume", "T9", "codex-helper", "claude-lead"])
+    assert cli.main() == 0
+    assert "T9" in capsys.readouterr().out
+    assert calls == [("POST", "/owner/wake/resume", {"task": "T9", "first": "codex-helper", "second": "claude-lead"})]
+
+
+def test_receipt_failure_after_flush_never_sends_a_second_response(board, monkeypatch, caplog):
+    import sqlite3
+    from agent_board import store_wake_dispatch
+
+    session, _ = _setup(board)
+    def fail(*args):
+        raise sqlite3.OperationalError("fixture write failure")
+    sent = []
+    def send(payload):
+        sent.append(payload)
+        return True
+    monkeypatch.setattr(store_wake_dispatch, "receipt", fail)
+    server_wait.drain_pending(board.store, session, {"mode": "wake", "limit": "0"}, send)
+    assert len(sent) == 1 and len(sent[0]["entries"]) == 1
+    assert "wake_receipt_write_failed" in caplog.text
+    assert board.store._db.execute("SELECT received_event_id FROM wake_dispatch").fetchone()[0] is None
+
+
+def test_successful_drain_renews_the_lease_with_a_ten_minute_write_interval(board):
+    from agent_board import store_wake
+
+    session, _ = _setup(board)
+    store = board.store
+    server_wait.drain_pending(store, session, {"mode": "wake"}, lambda _: True)
+    def expiry():
+        return store._db.execute("SELECT expires_at FROM wake_targets WHERE agent=?", (session.name,)).fetchone()[0]
+    initial = expiry()
+    assert initial == 100 + store_wake.BINDING_LEASE_SECONDS
+    with store._write():
+        store_wake.renew_binding_lease(store._db, session.name, session.handle, 699)
+        assert expiry() == initial
+        store_wake.renew_binding_lease(store._db, session.name, session.handle, 700)
+        assert expiry() == initial + 600
+
+
+@pytest.mark.parametrize("missing_mark", [False, True])
+def test_returned_cursor_can_be_used_when_durable_queue_lags_or_is_absent(board, missing_mark):
+    session, ids = _setup(board)
+    store = board.store
+    with store._write():
+        if missing_mark:
+            store._db.execute("DELETE FROM wake_dispatch")
+        else:
+            store._db.execute("UPDATE wake_dispatch SET newest_event_id=?,notified_event_id=?", (ids[0], ids[0]))
+    pages = []
+    def send(payload):
+        pages.append(payload)
+        return True
+    server_wait.drain_pending(store, session, {"mode": "wake", "limit": "2"}, send)
+    assert pages[0]["next_after"] == f"e-{ids[1]}"
+    server_wait.drain_pending(store, session, {"mode": "wake", "after": pages[0]["next_after"]}, send)
+    assert [item["id"] for item in pages[1]["entries"]] == [f"e-{ids[2]}"]

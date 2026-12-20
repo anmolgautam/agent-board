@@ -5,6 +5,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from itertools import batched
 import json
+import logging
+import sqlite3
 import math
 from pathlib import Path
 import re
@@ -13,7 +15,7 @@ import socket
 from typing import TYPE_CHECKING, cast
 
 from . import store_wake_dispatch
-from .errors import InvalidInput, NotAllowed, NotFound, TooManyWaiters
+from .errors import BoardError, InvalidInput, NotAllowed, NotFound, TooManyWaiters
 from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
 from .store import Store
 from . import api_pickup, api_wake, lease_presence, server_presence, store_actions, store_directed, store_roster, store_threads
@@ -273,14 +275,18 @@ def drain_pending(
     payload: dict[str, object] = {"entries": rows, "next_after": entries[-1].id if more else None}
     if not generation:
         payload["receipt_status"] = "unbound" if generation == 0 else "binding_unavailable"
-    if not send(payload) or not generation or not page_ids or dispatch is None:
+    if not send(payload) or not generation or not page_ids:
         return
     last = page_ids[-1]
-    with store._write() as now:
-        if binding_generation(store._db, agent.name, channel, now) != generation:
-            return
-        if store_wake_dispatch.receipt(store._db, agent.name, session.handle, last, now):
-            renew_binding_lease(store._db, agent.name, session.handle, now)
+    try:
+        with store._write() as now:
+            if binding_generation(store._db, agent.name, channel, now) != generation:
+                return
+            if store_wake_dispatch.receipt(store._db, agent.name, session.handle, last, now):
+                renew_binding_lease(store._db, agent.name, session.handle, now)
+    except (BoardError, sqlite3.Error):
+        # The response is already on the wire; the next read can recover from the durable cursor.
+        logging.getLogger(__name__).warning("wake_receipt_write_failed")
 
 
 def wait_timeout(query: dict[str, str]) -> float:
