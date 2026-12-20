@@ -1,231 +1,256 @@
 """Recovery contracts for lost and unfinished wake deliveries."""
 
+from pathlib import Path
+
 import pytest
 
 from agent_board import store_wake_dispatch as dispatch
-from conftest import RecoveryBoard, WAKE_RECOVERY_POLICY as POLICY
+from _wake_recovery import RecoveryBoard, WAKE_RECOVERY_POLICY as POLICY, WAKE_RECOVERY_TIMING as TIMING, wake_recovery as wake_recovery
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: unreceived accepted notice strands newer duties")
-def test_lost_send_then_new_work_is_recovered_after_restart(recovery: RecoveryBoard) -> None:
-    original, = recovery.questions(1)
-    recovery.tick(dispatch.COALESCE_SECONDS)
-    assert [(job.event_id, count) for _, job, count in recovery.notices] == [(int(original.id[2:]), 1)]
+def test_lost_send_then_new_work_is_recovered_after_restart(wake_recovery: RecoveryBoard) -> None:
+    original, = wake_recovery.questions(1)
+    wake_recovery.tick(dispatch.COALESCE_SECONDS)
+    assert [(job.event_id, count) for _, job, count in wake_recovery.notices] == [(int(original.id[2:]), 1)]
 
-    newer, = recovery.questions(1)
-    recovery.restart()
-    recovery.tick(POLICY.retry_delays[0])
+    newer, = wake_recovery.questions(1)
+    wake_recovery.restart()
+    wake_recovery.tick(POLICY.retry_delays[0])
 
-    assert [job.event_id for _, job, _ in recovery.notices[1:]] == [int(newer.id[2:])], (
+    assert [job.event_id for _, job, _ in wake_recovery.notices[1:]] == [int(newer.id[2:])], (
         "The newer duty needs a notice despite a lost earlier send"
     )
-    assert newer.id in recovery.page().ids
+    assert newer.id in wake_recovery.page().ids
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no reminders below the forward receipt")
-def test_read_unanswered_questions_receive_a_reminder_without_new_events(recovery: RecoveryBoard) -> None:
-    original = recovery.read_initial(3)
-    received, read_at = recovery.receipt_mark(), recovery.latest_read_time()
-    before = recovery.event_total()
+def test_read_unanswered_questions_receive_a_reminder_without_new_events(wake_recovery: RecoveryBoard) -> None:
+    original = wake_recovery.read_initial(3)
+    received, read_at = wake_recovery.receipt_mark(), wake_recovery.latest_read_time()
+    before = wake_recovery.event_total()
     assert received == int(original[-1].id[2:])
 
-    recovery.tick(max(POLICY.retry_delays[0], POLICY.read_quiet))
+    wake_recovery.tick(max(POLICY.retry_delays[0], POLICY.read_quiet))
 
-    assert [count for _, _, count in recovery.notices] == [3, 3], "Open, already-read questions need a reminder"
-    first, reminder = (notice[1] for notice in recovery.notices)
-    assert recovery.notice_id(reminder) != recovery.notice_id(first)
-    assert recovery.receipt_mark() == received
-    assert recovery.latest_read_time() == read_at
-    assert recovery.event_total() == before
-    assert recovery.page().ids == tuple(event.id for event in original)
-    assert recovery.receipt_mark() == received
-    assert recovery.latest_read_time() > read_at
+    assert [count for _, _, count in wake_recovery.notices] == [3, 3], "Open, already-read questions need a reminder"
+    first, reminder = (notice[1] for notice in wake_recovery.notices)
+    assert wake_recovery.notice_id(reminder) != wake_recovery.notice_id(first)
+    assert wake_recovery.receipt_mark() == received
+    assert wake_recovery.latest_read_time() == read_at
+    assert wake_recovery.event_total() == before
+    assert wake_recovery.page().ids == tuple(event.id for event in original)
+    assert wake_recovery.receipt_mark() == received
+    assert wake_recovery.latest_read_time() > read_at
 
 
-@pytest.mark.parametrize("recovery", ["codex_queue"], indirect=True)
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: Codex has no slower unfinished-duty schedule")
-def test_codex_queue_skips_the_two_minute_reminder(recovery: RecoveryBoard) -> None:
-    recovery.read_initial()
-    started = recovery.clock.now()
+def test_codex_queue_skips_the_two_minute_reminder(wake_recovery: RecoveryBoard) -> None:
+    wake_recovery.read_initial()
+    started = wake_recovery.clock.now()
     for previous, deadline in enumerate(POLICY.codex_retry_delays, start=1):
-        recovery.tick(started + deadline - POLICY.tick - recovery.clock.now())
-        assert len(recovery.notices) == previous, "Codex must stay quiet before its own deadline"
-        recovery.tick(2 * POLICY.tick)
-        assert len(recovery.notices) == previous + 1, "Codex must offer the unresolved work at its own deadline"
-        recovery.page()
+        wake_recovery.tick(started + deadline - TIMING.tick - wake_recovery.clock.now())
+        assert len(wake_recovery.notices) == previous, "Codex must stay quiet before its own deadline"
+        wake_recovery.tick(2 * TIMING.tick)
+        assert len(wake_recovery.notices) == previous + 1, "Codex must offer the unresolved work at its own deadline"
+        wake_recovery.page()
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: picked-up duties have no bounded reminder hold")
-def test_pickup_holds_reminders_for_thirty_minutes_only_once(recovery: RecoveryBoard) -> None:
-    question, = recovery.read_initial()
-    pickup = recovery.store.pickup(recovery.window.name, question.id)
+def test_pickup_holds_reminders_for_thirty_minutes_only_once(wake_recovery: RecoveryBoard) -> None:
+    question, = wake_recovery.read_initial()
+    pickup = wake_recovery.store.pickup(wake_recovery.window.name, question.id)
 
-    recovery.tick(POLICY.retry_delays[0])
-    assert len(recovery.notices) == 1, "A just-picked-up duty must not be interrupted"
-    recovery.tick(POLICY.pickup_hold - POLICY.retry_delays[0] - POLICY.tick)
-    assert recovery.store.pickup(recovery.window.name, question.id).id == pickup.id
-    assert len(recovery.notices) == 1
-    recovery.tick(2 * POLICY.tick)
+    wake_recovery.tick(POLICY.retry_delays[0])
+    assert len(wake_recovery.notices) == 1, "A just-picked-up duty must not be interrupted"
+    wake_recovery.tick(POLICY.pickup_hold - POLICY.retry_delays[0] - TIMING.tick)
+    assert wake_recovery.store.pickup(wake_recovery.window.name, question.id).id == pickup.id
+    assert len(wake_recovery.notices) == 1
+    wake_recovery.tick(2 * TIMING.tick)
 
-    assert len(recovery.notices) == 2, "An idempotent pickup must not renew the one-time hold"
-    assert recovery.notices[-1][1].event_id == int(question.id[2:])
+    assert len(wake_recovery.notices) == 2, "An idempotent pickup must not renew the one-time hold"
+    assert wake_recovery.notices[-1][1].event_id == int(question.id[2:])
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T362: no reminders for separately open work after a claim")
+def test_claim_settles_the_assignment_and_leaves_the_question_eligible(
+    wake_recovery: RecoveryBoard, git_root: Path,
+) -> None:
+    task, question = wake_recovery.assigned_task_with_question()
+    wake_recovery.tick(dispatch.COALESCE_SECONDS)
+    assert [count for _, _, count in wake_recovery.notices] == [2]
+    assert wake_recovery.page().ids == (task.id, question.id)
+
+    claim = wake_recovery.claim(task, git_root)
+    wake_recovery.tick(POLICY.retry_delays[0] - TIMING.tick)
+    assert len(wake_recovery.notices) == 1
+    wake_recovery.tick(2 * TIMING.tick)
+
+    assert claim.lease_until is not None and claim.lease_until > wake_recovery.clock.now()
+    assert [count for _, _, count in wake_recovery.notices] == [2, 1], (
+        "A live claim settles the assignment while the separate open question still needs a reminder"
+    )
+    assert wake_recovery.page().ids == (question.id,)
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: final send check ignores just-resolved duties")
 def test_resolving_the_last_duty_after_reservation_keeps_the_host_silent(
-    recovery: RecoveryBoard, monkeypatch: pytest.MonkeyPatch,
+    wake_recovery: RecoveryBoard, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    question, = recovery.questions(1)
-    resolved = recovery.after_next_reservation(monkeypatch, lambda: recovery.resolve(question))
-    recovery.tick(dispatch.COALESCE_SECONDS)
+    question, = wake_recovery.questions(1)
+    resolved = wake_recovery.after_next_reservation(monkeypatch, lambda: wake_recovery.resolve(question))
+    wake_recovery.tick(dispatch.COALESCE_SECONDS)
 
     assert resolved, "The question must resolve after the worker's lease commits"
-    assert not recovery.notices, "A completed duty must not reach the transport"
-    assert recovery.charged() == 0
+    assert not wake_recovery.notices, "A completed duty must not reach the transport"
+    assert wake_recovery.charged() == 0
 
 
 @pytest.mark.parametrize("phase", ["after-schedule", "after-lease"])
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: missing reminder scheduling and final open-duty checks")
 def test_resolving_read_duties_before_reminder_emission_is_free(
-    recovery: RecoveryBoard, monkeypatch: pytest.MonkeyPatch, phase: str,
+    wake_recovery: RecoveryBoard, monkeypatch: pytest.MonkeyPatch, phase: str,
 ) -> None:
-    questions = recovery.read_initial(3)
-    before = recovery.charged()
-    ready = recovery.schedule(POLICY.retry_delays[0] + POLICY.tick)
-    assert recovery.key in ready, "Already-read open duties require an actual reminder candidate"
+    questions = wake_recovery.read_initial(3)
+    before = wake_recovery.charged()
+    ready = wake_recovery.schedule(POLICY.retry_delays[0] + TIMING.tick)
+    assert wake_recovery.key in ready, "Already-read open duties require an actual reminder candidate"
 
     def resolve_all() -> None:
         for question in questions:
-            recovery.resolve(question)
+            wake_recovery.resolve(question)
 
     if phase == "after-lease":
-        resolved = recovery.after_next_reservation(monkeypatch, resolve_all)
+        resolved = wake_recovery.after_next_reservation(monkeypatch, resolve_all)
     else:
         resolve_all()
         resolved = [True]
-    recovery.deliver(recovery.key)
+    wake_recovery.deliver(wake_recovery.key)
 
     assert resolved
-    assert len(recovery.notices) == 1, "The now-empty reminder must not reach the transport"
-    assert recovery.charged() == before, "A cancelled reminder must leave its budget slot free"
+    assert len(wake_recovery.notices) == 1, "The now-empty reminder must not reach the transport"
+    assert wake_recovery.charged() == before, "A cancelled reminder must leave its budget slot free"
 
 
 @pytest.mark.parametrize("progress", [True, False], ids=["answer-with-arrival", "status-only"])
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no progress-sensitive reminder schedule")
 def test_only_progress_on_advertised_work_restarts_the_reminder_schedule(
-    recovery: RecoveryBoard, progress: bool,
+    wake_recovery: RecoveryBoard, progress: bool,
 ) -> None:
-    first, _ = recovery.read_initial(2)
+    first, _ = wake_recovery.read_initial(2)
     early, following, _ = POLICY.retry_delays
-    started = recovery.clock.now()
-    recovery.tick(early + POLICY.tick)
-    assert len(recovery.notices) == 2, "The initial reminder is needed before testing a schedule reset"
-    recovery.page()
-    recovery.tick(started + following - POLICY.tick - recovery.clock.now())
-    assert len(recovery.notices) == 2
+    started = wake_recovery.clock.now()
+    wake_recovery.tick(early + TIMING.tick)
+    assert len(wake_recovery.notices) == 2, "The initial reminder is needed before testing a schedule reset"
+    wake_recovery.page()
+    wake_recovery.tick(started + following - TIMING.tick - wake_recovery.clock.now())
+    assert len(wake_recovery.notices) == 2
     if progress:
-        newer, = recovery.questions(1)
-        recovery.resolve(first)
-        assert newer.id in recovery.page().ids
-        recovery.tick()
-        recovery.tick(early - POLICY.tick)
-        assert len(recovery.notices) == 2, "The previous deadline must not survive progress on the advertised items"
-        recovery.tick(2 * POLICY.tick)
+        newer, = wake_recovery.questions(1)
+        wake_recovery.resolve(first)
+        assert newer.id in wake_recovery.page().ids
+        # This scenario treats the scan that observes completed work as the new schedule origin.
+        wake_recovery.tick()
+        wake_recovery.tick(early - TIMING.tick)
+        assert len(wake_recovery.notices) == 2, "The previous deadline must not survive progress on the advertised items"
+        wake_recovery.tick(2 * TIMING.tick)
     else:
-        recovery.store.post(recovery.window.name, first.task_id, "Unrelated status update")
-        recovery.tick(2 * POLICY.tick)
-    assert len(recovery.notices) == 3, "Only progress restarts the reminder schedule"
-    assert recovery.notices[-1][2] == 2
+        wake_recovery.store.post(wake_recovery.window.name, first.task_id, "Unrelated status update")
+        wake_recovery.tick(2 * TIMING.tick)
+    assert len(wake_recovery.notices) == 3, "Only progress restarts the reminder schedule"
+    assert wake_recovery.notices[-1][2] == 2
 
 
 @pytest.mark.parametrize("keep_reading", [False, True], ids=["quiet-period", "delay-cap"])
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no bounded reminder delay for recent empty reads")
 def test_empty_pending_reads_delay_reminders_for_a_bounded_time(
-    recovery: RecoveryBoard, keep_reading: bool,
+    wake_recovery: RecoveryBoard, keep_reading: bool,
 ) -> None:
-    recovery.read_initial()
-    started = recovery.clock.now()
+    wake_recovery.read_initial()
+    started = wake_recovery.clock.now()
     first_due = started + POLICY.retry_delays[0]
     interval = POLICY.read_quiet // 2
-    recovery.tick(first_due - interval - started)
-    assert recovery.empty_forward_read().ids == ()
+    wake_recovery.tick(first_due - interval - started)
+    assert wake_recovery.empty_forward_read().ids == ()
     release = first_due + (POLICY.max_read_delay if keep_reading else interval)
     if keep_reading:
-        while recovery.clock.now() + interval < release:
-            recovery.tick(interval)
-            assert recovery.empty_forward_read().ids == ()
-    recovery.tick(release - POLICY.tick - recovery.clock.now())
-    assert len(recovery.notices) == 1, "A recent authenticated pending read should still hold the reminder"
-    recovery.tick(2 * POLICY.tick)
-    assert len(recovery.notices) == 2, "Read activity must not extend the reminder past the configured limit"
+        while wake_recovery.clock.now() + interval < release:
+            wake_recovery.tick(interval)
+            assert wake_recovery.empty_forward_read().ids == ()
+    wake_recovery.tick(release - TIMING.tick - wake_recovery.clock.now())
+    assert len(wake_recovery.notices) == 1, "A recent authenticated pending read should still hold the reminder"
+    wake_recovery.tick(2 * TIMING.tick)
+    assert len(wake_recovery.notices) == 2, "Read activity must not extend the reminder past the configured limit"
 
 
 @pytest.mark.parametrize("read_after_reminder", [False, True], ids=["earlier-receipt", "later-read"])
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no independent reminder receipt lifecycle")
-def test_only_a_read_after_the_reminder_settles_it(recovery: RecoveryBoard, read_after_reminder: bool) -> None:
-    question, = recovery.read_initial()
-    forward, earlier = recovery.receipt_mark(), recovery.latest_read_time()
-    started = recovery.clock.now()
+def test_only_a_read_after_the_reminder_settles_it(wake_recovery: RecoveryBoard, read_after_reminder: bool) -> None:
+    question, = wake_recovery.read_initial()
+    forward, earlier = wake_recovery.receipt_mark(), wake_recovery.latest_read_time()
+    started = wake_recovery.clock.now()
     early, following, _ = POLICY.retry_delays
-    recovery.tick(early + POLICY.tick)
-    assert len(recovery.notices) == 2, "A separate reminder must exist before a receipt can settle it"
-    reminder = recovery.notice_id(recovery.notices[-1][1])
+    wake_recovery.tick(early + TIMING.tick)
+    assert len(wake_recovery.notices) == 2, "A separate reminder must exist before a receipt can settle it"
+    reminder = wake_recovery.notice_id(wake_recovery.notices[-1][1])
     if read_after_reminder:
-        assert recovery.page().ids == (question.id,)
-        assert recovery.latest_read_time() > earlier
+        wake_recovery.clock.advance(TIMING.tick)
+        assert wake_recovery.page().ids == (question.id,)
+        assert wake_recovery.latest_read_time() > earlier
     else:
-        recovery.record_forward_receipt(forward, when=earlier)
-    assert recovery.receipt_mark() == forward
-    recovery.tick(started + following + POLICY.tick - recovery.clock.now())
-    assert len(recovery.notices) == 3
-    next_notice = recovery.notice_id(recovery.notices[-1][1])
+        wake_recovery.record_forward_receipt(forward, when=earlier)
+    assert wake_recovery.receipt_mark() == forward
+    wake_recovery.tick(started + following + TIMING.tick - wake_recovery.clock.now())
+    assert len(wake_recovery.notices) == 3
+    next_notice = wake_recovery.notice_id(wake_recovery.notices[-1][1])
     assert (next_notice != reminder) == read_after_reminder
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: permission holds have no recovery after clearance")
-def test_permission_hold_suppresses_reminders_until_cleared(recovery: RecoveryBoard) -> None:
-    recovery.send_outcome = "needs_permission"
-    recovery.questions(1)
-    recovery.tick(dispatch.COALESCE_SECONDS)
-    assert recovery.delivery_state() == "needs_permission"
-    recovery.tick(POLICY.retry_delays[0] + POLICY.tick)
-    assert len(recovery.notices) == 1, "The board knows it is waiting on permission"
-    recovery.clear_permission_hold()
-    recovery.tick(POLICY.scan_interval)
-    assert len(recovery.notices) == 2, "An explicit resolution should let the board offer still-owed work"
+def test_permission_hold_suppresses_reminders_until_cleared(wake_recovery: RecoveryBoard) -> None:
+    wake_recovery.send_outcome = "needs_permission"
+    wake_recovery.questions(1)
+    wake_recovery.tick(dispatch.COALESCE_SECONDS)
+    assert wake_recovery.delivery_state() == "needs_permission"
+    wake_recovery.tick(POLICY.retry_delays[0] + TIMING.tick)
+    assert len(wake_recovery.notices) == 1, "The board knows it is waiting on permission"
+    wake_recovery.clear_permission_hold()
+    wake_recovery.tick(TIMING.scan_interval)
+    assert len(wake_recovery.notices) == 2, "An explicit resolution should let the board offer still-owed work"
 
 
 @pytest.mark.parametrize("observation", ["reminder", "owner", "stall", "picked-up-stall"])
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no reminder or visible stall under unrelated activity")
 def test_unrelated_posts_do_not_prevent_reminders_or_owner_visibility(
-    recovery: RecoveryBoard, observation: str,
+    wake_recovery: RecoveryBoard, observation: str,
 ) -> None:
-    question, = recovery.read_initial()
-    started = recovery.clock.now()
+    question, = wake_recovery.read_initial()
+    started = wake_recovery.clock.now()
     deadline = {
         "reminder": started + POLICY.retry_delays[0],
-        "owner": started + POLICY.retry_delays[-1] + POLICY.scan_interval,
+        "owner": started + POLICY.retry_delays[-1] + TIMING.scan_interval,
         "stall": question.created_at + POLICY.stall_after,
         "picked-up-stall": question.created_at + POLICY.stall_after,
     }[observation]
     picked_up = False
-    while recovery.clock.now() + POLICY.status_interval < deadline:
-        recovery.store.post(recovery.window.name, question.task_id, "Unrelated status update")
-        recovery.tick(POLICY.status_interval)
-        if observation == "picked-up-stall" and not picked_up and recovery.clock.now() >= deadline - POLICY.pickup_hold // 2:
-            recovery.store.pickup(recovery.window.name, question.id)
+    while wake_recovery.clock.now() + TIMING.status_interval < deadline:
+        wake_recovery.store.post(wake_recovery.window.name, question.task_id, "Unrelated status update")
+        wake_recovery.tick(TIMING.status_interval)
+        if observation == "picked-up-stall" and not picked_up and wake_recovery.clock.now() >= deadline - POLICY.pickup_hold // 2:
+            wake_recovery.store.pickup(wake_recovery.window.name, question.id)
             picked_up = True
 
-    recovery.tick(deadline - POLICY.tick - recovery.clock.now())
+    wake_recovery.tick(deadline - TIMING.tick - wake_recovery.clock.now())
     if observation.endswith("stall"):
-        assert not recovery.stall_visible(), "The independent alarm must wait for the stall deadline"
-    recovery.tick(2 * POLICY.tick)
+        assert not wake_recovery.stall_visible(), "The independent alarm must wait for the stall deadline"
+    wake_recovery.tick(2 * TIMING.tick)
 
     if observation == "reminder":
-        assert len(recovery.notices) == 2, "A status post must not shift the first reminder deadline"
+        assert len(wake_recovery.notices) == 2, "A status post must not shift the first reminder deadline"
     elif observation == "owner":
-        assert recovery.delivery_state() == "needs_owner", "Escalation must be visible before the stall alarm deadline"
+        assert wake_recovery.needs_owner(), "Escalation must be visible before the stall alarm deadline"
     else:
         if observation == "picked-up-stall":
             assert picked_up
-        assert recovery.stall_visible(), "The independent stall alarm must be visible at sixty minutes"
+        assert wake_recovery.stall_visible(), "The independent stall alarm must be visible at sixty minutes"
