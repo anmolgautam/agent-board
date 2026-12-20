@@ -174,3 +174,15 @@ def test_wake_show_identifies_the_paused_pair_and_task(board):
     assert payload["pauses"] == [{"task": f"T{task}", "first": low, "second": high, "since": 99.0}]
     text, _ = cli_pickup._wake_format("show", payload)
     assert f"T{task}" in text and low in text and high in text
+
+
+def test_helper_cannot_enable_an_independent_host_doorbell(board):
+    from agent_board.errors import NotAllowed
+    from agent_board import store_wake
+    store = board.store
+    parent = store.join("guard-parent", "codex", channels=[CHANNEL])
+    child = store.join("guard-helper", "codex", parent=parent)
+    with pytest.raises(NotAllowed):
+        with store._write() as now:
+            store_wake.enable(store._db, child.name, child.handle, "00000000-0000-0000-0000-000000000002", now)
+    assert not store._db.execute("SELECT 1 FROM wake_targets WHERE agent=?", (child.name,)).fetchone()

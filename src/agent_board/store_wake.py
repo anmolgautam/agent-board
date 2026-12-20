@@ -85,6 +85,8 @@ def enable(
     """Record this window's own opt-in for its native wake transport."""
     _clock(now)
     _require_live_kind(db, agent, session_handle, METHOD_KIND.get(method))
+    if db.execute("SELECT joined_by FROM agents WHERE name=?", (agent,)).fetchone()[0] is not None:
+        raise NotAllowed("Helpers receive wake through their coordinator", reason="helper_uses_parent")
     if not isinstance(thread_uuid, str) or not _UUID.fullmatch(thread_uuid):
         raise InvalidInput()
     current = db.execute(
