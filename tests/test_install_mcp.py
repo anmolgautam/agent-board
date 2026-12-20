@@ -124,7 +124,7 @@ def test_remove_deletes_only_recorded_entries_and_keeps_the_rest(env):
     assert sorted(c.action for c in changes) == ["removed"] * 3
     claude = json.loads((home / ".claude.json").read_text())
     assert claude == {"keep": 1, "mcpServers": {"other": {"command": "x"}}}
-    assert "agent-board" not in json.loads((home / ".cursor/mcp.json").read_text())["mcpServers"]
+    assert "agent-board" not in json.loads((home / ".cursor/mcp.json").read_text()).get("mcpServers", {})
     assert "agent-board" not in tomllib.loads((home / ".codex/config.toml").read_text()).get("mcp_servers", {})
     assert not record.exists()
 

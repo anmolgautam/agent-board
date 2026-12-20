@@ -1,16 +1,23 @@
 """Write and remove the ``agent-board`` MCP server entry in each app's user config.
 
 Edits are textual so every byte outside the entry is kept. An entry is only ever
-added when absent, and only entries listed in the ownership record are removed.
+added when no ``agent-board`` key exists, and only entries listed in the ownership
+record are removed. Every proposed file is parsed and compared with the original
+before it is written, and a file that changed in the meantime is never replaced.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass
+import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
+from time import monotonic, sleep
 import tomllib
 from typing import Literal
 
@@ -26,6 +33,7 @@ _JSON_ENTRY = {
 }
 _TOML_ENTRY = {"command": _COMMAND, "args": _ARGS}
 _TOML_BLOCK = f'[mcp_servers.{SERVER_NAME}]\ncommand = "{_COMMAND}"\nargs = ["mcp"]\n'
+_INLINE_SERVERS = re.compile(r"(?m)^[ \t]*mcp_servers[ \t]*=")
 _USER_CONFIG = {"claude": ".claude.json", "codex": ".codex/config.toml", "grok": ".cursor/mcp.json"}
 _PROJECT_CONFIG = {"claude": ".mcp.json", "codex": ".codex/config.toml", "grok": ".cursor/mcp.json"}
 _HINTS = {
@@ -35,6 +43,16 @@ _HINTS = {
 }
 _Action = Literal["added", "would add", "kept", "skipped", "removed", "would remove"]
 _WHITESPACE = " \t\r\n"
+_LOCK_SECONDS = 10.0
+
+
+def _tilde(path: Path, home: Path | None) -> str:
+    if home is not None:
+        try:
+            return "~/" + path.relative_to(home).as_posix()
+        except ValueError:
+            pass
+    return str(path)
 
 
 @dataclass(frozen=True)
@@ -47,11 +65,17 @@ class McpChange:
     note: str = ""
     preview: str = ""
     hint: str = ""
+    home: Path | None = None
+
+    @property
+    def shown(self) -> str:
+        """The path with the home directory shortened to ``~``."""
+        return _tilde(self.path, self.home)
 
     def text(self) -> str:
         """Render the action, the note and the preview or approval step."""
         suffix = f". {self.note}" if self.note else ""
-        lines = [f"MCP {self.app}: {self.action.capitalize()} {self.path}{suffix}"]
+        lines = [f"MCP {self.app}: {self.action.capitalize()} {self.shown}{suffix}"]
         if self.action == "would add" and self.preview:
             lines.append(self.preview)
         if self.action in ("added", "would add") and self.hint:
@@ -60,11 +84,34 @@ class McpChange:
 
     def json(self) -> dict[str, object]:
         """Render the same facts for ``--json``."""
-        return {"app": self.app, "path": str(self.path), "action": self.action, "note": self.note, "hint": self.hint}
+        return {"app": self.app, "path": self.shown, "action": self.action, "note": self.note, "hint": self.hint}
 
 
 class _Unsafe(Exception):
     """The file cannot be edited without risking its content."""
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    resolved: str
+    raw: bytes | None
+
+    @property
+    def text(self) -> str:
+        if self.raw is None:
+            return ""
+        try:
+            return self.raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise _Unsafe("The file is not UTF-8, so it was left untouched.") from error
+
+
+def _snapshot(path: Path) -> _Snapshot:
+    resolved = os.path.realpath(path)
+    try:
+        return _Snapshot(resolved, Path(resolved).read_bytes())
+    except FileNotFoundError:
+        return _Snapshot(resolved, None)
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
@@ -82,6 +129,32 @@ def _atomic_write(path: Path, data: bytes) -> None:
     except BaseException:
         Path(name).unlink(missing_ok=True)
         raise
+
+
+def _commit(path: Path, before: _Snapshot, data: bytes) -> None:
+    """Replace the file only if it is still exactly what was read."""
+    if _snapshot(path) != before:
+        raise _Unsafe("The file changed while the board was working, so it was left untouched.")
+    _atomic_write(path, data)
+
+
+@contextmanager
+def _locked(record: Path) -> Iterator[None]:
+    record.parent.mkdir(parents=True, exist_ok=True)
+    with (record.parent / (record.name + ".lock")).open("a") as lock:
+        deadline = monotonic() + _LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if monotonic() >= deadline:
+                    raise _Unsafe("Another board command is changing these files; try again.") from None
+                sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def _skip(text: str, index: int) -> int:
@@ -113,60 +186,80 @@ def _line_indent(text: str, index: int) -> str:
     return line[: len(line) - len(line.lstrip(" \t"))]
 
 
-def _render(key: str, value: object, inner: str, unit: str) -> str:
-    body = json.dumps(value, indent=unit).replace("\n", "\n" + inner)
+def _render(key: str, value: object, inner: str, unit: str, newline: str) -> str:
+    body = json.dumps(value, indent=unit).replace("\n", newline + inner)
     return f"{json.dumps(key)}: {body}"
 
 
-def _insert_member(text: str, start: int, key: str, value: object) -> str:
+def _insert_member(text: str, start: int, key: str, value: object) -> tuple[str, str]:
+    """Insert a member; return the new text and the interior whitespace of an object that was empty."""
     members, close = _members(text, start)
     outer = _line_indent(text, start)
-    multiline = "\n" in text[start:close]
-    if members and not multiline:
+    newline = "\r\n" if "\r\n" in text else "\n"
+    if members and "\n" not in text[start:close]:
         end = members[-1][3]
-        return f"{text[:end]}, {json.dumps(key)}: {json.dumps(value)}{text[end:]}"
+        return f"{text[:end]}, {json.dumps(key)}: {json.dumps(value)}{text[end:]}", ""
     inner, unit = outer + "  ", "  "
     if members:
         inner = _line_indent(text, members[0][1])
         unit = inner[len(outer):] if inner.startswith(outer) and inner != outer else "  "
         end = members[-1][3]
-        return f"{text[:end]},\n{inner}{_render(key, value, inner, unit)}{text[end:]}"
-    return f"{text[:start + 1]}\n{inner}{_render(key, value, inner, unit)}\n{outer}{text[close:]}"
+        return f"{text[:end]},{newline}{inner}{_render(key, value, inner, unit, newline)}{text[end:]}", ""
+    pad = text[start + 1:close]
+    fragment = f"{newline}{inner}{_render(key, value, inner, unit, newline)}{newline}{outer}"
+    return f"{text[:start + 1]}{fragment}{text[close:]}", pad
 
 
-def _with_json_entry(text: str, entry: Mapping[str, object]) -> str:
+def _with_json_entry(text: str, entry: Mapping[str, object]) -> tuple[str, dict[str, object]]:
+    """Insert the entry; the second value records how to undo it byte for byte."""
     if not text.strip():
-        return json.dumps({"mcpServers": {SERVER_NAME: entry}}, indent=2) + "\n"
+        return json.dumps({"mcpServers": {SERVER_NAME: entry}}, indent=2) + "\n", {"created": True}
     top = _skip(text, 0)
-    members = {key: (value_start) for key, _, value_start, _ in _members(text, top)[0]}
+    members = {key: value_start for key, _, value_start, _ in _members(text, top)[0]}
     if "mcpServers" in members:
-        return _insert_member(text, members["mcpServers"], SERVER_NAME, entry)
-    return _insert_member(text, top, "mcpServers", {SERVER_NAME: entry})
+        new, pad = _insert_member(text, members["mcpServers"], SERVER_NAME, entry)
+        return new, {"pad": pad}
+    new, top_pad = _insert_member(text, top, "mcpServers", {SERVER_NAME: entry})
+    return new, {"created": True, "top_pad": top_pad}
 
 
-def _without_json_entry(text: str) -> str:
+def _cut_member(text: str, start: int, key: str, pad: str) -> tuple[str, bool]:
+    """Remove the last member named ``key`` from the object at ``start``; also say whether it left the object empty."""
+    entries, close = _members(text, start)
+    index = [i for i, member in enumerate(entries) if member[0] == key][-1]
+    if len(entries) == 1:
+        return text[: start + 1] + pad + text[close:], True
+    if index == len(entries) - 1:
+        return text[: entries[index - 1][3]] + text[entries[index][3]:], False
+    return text[: entries[index][1]] + text[entries[index + 1][1]:], False
+
+
+def _without_json_entry(text: str, item: dict[str, object]) -> str:
     top = _skip(text, 0)
     members, _ = _members(text, top)
     servers = [value_start for key, _, value_start, _ in members if key == "mcpServers"][-1]
-    entries, close = _members(text, servers)
-    matches = [index for index, member in enumerate(entries) if member[0] == SERVER_NAME]
-    index = matches[-1]
-    if len(entries) == 1:
-        return text[: servers + 1] + text[close:]
-    if index == len(entries) - 1:
-        return text[: entries[index - 1][3]] + text[entries[index][3]:]
-    return text[: entries[index][1]] + text[entries[index + 1][1]:]
+    new, emptied = _cut_member(text, servers, SERVER_NAME, str(item.get("pad") or ""))
+    if emptied and item.get("created"):
+        return _cut_member(new, top, "mcpServers", str(item.get("top_pad") or ""))[0]
+    return new
 
 
-def _with_toml_entry(text: str) -> tuple[str, str]:
+def _toml_block(text: str) -> tuple[str, str]:
+    newline = "\r\n" if "\r\n" in text else "\n"
+    block = _TOML_BLOCK.replace("\n", newline)
     if not text:
-        return _TOML_BLOCK, _TOML_BLOCK
-    gap = "" if text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
-    return text + gap + _TOML_BLOCK, gap + _TOML_BLOCK
+        return block, block
+    gap = "" if text.endswith(newline * 2) else (newline if text.endswith("\n") else newline * 2)
+    return text + gap + block, gap + block
 
 
-def _servers(app: str, data: dict[str, object]) -> object:
-    return data.get("mcp_servers" if app == "codex" else "mcpServers", {})
+def _key(app: str) -> str:
+    return "mcp_servers" if app == "codex" else "mcpServers"
+
+
+def _servers(app: str, data: dict[str, object]) -> dict[str, object]:
+    servers = data.get(_key(app), {})
+    return servers if isinstance(servers, dict) else {}
 
 
 def _parse(app: str, text: str) -> dict[str, object]:
@@ -174,26 +267,38 @@ def _parse(app: str, text: str) -> dict[str, object]:
         data = tomllib.loads(text) if app == "codex" else (json.loads(text) if text.strip() else {})
     except (ValueError, RecursionError) as error:
         raise _Unsafe("The file could not be parsed, so it was left untouched.") from error
-    if not isinstance(data, dict) or not isinstance(_servers(app, data), dict):
+    if not isinstance(data, dict) or not isinstance(data.get(_key(app), {}), dict):
         raise _Unsafe("The file does not have the expected MCP server table, so it was left untouched.")
     return data
 
 
-def _read(path: Path) -> str:
-    try:
-        return path.read_bytes().decode("utf-8")
-    except FileNotFoundError:
-        return ""
-    except UnicodeDecodeError as error:
-        raise _Unsafe("The file is not UTF-8, so it was left untouched.") from error
+def _canon(app: str, data: dict[str, object], *, drop: bool = False) -> dict[str, object]:
+    """Copy ``data``, optionally without our entry, treating an empty servers table as absent."""
+    copy = deepcopy(data)
+    servers = copy.get(_key(app))
+    if isinstance(servers, dict):
+        if drop:
+            servers.pop(SERVER_NAME, None)
+        if not servers:
+            del copy[_key(app)]
+    return copy
 
 
 def _load_record(record: Path) -> list[dict[str, object]]:
+    """Read the ownership record; a record that exists but cannot be read fails closed."""
     try:
-        entries = json.loads(record.read_text()).get("entries", [])
-    except (OSError, ValueError, AttributeError):
+        raw = record.read_text()
+    except FileNotFoundError:
         return []
-    return [item for item in entries if isinstance(item, dict)] if isinstance(entries, list) else []
+    except OSError as error:
+        raise _Unsafe("The ownership record could not be read; nothing was changed.") from error
+    try:
+        entries = json.loads(raw)["entries"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise _Unsafe("The ownership record is unreadable; nothing was changed.") from error
+    if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+        raise _Unsafe("The ownership record is unreadable; nothing was changed.")
+    return entries
 
 
 def _save_record(record: Path, entries: list[dict[str, object]]) -> None:
@@ -220,19 +325,19 @@ def _shadows(app: str, data: dict[str, object], project: Path | None) -> list[st
     if project is not None:
         relative = _PROJECT_CONFIG[app]
         try:
-            other = _parse(app, _read(project / relative))
-        except _Unsafe:
+            other = _parse(app, _snapshot(project / relative).text)
+        except (_Unsafe, OSError):
             return notes
-        if SERVER_NAME in _servers(app, other):  # type: ignore[operator]
+        if SERVER_NAME in _servers(app, other):
             notes.append(f"{relative} in this project names {SERVER_NAME} and would shadow the user entry")
             if app == "codex":
                 notes.append("Codex reads project config only in a trusted folder")
     return notes
 
 
-def _existing_note(app: str, existing: object, owned: dict[str, object] | None) -> str:
+def _existing_note(app: str, existing: object, owned: dict[str, object] | None, target: str) -> str:
     expected = _TOML_ENTRY if app == "codex" else _JSON_ENTRY[app]
-    if owned is not None and existing == expected:
+    if owned is not None and owned.get("target") == target and existing == expected:
         return "Already installed by the board."
     args = existing.get("args") if isinstance(existing, dict) else None
     if isinstance(args, list) and "wake" in args:
@@ -240,45 +345,74 @@ def _existing_note(app: str, existing: object, owned: dict[str, object] | None) 
     return "An entry named agent-board exists that was not written by the board; it was left alone."
 
 
+def _propose_add(app: str, snap: _Snapshot, data: dict[str, object]) -> tuple[str, dict[str, object], str]:
+    """Build the new text, the record fields and the preview; refuse anything that does not verify."""
+    text = snap.text
+    if app == "codex":
+        if _INLINE_SERVERS.search(text):
+            raise _Unsafe(
+                "mcp_servers is an inline table here, so the board did not edit it. Add "
+                f'{SERVER_NAME} = {{ command = "{_COMMAND}", args = ["mcp"] }} inside it by hand.'
+            )
+        new, written = _toml_block(text)
+        fields: dict[str, object] = {"text": written}
+        entry: Mapping[str, object] = _TOML_ENTRY
+        preview = _TOML_BLOCK
+    else:
+        entry = _JSON_ENTRY[app]
+        new, undo = _with_json_entry(text, entry)
+        fields = {"entry": entry, **undo}
+        wrapped = "mcpServers" not in data
+        preview = json.dumps({"mcpServers": {SERVER_NAME: entry}} if wrapped else {SERVER_NAME: entry}, indent=2)
+    proposed = _parse(app, new)
+    if _servers(app, proposed).get(SERVER_NAME) != entry or _canon(app, proposed, drop=True) != _canon(app, data):
+        raise _Unsafe("The entry could not be added safely, so the file was left untouched.")
+    return new, fields, preview
 
-def _json_preview() -> dict[str, str]:
-    return {app: json.dumps({SERVER_NAME: entry}, indent=2) for app, entry in _JSON_ENTRY.items()}
+
+def _restore(path: Path, snap: _Snapshot) -> None:
+    if snap.raw is None:
+        path.unlink(missing_ok=True)
+    else:
+        _atomic_write(path, snap.raw)
 
 
-def _add(app: str, home: Path, record: Path, project: Path | None, dry_run: bool) -> McpChange:
+def _add(
+    app: str, home: Path, record: Path, project: Path | None, dry_run: bool, entries: list[dict[str, object]],
+) -> tuple[McpChange, list[dict[str, object]]]:
     path = home / _USER_CONFIG[app]
-    hint = _HINTS[app]
+
+    def change(action: _Action, note: str = "", preview: str = "") -> McpChange:
+        return McpChange(app, path, action, note, preview, _HINTS[app], home)
+
     try:
-        text = _read(path)
-        data = _parse(app, text)
+        snap = _snapshot(path)
+        data = _parse(app, snap.text)
         notes = _shadows(app, data, project)
-        existing = _servers(app, data).get(SERVER_NAME)  # type: ignore[attr-defined]
-        entries = _load_record(record)
-        if existing is not None:
-            notes.insert(0, _existing_note(app, existing, _owned(entries, app, path)))
-            return McpChange(app, path, "kept", " ".join(notes))
-        if app == "codex":
-            new, written = _with_toml_entry(text)
-            record_item: dict[str, object] = {"app": app, "path": str(path), "text": written}
-        else:
-            new, written = _with_json_entry(text, _JSON_ENTRY[app]), ""
-            record_item = {"app": app, "path": str(path), "entry": _JSON_ENTRY[app]}
-        expected = _parse(app, new)
-        if _servers(app, expected).get(SERVER_NAME) != (_TOML_ENTRY if app == "codex" else _JSON_ENTRY[app]):  # type: ignore[attr-defined]
-            raise _Unsafe("The entry could not be added safely, so the file was left untouched.")
+        servers = _servers(app, data)
+        if SERVER_NAME in servers:
+            notes.insert(0, _existing_note(app, servers[SERVER_NAME], _owned(entries, app, path), snap.resolved))
+            return change("kept", " ".join(notes)), entries
+        new, fields, preview = _propose_add(app, snap, data)
+        if dry_run:
+            return change("would add", " ".join(notes), preview), entries
+        item: dict[str, object] = {"app": app, "path": str(path), "target": snap.resolved, **fields}
+        updated = [i for i in entries if not (i.get("app") == app and i.get("path") == str(path))] + [item]
+        _commit(path, snap, new.encode())
+        try:
+            _save_record(record, updated)
+        except BaseException:
+            _restore(path, snap)
+            raise
     except _Unsafe as error:
-        return McpChange(app, path, "skipped", str(error))
-    preview = _TOML_BLOCK if app == "codex" else _json_preview()[app]
-    note = " ".join(notes)
-    if dry_run:
-        return McpChange(app, path, "would add", note, preview, hint)
-    _save_record(record, [*entries, record_item])
-    try:
-        _atomic_write(path, new.encode())
-    except BaseException:
-        _save_record(record, entries)
-        raise
-    return McpChange(app, path, "added", note, preview, hint)
+        return change("skipped", str(error)), entries
+    except OSError as error:
+        return change("skipped", f"Could not access the file ({error.strerror or 'I/O error'}); nothing was changed."), entries
+    return change("added", " ".join(notes), preview), updated
+
+
+def _guard(record: Path, dry_run: bool) -> AbstractContextManager[object]:
+    return nullcontext() if dry_run else _locked(record)
 
 
 def configure(
@@ -288,48 +422,98 @@ def configure(
     for app in apps:
         if app not in APPS:
             raise InvalidInput(f"unknown app {app!r}")
-    return tuple(_add(app, home, record, project, dry_run) for app in dict.fromkeys(apps))
-
-
-def _drop(app: str, text: str, item: dict[str, object]) -> str | None:
-    """Return the text without the recorded entry, or ``None`` when it was changed since."""
-    data = _parse(app, text)
-    if app == "codex":
-        block = item.get("text")
-        if not isinstance(block, str) or text.count(block) != 1 or _servers(app, data).get(SERVER_NAME) != _TOML_ENTRY:  # type: ignore[attr-defined]
-            return None
-        return text.replace(block, "", 1)
-    if _servers(app, data).get(SERVER_NAME) != item.get("entry"):  # type: ignore[attr-defined]
-        return None
-    return _without_json_entry(text)
-
-
-def _remove_one(item: dict[str, object], dry_run: bool) -> McpChange:
-    app, path = str(item.get("app")), Path(str(item.get("path")))
-    if app not in APPS:
-        return McpChange(app, path, "kept", "Unknown app in the ownership record.")
+    unique = tuple(dict.fromkeys(apps))
     try:
-        text = _read(path)
-        if not text:
-            return McpChange(app, path, "kept", "The config file is gone or empty; nothing to remove.")
-        new = _drop(app, text, item)
+        with _guard(record, dry_run):
+            entries = _load_record(record)
+            changes = []
+            for app in unique:
+                result, entries = _add(app, home, record, project, dry_run, entries)
+                changes.append(result)
+            return tuple(changes)
+    except (_Unsafe, OSError) as error:
+        note = str(error) if isinstance(error, _Unsafe) else "The board's ownership files could not be used; nothing was changed."
+        return tuple(McpChange(app, home / _USER_CONFIG[app], "skipped", note, home=home) for app in unique)
+
+
+def _toml_without(text: str, block: str, expected: dict[str, object]) -> str:
+    index = text.index(block)
+    before, after = text[:index], text[index + len(block):]
+    candidates = [before + after]
+    if before and not before.endswith("\n"):
+        candidates.append(before + ("\r\n" if "\r\n" in text else "\n") + after)
+    for candidate in candidates:
+        try:
+            if _canon("codex", tomllib.loads(candidate)) == expected:
+                return candidate
+        except ValueError:
+            continue
+    raise _Unsafe("Removing the entry would change other settings, so the file was left untouched.")
+
+
+def _drop(app: str, text: str, item: dict[str, object]) -> tuple[str | None, str]:
+    """Return the text without the recorded entry, or ``None`` and the reason it is not ours to remove."""
+    data = _parse(app, text)
+    servers = _servers(app, data)
+    if SERVER_NAME not in servers:
+        return None, "The entry is already gone."
+    block = item.get("text")
+    changed = "The entry was changed since the board wrote it, so it was left alone."
+    expected = _canon(app, data, drop=True)
+    if app == "codex":
+        if servers[SERVER_NAME] != _TOML_ENTRY or not isinstance(block, str) or text.count(block) != 1:
+            return None, changed
+        return _toml_without(text, block, expected), ""
+    if servers[SERVER_NAME] != item.get("entry"):
+        return None, changed
+    new = _without_json_entry(text, item)
+    if _canon(app, _parse(app, new)) != expected:
+        raise _Unsafe("Removing the entry would change other settings, so the file was left untouched.")
+    return new, ""
+
+
+def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool) -> tuple[McpChange, bool]:
+    """Return the outcome and whether the ownership row must stay for a retry."""
+    app, path = str(item.get("app")), Path(str(item.get("path")))
+
+    def change(action: _Action, note: str = "") -> McpChange:
+        return McpChange(app, path, action, note, home=home)
+
+    if app not in APPS:
+        return change("kept", "Unknown app in the ownership record."), True
+    try:
+        snap = _snapshot(path)
+        if snap.resolved != item.get("target"):
+            return change("kept", "The config now resolves to a different file than the board edited, so it was left alone."), True
+        if snap.raw is None:
+            return change("kept", "The config file is gone; nothing to remove."), False
+        new, reason = _drop(app, snap.text, item)
+        if new is None:
+            return change("kept", reason), False
+        if dry_run:
+            return change("would remove"), True
+        _commit(path, snap, new.encode())
     except _Unsafe as error:
-        return McpChange(app, path, "kept", str(error))
-    if new is None:
-        return McpChange(app, path, "kept", "The entry was changed since the board wrote it, so it was left alone.")
-    if dry_run:
-        return McpChange(app, path, "would remove")
-    _atomic_write(path, new.encode())
-    return McpChange(app, path, "removed")
+        return change("kept", str(error)), True
+    except OSError as error:
+        return change("kept", f"Could not access the file ({error.strerror or 'I/O error'}); ownership was kept for a retry."), True
+    return change("removed"), False
 
 
-def remove(*, record: Path, dry_run: bool = False) -> tuple[McpChange, ...]:
+def remove(*, record: Path, home: Path | None = None, dry_run: bool = False) -> tuple[McpChange, ...]:
     """Remove the entries the ownership record lists, if they are still exactly as written."""
-    entries = _load_record(record)
-    changes = tuple(_remove_one(item, dry_run) for item in entries)
-    if not dry_run and entries:
-        _save_record(record, [])
-    return changes
+    if not record.exists():
+        return ()
+    try:
+        with _guard(record, dry_run):
+            entries = _load_record(record)
+            outcomes = [_remove_one(item, home, dry_run) for item in entries]
+            if not dry_run and entries:
+                _save_record(record, [item for item, (_, keep) in zip(entries, outcomes, strict=True) if keep])
+            return tuple(change for change, _ in outcomes)
+    except (_Unsafe, OSError) as error:
+        note = str(error) if isinstance(error, _Unsafe) else "The board's ownership files could not be used; nothing was removed."
+        return (McpChange("all", record, "kept", note, home=home),)
 
 
 def record_path(board_home: Path) -> Path:

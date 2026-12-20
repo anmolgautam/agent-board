@@ -21,6 +21,7 @@ class _Output:
 def world(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".claude/skills").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=5)
@@ -76,7 +77,7 @@ def test_init_then_uninstall_round_trip(world, capsys, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["board", "uninstall"])
     assert cli.main() == 0
     assert "Removed" in capsys.readouterr().out
-    assert json.loads((home / ".claude.json").read_text())["mcpServers"] == {}
+    assert json.loads((home / ".claude.json").read_text()) == {}
     assert not install_mcp.record_path(Paths().home).exists()
 
 
@@ -94,3 +95,22 @@ def test_init_warns_about_a_shadowing_project_file(world):
     (repo / ".mcp.json").write_text('{"mcpServers": {"agent-board": {"command": "z"}}}')
     _, out = _init("--dry-run", mcp=["claude"])
     assert "shadow" in out.text
+
+
+def test_init_mcp_flag_end_to_end_in_a_temp_home(world, capsys, monkeypatch):
+    home, _ = world
+    monkeypatch.setattr(sys, "argv", ["board", "init", "--no-attach", "--mcp", "claude", "--dry-run"])
+    assert cli.main() == 0
+    out = capsys.readouterr().out
+    mcp = [line for line in out.splitlines() if line.startswith("MCP")]
+    assert mcp[0].startswith("MCP claude: Would add ~/.claude.json") and not any(str(home) in line for line in mcp)
+    assert not (home / ".claude.json").exists()
+    monkeypatch.setattr(sys, "argv", ["board", "init", "--no-attach", "--mcp", "claude", "--mcp", "grok"])
+    assert cli.main() == 0
+    assert (home / ".claude.json").exists() and (home / ".cursor/mcp.json").exists()
+
+
+def test_init_rejects_an_unknown_mcp_app(world, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["board", "init", "--mcp", "vim"])
+    with pytest.raises(SystemExit):
+        cli.main()
