@@ -826,3 +826,129 @@ def test_migrated_claude_binding_gets_a_count_over_the_unix_socket(http_board):
     with closing(sqlite3.connect(http_board.database)) as db:
         row = db.execute("SELECT state,received_event_id FROM wake_dispatch WHERE agent=?", (REVIEWER,)).fetchone()
         assert row[0] in {"dispatching", "sent"} and row[1] is None
+
+
+@pytest.mark.parametrize("outcome", ["uncertain", "deferred"])
+def test_new_work_queued_during_transport_does_not_retry_the_old_slice(queue, outcome):
+    db, clock, _ = queue
+    with db:
+        dispatch.mark(db, _BINDING, 1, clock.now())
+        clock.advance(2)
+        first = dispatch.begin(db, _BINDING, clock.now())
+        assert first is not None
+        assert dispatch.mark(db, _BINDING, 2, clock.now())
+        assert dispatch.finish(db, first, outcome, clock.now())
+        assert _row(db)["state"] == "queued"
+        assert dispatch.due(db, clock.now()) == []
+        clock.advance(2)
+        assert dispatch.due_marks(db, _BINDING, clock.now()) == (1, 2)
+        assert dispatch.begin(db, _BINDING, clock.now(), through=1) is None
+        second = dispatch.begin(db, _BINDING, clock.now(), through=2)
+        assert second is not None and second.event_id == 2
+
+
+@pytest.mark.parametrize("outcome", ["sent", "uncertain"])
+def test_reconnect_cannot_retry_an_accepted_or_uncertain_attempt(queue, outcome):
+    db, clock, _ = queue
+    with db:
+        dispatch.mark(db, _BINDING, 1, clock.now())
+        clock.advance(2)
+        job = dispatch.begin(db, _BINDING, clock.now())
+        assert job is not None
+        assert dispatch.finish(db, job, outcome, clock.now())
+        assert not dispatch.reconnect(db, _AGENT, _HANDLE, clock.now())
+        assert _row(db)["state"] == outcome
+
+
+@pytest.mark.parametrize("terminal", ["expired", "revoked"])
+def test_mark_keeps_terminal_dispatch_rows_terminal(queue, terminal):
+    db, clock, _ = queue
+    with db:
+        assert dispatch.mark(db, _BINDING, 1, clock.now())
+        db.execute("UPDATE wake_dispatch SET state=?,retry_at=NULL", (terminal,))
+        assert not dispatch.mark(db, _BINDING, 2, clock.now())
+        assert (_row(db)["state"], _row(db)["newest_event_id"]) == (terminal, 1)
+
+
+def test_begin_rejects_received_ranges_and_sent_rows_even_with_a_due_timer(queue):
+    db, clock, _ = queue
+    with db:
+        assert dispatch.receipt(db, _AGENT, _HANDLE, 1, clock.now())
+        dispatch.mark(db, _BINDING, 2, clock.now())
+        clock.advance(2)
+        assert dispatch.begin(db, _BINDING, clock.now(), through=1) is None
+        job = dispatch.begin(db, _BINDING, clock.now())
+        assert job is not None
+        assert dispatch.finish(db, job, "sent", clock.now())
+        db.execute("UPDATE wake_dispatch SET retry_at=?", (clock.now(),))
+        assert dispatch.begin(db, _BINDING, clock.now()) is None
+        assert db.execute("SELECT count(*) FROM wake_dispatch_attempts").fetchone()[0] == 1
+
+
+def test_uncertain_attempts_count_toward_the_binding_cap(queue):
+    db, clock, _ = queue
+    with db:
+        for event_id in (1, 2):
+            dispatch.mark(db, _BINDING, event_id, clock.now())
+            clock.advance(2)
+            job = dispatch.begin(db, _BINDING, clock.now())
+            assert job is not None
+            dispatch.finish(db, job, "uncertain", clock.now())
+        dispatch.mark(db, _BINDING, 3, clock.now())
+        clock.advance(2)
+        assert dispatch.begin(db, _BINDING, clock.now()) is None
+        assert _row(db)["retry_at"] == 162.0
+
+
+def test_expiry_cost_does_not_scan_50000_terminal_dispatches(queue, record_property):
+    from time import perf_counter
+
+    db, clock, _ = queue
+    with db:
+        dispatch.mark(db, _BINDING, 1, clock.now())
+        db.executemany(
+            """INSERT INTO wake_dispatch(agent,generation,newest_event_id,state) VALUES (?, ?, 1, 'expired')""",
+            ((_AGENT, generation) for generation in range(2, 50002)),
+        )
+        operations = []
+
+        def track():
+            operations.append(1)
+            return 0
+
+        db.set_progress_handler(track, 100)
+        started = perf_counter()
+        try:
+            for _ in range(20):
+                assert dispatch.expire_bindings(db, clock.now()) == 0
+        finally:
+            db.set_progress_handler(None, 0)
+        record_property("expiry_50k_seconds", perf_counter() - started)
+        record_property("expiry_50k_vm_steps_upper_bound", (len(operations) + 1) * 100)
+        assert len(operations) < 50
+        plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + dispatch._EXPIRING_BINDINGS, (clock.now(), dispatch.READY_CAPACITY))]
+        assert any("SEARCH d USING INDEX wake_dispatch_active_binding" in step for step in plan)
+        assert not any("SCAN d" in step for step in plan)
+
+
+def test_terminal_dispatch_retention_shares_the_batch_cap_and_preserves_current_generation(queue):
+    db, clock, _ = queue
+    with db:
+        dispatch.mark(db, _BINDING, 1, clock.now())
+        db.execute("UPDATE wake_dispatch SET state='failed',retry_at=NULL WHERE generation=1")
+        db.executemany(
+            """INSERT INTO wake_dispatch(agent,generation,newest_event_id,state) VALUES (?, ?, 1, 'expired')""",
+            ((_AGENT, generation) for generation in range(2, 507)),
+        )
+        db.execute(
+            "INSERT INTO wake_dispatch_attempts(agent,generation,event_id,at,state) VALUES (?,2,1,100,'failed')",
+            (_AGENT,),
+        )
+        clock.advance(7 * 86400 + 1)
+        db.execute(
+            """INSERT INTO wake_dispatch(agent,generation,newest_event_id,state,received_at) VALUES (?,507,1,'expired',?)""",
+            (_AGENT, clock.now()),
+        )
+        assert dispatch.prune(db, clock.now()) == 500
+        assert dispatch.prune(db, clock.now()) == 6
+        assert [row[0] for row in db.execute("SELECT generation FROM wake_dispatch ORDER BY generation")] == [1, 507]

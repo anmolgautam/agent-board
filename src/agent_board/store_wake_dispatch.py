@@ -163,7 +163,20 @@ def due_marks(db: sqlite3.Connection, key: BindingKey, now: float) -> tuple[int,
     row = _pending(db, key)
     if row is None or row["state"] != "queued" or row["retry_at"] > now or row["newest_event_id"] is None:
         return None
-    return int(row["received_event_id"] or 0), int(row["newest_event_id"])
+    return _range_start(db, key, row), int(row["newest_event_id"])
+
+
+def _range_start(db: sqlite3.Connection, key: BindingKey, row: sqlite3.Row) -> int:
+    received = int(row["received_event_id"] or 0)
+    attempted = db.execute(
+        """
+        SELECT event_id FROM wake_dispatch_attempts
+        WHERE agent=? AND generation=? AND state IN ('uncertain','deferred') AND event_id>? AND event_id<?
+        ORDER BY at DESC,id DESC LIMIT 1
+        """,
+        (key.agent, key.generation, received, row["newest_event_id"]),
+    ).fetchone()
+    return int(attempted["event_id"]) if attempted is not None else received
 
 
 def discard_resolved(db: sqlite3.Connection, key: BindingKey) -> None:
@@ -208,16 +221,18 @@ def begin(
         _cancel(db, key, "idle")
         return None
     event_id = newest if through is None else through
-    if not (row["received_event_id"] or 0) < event_id <= newest:
+    if not _range_start(db, key, row) < event_id <= newest:
+        return None
+    leased = db.execute(
+        """UPDATE wake_dispatch SET state='dispatching',retry_at=NULL,lease_until=?
+           WHERE agent=? AND generation=? AND state='queued'""",
+        (now + ATTEMPT_LEASE_SECONDS, key.agent, key.generation),
+    )
+    if leased.rowcount != 1:
         return None
     cursor = db.execute(
         """INSERT INTO wake_dispatch_attempts(agent,generation,event_id,at,state) VALUES (?,?,?,?,'dispatching')""",
         (key.agent, key.generation, event_id, now),
-    )
-    db.execute(
-        """UPDATE wake_dispatch SET state='dispatching',retry_at=NULL,lease_until=?
-           WHERE agent=? AND generation=?""",
-        (now + ATTEMPT_LEASE_SECONDS, key.agent, key.generation),
     )
     attempt_id = cursor.lastrowid
     if attempt_id is None:
@@ -275,6 +290,8 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     if received >= event_id:
         state, retry_at = _after_receipt(row["newest_event_id"], received, now)
         failures = 0
+    elif outcome in {"deferred", "uncertain"} and row["newest_event_id"] > event_id:
+        state, retry_at, failures = "queued", now + COALESCE_SECONDS, 0
     elif outcome == "failed":
         failures += 1
         if failures <= len(_RETRY_SECONDS):
@@ -377,30 +394,48 @@ def recover(db: sqlite3.Connection, now: float, *, startup: bool = True) -> None
 
 
 def prune(db: sqlite3.Connection, now: float) -> int:
-    """Drop a bounded batch of expired diagnostics while preserving active attempts."""
-    return db.execute(
+    """Drop at most 500 old diagnostics and ended generations without losing active state."""
+    cutoff = now - _RETENTION
+    deleted = db.execute(
         """DELETE FROM wake_dispatch_attempts WHERE id IN (
                SELECT id FROM wake_dispatch_attempts WHERE at<=? AND state<>'dispatching' ORDER BY at,id LIMIT ?
            )""",
-        (now - _RETENTION, _PRUNE_LIMIT),
+        (cutoff, _PRUNE_LIMIT),
+    ).rowcount
+    if deleted == _PRUNE_LIMIT:
+        return deleted
+    return deleted + db.execute(
+        """
+        DELETE FROM wake_dispatch WHERE (agent,generation) IN (
+          SELECT d.agent,d.generation FROM wake_dispatch d
+          JOIN wake_targets w ON w.agent=d.agent
+          LEFT JOIN events e ON e.id=d.newest_event_id
+          WHERE d.state IN ('expired','revoked','failed')
+            AND (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=?)
+            AND coalesce(d.received_at,0)<=? AND coalesce(d.sent_at,0)<=? AND coalesce(e.created_at,w.set_at)<=?
+            AND NOT EXISTS (SELECT 1 FROM wake_dispatch_attempts a WHERE a.agent=d.agent AND a.generation=d.generation)
+          LIMIT ?
+        )
+        """,
+        (now, cutoff, cutoff, cutoff, _PRUNE_LIMIT - deleted),
     ).rowcount
 
+
+_EXPIRING_BINDINGS = """
+    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state
+    FROM wake_targets w
+    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent
+    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
+    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL
+    WHERE d.state NOT IN ('expired','revoked','failed') AND
+      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=? OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)
+    LIMIT ?
+"""
 
 
 def expire_bindings(db: sqlite3.Connection, now: float) -> int:
     """End revoked or expired generations and settle any dispatch records they own."""
-    ended = db.execute(
-        """
-        SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state
-        FROM wake_dispatch d JOIN wake_targets w ON w.agent=d.agent
-        LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
-        LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL
-        WHERE d.state NOT IN ('expired','revoked') AND
-          (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=? OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)
-        ORDER BY d.agent,d.generation LIMIT ?
-        """,
-        (now, READY_CAPACITY),
-    ).fetchall()
+    ended = db.execute(_EXPIRING_BINDINGS, (now, READY_CAPACITY)).fetchall()
     for row in ended:
         key = BindingKey(row["agent"], row["generation"])
         _cancel(db, key, row["terminal_state"])
