@@ -26,6 +26,7 @@ class BoardClient(Protocol):
 
 
 _MCP_JOIN_SECONDS = 30
+_MCP_CLOSE_SECONDS = 1
 
 
 class StdioClient:
@@ -34,11 +35,12 @@ class StdioClient:
     def __init__(self, paths: Paths) -> None:
         self._paths = paths
         self._proof: str | None = None
+        self._closed = False
         self._lock = RLock()
 
     def _connection(self, *, expected_id: str | None = None) -> str:
         with self._lock:
-            if expected_id is not None and (self._proof is None or self._proof.partition(".")[0] != expected_id):
+            if self._closed or (expected_id is not None and (self._proof is None or self._proof.partition(".")[0] != expected_id)):
                 raise InvalidInput(reason="connection_unknown")
             if self._proof is None:
                 self._proof = Client(self._paths.socket).open_connection()
@@ -75,10 +77,12 @@ class StdioClient:
         self._paths.save_session(session)
 
     def close(self) -> None:
+        """Stop opening connections and attempt to release the current slot once."""
         with self._lock:
-            if self._proof is not None:
-                Client(self._paths.socket, connection=self._proof).close_connection()
-                self._proof = None
+            proof, self._proof = self._proof, None
+            self._closed = True
+        if proof is not None:
+            Client(self._paths.socket, connection=proof).request("POST", "/connections/close", deadline=monotonic() + _MCP_CLOSE_SECONDS)
 
 
 @dataclass(frozen=True)

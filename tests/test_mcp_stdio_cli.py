@@ -1,6 +1,10 @@
 """CLI boundary checks for the MCP stdio command."""
 
 import json
+import os
+from pathlib import Path
+import selectors
+import signal
 import subprocess
 import sys
 from io import BytesIO
@@ -10,6 +14,8 @@ from time import monotonic
 import pytest
 
 from agent_board import cli, mcp_context, mcp_stdio
+from agent_board.client import Unreachable
+from agent_board.errors import InvalidInput
 from agent_board.mcp_tools import call_tool
 from agent_board.paths import Paths
 from agent_board.store_identity import Session
@@ -91,3 +97,151 @@ def test_unbound_stdio_tools_work_offline_and_join_reports_cause(monkeypatch, tm
         patch.setattr(sys, "stdout", SimpleNamespace(buffer=BytesIO()))
         patch.setattr(mcp_stdio, "serve_stdio", exercise)
         assert cli._serve_mcp(Paths()) == 0
+
+
+def test_mcp_adapter_shutdown_never_reopens_or_repeats_a_failed_close(monkeypatch, tmp_path):
+    opened, closed = [], []
+    proof = "c-" + "1" * 12 + "." + "2" * 64
+
+    class FakeClient:
+        def __init__(self, path, *, connection=None):
+            self.connection = connection
+
+        def open_connection(self):
+            opened.append(proof)
+            return proof
+
+        def request(self, method, path, *, deadline):
+            assert (method, path) == ("POST", "/connections/close")
+            self.close_connection()
+
+        def close_connection(self):
+            closed.append(self.connection)
+            raise Unreachable()
+
+    monkeypatch.setenv("BOARD_HOME", str(tmp_path))
+    monkeypatch.setenv("BOARD_STATE", str(tmp_path / "state"))
+    monkeypatch.setattr(mcp_context, "Client", FakeClient)
+    adapter = mcp_context.StdioClient(Paths())
+    adapter.connection_id()
+    with pytest.raises(Unreachable):
+        adapter.close()
+    adapter.close()
+    with pytest.raises(InvalidInput) as error:
+        adapter.connection_id()
+    assert error.value.details["reason"] == "connection_unknown"
+    assert opened == closed == [proof]
+
+
+_SIGNAL_CLIENT = """
+import os
+from pathlib import Path
+import sys
+from threading import Event
+from time import monotonic
+
+from agent_board import cli, mcp_context
+
+trace = Path(sys.argv[1])
+mode = sys.argv[2]
+proof = "c-" + "1" * 12 + "." + "2" * 64
+pending = False
+
+class FakeClient:
+    def __init__(self, path, session=None, *, connection=None):
+        self.connection = connection
+
+    def open_connection(self):
+        return proof
+
+    def request(self, method, path, *, deadline=None, **fields):
+        global pending
+        if path == "/join":
+            return {"name": "builder", "handle": "a" * 12, "secret": "b" * 64}
+        if path == "/whoami":
+            return {"name": "builder", "channels": ["demo"]}
+        if path == "/who":
+            return {"agents": []}
+        if path == "/pending":
+            if pending and mode == "blocked_worker":
+                os.write(sys.stderr.fileno(), b"worker waiting\\n")
+                Event().wait(15)
+            pending = True
+            return {"entries": []}
+        if (method, path) == ("POST", "/connections/close"):
+            self.close_connection(deadline=deadline)
+            return {}
+        raise AssertionError(path)
+
+    def close_connection(self, *, deadline=None):
+        assert self.connection == proof
+        with trace.open("a") as log:
+            log.write(f"{None if deadline is None else deadline - monotonic()}\\n")
+        if mode == "blocked_close":
+            os.write(sys.stderr.fileno(), b"close waiting\\n")
+            Event().wait(15)
+
+mcp_context.Client = FakeClient
+sys.argv = ["board", "mcp"]
+raise SystemExit(cli.main())
+"""
+
+
+def _ready_line(stream):
+    with selectors.DefaultSelector() as selector:
+        selector.register(stream, selectors.EVENT_READ)
+        assert selector.select(timeout=5), "timed out waiting for test process"
+    return stream.readline()
+
+
+@pytest.mark.parametrize(("sig", "mode"), [
+    (signal.SIGTERM, "blocked_worker"),
+    (signal.SIGINT, "used"),
+    (signal.SIGHUP, "used"),
+    (signal.SIGTERM, "blocked_close"),
+    (signal.SIGTERM, "unused"),
+])
+def test_mcp_signal_closes_only_its_used_connection_within_a_short_deadline(tmp_path, sig, mode):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    trace = tmp_path / "close-attempts"
+    source = Path(__file__).resolve().parents[1] / "src"
+    env = {**os.environ, "PYTHONPATH": str(source), "BOARD_HOME": str(tmp_path), "BOARD_STATE": str(tmp_path / "state"),
+           "CLAUDECODE": "", "CURSOR_AGENT": "", "CODEX_THREAD_ID": "test-window"}
+    with subprocess.Popen(
+        [sys.executable, "-c", _SIGNAL_CLIENT, str(trace), mode], cwd=tmp_path, env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+    ) as process:
+        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+
+        def send(method, request_id, params):
+            request = {"jsonrpc": "2.0", "method": method, "id": request_id, "params": params}
+            process.stdin.write(json.dumps(request).encode() + b"\n")
+
+        try:
+            send("initialize", 1, {"protocolVersion": "2025-11-25"})
+            assert json.loads(_ready_line(process.stdout))["id"] == 1
+            if mode != "unused":
+                send("tools/call", 2, {"name": "board_join", "arguments": {
+                    "mode": "new", "kind": "codex", "role": "builder", "channel": "demo",
+                }})
+                assert json.loads(_ready_line(process.stdout))["result"]["isError"] is False
+            if mode == "blocked_worker":
+                send("tools/call", 3, {"name": "board_status", "arguments": {"as": "builder"}})
+                assert _ready_line(process.stderr) == b"worker waiting\n"
+
+            process.send_signal(sig)
+            if mode == "blocked_close":
+                assert _ready_line(process.stderr) == b"close waiting\n"
+                process.send_signal(signal.SIGINT)
+                process.stdin.close()
+            assert process.wait(timeout=4) == 128 + sig
+            assert not process.stdout.read() and not process.stderr.read()
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+    if mode == "unused":
+        assert not trace.exists()
+    else:
+        budget, = trace.read_text().splitlines()
+        assert 0 < float(budget) <= 1

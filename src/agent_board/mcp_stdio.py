@@ -4,8 +4,10 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 import json
+import os
 from queue import Full, Queue
-from threading import Lock, Thread
+import signal
+from threading import Lock, Thread, current_thread, main_thread
 from typing import BinaryIO, Never
 
 from . import mcp_tools
@@ -18,6 +20,8 @@ _WORKER_COUNT = 4
 _QUEUE_SIZE = 32
 _SERVER_ERROR = -32000
 _INTERNAL_ERROR = -32603
+_SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+_CLOSE_GRACE_SECONDS = 2
 
 
 @dataclass(frozen=True)
@@ -67,11 +71,27 @@ def serve_stdio(
     stdin: BinaryIO, stdout: BinaryIO, *, open_connection: Callable[[], ToolContext],
     close_connection: Callable[[ToolContext], None],
 ) -> None:
-    """Serve requests until EOF and close the context after accepted work finishes."""
+    """Serve requests through EOF or a shutdown signal, then close any used connection."""
     output_lock = Lock()
+    output_fd = None
+    with suppress(OSError):
+        output_fd = stdout.fileno()
     requests: Queue[_Request | None] = Queue(maxsize=_QUEUE_SIZE)
     workers: list[Thread] = []
     context: ToolContext | None = None
+    stopping = False
+    previous_handlers = {}
+
+    def interrupt(signum: int, _frame: object) -> None:
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            raise SystemExit(128 + signum)
+
+    def close(active_context: ToolContext) -> None:
+        # Shutdown has no peer for a reply. Keep cleanup exceptions out of the process logs.
+        with suppress(Exception):
+            close_connection(active_context)
 
     def send(reply: dict[str, object]) -> None:
         frame = _encode(reply)
@@ -81,14 +101,18 @@ def serve_stdio(
             if len(frame) > _MAX_OUTPUT_BYTES:
                 frame = _encode(_error(_SERVER_ERROR, "too_large"))
         with output_lock:
+            if stopping:
+                return
             try:
                 remaining = memoryview(frame)
                 while remaining:
-                    count = stdout.write(remaining)
+                    # A daemon worker must never hold Python's buffered stdout lock at exit.
+                    count = os.write(output_fd, remaining) if output_fd is not None else stdout.write(remaining)
                     if not count:
                         return
                     remaining = remaining[count:]
-                stdout.flush()
+                if output_fd is None:
+                    stdout.flush()
             except OSError:
                 # The peer can stop reading before it closes stdin.
                 return
@@ -102,10 +126,16 @@ def serve_stdio(
             send(_error(_INTERNAL_ERROR, "internal", request.id))
 
     def work(active_context: ToolContext) -> None:
-        while (request := requests.get()) is not None:
+        while not stopping:
+            request = requests.get()
+            if request is None or stopping:
+                return
             respond(request, active_context)
 
     try:
+        if current_thread() is main_thread():
+            for sig in _SHUTDOWN_SIGNALS:
+                previous_handlers[sig] = signal.signal(sig, interrupt)
         while frame := stdin.readline(_MAX_FRAME_BYTES + 1):
             if len(frame) > _MAX_FRAME_BYTES or not frame.endswith(b"\n"):
                 # Discard chunks of this line without parsing its tail as a request.
@@ -151,7 +181,7 @@ def serve_stdio(
                     "serverInfo": {"name": "agent-board", "version": "1.0"},
                 }})
                 for index in range(_WORKER_COUNT):
-                    worker = Thread(target=work, args=(context,), name=f"board-mcp-{index}")
+                    worker = Thread(target=work, args=(context,), name=f"board-mcp-{index}", daemon=True)
                     worker.start()
                     workers.append(worker)
             elif method == "ping" or context is None:
@@ -161,12 +191,19 @@ def serve_stdio(
                     requests.put_nowait(request)
                 except Full:
                     send(_error(_SERVER_ERROR, "busy", request_id))
-    finally:
+        # EOF drains accepted requests. A shutdown signal can interrupt the drain.
         for _worker in workers:
             requests.put(None)
         for worker in workers:
             worker.join()
-        if context is not None:
-            # No peer is waiting for a reply. The server will expire the slot.
-            with suppress(BoardError, OSError):
-                close_connection(context)
+    finally:
+        stopping = True
+        try:
+            if context is not None:
+                # Time out even if a worker is still inside the adapter's connection lock.
+                closer = Thread(target=close, args=(context,), name="board-mcp-close", daemon=True)
+                closer.start()
+                closer.join(_CLOSE_GRACE_SECONDS)
+        finally:
+            for sig, handler in previous_handlers.items():
+                signal.signal(sig, handler)
