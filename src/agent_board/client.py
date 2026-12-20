@@ -24,7 +24,7 @@ from .errors import (
     AttachmentQuotaExceeded, AttachmentsScopeUnsupported, AttachmentTooLarge, AttachmentTypeRefused, AttachmentUnavailable,
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot, TooManyWaiters,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
-    NoRoute, NoTeam, NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, error_reason, error_why,
+    NoRoute, NoTeam, NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, error_reason, error_why, recovery_fields,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
     InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound, SandboxDenied, SessionReplaced, IdentityConflict,
     StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
@@ -306,8 +306,11 @@ class Client:
     def open_connection(self) -> str:
         """Ask the board for a process connection and return its ``id.secret`` proof."""
         reply = self.request("POST", "/connections")
-        token = f"{reply.get('id')}.{reply.get('secret')}"
-        if reply.keys() != {"id", "secret"} or _CONNECTION.fullmatch(token) is None:
+        connection_id, secret = reply.get("id"), reply.get("secret")
+        if reply.keys() != {"id", "secret"} or not isinstance(connection_id, str) or not isinstance(secret, str):
+            raise InvalidResponse()
+        token = f"{connection_id}.{secret}"
+        if _CONNECTION.fullmatch(token) is None:
             raise InvalidResponse()
         return token
 
@@ -556,4 +559,5 @@ class Client:
             error.details["reason"] = reason
         if (why := error_why(code, payload.get("why"))) is not None:
             error.details["why"] = why
+        error.details.update(recovery_fields(code, payload))
         return error

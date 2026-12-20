@@ -7,7 +7,8 @@ from typing import Any
 
 
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
-    "invalid_input": ("vague_name",),
+    "invalid_input": ("vague_name", "connection_unknown", "op_key_reused", "op_key_with_attachments"),
+    "busy": ("limit_reached",),
     "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost"),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
@@ -252,7 +253,7 @@ class AlreadyExists(BoardError):
 
 
 class Busy(BoardError):
-    """SQLite could not acquire a lock within the configured timeout."""
+    """The board could not acquire a lock or is at capacity."""
 
     code = "busy"
 
@@ -508,15 +509,18 @@ class SessionLost(BoardError):
 
     code = "session_lost"
 
-def recovery_fields(code: str, details: dict[str, Any]) -> dict[str, str]:
-    """Select the sole public recovery field belonging to a recognized join refusal."""
+
+def recovery_fields(code: str, details: dict[str, object]) -> dict[str, str]:
+    """Select validated fields for a recognized join refusal."""
     reason = error_reason(code, details.get("reason"))
-    if reason == "join_reply_lost":
-        name = details.get("name")
-        if isinstance(name, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", name):
-            return {"name": name}
-    if reason == "rotated":
-        handle = details.get("handle")
-        if isinstance(handle, str) and re.fullmatch(r"[a-f0-9]{12}", handle):
-            return {"handle": handle}
-    return {}
+    if reason not in {"join_reply_lost", "rotated"}:
+        return {}
+
+    fields: dict[str, str] = {}
+    name = details.get("name")
+    if isinstance(name, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", name):
+        fields["name"] = name
+    handle = details.get("handle")
+    if reason == "rotated" and isinstance(handle, str) and re.fullmatch(r"[a-f0-9]{12}", handle):
+        fields["handle"] = handle
+    return fields
