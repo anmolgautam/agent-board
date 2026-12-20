@@ -185,6 +185,20 @@ def test_ready_parent_recovers_an_open_duty_created_while_expired(board):
     assert store_actions.wake_duty_count(store._db, parent.name, CHANNEL, after=_number(ask) - 1, through=_number(ask)) == 1
 
 
+def test_unverified_page_can_skip_parent_duties_without_hiding_direct_work(board):
+    store = board.store
+    parent, helper = _parent_helper(board)
+    task = board.create()
+    routed = store.ask(BUILDER, task, helper.name, "Helper question?")
+    direct = store.ask(BUILDER, task, parent.name, "Direct question?")
+    after = _number(routed) - 1
+    assert store_actions.wake_duty_ids(store._db, parent.name, CHANNEL, after=after, limit=50) == [
+        _number(routed), _number(direct),
+    ]
+    assert store_actions.wake_duty_ids(store._db, parent.name, CHANNEL, after=after, limit=50,
+                                       include_parent_duties=False) == [_number(direct)]
+
+
 def test_parent_metadata_identifies_open_duty_without_a_live_helper_session(board):
     store = board.store
     parent, helper = _parent_helper(board)
@@ -195,10 +209,36 @@ def test_parent_metadata_identifies_open_duty_without_a_live_helper_session(boar
     def metadata():
         return store_actions.wake_parent_duties(store._db, parent.name, CHANNEL, [_number(ask), _number(direct)])
 
-    assert metadata() == {_number(ask): [{"agent": helper.name, "helper_unavailable": False}]}
+    assert metadata() == {_number(ask): {"helper_duties": [{"agent": helper.name, "helper_unavailable": False}],
+                                        "helper_duties_more": 0}}
     with store._write():
         store._db.execute("UPDATE sessions SET ended_at=100,end_reason='replaced' WHERE name=?", (helper.name,))
-    assert metadata() == {_number(ask): [{"agent": helper.name, "helper_unavailable": True}]}
+    assert metadata() == {_number(ask): {"helper_duties": [{"agent": helper.name, "helper_unavailable": True}],
+                                        "helper_duties_more": 0}}
+
+
+def test_parent_metadata_bounds_each_event_and_prioritizes_unavailable_helpers(board):
+    from conftest import COORDINATOR
+
+    store = board.store
+    parent, _ = _parent_helper(board)
+    source = store.create_task(COORDINATOR, CHANNEL, "Source event", builder=BUILDER, reviewer=REVIEWER)
+    helpers = [store.join(f"slot-helper-{n:02d}", "claude", parent=parent) for n in reversed(range(10))]
+    with store._write():
+        store._db.executemany(
+            """INSERT INTO pickups(request_id,thread_id,kind,key,target,armed_at,slot)
+               VALUES (?,?,'assignment','fixture',?,100,?)""",
+            [(_number(source), int(source.task_id[1:]), helper.name, slot) for slot, helper in enumerate(helpers, 1)],
+        )
+        store._db.execute("UPDATE sessions SET ended_at=100,end_reason='replaced' WHERE name=?", (helpers[0].name,))
+    labels = store_actions.wake_parent_duties(store._db, parent.name, CHANNEL, [_number(source)])[_number(source)]
+    assert labels["helper_duties_more"] == 2
+    assert labels["helper_duties"] == [
+        {"agent": "slot-helper-09", "helper_unavailable": True},
+        *[{"agent": f"slot-helper-{n:02d}", "helper_unavailable": False} for n in range(7)],
+    ]
+    assert store_actions.wake_duty_count(store._db, parent.name, CHANNEL, after=_number(source) - 1,
+                                         through=_number(source)) == 1
 
 
 @pytest.mark.parametrize(("state", "generation", "expires", "channel", "ended", "expected"), [
@@ -253,6 +293,15 @@ def test_helpers_must_stay_in_the_parent_team_for_a_wake_copy(board):
     with store._write():
         store._db.execute("UPDATE team_members SET team='codex' WHERE agent=?", (helper.name,))
     assert store_pickup_read.top_parent(store._db, CHANNEL, helper.name) is None
+    assert _number(ask) not in _duties(board, parent.name)
+
+
+def test_bound_parent_only_projects_its_own_helpers_within_a_shared_team(board):
+    store = board.store
+    parent, _ = _parent_helper(board)
+    other_parent = store.join("other-parent", "codex", channels=[CHANNEL], team="claude")
+    other_helper = store.join("other-helper", "claude", parent=other_parent)
+    ask = store.ask(BUILDER, board.create(), other_helper.name, "Only the other parent can route this.")
     assert _number(ask) not in _duties(board, parent.name)
 
 

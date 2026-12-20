@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 import re
 import sqlite3
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 from . import store_roster
 from .errors import InvalidInput, NotAllowed
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from .store_presence import PresenceActivity
 
 MAX_SHOWN_ACTIONS = 500
+WAKE_HELPERS_PER_ENTRY = 8
 
 ROOM_MENTION = re.compile(r"(?<![\w@])@(team:[A-Za-z0-9_-]+|[A-Za-z0-9][A-Za-z0-9_-]*)", re.IGNORECASE | re.ASCII)
 TASK_MENTION = re.compile(r"(?<![\w@])@([A-Za-z0-9][A-Za-z0-9_-]*)")
@@ -232,13 +233,14 @@ _DIRECTED_NOTICES = f"""
 
 _PARENT_DUTIES = f"""
 parent_helpers AS MATERIALIZED (
-    SELECT m.agent,w.channel FROM wake_targets w
+    SELECT candidate.agent,w.channel FROM wake_targets w
     CROSS JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
     CROSS JOIN team_members parent ON parent.agent=w.agent AND parent.channel=w.channel
-    CROSS JOIN team_members m INDEXED BY team_members_by_team ON m.channel=parent.channel AND m.team=parent.team
-    WHERE w.agent=:actor AND w.generation>0 AND w.state='verified' AND m.agent<>:actor
+    CROSS JOIN team_members candidate INDEXED BY team_members_by_team
+        ON candidate.channel=parent.channel AND candidate.team=parent.team
+    WHERE :include_parent_duties AND w.agent=:actor AND w.generation>0 AND w.state='verified' AND candidate.agent<>:actor
       AND w.channel IN (SELECT channel FROM visible)
-      AND NOT EXISTS (SELECT 1 FROM wake_targets pref WHERE pref.agent=m.agent AND pref.method='none')
+      AND NOT EXISTS (SELECT 1 FROM wake_targets pref WHERE pref.agent=candidate.agent AND pref.method='none')
       AND :actor=({{top_parent}})
 ),
 parent_candidates(id, helper, channel) AS (
@@ -284,7 +286,7 @@ parent_duties AS (
 )
 """
 
-_PARENT_TOP = TOP_PARENT_SQL.format(helper="m.agent", channel="w.channel")
+_PARENT_TOP = TOP_PARENT_SQL.format(helper="candidate.agent", channel="w.channel")
 
 _PENDING_TEMPLATE = (
     "WITH "
@@ -344,9 +346,18 @@ _PARENT_PAGE_META = (
                          _PARENT_DUTIES.format(top_parent=_PARENT_TOP, event_filter="AND e.id IN (SELECT value FROM json_each(:ids))",
                                               question_filter="AND q.ask_event_id IN (SELECT value FROM json_each(:ids))")))
     + """
-    SELECT DISTINCT p.id,p.helper,
-           NOT EXISTS (SELECT 1 FROM sessions s WHERE s.name=p.helper AND s.ended_at IS NULL) AS helper_unavailable
-    FROM parent_duties p ORDER BY p.id,p.helper
+    , helpers AS (
+        SELECT DISTINCT p.id,p.helper,
+               NOT EXISTS (SELECT 1 FROM sessions s WHERE s.name=p.helper AND s.ended_at IS NULL) AS unavailable
+        FROM parent_duties p
+    ), ranked AS (
+        SELECT id,helper,unavailable,
+               row_number() OVER (PARTITION BY id ORDER BY unavailable DESC,helper) AS position,
+               count(*) OVER (PARTITION BY id) AS total
+        FROM helpers
+    )
+    SELECT id,helper,unavailable,max(0,total-:helper_limit) AS more
+    FROM ranked WHERE position<=:helper_limit ORDER BY id,position
     """
 )
 _DIRECTED_PENDING = _pending_query(directed=True)
@@ -371,31 +382,49 @@ def wake_duty_count(db: sqlite3.Connection, actor: str, channel: str, *, after: 
     """Count distinct wake duties in this channel above the receipt and through the dispatch mark."""
     if after >= through:
         return 0
-    params = {"actor": actor, "channels": json.dumps([channel]), "size": -1, "include_answered": 0,
+    params = {"actor": actor, "channels": json.dumps([channel]), "size": -1, "include_answered": 0, "include_parent_duties": 1,
               "first": after + 1, "through": through}
     return int(db.execute(_WAKE_COUNT, params).fetchone()[0])
 
 
-def wake_duty_ids(db: sqlite3.Connection, actor: str, channel: str, *, after: int, limit: int) -> list[int]:
+def wake_duty_ids(
+    db: sqlite3.Connection, actor: str, channel: str, *, after: int, limit: int, include_parent_duties: bool = True,
+) -> list[int]:
     """Read a bounded page of current wake duties without registering or acknowledging a listener."""
     params = {"actor": actor, "channels": json.dumps([channel]), "size": _limit(limit),
-              "after": after, "include_answered": 0}
+              "after": after, "include_answered": 0, "include_parent_duties": int(include_parent_duties)}
     return [row[0] for row in db.execute(_WAKE_PAGE, params)]
+
+
+class WakeHelperDuty(TypedDict):
+    """The public helper identity and session availability for an open duty."""
+
+    agent: str
+    helper_unavailable: bool
+
+
+class WakeHelperDuties(TypedDict):
+    """A bounded helper list and omitted count for one event."""
+
+    helper_duties: list[WakeHelperDuty]
+    helper_duties_more: int
 
 
 def wake_parent_duties(
     db: sqlite3.Connection, actor: str, channel: str, event_ids: Sequence[int],
-) -> dict[int, list[dict[str, str | bool]]]:
+) -> dict[int, WakeHelperDuties]:
     """Label open helper duties on a verified parent's page, including helpers with an ended session."""
     if len(event_ids) > MAX_PAGE_SIZE:
         raise InvalidInput()
     if not event_ids:
         return {}
-    labels: dict[int, list[dict[str, str | bool]]] = {}
+    labels: dict[int, WakeHelperDuties] = {}
     params = {"actor": actor, "channels": json.dumps([channel]), "ids": json.dumps(list(event_ids)),
-              "size": len(event_ids), "include_answered": 0}
+              "size": len(event_ids), "include_answered": 0, "include_parent_duties": 1,
+              "helper_limit": WAKE_HELPERS_PER_ENTRY}
     for row in db.execute(_PARENT_PAGE_META, params):
-        labels.setdefault(row["id"], []).append({"agent": row["helper"], "helper_unavailable": bool(row["helper_unavailable"])})
+        summary = labels.setdefault(row["id"], {"helper_duties": [], "helper_duties_more": row["more"]})
+        summary["helper_duties"].append({"agent": row["helper"], "helper_unavailable": bool(row["unavailable"])})
     return labels
 
 
