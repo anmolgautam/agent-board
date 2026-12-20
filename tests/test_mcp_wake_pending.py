@@ -8,6 +8,10 @@ from agent_board.store_identity import Session
 from test_mcp_tools import Fake, run
 
 
+_UNTRUSTED_HOST = "identity_conflict"
+_MODEL_THREAD = "01234567-89ab-4cde-8f01-23456789abcd"
+
+
 class WakeBoard(Fake):
     def __init__(self):
         super().__init__()
@@ -82,7 +86,7 @@ def test_wake_tools_refuse_unbound_actors_before_board_io(bound_context, tool):
 
 
 @pytest.mark.parametrize(("kind", "guidance"), [
-    ("claude", "board wake channel-setup"), ("codex", "board wake enable"), ("cursor", "manual pickup"),
+    ("claude", "board wake channel-setup"), ("cursor", "manual pickup"),
 ])
 def test_wake_enable_gives_setup_guidance_without_mutating(bound_context, kind, guidance):
     result = run(bound_context, "wake_enable", **{"as": f"{kind}-builder"})
@@ -90,9 +94,27 @@ def test_wake_enable_gives_setup_guidance_without_mutating(bound_context, kind, 
     assert guidance in result["data"]["setup"]
     assert "private-proof" not in str(result) and "123456789abc" not in str(result)
     assert all(call[1] == "GET" and call[2] == "/pending" for call in bound_context.client.calls)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: a Codex binding alone does not prove the host window")
+def test_codex_wake_enable_requires_trusted_host_context(bound_context):
+    result = run(bound_context, "wake_enable", **{"as": "codex-builder"})
+    assert all(call[1] == "GET" and call[2] == "/pending" for call in bound_context.client.calls)
+    assert "private-proof" not in str(result) and "123456789abc" not in str(result)
+    assert result.get("error") == _UNTRUSTED_HOST
+    assert result.get("fix")
+
+
+@pytest.mark.parametrize("kind", ["claude", "codex", "cursor"])
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T360: a tool argument thread is ignored for every host")
+def test_wake_enable_ignores_model_supplied_thread(bound_context, kind):
+    actor = {"as": f"{kind}-builder"}
+    without_thread = run(bound_context, "wake_enable", **actor)
     before = list(bound_context.client.calls)
-    invalid = run(bound_context, "wake_enable", **{"as": f"{kind}-builder", "thread": "session-id"})
-    assert invalid["error"] == "invalid_input" and bound_context.client.calls == before
+    with_thread = run(bound_context, "wake_enable", **actor, thread=_MODEL_THREAD)
+    assert _MODEL_THREAD not in str(with_thread)
+    assert with_thread == without_thread
+    assert bound_context.client.calls == before + before
 
 
 @pytest.mark.parametrize(("tool", "method", "path"), [
