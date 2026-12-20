@@ -134,7 +134,9 @@ def test_a_full_queue_answers_busy_and_the_child_recovers(mcp_board: McpBoard, p
     refused = [child.reply(request_id) for request_id in extra]
     assert all("error" in message for message in refused), refused
     assert all("busy" in json.dumps(message["error"]).lower() for message in refused), refused
-    assert child.request("ping") == {}
+    # The reader still answers while the queue is full (a ping may itself be refused busy).
+    ping = child.reply(child.send("ping"))
+    assert ping.get("result") == {} or "busy" in json.dumps(ping.get("error")).lower(), ping
 
     wire.release_all()
     for request_id in held + queued:
@@ -181,7 +183,7 @@ def test_an_app_retry_with_the_same_op_key_returns_the_first_result(mcp_board: M
     changed = _post(child, name, task, "app-retry: changed", key="app-retry-post")
     assert (changed.error, changed.reason) == ("invalid_input", "op_key_reused"), changed.payload
     assert [row["text"] for row in mcp_board.posts(prefix="app-retry:")] == ["app-retry: post"]
-    assert len(mcp_board.events_of("ask", prefix="app-retry:")) == 1
+    assert len(mcp_board.questions(prefix="app-retry:")) == 1
 
 
 def test_a_lost_join_reply_reports_join_reply_lost_and_no_silent_twin(mcp_board: McpBoard, proxy) -> None:

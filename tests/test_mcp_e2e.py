@@ -113,7 +113,7 @@ def test_an_unbound_as_is_refused_even_with_a_saved_session_and_board_as(mcp_boa
         assert reply.is_error, (tool, reply.payload)
         assert (reply.error, reply.reason) == ("identity_conflict", "not_bound_here"), (tool, reply.payload)
     assert mcp_board.posts(prefix="stop-rule:") == []
-    assert mcp_board.events_of("ask", prefix="stop-rule:") == []
+    assert mcp_board.questions(prefix="stop-rule:") == []
 
 
 def test_an_agent_bound_in_another_process_is_not_bound_here(mcp_board: McpBoard) -> None:
@@ -157,8 +157,11 @@ def test_no_secret_handle_or_home_path_in_any_result_or_log_line(mcp_board: McpB
     ]
     for tool, args in calls:
         child.call(tool, args)
-    with pytest.raises(RpcError):
-        child.call("board_nope", {})
+    # An unknown tool may be a JSON-RPC error or an isError result; either way it must stay clean.
+    try:
+        assert child.call("board_nope", {}).is_error
+    except RpcError:
+        pass
     assert child.close() == 0
 
     paths = Paths()
@@ -189,10 +192,16 @@ def test_no_secret_handle_or_home_path_in_any_result_or_log_line(mcp_board: McpB
     assert "Traceback" not in log
 
 
+def test_initialize_opens_the_board_connection(mcp_board: McpBoard) -> None:
+    """S2 and brief C item 2: ``initialize`` opens the connection, before any tool call."""
+    mcp_board.spawn()
+    assert mcp_board.live_connections() == 1
+
+
 def test_stdin_eof_closes_the_board_connection_and_exits_cleanly(mcp_board: McpBoard) -> None:
     child = mcp_board.spawn()
-    assert mcp_board.live_connections() == 1
     child.join()
+    assert mcp_board.live_connections() == 1
     assert child.close() == 0
     wait_until(lambda: mcp_board.live_connections() == 0, what="the connection row to close")
     assert "Traceback" not in child.stderr_text

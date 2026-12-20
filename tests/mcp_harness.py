@@ -310,12 +310,13 @@ class McpBoard:
                 (len(prefix), prefix),
             ).fetchall()
 
-    def events_of(self, op: str, *, prefix: str) -> list[sqlite3.Row]:
+    def questions(self, *, prefix: str) -> list[sqlite3.Row]:
+        """Every ``question.ask`` event whose question starts with ``prefix``, oldest first."""
         with closing(self.db()) as db:
             return db.execute(
-                "SELECT id, author, json_extract(data,'$.text') AS text FROM events "
-                "WHERE type=? AND substr(json_extract(data,'$.text'),1,?)=? ORDER BY id",
-                (op, len(prefix), prefix),
+                "SELECT id, author, json_extract(data,'$.question') AS text FROM events "
+                "WHERE type='question.ask' AND substr(json_extract(data,'$.question'),1,?)=? ORDER BY id",
+                (len(prefix), prefix),
             ).fetchall()
 
     def unacked(self, agent: str) -> list[int]:
