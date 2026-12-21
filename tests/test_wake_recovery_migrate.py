@@ -181,3 +181,18 @@ def test_reminder_constraints_and_immediate_rebind_cancellation(tmp_path: Path) 
         # The reminder belongs to generation 2; only the attempt belongs to generation 1.
         with pytest.raises(sqlite3.IntegrityError):
             db.execute("INSERT INTO wake_reminder_sends VALUES ('codex-verified',2,2,1)")
+
+
+def test_charge_requires_matching_source_and_cannot_discard_live_attribution(tmp_path: Path) -> None:
+    path = tmp_path / "source.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        _archive(db, path)
+        store_migrate.initialize(db, path, 101)
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO wake_budget_charges(agent,at) VALUES ('codex-verified',103)")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO wake_budget_charges(agent,at,dispatch_attempt_id) VALUES ('codex-off',103,2)")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE wake_budget_charges SET legacy_attempt_id=NULL WHERE legacy_attempt_id=1")
+        db.execute("DELETE FROM wake_attempts WHERE id=1")
+        assert db.execute("SELECT legacy_attempt_id FROM wake_budget_charges WHERE at=80").fetchone() == (None,)

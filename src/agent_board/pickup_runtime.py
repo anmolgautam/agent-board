@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from . import store_actions, store_wake, store_wake_delivery, store_wake_dispatch
 from . import store_wake_recovery as recovery
+from . import store_wake_budget as budget
 from .errors import Busy
 from .paths import Paths
 from .pickup_scheduler import PickupScheduler, WakeScheduler
@@ -85,11 +86,12 @@ class _Doorbells:
                     store_wake_dispatch.recover(self._store._db, now, startup=False)
                     store_wake_dispatch.prune(self._store._db, now)
                     recovery.prune(self._store._db, now, 500)
+                    budget.prune(self._store._db, now)
                     recovery.reconcile(self._store._db, now, store_wake.MAX_ACTIVE_BINDINGS)
                     self._next_maintenance = now + _WAKE_MAINTENANCE_SECONDS
         with self._store._read() as now:
             db = self._store._db
-            ready = store_wake_dispatch.due(db, now)
+            ready = [key for key in store_wake_dispatch.due(db, now) if budget.available_at(db, key.agent, now) <= now]
             for row in db.execute(recovery.DUE_QUERY, (now, store_wake_dispatch.READY_CAPACITY)):
                 key = store_wake_dispatch.BindingKey(row["agent"], row["generation"])
                 target = store_wake_dispatch.binding(db, key, now)
@@ -97,6 +99,7 @@ class _Doorbells:
                     key not in ready
                     and target is not None
                     and not self._listener_live(key.agent, target.handle)
+                    and budget.available_at(db, key.agent, now) <= now
                     and recovery.offer(db, key.agent, key.generation, target.channel, target.method, now)
                 ):
                     ready.append(key)
@@ -133,13 +136,14 @@ class _Doorbells:
                 if reservation is None:
                     return False
                 attempt, logical = reservation
-                job = store_wake_dispatch.Dispatch(attempt, target, reminder.through, logical)
+                job = store_wake_dispatch.issue_grant(db, attempt, target, reminder.through, now, logical)
                 item_count = reminder.count
         if job is None:
             return False
         outcome: store_wake_dispatch.Outcome = "uncertain"
         try:
-            with self._store._read() as now:
+            listening = self._listener_live(key.agent, job.binding.handle)
+            with self._store._write() as now:
                 db = self._store._db
                 if job.reminder_notice_id is not None:
                     current = store_wake_dispatch.binding(db, key, now) == job.binding
@@ -152,7 +156,8 @@ class _Doorbells:
                             db, key.agent, target.channel, after=marks[0] if marks else 0, through=job.event_id
                         ),
                     )
-            if current and item_count and not self._listener_live(key.agent, job.binding.handle):
+                emitting = current and item_count and not listening and store_wake_dispatch.mark_emitting(db, job, now)
+            if emitting:
                 outcome = self._send(job, item_count, _DOORBELL_TIMEOUT)
             else:
                 outcome = "cancelled"

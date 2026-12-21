@@ -6,13 +6,13 @@ from threading import Event, Lock
 
 import pytest
 
+from _wake_recovery import begin_emitting
 from conftest import BUILDER, COORDINATOR, OWNER, REVIEWER
 from helpers_server import http_board
 
 from agent_board import store_migrate, store_wake_dispatch as dispatch
 from agent_board.clock import FakeClock
 from agent_board.pickup_worker import PickupWorker
-
 
 _AGENT = "wake-builder"
 _HANDLE = "a" * 12
@@ -79,7 +79,7 @@ def test_retry_budget_counts_only_definite_failures_and_honors_deadlines(queue):
     with db:
         assert dispatch.mark(db, _BINDING, 1, clock.now())
         clock.advance(2)
-        for retry_delay in (5, 15, 30):
+        for retry_delay in (5, 15):  # N8 permits two retries after the initial definite failure.
             job = dispatch.begin(db, _BINDING, clock.now())
             assert job is not None
             assert dispatch.finish(db, job, "failed", clock.now())
@@ -90,7 +90,7 @@ def test_retry_budget_counts_only_definite_failures_and_honors_deadlines(queue):
         job = dispatch.begin(db, _BINDING, clock.now())
         assert job is not None
         assert dispatch.finish(db, job, "failed", clock.now())
-        assert (_row(db)["state"], _row(db)["attempt_count"]) == ("failed", 4)
+        assert (_row(db)["state"], _row(db)["attempt_count"]) == ("failed", 3)  # Initial failure plus both retries.
 
 
 def test_disconnected_binding_defers_until_the_same_handle_reconnects(queue):
@@ -119,7 +119,7 @@ def test_restart_recovers_queued_work_and_never_replays_an_inflight_attempt(queu
         resumed.row_factory = sqlite3.Row
         assert dispatch.due(resumed, clock.now()) == [_BINDING]
         with resumed:
-            job = dispatch.begin(resumed, _BINDING, clock.now())
+            job = begin_emitting(resumed, _BINDING, clock.now())
             assert job is not None
     with closing(sqlite3.connect(path)) as restarted:
         restarted.row_factory = sqlite3.Row
@@ -172,7 +172,7 @@ def test_binding_rate_limit_reopens_at_the_minute_boundary(queue):
         for event_id in (1, 2):
             dispatch.mark(db, _BINDING, event_id, clock.now())
             clock.advance(2)
-            job = dispatch.begin(db, _BINDING, clock.now())
+            job = begin_emitting(db, _BINDING, clock.now())
             assert job is not None
             dispatch.finish(db, job, "sent", clock.now())
             dispatch.receipt(db, _AGENT, _HANDLE, event_id, clock.now())
@@ -423,7 +423,7 @@ def test_channel_rechecks_live_attempt_and_exact_generation_before_delivery(queu
     with db:
         dispatch.mark(db, _BINDING, 1, clock.now())
         clock.advance(2)
-        job = dispatch.begin(db, _BINDING, clock.now())
+        job = begin_emitting(db, _BINDING, clock.now())
         assert job is not None
         accepts = dispatch.channel_notice_current
         args = (db, job.attempt_id, _BINDING, _HANDLE, job.binding.thread, clock.now())
@@ -904,7 +904,7 @@ def test_uncertain_attempts_count_toward_the_binding_cap(queue):
         for event_id in (1, 2):
             dispatch.mark(db, _BINDING, event_id, clock.now())
             clock.advance(2)
-            job = dispatch.begin(db, _BINDING, clock.now())
+            job = begin_emitting(db, _BINDING, clock.now())
             assert job is not None
             dispatch.finish(db, job, "uncertain", clock.now())
         dispatch.mark(db, _BINDING, 3, clock.now())

@@ -101,14 +101,27 @@ def test_production_listener_precedence_and_host_deadline(runtime, presence, sup
 def test_spawn_failure_retries_without_waiting_for_authenticated_activity(runtime):
     runtime.clock.advance(dispatch.COALESCE_SECONDS)
     runtime.outcomes[:] = ["spawn_failed"]
-    for delay in (5, 15, 30):
+    for delay in (5, 15):
         runtime.runner._doorbells.deliver(runtime.key)
         row = _row(runtime)
         assert (row["state"], row["retry_at"]) == ("queued", runtime.clock.now() + delay)
         runtime.clock.advance(delay)
     runtime.runner._doorbells.deliver(runtime.key)
     assert _row(runtime)["state"] == "failed"
-    assert len(runtime.calls) == 4
+    assert len(runtime.calls) == 3
+
+
+def test_a_third_transport_retry_never_runs(runtime):
+    runtime.outcomes[:] = ["spawn_failed"]
+    for delay in (dispatch.COALESCE_SECONDS, 5, 15):
+        runtime.clock.advance(delay)
+        runtime.runner._doorbells.deliver(runtime.key)
+    for seconds in (30, 60, 600):
+        runtime.clock.advance(seconds)
+        runtime.runner._doorbells._scan()
+        runtime.runner._doorbells.deliver(runtime.key)
+    assert _row(runtime)["state"] == "failed"
+    assert len(runtime.calls) == 3
 
 
 def test_adapter_spawn_error_schedules_first_retry(runtime, tmp_path, monkeypatch):
@@ -136,7 +149,8 @@ def test_adapter_spawn_error_schedules_first_retry(runtime, tmp_path, monkeypatc
 def _start_attempt(runtime):
     runtime.clock.advance(dispatch.COALESCE_SECONDS)
     with runtime.store._write() as now:
-        assert dispatch.begin(runtime.store._db, runtime.key, now) is not None
+        attempt = dispatch.begin(runtime.store._db, runtime.key, now)
+        assert attempt is not None and dispatch.mark_emitting(runtime.store._db, attempt, now)
     assert _row(runtime)["state"] == "dispatching"
 
 

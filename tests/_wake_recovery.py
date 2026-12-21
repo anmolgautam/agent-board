@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import sqlite3
 from threading import Barrier
 from typing import cast
 
@@ -18,6 +19,13 @@ from agent_board.store import Claim, Event, Store
 from agent_board.store_discussion import MAX_OPEN_QUESTIONS
 from agent_board.store_repo import Repository
 from agent_board.wake_channel_registry import ChannelRegistry
+
+
+def begin_emitting(db: sqlite3.Connection, key: dispatch.BindingKey, now: float) -> dispatch.Dispatch:
+    """Simulate the caller's real transition before a host can receive the attempt."""
+    job = dispatch.begin(db, key, now)
+    assert job is not None and dispatch.mark_emitting(db, job, now)
+    return job
 
 
 @dataclass(frozen=True)
@@ -211,7 +219,7 @@ class RecoveryBoard:
     def mark_emitting(self, offer: dispatch.Dispatch) -> bool:
         """Adapt the baseline pre-send seam to the eventual explicit emitting report."""
         with self.store._write() as now:
-            return dispatch.can_send(self.store._db, offer, now)
+            return dispatch.mark_emitting(self.store._db, offer, now)
 
     def finish(self, offer: dispatch.Dispatch, outcome: dispatch.Outcome) -> bool:
         with self.store._write() as now:
@@ -221,8 +229,7 @@ class RecoveryBoard:
         """Read the baseline durable accounting through one fixture seam."""
         with self.store._read():
             return self.store._db.execute(
-                """SELECT count(*) FROM wake_dispatch_attempts
-                   WHERE agent=? AND state IN ('sent','uncertain','needs_permission')""",
+                "SELECT count(*) FROM wake_budget_charges WHERE agent=?",
                 (self.window.name,),
             ).fetchone()[0]
 

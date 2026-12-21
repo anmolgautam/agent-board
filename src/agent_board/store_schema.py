@@ -610,10 +610,26 @@ V16_TABLES = (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL REFERENCES agents(name),
     at REAL NOT NULL,
+    channel_taken INTEGER NOT NULL DEFAULT 0 CHECK (channel_taken IN (0,1)),
     dispatch_attempt_id INTEGER UNIQUE REFERENCES wake_dispatch_attempts(id) ON DELETE SET NULL,
     legacy_attempt_id INTEGER UNIQUE REFERENCES wake_attempts(id) ON DELETE SET NULL,
     CHECK (dispatch_attempt_id IS NULL OR legacy_attempt_id IS NULL)
 )""",
+    """CREATE TRIGGER wake_charge_source BEFORE INSERT ON wake_budget_charges
+    WHEN NOT EXISTS (SELECT 1 FROM wake_dispatch_attempts WHERE id=NEW.dispatch_attempt_id AND agent=NEW.agent)
+     AND NOT EXISTS (SELECT 1 FROM wake_attempts WHERE id=NEW.legacy_attempt_id AND agent=NEW.agent)
+    BEGIN
+        SELECT RAISE(ABORT,'charge requires its attempt');
+    END""",
+    """CREATE TRIGGER wake_charge_keep_source BEFORE UPDATE ON wake_budget_charges
+    WHEN NEW.agent<>OLD.agent
+      OR (NEW.dispatch_attempt_id IS NOT OLD.dispatch_attempt_id AND
+          (NEW.dispatch_attempt_id IS NOT NULL OR EXISTS (SELECT 1 FROM wake_dispatch_attempts WHERE id=OLD.dispatch_attempt_id)))
+      OR (NEW.legacy_attempt_id IS NOT OLD.legacy_attempt_id AND
+          (NEW.legacy_attempt_id IS NOT NULL OR EXISTS (SELECT 1 FROM wake_attempts WHERE id=OLD.legacy_attempt_id)))
+    BEGIN
+        SELECT RAISE(ABORT,'charge attribution is immutable');
+    END""",
     "CREATE INDEX wake_budget_by_agent ON wake_budget_charges(agent,at)",
     "CREATE INDEX wake_budget_by_age ON wake_budget_charges(at)",
     # The composite foreign key fences the grant to the attempt's exact binding.
@@ -638,6 +654,11 @@ V16_TABLES = (
     UNIQUE (agent,generation),
     FOREIGN KEY (agent,generation,attempt_id) REFERENCES wake_dispatch_attempts(agent,generation,id) ON DELETE CASCADE
 )""",
+    """CREATE TRIGGER wake_grants_retire AFTER UPDATE OF state ON wake_dispatch
+    WHEN NEW.state IN ('expired','revoked','failed') AND OLD.state<>NEW.state
+    BEGIN
+        DELETE FROM wake_grants WHERE agent=NEW.agent AND generation=NEW.generation;
+    END""",
     "CREATE INDEX wake_grants_expiry ON wake_grants(expires_at)",
 )
 

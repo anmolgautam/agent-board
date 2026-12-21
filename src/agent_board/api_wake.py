@@ -7,6 +7,7 @@ import sqlite3
 
 from . import store_wake_dispatch, store_wake, store_wake_controls as controls
 from . import store_wake_recovery as recovery
+from . import store_wake_budget as budget
 from .api import _Fields
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store import Store
@@ -78,6 +79,13 @@ def dispatch(
                 if status is not None and status["generation"] and status["delivery"] not in ("revoked", "expired")
                 else None
             )
+            if (
+                recovery_status is None
+                and status is not None
+                and status["delivery"] in ("queued", "deferred", "sent", "uncertain")
+                and budget.available_at(db, target, now) > now
+            ):
+                recovery_status = "budget held"
             pauses = db.execute(
                 """SELECT p.thread_id,p.agent_low,p.agent_high,p.paused_at FROM wake_dispatch_pauses p
                    JOIN tasks t ON t.id=p.thread_id
@@ -188,14 +196,14 @@ def register_channel(
 
 
 def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> bool:
-    """Recheck the attempt and target after waiting, just before writing the doorbell."""
-    with store._read() as now:
+    """Consume the persisted authorization once, just before the connector write."""
+    with store._write() as now:
         db = store._db
         if notice.generation is not None:
             return store_wake_dispatch.channel_notice_current(
                 db, notice.attempt_id, store_wake_dispatch.BindingKey(lease.actor, notice.generation),
                 lease.handle, lease.binding, now,
-            )
+            ) and budget.take_channel(db, "dispatch_attempt_id", notice.attempt_id)
         row = db.execute(
             """SELECT a.stage,a.pickup_id,w.state,w.nonce_hash,w.nonce_until FROM wake_attempts a
                JOIN wake_targets w ON w.agent=a.agent
@@ -208,7 +216,7 @@ def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> boo
         if notice.nonce is not None:
             return bool(row["stage"] == "H" and row["state"] == "approved" and row["nonce_until"]
                         and row["nonce_until"] > now and row["nonce_hash"] == sha256(notice.nonce.encode()).hexdigest()
-                        and store_wake._member_somewhere(db, lease.actor))
+                        and store_wake._member_somewhere(db, lease.actor)) and budget.take_channel(db, "legacy_attempt_id", notice.attempt_id)
         return bool(row["stage"] in ("W", "1") and row["state"] == "verified"
                     and target_for(db, row["pickup_id"]) == lease.actor
-                    and store_wake._dispatch_current(db, lease.actor, row["pickup_id"]))
+                    and store_wake._dispatch_current(db, lease.actor, row["pickup_id"])) and budget.take_channel(db, "legacy_attempt_id", notice.attempt_id)

@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- **Unfinished wake requests.** Approved chats can receive bounded reminders while a duty is still open. A successful pending read leaves the duty open until the agent completes it. The wake status shows permission holds, exhausted retries and stalled work.
+- **Wake delivery limits.** Potentially turn-starting sends share a rolling per-agent budget across restarts and new bindings. A definite pre-emission failure gets at most two transport retries, after 5 and 15 seconds. A send with an unknown outcome follows the slower reminder schedule.
+
 ## 0.2.0
 
 - **Owner workspace.** See decisions that need you, active work and recent merges in the sidebar. Activity groups updates by task and shows local times, readable agent names and clearer mentions on desktop and phone.

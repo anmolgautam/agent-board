@@ -261,13 +261,30 @@ def test_classifies_process_failure_without_recording_code(job, returncode, exit
     assert (result.outcome, result.exit_class, result.timed_out) == ("failed", exit_class, False)
 
 
-def test_missing_executable_returns_unavailable_without_child_diagnostic(job, caplog):
+def test_missing_executable_returns_unavailable_without_child_diagnostic(job, caplog, monkeypatch):
     def fake(*_args, **_kwargs):
         raise FileNotFoundError(f"child diagnostic {_THREAD}")
 
-    result = run_wake(job, runner=fake)
+    monkeypatch.setattr(subprocess, "Popen", fake)
+    result = run_wake(job)
     assert result.outcome == "unavailable"
     assert _THREAD not in repr(result) + caplog.text
+
+
+@pytest.mark.parametrize("where", ["wait", "runner"])
+def test_legacy_wake_retains_unknown_emission_after_runner_error(job, caplog, monkeypatch, where):
+    def fail(*_args, **_kwargs):
+        raise FileNotFoundError("private-wait-diagnostic")
+
+    if where == "wait":
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: SimpleNamespace(wait=fail))
+        result = run_wake(job)
+    else:
+        result = run_wake(job, runner=fail)
+    assert result.outcome == "failed"
+    assert "private-wait-diagnostic" not in repr(result) + caplog.text
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])

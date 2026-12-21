@@ -9,7 +9,6 @@ from agent_board import store_wake_dispatch as dispatch
 from _wake_recovery import RecoveryBoard, WAKE_RECOVERY_POLICY as POLICY, WAKE_RECOVERY_TIMING as TIMING, wake_recovery as wake_recovery
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: replacing a binding resets the minute cap")
 def test_minute_budget_is_per_agent_across_a_new_binding(wake_recovery: RecoveryBoard) -> None:
     for _ in range(POLICY.minute_budget):
         question, = wake_recovery.questions(1)
@@ -31,7 +30,6 @@ def test_minute_budget_is_per_agent_across_a_new_binding(wake_recovery: Recovery
     assert len(wake_recovery.notices) == POLICY.minute_budget + 1
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: interrupted delivery has no retry bound or charged reminder")
 def test_third_transport_retry_becomes_a_separately_charged_reminder(wake_recovery: RecoveryBoard) -> None:
     original, = wake_recovery.questions(1)
     wake_recovery.tick(dispatch.COALESCE_SECONDS)
@@ -63,7 +61,6 @@ def test_third_transport_retry_becomes_a_separately_charged_reminder(wake_recove
 
 
 @pytest.mark.parametrize("window", ["hour", "day"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no durable hourly or daily send budget")
 def test_budget_survives_progress_restart_and_rebinding(
     wake_recovery: RecoveryBoard, window: str,
 ) -> None:
@@ -91,7 +88,6 @@ def test_budget_survives_progress_restart_and_rebinding(
     assert budget_holds == [True] * 3
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: two binding generations can spend the same final budget slot")
 def test_last_hourly_slot_counts_an_emission_in_flight_across_rebinding(wake_recovery: RecoveryBoard) -> None:
     for _ in range(POLICY.hourly_budget - 1):
         question, = wake_recovery.questions(1)
@@ -135,7 +131,6 @@ def test_second_unreceived_codex_submission_charges_an_independent_slot(wake_rec
     assert wake_recovery.charged() == 2, "Two independent Codex submissions must consume two budget slots"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: an unstarted reservation is recovered as possibly emitted")
 def test_helper_lost_before_emission_can_be_replaced_after_restart(wake_recovery: RecoveryBoard) -> None:
     question, = wake_recovery.questions(1)
     wake_recovery.clock.advance(dispatch.COALESCE_SECONDS)
@@ -190,7 +185,6 @@ def test_helper_lost_after_possible_emission_reconciles_before_regrant(
         )
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: final eligibility checks the binding lease, not its holder")
 def test_late_helper_cannot_emit_under_a_replacement_reservation(wake_recovery: RecoveryBoard) -> None:
     wake_recovery.questions(1)
     wake_recovery.clock.advance(dispatch.COALESCE_SECONDS)
@@ -206,3 +200,160 @@ def test_late_helper_cannot_emit_under_a_replacement_reservation(wake_recovery: 
     assert replacement is not None and replacement.event_id == original.event_id
     assert wake_recovery.may_emit(replacement)
     assert not wake_recovery.may_emit(original), "An expired holder cannot borrow the new holder's lease"
+
+
+def test_budget_defaults_and_limits_belong_to_the_board_policy() -> None:
+    from agent_board.board_policy import BoardPolicy
+
+    policy = BoardPolicy()
+    assert (policy.wake_minute_budget, policy.wake_hourly_budget, policy.wake_daily_budget) == (2, 10, 50)
+
+
+def test_only_the_exact_grant_holder_can_consume_and_settle(wake_recovery: RecoveryBoard) -> None:
+    from dataclasses import replace
+
+    wake_recovery.questions(1)
+    wake_recovery.clock.advance(dispatch.COALESCE_SECONDS)
+    offer = wake_recovery.reserve()
+    assert offer is not None and offer.grant_id is not None
+    stale = replace(offer, grant_id=offer.grant_id + 1)
+    assert not wake_recovery.mark_emitting(stale)
+    assert not wake_recovery.finish(stale, "failed")
+    assert wake_recovery.charged() == 0
+    assert wake_recovery.mark_emitting(offer)
+    assert not wake_recovery.mark_emitting(offer)
+    assert wake_recovery.finish(offer, "sent")
+    assert wake_recovery.charged() == 1
+
+
+def _contend(pipe, path, key, now, barrier, legacy_source) -> None:
+    from contextlib import closing
+    from agent_board.clock import FakeClock
+    from agent_board.store import Store
+    from agent_board import store_wake_budget as budget
+
+    with closing(Store(path, clock=FakeClock(now))) as store:
+        barrier.wait(timeout=10)
+        with store._write() as when:
+            if legacy_source is None:
+                won = dispatch.begin(store._db, key, when) is not None
+            else:
+                won = budget.acquire(store._db, key.agent, "legacy_attempt_id", legacy_source, when)
+        pipe.send(won)
+
+
+@pytest.mark.parametrize("race", ["grant", "budget"])
+def test_four_processes_have_one_remaining_winner(wake_recovery: RecoveryBoard, race: str) -> None:
+    from contextlib import ExitStack
+    from _sqlite_procs import SPAWN, spawn_worker
+
+    contenders = 4
+    sources = []
+    if race == "budget":
+        for _ in range(POLICY.hourly_budget - 1):
+            (question,) = wake_recovery.questions(1)
+            wake_recovery.tick(TIMING.spacing("hour"))
+            wake_recovery.page()
+            wake_recovery.resolve(question)
+        assert wake_recovery.charged() == POLICY.hourly_budget - 1
+        # Use distinct sources for the same actor, so per-attempt or per-binding
+        # uniqueness cannot accidentally make the last-slot test pass.
+        with wake_recovery.store._write() as now:
+            for _ in range(contenders):
+                sources.append(
+                    wake_recovery.store._db.execute(
+                        "INSERT INTO wake_attempts(stage,agent,at,state) VALUES ('H',?,?,'dispatching') RETURNING id",
+                        (wake_recovery.key.agent, now),
+                    ).fetchone()[0]
+                )
+    else:
+        wake_recovery.questions(1)
+        sources = [None] * contenders
+    wake_recovery.clock.advance(TIMING.spacing("hour"))
+    barrier = SPAWN.Barrier(contenders + 1)
+    with ExitStack() as cleanup:
+        children = [
+            cleanup.enter_context(
+                spawn_worker(
+                    _contend, wake_recovery.path, wake_recovery.key, wake_recovery.clock.now(), barrier, source
+                )
+            )
+            for source in sources
+        ]
+        barrier.wait(timeout=10)
+        assert sum(child.receive() is True for child in children) == 1
+        for child in children:
+            child.wait()
+    assert wake_recovery.charged() == (POLICY.hourly_budget if race == "budget" else 0)
+
+
+def test_duplicate_channel_polls_have_one_durable_write(wake_recovery: RecoveryBoard) -> None:
+    from contextlib import closing
+    from agent_board.api_wake import current_notice
+    from agent_board.store import Store
+    from agent_board.wake_channel_registry import ChannelNotice, Connector
+
+    accepted = []
+
+    def take_twice(job: dispatch.Dispatch) -> None:
+        lease = Connector(job.binding.key.agent, job.binding.handle, job.binding.thread, "test-instance", 300)
+        notice = ChannelNotice(job.attempt_id, count=1, generation=job.binding.key.generation)
+        with closing(Store(wake_recovery.path, clock=wake_recovery.clock)) as other:
+            accepted.extend([current_notice(wake_recovery.store, lease, notice), current_notice(other, lease, notice)])
+
+    wake_recovery.on_send = take_twice
+    wake_recovery.questions(1)
+    wake_recovery.tick(dispatch.COALESCE_SECONDS)
+    assert accepted == [True, False]
+    assert wake_recovery.charged() == 1
+
+
+def test_definite_pre_emission_failure_frees_budget(wake_recovery: RecoveryBoard) -> None:
+    wake_recovery.send_outcome = "failed"
+    wake_recovery.questions(1)
+    wake_recovery.tick(dispatch.COALESCE_SECONDS)
+    assert len(wake_recovery.notices) == 1 and wake_recovery.charged() == 0
+    wake_recovery.send_outcome = "sent"
+    wake_recovery.tick(5)
+    assert len(wake_recovery.notices) == 2 and wake_recovery.charged() == 1
+
+
+def test_rebind_revokes_the_old_grant_without_charging_it(wake_recovery: RecoveryBoard) -> None:
+    wake_recovery.questions(1)
+    wake_recovery.clock.advance(dispatch.COALESCE_SECONDS)
+    original = wake_recovery.reserve()
+    assert original is not None
+    wake_recovery.bind(2)
+    assert not wake_recovery.mark_emitting(original)
+    assert not wake_recovery.finish(original, "sent")
+    assert wake_recovery.charged() == 0
+    with wake_recovery.store._read():
+        assert wake_recovery.store._db.execute("SELECT count(*) FROM wake_grants").fetchone()[0] == 0
+
+
+def test_handshake_cannot_emit_after_doorbells_consume_the_last_slot(wake_recovery: RecoveryBoard) -> None:
+    from agent_board.store_wake_delivery import begin_handshake, prepare_handshake
+
+    for _ in range(POLICY.minute_budget):
+        question, = wake_recovery.questions(1)
+        wake_recovery.tick(dispatch.COALESCE_SECONDS)
+        wake_recovery.page()
+        wake_recovery.resolve(question)
+    agent = wake_recovery.key.agent
+    db = wake_recovery.store._db
+    with wake_recovery.store._write() as now:
+        db.execute(
+            """UPDATE wake_targets SET generation=0,channel=NULL,repo_id=NULL,expires_at=NULL,
+               state='approved',approved_by=? WHERE agent=?""",
+            (wake_recovery.sender, agent),
+        )
+        held = prepare_handshake(db, agent, now)
+        assert held is not None
+        assert begin_handshake(db, held, now) is None
+        assert db.execute("SELECT state FROM wake_attempts WHERE id=?", (held.attempt_id,)).fetchone()[0] == "rate_limited"
+    wake_recovery.clock.advance(POLICY.minute_window)
+    with wake_recovery.store._write() as now:
+        ready = prepare_handshake(db, agent, now)
+        assert ready is not None and begin_handshake(db, ready, now) is not None
+        charge = db.execute("SELECT agent FROM wake_budget_charges WHERE legacy_attempt_id=?", (ready.attempt_id,)).fetchone()
+        assert charge is not None and charge[0] == agent

@@ -51,6 +51,7 @@ class Offer:
     """An in-flight dispatch, settled on the board's write to the connector."""
 
     notice: ChannelNotice
+    # Tracks a possible handoff for timeout classification; the DB gates the socket write.
     taken: bool = False
     outcome: DeliveryOutcome | None = None
 

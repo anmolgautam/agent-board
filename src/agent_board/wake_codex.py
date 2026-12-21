@@ -284,7 +284,8 @@ def run_wake(
             return WakeResult("spawn_failed", None, clock() - started)
         return WakeResult("unavailable", None, clock() - started)
     except (OSError, OverflowError, ValueError, subprocess.SubprocessError):
-        return WakeResult("failed" if isinstance(job, DoorbellJob) else "unavailable", None, clock() - started)
+        # A runner can fail in wait() after the child reached the host.
+        return WakeResult("failed", None, clock() - started)
     duration = clock() - started
     if process.returncode == 0:
         return WakeResult("sent", "zero", duration)
