@@ -169,9 +169,11 @@ class _Doorbells:
                     if job.reminder_notice_id is not None:
                         recovery.settle(db, job.attempt_id, target.channel, target.method, outcome, now)
                     elif outcome in ("sent", "uncertain", "needs_permission"):
-                        recovery.watch(
+                        watched = recovery.watch(
                             db, key.agent, key.generation, target.channel, target.method, job.attempt_id, job.event_id, now
                         )
+                        if not watched and not self._count(db, key.agent, target.channel, after=0, through=job.event_id):
+                            recovery.release_resolved_send(db, key.agent, key.generation, job.event_id, now)
             _LOG.info("wake_doorbell generation=%d outcome=%s", key.generation, outcome)
         return settled
 

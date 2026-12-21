@@ -393,3 +393,116 @@ def test_crashed_reminder_accounts_for_the_possible_send_once(wake_recovery: Rec
     board.tick(1)
     assert len(board.notices) == 2 and board.charged() == 3
     assert (board.notice_id(board.notices[-1][1]) != logical) == read_after_emit
+
+
+def _legacy_attempt(db, agent, now):
+    return db.execute(
+        "INSERT INTO wake_attempts(stage,agent,at,state) VALUES ('H',?,?,'dispatching') RETURNING id", (agent, now),
+    ).fetchone()[0]
+
+
+@pytest.mark.parametrize("outcome", ["unavailable", "cancelled"])
+def test_definite_legacy_failure_refunds_its_emission(wake_recovery: RecoveryBoard, outcome: str) -> None:
+    from agent_board import store_wake_budget as budget
+    from agent_board.store_wake_delivery import finish_delivery
+
+    db, agent = wake_recovery.store._db, wake_recovery.key.agent
+    with wake_recovery.store._write() as now:
+        source = _legacy_attempt(db, agent, now)
+        assert budget.acquire(db, agent, "legacy_attempt_id", source, now)
+        assert finish_delivery(db, source, "dispatching", outcome)
+    assert wake_recovery.charged() == 0
+
+
+def test_granted_channel_attempt_requires_an_emitting_holder(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    board.questions(1)
+    board.clock.advance(dispatch.COALESCE_SECONDS)
+    grant = board.reserve()
+    assert grant is not None
+    with board.store._write() as now:
+        db = board.store._db
+        args = (db, grant.attempt_id, grant.binding.key, grant.binding.handle, grant.binding.thread, now)
+        assert not dispatch.channel_notice_current(*args)
+        assert dispatch.mark_emitting(db, grant, now)
+        assert dispatch.channel_notice_current(*args)
+
+
+def test_charge_pruning_is_bounded_and_keeps_the_current_day(wake_recovery: RecoveryBoard) -> None:
+    from agent_board import store_wake_budget as budget
+
+    db, agent = wake_recovery.store._db, wake_recovery.key.agent
+    with wake_recovery.store._write() as now:
+        for when in [now] * 501 + [now + 1]:
+            source = _legacy_attempt(db, agent, when)
+            db.execute("INSERT INTO wake_budget_charges(agent,at,legacy_attempt_id) VALUES (?,?,?)", (agent, when, source))
+        budget.prune(db, now + 86400)
+        assert [row[0] for row in db.execute("SELECT at FROM wake_budget_charges ORDER BY at")] == [now, now + 1]
+        budget.prune(db, now + 86400)
+        assert [row[0] for row in db.execute("SELECT at FROM wake_budget_charges")] == [now + 1]
+
+
+@pytest.mark.parametrize("forward", [True, False], ids=["forward", "reminder"])
+def test_scheduler_does_not_offer_work_while_the_agent_budget_is_full(wake_recovery: RecoveryBoard, forward: bool) -> None:
+    from agent_board import store_wake_budget as budget
+
+    board = wake_recovery
+    if forward:
+        board.questions(1)
+    else:
+        board.read_initial()
+    board.clock.advance(POLICY.retry_delays[0])
+    with board.store._write() as now:
+        db, agent = board.store._db, board.key.agent
+        for _ in range(POLICY.minute_budget):
+            source = _legacy_attempt(db, agent, now)
+            assert budget.acquire(db, agent, "legacy_attempt_id", source, now)
+    assert board.key not in board.schedule()
+    assert board.key in board.schedule(POLICY.minute_window)
+
+
+def _try_emitting(pipe, path, offer, now, start, barrier):
+    from contextlib import closing
+    from agent_board.clock import FakeClock
+    from agent_board.store import Store
+
+    with closing(Store(path, clock=FakeClock(now))) as store:
+        barrier.wait(timeout=10)
+        assert start.wait(timeout=10)
+        with store._write() as when:
+            won = dispatch.mark_emitting(store._db, offer, when)
+        pipe.send(won)
+
+
+def test_replaced_process_cannot_emit_and_current_grant_wins_once(wake_recovery: RecoveryBoard) -> None:
+    from contextlib import ExitStack
+    from dataclasses import replace
+    from _sqlite_procs import SPAWN, spawn_worker
+
+    board = wake_recovery
+    board.questions(1)
+    board.clock.advance(dispatch.COALESCE_SECONDS)
+    original = board.reserve()
+    assert original is not None
+    board.clock.advance(POLICY.grant_lifetime)
+    board.restart()
+    current = board.reserve()
+    assert current is not None and current.grant_id != original.grant_id
+    # Give a stale holder the current attempt envelope while keeping its old
+    # grant ID. That isolates the ID check from the attempt-ID check.
+    stale = replace(current, grant_id=original.grant_id)
+    old_ready, current_ready = SPAWN.Event(), SPAWN.Event()
+    start = SPAWN.Barrier(5)
+    with ExitStack() as cleanup:
+        children = [
+            cleanup.enter_context(spawn_worker(_try_emitting, board.path, offer, board.clock.now(), ready, start))
+            for offer, ready in ((original, old_ready), (stale, old_ready), (current, current_ready), (current, current_ready))
+        ]
+        start.wait(timeout=10)
+        old_ready.set()
+        assert [worker.receive() for worker in children[:2]] == [False, False]
+        current_ready.set()
+        assert sum(worker.receive() is True for worker in children[2:]) == 1
+        for child in children:
+            child.wait()
+    assert board.charged() == 1

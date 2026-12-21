@@ -389,3 +389,118 @@ def test_status_posts_do_not_recount_each_bindings_open_work(wake_recovery: Reco
     assert calls == []
     wake_recovery.resolve(question)
     assert calls
+
+
+@pytest.mark.parametrize("read_first", [False, True], ids=["unreceived", "received"])
+@pytest.mark.parametrize("closure", ["answer", "ack", "ack_all"])
+def test_resolved_advertised_duty_releases_next_forward_notice(wake_recovery: RecoveryBoard, read_first: bool, closure: str) -> None:
+    board = wake_recovery
+    if closure == "answer":
+        advertised, = board.questions(1)
+    else:
+        task = board.store.create_task(board.sender, "general", "Replies", team="codex")
+        ask = board.store.ask(board.window.name, task.task_id, board.sender, "Fixture")
+        advertised = board.store.answer(board.sender, ask.data["question_id"], "Fixture reply")
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert board.notices[-1][1].event_id == int(advertised.id[2:])
+    if read_first:
+        assert advertised.id in board.page().ids
+    mark = board.receipt_mark()
+    board.clock.advance(10)
+    if closure == "answer":
+        board.resolve(advertised)
+    elif closure == "ack_all":
+        assert board.store.ack_all(board.window.name, event_types=["question.answer"]) == 1
+    else:
+        assert board.store.ack(board.window.name, [advertised.id]) == 1
+    with board.store._read():
+        active = board.store._db.execute("SELECT count(*) FROM wake_reminders WHERE state IN ('queued','sent')").fetchone()[0]
+    assert active == 0, "Resolution must retire its own reminder atomically"
+    followup, = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert [job.event_id for _, job, _ in board.notices] == [int(event.id[2:]) for event in (advertised, followup)]
+    assert board.receipt_mark() == mark
+
+
+def notices(board: RecoveryBoard, start: float) -> list[tuple[float, int, int, bool]]:
+    return [(when - start, job.event_id, count, job.reminder_notice_id is not None) for when, job, count in board.notices]
+
+
+def live_reminders(board: RecoveryBoard) -> list[tuple[int, str, float]]:
+    with board.store._read():
+        return [tuple(row) for row in board.store._db.execute(
+            "SELECT through_event_id,state,due_at FROM wake_reminders WHERE state IN ('queued','sent') ORDER BY id",
+        )]
+
+
+@pytest.mark.parametrize("wake_recovery", ["claude_channel", "codex_queue"], indirect=True)
+@pytest.mark.parametrize("received", [False, True], ids=["unreceived", "received"])
+def test_resolved_notice_does_not_delay_new_forward_work(wake_recovery: RecoveryBoard, received: bool) -> None:
+    board = wake_recovery
+    (original,) = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    start = board.clock.now()
+    old_number = int(original.id.removeprefix("e-"))
+    assert notices(board, start) == [(0, old_number, 1, False)]
+    if received:
+        assert board.page().ids == (original.id,)
+
+    board.clock.advance(10)
+    board.resolve(original)
+    old_live_after_resolution = live_reminders(board)
+    (later,) = board.questions(1)
+    new_number = int(later.id.removeprefix("e-"))
+    for offset in (12, 20, 135, 630, 1860, 3710):
+        board.tick(start + offset - board.clock.now())
+    observed = notices(board, start)
+    first_new_notice = next((when for when, number, _, reminder in observed if number == new_number and not reminder), None)
+    assert first_new_notice == 10 + dispatch.COALESCE_SECONDS
+    assert not any(when > 10 and number == old_number for when, number, _, _ in observed)
+    assert not old_live_after_resolution
+
+
+@pytest.mark.parametrize("wake_recovery", ["claude_channel", "codex_queue"], indirect=True)
+@pytest.mark.parametrize("cause", ["pickup-hold", "restart-and-read"])
+def test_overdue_reminders_keep_normal_spacing(wake_recovery: RecoveryBoard, cause: str) -> None:
+    board = wake_recovery
+    (original,) = board.read_initial()
+    start = board.clock.now()
+    number = int(original.id.removeprefix("e-"))
+    if cause == "pickup-hold":
+        board.store.pickup(board.window.name, original.id)
+        offset = POLICY.pickup_hold
+    else:
+        board.restart()
+        offset = 2100
+    board.tick(offset)
+    if cause == "restart-and-read":
+        assert board.page().ids == (original.id,)
+    board.tick(1)
+    first_window = notices(board, start)
+    approved = POLICY.codex_retry_delays if board.method == "codex_queue" else POLICY.retry_delays
+    earlier = offset + 1
+    next_at = offset
+    for first, second in pairwise(approved):
+        next_at += second - first
+        for checkpoint in (next_at - 1, next_at):
+            board.tick(checkpoint - earlier)
+            earlier = checkpoint
+    observed = notices(board, start)
+    expected = [(0, number, 1, False)] + [
+        (offset + due - approved[0], number, 1, True) for due in approved
+    ]
+    assert first_window == expected[:2]
+    assert observed == expected
+
+
+def test_duty_resolved_during_initial_host_call_releases_the_forward_gate(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    (original,) = board.questions(1)
+    board.on_send = lambda _: board.resolve(original)
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert live_reminders(board) == []
+    board.on_send = lambda _: None
+    (later,) = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert [job.event_id for _, job, _ in board.notices] == [int(event.id[2:]) for event in (original, later)]
+    assert board.receipt_mark() is None

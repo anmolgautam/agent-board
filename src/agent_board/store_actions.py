@@ -12,6 +12,8 @@ from .errors import InvalidInput, NotAllowed
 from .store_identity import Session
 
 from .store_common import MAX_PAGE_SIZE, _id_number, _limit
+from . import store_wake_recovery
+from .store_wake import MAX_ACTIVE_BINDINGS
 from .store_pickup_read import TOP_PARENT_SQL, _RESOLVE_TARGETS
 from .store_records import Event
 
@@ -426,6 +428,20 @@ def wake_duty_count(db: sqlite3.Connection, actor: str, channel: str, *, after: 
     params = {"actor": actor, "channels": json.dumps([channel]), "size": -1, "include_answered": 0, "include_parent_duties": 1,
               "first": after + 1, "through": through}
     return int(db.execute(_WAKE_COUNT, params).fetchone()[0])
+
+
+def ack_progress(db: sqlite3.Connection, actor: str, now: float) -> None:
+    """Recheck active reminders owned by the acknowledging actor or its bound top parent."""
+    parent = TOP_PARENT_SQL.format(helper=":actor", channel="w.channel")
+    rows = db.execute(
+        f"""SELECT w.agent,w.generation,w.channel,w.method FROM wake_reminders r INDEXED BY wake_reminders_active
+            CROSS JOIN wake_targets w ON w.agent=r.agent AND w.generation=r.generation
+            WHERE r.state IN ('queued','sent') AND w.state='verified' AND w.expires_at>:now
+              AND (w.agent=:actor OR w.agent=({parent})) LIMIT :limit""",
+        {"actor": actor, "now": now, "limit": MAX_ACTIVE_BINDINGS},
+    ).fetchall()
+    for row in rows:
+        store_wake_recovery.note_progress(db, row["agent"], row["generation"], row["channel"], row["method"], now)
 
 
 def recovery_counts(

@@ -40,6 +40,21 @@ def delays(method: str) -> tuple[float, ...]:
     return CODEX_RETRY_DELAYS if method == "codex_queue" else RETRY_DELAYS
 
 
+def release_resolved_send(db: sqlite3.Connection, agent: str, generation: int, through: int, now: float) -> None:
+    """Release only the still-sent forward range whose last eligible duty has resolved."""
+    # The dispatch module imports this recovery module; use its canonical
+    # forward coalescing interval only when releasing an unconfirmed send.
+    from .store_wake_dispatch import COALESCE_SECONDS
+
+    db.execute(
+        """UPDATE wake_dispatch SET
+           state=CASE WHEN newest_event_id>? THEN 'queued' ELSE 'idle' END,
+           retry_at=CASE WHEN newest_event_id>? THEN max(?, (SELECT created_at FROM events WHERE id=newest_event_id)+?) END,
+           attempt_count=0 WHERE agent=? AND generation=? AND state='sent' AND notified_event_id<=?""",
+        (through, through, now, COALESCE_SECONDS, agent, generation, through),
+    )
+
+
 def watch(
     db: sqlite3.Connection,
     agent: str,
@@ -49,13 +64,13 @@ def watch(
     attempt_id: int | None,
     through: int,
     now: float,
-) -> None:
+) -> bool:
     """Watch the range after an initial emission or successful authenticated read."""
     if db.execute(_ACTIVE, (agent, generation)).fetchone():
-        return
+        return True
     count, _, _, _ = _counts(db, agent, channel, through, now)
     if not count:
-        return
+        return False
     state = "sent" if attempt_id is not None else "queued"
     row = db.execute(
         """INSERT INTO wake_reminders(agent,generation,through_event_id,open_count,
@@ -74,6 +89,7 @@ def watch(
     ).fetchone()
     if attempt_id is not None:
         db.execute("INSERT INTO wake_reminder_sends(agent,generation,reminder_id,attempt_id) VALUES (?,?,?,?)", (agent, generation, row[0], attempt_id))
+    return True
 
 
 def read_snapshot(db: sqlite3.Connection, agent: str, generation: int) -> int | None:
@@ -133,6 +149,7 @@ def note_progress(db: sqlite3.Connection, agent: str, generation: int, channel: 
     if count >= row["open_count"]:
         return
     if count == 0:
+        release_resolved_send(db, agent, generation, row["through_event_id"], now)
         db.execute("UPDATE wake_reminders SET state='settled',ended_at=? WHERE id=?", (now, row["id"]))
     else:
         db.execute(

@@ -121,3 +121,19 @@ def test_cursor_refusal_survives_real_stdio_and_unix_serialization(wake_client, 
     assert (refusal["error"], refusal["reason"]) == ("invalid_input", "invalid_cursor")
     assert cursor not in json.dumps(refusal)
     assert _received(store, actor) == before
+
+
+def test_cli_and_stdio_give_the_same_restart_instruction_for_a_stale_cursor(wake_client):
+    from agent_board.cli_errors import fix_line
+    from agent_board.errors import InvalidInput
+
+    ctx, actor, _, _ = wake_client
+    args = {"as": actor, "limit": 1}
+    cursor = _frame(ctx, args)["data"]["next_after"]
+    assert _frame(ctx, {**args, "after": cursor})["ok"]
+    refusal = _frame(ctx, {**args, "after": cursor})
+    with pytest.raises(InvalidInput) as exc:
+        ctx.client.request(ctx.bindings[actor].session, "GET", "/pending", {"mode": "wake", "after": cursor})
+    hint = fix_line(exc.value, None)
+    assert hint and "Restart the pending read without a cursor." in hint
+    assert refusal["fix"] == hint and cursor not in hint

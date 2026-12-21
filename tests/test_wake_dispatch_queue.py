@@ -110,7 +110,7 @@ def test_disconnected_binding_defers_until_the_same_handle_reconnects(queue):
         assert dispatch.due(db, clock.now()) == [_BINDING]
 
 
-def test_restart_recovers_queued_work_and_never_replays_an_inflight_attempt(queue):
+def test_restart_recovers_queued_work_and_never_replays_an_already_emitting_attempt(queue):
     db, clock, path = queue
     with db:
         dispatch.mark(db, _BINDING, 1, clock.now())
