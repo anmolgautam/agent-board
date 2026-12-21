@@ -432,6 +432,11 @@ def wake_duty_count(db: sqlite3.Connection, actor: str, channel: str, *, after: 
 
 def ack_progress(db: sqlite3.Connection, actor: str, now: float) -> None:
     """Recheck active reminders owned by the acknowledging actor or its bound top parent."""
+    active = db.execute(
+        "SELECT 1 FROM wake_reminders INDEXED BY wake_reminders_active WHERE state IN ('queued','sent') LIMIT 1",
+    ).fetchone()
+    if active is None:
+        return
     parent = TOP_PARENT_SQL.format(helper=":actor", channel="w.channel")
     rows = db.execute(
         f"""SELECT w.agent,w.generation,w.channel,w.method FROM wake_reminders r INDEXED BY wake_reminders_active
