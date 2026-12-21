@@ -208,6 +208,7 @@ def test_active_reservation_is_busy_for_every_reader(db: sqlite3.Connection) -> 
     for cursor in (token, None):
         error = _refusal(lambda cursor=cursor: _reserve(db, 110 + SECONDS - 0.001, cursor))
         assert type(error) is Busy and error.code == "busy"
+        assert error.details == {}, "An active reservation is a plain busy refusal with no reason"
     assert _reserve(db, 110 + SECONDS, token).positions == START
 
 
@@ -289,6 +290,16 @@ def test_settle_after_expiry_is_refused_and_changes_nothing(db: sqlite3.Connecti
     assert type(error) is Busy and error.details == {"reason": "reservation_lost"}
     assert _positions(db) == START
     assert _reserve(db, 110 + SECONDS, token).positions == START
+
+
+def test_expiry_boundary_is_exact(db: sqlite3.Connection) -> None:
+    token = _token(db)
+    held = _reserve(db, 110, token)
+    assert _refusal(lambda: _reserve(db, 110 + SECONDS - 0.5, token)).code == "busy"
+    assert _refusal(lambda: _settle(db, 110 + SECONDS, held, MOVED, Quota(2, 50, 50))).details == {"reason": "reservation_lost"}
+    retaken = _reserve(db, 110 + SECONDS, token)
+    assert _settle(db, 110 + 2 * SECONDS - 0.5, retaken, MOVED, Quota(2, 50, 50)) is not None
+    assert _positions(db) == MOVED
 
 
 def test_settle_with_a_replaced_reservation_is_refused(db: sqlite3.Connection) -> None:
@@ -536,7 +547,7 @@ def test_parallel_reservers_have_exactly_one_winner(
     answers = [actor.result() for actor in group]
     winners = [answer for answer in answers if answer[0] == "ok"]
     assert len(winners) == 1, answers
-    assert sorted(answer[1:] for answer in answers if answer[0] != "ok") == [("busy", "read_reserved")] * 3
+    assert sorted(answer[1:] for answer in answers if answer[0] != "ok") == [("busy", None)] * 3
     row = _row(db)
     assert row is not None and row[7] is not None and _positions(db) == START
 

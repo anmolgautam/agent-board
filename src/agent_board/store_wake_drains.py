@@ -186,7 +186,7 @@ def reserve(
     ).fetchone()
     if row is not None and row[7] is not None and row[8] > now:
         _log.info("wake_read_busy")
-        raise Busy("A wake read is already in progress", reason="read_reserved")
+        raise Busy("A wake read is already in progress")
     held = Reservation(
         binding, secrets.token_urlsafe(_TOKEN_BYTES), (row[9] if row is not None else 0) + 1,
         now + seconds, "forward", saved, FRESH_QUOTA,
