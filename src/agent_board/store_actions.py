@@ -447,7 +447,7 @@ def ack_progress(db: sqlite3.Connection, actor: str, now: float) -> None:
                 owners.append((parent, channel))
     for agent, inherited_channel in owners:
         row = db.execute(
-            """SELECT w.generation,w.channel,w.method,r.id,d.notified_event_id
+            """SELECT w.generation,w.channel,w.method
                FROM wake_targets w JOIN wake_dispatch d USING(agent,generation)
                LEFT JOIN wake_reminders r INDEXED BY wake_reminders_active ON r.agent=w.agent
                  AND r.generation=w.generation AND r.state IN ('queued','sent')
@@ -456,13 +456,7 @@ def ack_progress(db: sqlite3.Connection, actor: str, now: float) -> None:
         ).fetchone()
         if row is None or (inherited_channel is not None and inherited_channel != row["channel"]):
             continue
-        if row["id"] is not None:
-            store_wake_recovery.note_progress(db, agent, row["generation"], row["channel"], row["method"], now)
-        elif row["notified_event_id"] is not None:
-            # A pre-recovery outstanding send can be acknowledged before the scheduler adopts it.
-            first = wake_duty_ids(db, agent, row["channel"], after=0, limit=1)
-            if not first or first[0] > row["notified_event_id"]:
-                store_wake_recovery.release_resolved_send(db, agent, row["generation"], row["notified_event_id"], now)
+        store_wake_recovery.note_progress(db, agent, row["generation"], row["channel"], row["method"], now)
 
 
 def recovery_counts(

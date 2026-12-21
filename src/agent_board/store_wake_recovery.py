@@ -140,10 +140,25 @@ def read_completed(
         )
 
 
+def _release_untracked_send(db: sqlite3.Connection, agent: str, generation: int, channel: str, now: float) -> None:
+    # A forward send can outlive an older reminder, or predate the v16 scheduler.
+    sent = db.execute(
+        """SELECT notified_event_id FROM wake_dispatch WHERE agent=? AND generation=?
+           AND state='sent' AND notified_event_id IS NOT NULL""", (agent, generation),
+    ).fetchone()
+    if sent is not None:
+        from .store_actions import wake_duty_ids
+
+        first = wake_duty_ids(db, agent, channel, after=0, limit=1)
+        if not first or first[0] > sent[0]:
+            release_resolved_send(db, agent, generation, sent[0], now)
+
+
 def note_progress(db: sqlite3.Connection, agent: str, generation: int, channel: str, method: str, now: float) -> None:
     """Restart the schedule only when the count below its advertised ceiling falls."""
     row = db.execute(_ACTIVE, (agent, generation)).fetchone()
     if row is None:
+        _release_untracked_send(db, agent, generation, channel, now)
         return
     count, _, _, _ = _counts(db, agent, channel, row["through_event_id"], now)
     if count >= row["open_count"]:

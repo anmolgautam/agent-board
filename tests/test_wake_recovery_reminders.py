@@ -573,3 +573,36 @@ def test_bulk_ack_releases_a_sent_range_without_an_active_reminder(wake_recovery
     board.tick(dispatch.COALESCE_SECONDS)
     assert [job.event_id for _, job, _ in board.notices] == [int(answer.id[2:]), int(waiting.id[2:])]
     assert board.receipt_mark() is None
+
+
+@pytest.mark.parametrize("wake_recovery", ["claude_channel", "codex_queue"], indirect=True)
+@pytest.mark.parametrize("resolve", ["answer", "ack", "ack_all"])
+@pytest.mark.parametrize("nested", [False, True], ids=["self", "nested-helper"])
+def test_completion_before_scheduler_adoption_releases_the_next_notice(wake_recovery: RecoveryBoard, resolve: str, nested: bool) -> None:
+    board = wake_recovery
+    (earlier,) = board.read_initial()
+    recipient = board.window
+    if nested:
+        middle = board.store.join("middle", "codex", parent=board.window)
+        recipient = board.store.join("leaf", "codex", parent=middle)
+    task = board.store.create_task(board.sender, "general", "Recovery timeline", team="codex")
+    if resolve == "answer":
+        advertised = board.store.ask(board.sender, task.task_id, recipient.name, "Fixture")
+    else:
+        asked = board.store.ask(recipient.name, task.task_id, board.sender, "Fixture")
+        advertised = board.store.answer(board.sender, asked.data["question_id"], "Fixture reply")
+    board.tick(dispatch.COALESCE_SECONDS)
+    board.resolve(earlier)
+    assert _sent_range(board) == ("sent", int(advertised.id[2:]))
+    assert not live_reminders(board)
+    board.clock.advance(60)
+    if resolve == "answer":
+        board.store.answer(recipient.name, advertised.data["question_id"], "Resolved")
+    elif resolve == "ack":
+        assert board.store.ack(recipient.name, [advertised.id]) == 1
+    else:
+        assert board.store.ack_all(recipient.name, event_types=["question.answer"]) == 1
+    (later,) = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert [job.event_id for _, job, _ in board.notices] == [int(e.id[2:]) for e in (earlier, advertised, later)]
+    assert board.receipt_mark() == int(earlier.id[2:])
