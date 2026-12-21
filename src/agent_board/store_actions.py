@@ -13,8 +13,7 @@ from .store_identity import Session
 
 from .store_common import MAX_PAGE_SIZE, _id_number, _limit
 from . import store_wake_recovery
-from .store_wake import MAX_ACTIVE_BINDINGS
-from .store_pickup_read import TOP_PARENT_SQL, _RESOLVE_TARGETS
+from .store_pickup_read import TOP_PARENT_SQL, _RESOLVE_TARGETS, top_parent
 from .store_records import Event
 
 if TYPE_CHECKING:
@@ -432,21 +431,38 @@ def wake_duty_count(db: sqlite3.Connection, actor: str, channel: str, *, after: 
 
 def ack_progress(db: sqlite3.Connection, actor: str, now: float) -> None:
     """Recheck active reminders owned by the acknowledging actor or its bound top parent."""
-    active = db.execute(
-        "SELECT 1 FROM wake_reminders INDEXED BY wake_reminders_active WHERE state IN ('queued','sent') LIMIT 1",
-    ).fetchone()
-    if active is None:
+    anyone_waiting = db.execute(
+        """SELECT EXISTS (SELECT 1 FROM wake_reminders INDEXED BY wake_reminders_active
+                          WHERE state IN ('queued','sent'))
+               OR EXISTS (SELECT 1 FROM wake_dispatch WHERE state='sent')""",
+    ).fetchone()[0]
+    if not anyone_waiting:
         return
-    parent = TOP_PARENT_SQL.format(helper=":actor", channel="w.channel")
-    rows = db.execute(
-        f"""SELECT w.agent,w.generation,w.channel,w.method FROM wake_reminders r INDEXED BY wake_reminders_active
-            CROSS JOIN wake_targets w ON w.agent=r.agent AND w.generation=r.generation
-            WHERE r.state IN ('queued','sent') AND w.state='verified' AND w.expires_at>:now
-              AND (w.agent=:actor OR w.agent=({parent})) LIMIT :limit""",
-        {"actor": actor, "now": now, "limit": MAX_ACTIVE_BINDINGS},
-    ).fetchall()
-    for row in rows:
-        store_wake_recovery.note_progress(db, row["agent"], row["generation"], row["channel"], row["method"], now)
+    owners: list[tuple[str, str | None]] = [(actor, None)]
+    helper = db.execute("SELECT channels FROM agents WHERE name=? AND joined_by IS NOT NULL", (actor,)).fetchone()
+    if helper:
+        for channel in json.loads(helper[0]):
+            parent = top_parent(db, channel, actor)
+            if parent:
+                owners.append((parent, channel))
+    for agent, inherited_channel in owners:
+        row = db.execute(
+            """SELECT w.generation,w.channel,w.method,r.id,d.notified_event_id
+               FROM wake_targets w JOIN wake_dispatch d USING(agent,generation)
+               LEFT JOIN wake_reminders r INDEXED BY wake_reminders_active ON r.agent=w.agent
+                 AND r.generation=w.generation AND r.state IN ('queued','sent')
+               WHERE w.agent=? AND w.state='verified' AND w.expires_at>?
+                 AND (r.id IS NOT NULL OR d.state='sent')""", (agent, now),
+        ).fetchone()
+        if row is None or (inherited_channel is not None and inherited_channel != row["channel"]):
+            continue
+        if row["id"] is not None:
+            store_wake_recovery.note_progress(db, agent, row["generation"], row["channel"], row["method"], now)
+        elif row["notified_event_id"] is not None:
+            # A pre-recovery outstanding send can be acknowledged before the scheduler adopts it.
+            first = wake_duty_ids(db, agent, row["channel"], after=0, limit=1)
+            if not first or first[0] > row["notified_event_id"]:
+                store_wake_recovery.release_resolved_send(db, agent, row["generation"], row["notified_event_id"], now)
 
 
 def recovery_counts(

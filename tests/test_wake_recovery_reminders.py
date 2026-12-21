@@ -550,3 +550,26 @@ def test_resolving_an_older_reminder_preserves_a_newer_sent_range(wake_recovery:
     board.resolve(original)
     assert _sent_range(board) == ("sent", int(newer.id[2:]))
     assert board.receipt_mark() == int(original.id[2:])
+
+
+@pytest.mark.parametrize("wake_recovery", ["claude_channel", "codex_queue"], indirect=True)
+@pytest.mark.parametrize("nested", [False, True], ids=["self", "nested-helper"])
+def test_bulk_ack_releases_a_sent_range_without_an_active_reminder(wake_recovery: RecoveryBoard, nested: bool) -> None:
+    board = wake_recovery
+    recipient = board.window
+    if nested:
+        middle = board.store.join("middle", "codex", parent=board.window)
+        recipient = board.store.join("leaf", "codex", parent=middle)
+    task = board.store.create_task(board.sender, "general", "Replies", team="codex")
+    ask = board.store.ask(recipient.name, task.task_id, board.sender, "Fixture")
+    answer = board.store.answer(board.sender, ask.data["question_id"], "Fixture reply")
+    board.tick(dispatch.COALESCE_SECONDS)
+    with board.store._write() as now:
+        # A migrated v15 send has no reminder row until the recovery scan adopts it.
+        board.store._db.execute("UPDATE wake_reminders SET state='settled',ended_at=? WHERE state='sent'", (now,))
+    assert _sent_range(board) == ("sent", int(answer.id[2:])) and not live_reminders(board)
+    (waiting,) = board.questions(1)
+    assert board.store.ack_all(recipient.name, event_types=["question.answer"]) == 1
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert [job.event_id for _, job, _ in board.notices] == [int(answer.id[2:]), int(waiting.id[2:])]
+    assert board.receipt_mark() is None
