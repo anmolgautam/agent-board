@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import sqlite3
 from typing import Literal, Protocol
 
+from . import store_wake_recovery as recovery
 from .store_common import MAX_PAGE_SIZE
 from .store_wake_binding import binding_status
 
@@ -60,6 +61,7 @@ class Dispatch:
     attempt_id: int
     binding: Binding
     event_id: int
+    reminder_notice_id: int | None = None
 
 
 def _target(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
@@ -209,7 +211,7 @@ def begin(
         return None
     if target is None:
         return None
-    eligible_at = now + COALESCE_SECONDS if listener_live else _next_allowed(db, key, now)
+    eligible_at = now + COALESCE_SECONDS if listener_live else next_allowed(db, key, now)
     if eligible_at > now:
         db.execute(
             "UPDATE wake_dispatch SET retry_at=? WHERE agent=? AND generation=?",
@@ -240,7 +242,8 @@ def begin(
     return Dispatch(attempt_id, Binding(key, target["channel"], target["method"], target["live_handle"], target["thread_uuid"]), event_id)
 
 
-def _next_allowed(db: sqlite3.Connection, key: BindingKey, now: float) -> float:
+def next_allowed(db: sqlite3.Connection, key: BindingKey, now: float) -> float:
+    """Return the earliest time the binding can admit another possible send."""
     recent = db.execute(
         """
         SELECT at FROM wake_dispatch_attempts WHERE agent=? AND generation=? AND at>?
@@ -291,7 +294,9 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     received_at = row["received_at"]
     state: str = outcome
     retry_at = None
-    if received >= event_id:
+    if outcome == "needs_permission":
+        state = "needs_permission"
+    elif received >= event_id:
         state, retry_at = _after_receipt(row["newest_event_id"], received, now)
         failures = 0
     elif outcome in {"deferred", "uncertain"} and row["newest_event_id"] > event_id:
@@ -500,7 +505,7 @@ def project_events(db: sqlite3.Connection, written: Sequence[int], now: float, d
     first, last = min(event_ids), max(event_ids)
     progressed = False
     bindings = db.execute(
-        """SELECT w.agent,w.generation,w.channel FROM wake_targets w
+        """SELECT w.agent,w.generation,w.channel,w.method FROM wake_targets w
            JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
            JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL AND c.repo_id=w.repo_id
            WHERE w.generation>0 AND w.state='verified' AND w.expires_at>?
@@ -509,6 +514,7 @@ def project_events(db: sqlite3.Connection, written: Sequence[int], now: float, d
     ).fetchall()
     for target in bindings:
         key = BindingKey(target["agent"], target["generation"])
+        recovery.note_progress(db, key.agent, key.generation, target["channel"], target["method"], now)
         highest = None
         cursor = first - 1
         while cursor < last:
@@ -550,6 +556,8 @@ def channel_notice_current(
     target = binding(db, key, now)
     if target is None or (target.method, target.handle, target.thread) != ("claude_channel", handle, thread):
         return False
+    if db.execute("SELECT 1 FROM wake_reminder_sends WHERE attempt_id=?", (attempt_id,)).fetchone():
+        return recovery.send_count(db, attempt_id, key.agent, key.generation, target.channel, now) > 0
     return db.execute(
         """
         SELECT 1 FROM wake_dispatch_attempts a

@@ -72,12 +72,12 @@ class PendingPage:
 class RecoveryBoard:
     """Drive real dispatch and wake reads without a running worker or host."""
 
-    def __init__(self, path: Path, method: str) -> None:
+    def __init__(self, path: Path, method: str, repository: Repository | None = None) -> None:
         self.path = path
         self.method = method
         self.clock = FakeClock(100)
         self.store = Store(path, clock=self.clock)
-        self.sender = self.store.join("recovery-sender", "codex", channels=[_RECOVERY_CHANNEL]).name
+        self.sender = self.store.join("recovery-sender", "codex", channels=[_RECOVERY_CHANNEL], repository=repository).name
         kind = "codex" if method == "codex_queue" else "claude"
         self.window = self.store.join("recovery-window", kind, channels=[_RECOVERY_CHANNEL])
         self.store.coordinator_take(self.sender, _RECOVERY_CHANNEL)
@@ -90,7 +90,7 @@ class RecoveryBoard:
     def bind(self, generation: int) -> None:
         # Fixture-only setup of a verified binding. Tasks and dispatch use the normal store paths.
         with self.store._write() as now:
-            self.store._db.execute("UPDATE channels SET git_dir='fixture.git' WHERE channel=?", (_RECOVERY_CHANNEL,))
+            self.store._db.execute("UPDATE channels SET git_dir=coalesce(git_dir,'fixture.git') WHERE channel=?", (_RECOVERY_CHANNEL,))
             if generation > 1:
                 self.store._db.execute(
                     "UPDATE wake_targets SET generation=0,channel=NULL,repo_id=NULL,expires_at=NULL WHERE agent=?",
@@ -144,12 +144,6 @@ class RecoveryBoard:
 
     def claim(self, task: Event, worktree: Path) -> Claim:
         """Claim with a real disposable checkout attached to the fixture channel."""
-        repository = Repository.inspect(worktree)
-        with self.store._write():
-            self.store._db.execute(
-                "UPDATE channels SET repo=?,git_dir=? WHERE channel=?",
-                (repository.root, repository.git_dir, _RECOVERY_CHANNEL),
-            )
         return self.store.claim(self.window.name, task.task_id, worktree=worktree)
 
     def resolve(self, question: Event) -> None:
@@ -235,7 +229,7 @@ class RecoveryBoard:
     @staticmethod
     def notice_id(job: dispatch.Dispatch) -> int:
         """Adapt the current Channel notice identifier independently of a delivery grant."""
-        return job.attempt_id
+        return job.reminder_notice_id or job.attempt_id
 
     def page(self, cursor: str | None = None) -> PendingPage:
         query = {"mode": "wake", "limit": str(WAKE_RECOVERY_PAGE)}
@@ -304,12 +298,13 @@ class RecoveryBoard:
     def clear_permission_hold(self) -> None:
         """Adapt the authenticated activity seam to v2's explicit permission resolution."""
         self.send_outcome = "sent"
-        self.doorbells.seen(self.window)
+        self.page()
 
 
 @pytest.fixture
 def wake_recovery(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[RecoveryBoard]:
-    board = RecoveryBoard(tmp_path / "recovery.sqlite", getattr(request, "param", "claude_channel"))
+    repo = Repository.inspect(request.getfixturevalue("git_root")) if "git_root" in request.fixturenames else None
+    board = RecoveryBoard(tmp_path / "recovery.sqlite", getattr(request, "param", "claude_channel"), repo)
     try:
         yield board
     finally:

@@ -14,6 +14,7 @@ import select
 import socket
 from typing import TYPE_CHECKING, cast
 
+from . import store_wake_recovery as recovery
 from . import store_wake_dispatch
 from .errors import BoardError, InvalidInput, NotAllowed, NotFound, TooManyWaiters
 from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
@@ -282,6 +283,7 @@ def drain_pending(
             "SELECT received_event_id,newest_event_id FROM wake_dispatch WHERE agent=? AND generation=?",
             (agent.name, generation),
         ).fetchone() if generation else None
+        observed = recovery.read_snapshot(store._db, agent.name, generation) if generation else None
         previous = (dispatch["received_event_id"] or 0) if dispatch else 0
         if generation and after is not None and after != previous:
             raise InvalidInput("Cursor does not match this session's received page", reason="invalid_cursor")
@@ -304,15 +306,20 @@ def drain_pending(
     payload: dict[str, object] = {"entries": rows, "next_after": entries[-1].id if more else None}
     if not generation:
         payload["receipt_status"] = "unbound" if generation == 0 else "binding_unavailable"
-    if not send(payload) or not generation or not page_ids:
+    if not send(payload) or not generation:
         return
-    last = page_ids[-1]
     try:
         with store._write() as now:
             if binding_generation(store._db, agent.name, channel, now) != generation:
                 return
-            if store_wake_dispatch.receipt(store._db, agent.name, session.handle, last, now):
+            recovery.read_completed(store._db, agent.name, generation, observed, now)
+            if page_ids and store_wake_dispatch.receipt(store._db, agent.name, session.handle, page_ids[-1], now):
                 renew_binding_lease(store._db, agent.name, session.handle, now)
+                target = store_wake_dispatch.binding(
+                    store._db, store_wake_dispatch.BindingKey(agent.name, generation), now
+                )
+                if target is not None:
+                    recovery.watch(store._db, agent.name, generation, channel, target.method, None, page_ids[-1], now)
     except (BoardError, sqlite3.Error):
         # The response is already on the wire; the next read can recover from the durable cursor.
         logging.getLogger(__name__).warning("wake_receipt_write_failed")

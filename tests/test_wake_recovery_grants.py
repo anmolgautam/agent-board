@@ -125,7 +125,6 @@ def test_last_hourly_slot_counts_an_emission_in_flight_across_rebinding(wake_rec
 
 
 @pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: the second Codex submission is never sent or charged")
 def test_second_unreceived_codex_submission_charges_an_independent_slot(wake_recovery: RecoveryBoard) -> None:
     wake_recovery.questions(1)
     wake_recovery.tick(dispatch.COALESCE_SECONDS)
@@ -159,7 +158,6 @@ def test_helper_lost_before_emission_can_be_replaced_after_restart(wake_recovery
 
 
 @pytest.mark.parametrize("received_before_retry", [True, False], ids=["receipt", "no-receipt"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no bounded reconciliation for an interrupted emission")
 def test_helper_lost_after_possible_emission_reconciles_before_regrant(
     wake_recovery: RecoveryBoard, received_before_retry: bool,
 ) -> None:

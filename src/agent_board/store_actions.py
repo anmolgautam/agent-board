@@ -376,7 +376,8 @@ def _pending_query(predicate: str = "", *, directed: bool = False, wake: bool = 
 _PENDING = _pending_query()
 _REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))")
 _COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after") + ")"
-_WAKE_COUNT = "SELECT count(*) FROM (" + _pending_query("BETWEEN :first AND :through", directed=True, wake=True) + ")"
+_WAKE_RANGE = _pending_query("BETWEEN :first AND :through", directed=True, wake=True)
+_WAKE_COUNT = "SELECT count(*) FROM (" + _WAKE_RANGE + ")"
 _WAKE_PAGE = _pending_query("> :after", directed=True, wake=True)
 _WAKE_LATEST = "SELECT max(id) FROM (" + _pending_query("> :after", directed=True, wake=True, newest=True) + ")"
 _PARENT_PAGE_META = (
@@ -425,6 +426,36 @@ def wake_duty_count(db: sqlite3.Connection, actor: str, channel: str, *, after: 
     params = {"actor": actor, "channels": json.dumps([channel]), "size": -1, "include_answered": 0, "include_parent_duties": 1,
               "first": after + 1, "through": through}
     return int(db.execute(_WAKE_COUNT, params).fetchone()[0])
+
+
+def recovery_counts(
+    db: sqlite3.Connection, actor: str, channel: str, through: int, hold_since: float
+) -> tuple[int, int, int, float | None]:
+    """Count still-open, eligible and oldest covered work from the authoritative duty projection."""
+    row = db.execute(
+        f"""WITH owed AS ({_WAKE_RANGE}), current AS (
+                SELECT owed.id,e.created_at,NOT EXISTS (
+                    SELECT 1 FROM pickups p WHERE p.request_id=owed.id AND p.target=:actor
+                    AND p.closed_reason='picked' AND p.closed_at>:hold_since
+                ) AND NOT EXISTS (SELECT 1 FROM wake_dispatch_pauses w WHERE w.thread_id=e.thread_id
+                    AND w.agent_low=min(e.author,:actor) AND w.agent_high=max(e.author,:actor)
+                    AND w.paused_at IS NOT NULL) AS eligible FROM owed JOIN events e ON e.id=owed.id)
+            SELECT count(*),coalesce(sum(eligible),0),coalesce((
+                SELECT max(id) FROM (SELECT id FROM current WHERE eligible ORDER BY id LIMIT 200)
+            ),0),
+                   min(created_at) FROM current""",
+        {
+            "actor": actor,
+            "channels": json.dumps([channel]),
+            "size": -1,
+            "include_answered": 0,
+            "include_parent_duties": 1,
+            "first": 1,
+            "through": through,
+            "hold_since": hold_since,
+        },
+    ).fetchone()
+    return int(row[0]), int(row[1]), int(row[2]), row[3]
 
 
 def wake_duty_ids(

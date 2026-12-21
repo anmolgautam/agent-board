@@ -6,6 +6,7 @@ import logging
 import sqlite3
 
 from . import store_wake_dispatch, store_wake, store_wake_controls as controls
+from . import store_wake_recovery as recovery
 from .api import _Fields
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store import Store
@@ -60,10 +61,23 @@ def dispatch(
             if view["wake"] == "pending":
                 view.update(approval_route(db))
             status = db.execute(
-                """SELECT w.state,w.generation,w.expires_at,d.state AS delivery,d.sent_at,d.received_at
+                """SELECT w.state,w.generation,w.expires_at,w.channel,w.method,d.newest_event_id,d.state AS delivery,d.sent_at,d.received_at
                    FROM wake_targets w LEFT JOIN wake_dispatch d USING(agent,generation)
                    WHERE w.agent=? AND (w.repo_id IS NOT NULL OR w.generation_floor>0)""", (target,),
             ).fetchone()
+            recovery_status = (
+                recovery.status(
+                    db,
+                    target,
+                    status["generation"],
+                    status["channel"],
+                    status["method"],
+                    status["newest_event_id"] or 0,
+                    now,
+                )
+                if status is not None and status["generation"] and status["delivery"] not in ("revoked", "expired")
+                else None
+            )
             pauses = db.execute(
                 """SELECT p.thread_id,p.agent_low,p.agent_high,p.paused_at FROM wake_dispatch_pauses p
                    JOIN tasks t ON t.id=p.thread_id
@@ -84,7 +98,7 @@ def dispatch(
                             "deferred": "deferred (waiting for the window)", "expired": None,
                             "revoked": None}.get(delivery, delivery)
             reply.update(binding_state=binding_status(status["state"], status["generation"], status["expires_at"], now),
-                         delivery_state=delivery, sent_at=status["sent_at"], received_at=status["received_at"],
+                         delivery_state=recovery_status or delivery, sent_at=status["sent_at"], received_at=status["received_at"],
                          expires_at=status["expires_at"])
         if pauses:
             reply["pauses"] = [{"task": f"T{p[0]}", "first": p[1], "second": p[2], "since": p[3]} for p in pauses]

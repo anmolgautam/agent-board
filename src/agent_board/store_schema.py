@@ -586,6 +586,14 @@ V16_TABLES = (
 )""",
     "CREATE UNIQUE INDEX wake_reminders_binding ON wake_reminders(agent,generation,id)",
     "CREATE INDEX wake_reminders_active_due ON wake_reminders(due_at) WHERE state IN ('queued','sent')",
+    """CREATE TRIGGER wake_reminders_retire AFTER UPDATE OF state ON wake_dispatch
+    WHEN NEW.state IN ('expired','revoked','failed') AND OLD.state<>NEW.state
+    BEGIN
+        UPDATE wake_reminders SET state='cancelled' WHERE agent=NEW.agent AND generation=NEW.generation
+          AND state IN ('queued','sent');
+    END""",
+    "CREATE INDEX wake_reminder_prune ON wake_reminders(baseline_at) WHERE state IN ('settled','cancelled')",
+    "CREATE INDEX wake_pickup_hold ON pickups(request_id,target,closed_at) WHERE closed_reason='picked'",
     "CREATE INDEX wake_reminders_due ON wake_reminders(due_at) WHERE state='queued'",
     "CREATE UNIQUE INDEX wake_reminders_active ON wake_reminders(agent,generation) WHERE state IN ('queued','sent')",
     """CREATE TABLE wake_older_pass (
@@ -618,7 +626,7 @@ V16_TABLES = (
     FOREIGN KEY (agent,generation,reminder_id) REFERENCES wake_reminders(agent,generation,id) ON DELETE CASCADE,
     FOREIGN KEY (agent,generation,attempt_id) REFERENCES wake_dispatch_attempts(agent,generation,id) ON DELETE CASCADE
 )""",
-    "CREATE INDEX wake_reminder_sends_by_notice ON wake_reminder_sends(agent,generation,reminder_id)",
+    "CREATE INDEX wake_reminder_sends_by_notice ON wake_reminder_sends(reminder_id,agent,generation)",
     """CREATE TABLE wake_grants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     agent TEXT NOT NULL,

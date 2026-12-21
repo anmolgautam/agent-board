@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_board import store_migrate, store_schema
+from agent_board import store_migrate, store_schema, store_wake_recovery
 from agent_board.errors import MigrationFailed
 from test_wake_dispatch_migrate import _activate, _seed
 
@@ -115,8 +115,7 @@ def test_prune_binding_and_scan_live_notices_use_history_independent_indexes(tmp
         )]
         assert any("SEARCH wake_reminders" in line and "wake_reminders_binding" in line for line in lines)
         lines = [r[3] for r in db.execute(
-            """EXPLAIN QUERY PLAN SELECT id FROM wake_reminders WHERE state IN ('queued','sent')
-               AND due_at<=102 ORDER BY due_at,id LIMIT 64"""
+            "EXPLAIN QUERY PLAN " + store_wake_recovery.DUE_QUERY, (102,64)
         )]
         assert any("wake_reminders_active_due" in line for line in lines)
         assert all("TEMP B-TREE" not in line for line in lines)
@@ -157,3 +156,28 @@ def test_backfilled_emission_can_be_reconciled_only_once(tmp_path: Path) -> None
                 db.execute(f"INSERT INTO wake_budget_charges(agent,at,{column}) VALUES ('codex-verified',103,?)", (source,))
         db.execute("DELETE FROM wake_dispatch WHERE agent='codex-verified'")
         assert db.execute("SELECT at FROM wake_budget_charges ORDER BY at").fetchall() == [(80,), (90,), (92,), (93,)]
+
+
+def test_reminder_constraints_and_immediate_rebind_cancellation(tmp_path: Path) -> None:
+    path = tmp_path / "rebind.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        _archive(db, path)
+        store_migrate.initialize(db, path, 101)
+        db.execute("""INSERT INTO wake_reminders(agent,generation,through_event_id,open_count,baseline_at,due_at,step,state)
+                      VALUES ('codex-verified',1,3,1,100,220,0,'queued')""")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE wake_reminders SET state='sent' WHERE id=1")
+        db.execute("""INSERT INTO wake_attempts(stage,agent,at,state) VALUES ('H','codex-verified',102,'sent')""")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("""INSERT INTO wake_budget_charges(agent,at,dispatch_attempt_id,legacy_attempt_id)
+                          VALUES ('codex-verified',102,2,2)""")
+        db.execute("UPDATE wake_targets SET session_handle='rotated' WHERE agent='codex-verified'")
+        assert db.execute("SELECT state FROM wake_reminders").fetchone() == ("cancelled",)
+        assert _activate(db, "rotated") == 1
+        db.execute("""INSERT INTO wake_dispatch(agent,generation,newest_event_id,state)
+                      VALUES ('codex-verified',2,3,'idle')""")
+        db.execute("""INSERT INTO wake_reminders(agent,generation,through_event_id,open_count,baseline_at,due_at,step,state)
+                      VALUES ('codex-verified',2,3,1,102,222,0,'queued')""")
+        # The reminder belongs to generation 2; only the attempt belongs to generation 1.
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO wake_reminder_sends VALUES ('codex-verified',2,2,1)")
