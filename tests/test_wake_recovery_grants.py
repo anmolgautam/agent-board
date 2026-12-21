@@ -357,3 +357,39 @@ def test_handshake_cannot_emit_after_doorbells_consume_the_last_slot(wake_recove
         assert ready is not None and begin_handshake(db, ready, now) is not None
         charge = db.execute("SELECT agent FROM wake_budget_charges WHERE legacy_attempt_id=?", (ready.attempt_id,)).fetchone()
         assert charge is not None and charge[0] == agent
+
+
+@pytest.mark.parametrize("read_after_emit", [False, True], ids=["unreceived", "received"])
+def test_crashed_reminder_accounts_for_the_possible_send_once(wake_recovery: RecoveryBoard, read_after_emit: bool) -> None:
+    from agent_board import store_wake_recovery as recovery
+
+    board = wake_recovery
+    question, = board.read_initial()
+    board.clock.advance(POLICY.retry_delays[0])
+    key = board.key
+    with board.store._write() as emitted_at:
+        db = board.store._db
+        target = dispatch.binding(db, key, emitted_at)
+        assert target is not None
+        offer = recovery.offer(db, key.agent, key.generation, target.channel, target.method, emitted_at)
+        assert offer is not None
+        reservation = recovery.lease(db, key.agent, key.generation, offer, emitted_at, emitted_at + POLICY.grant_lifetime)
+        assert reservation is not None
+        attempt, logical = reservation
+        job = dispatch.issue_grant(db, attempt, target, offer.through, emitted_at, logical)
+        assert dispatch.mark_emitting(db, job, emitted_at)
+    assert board.charged() == 2
+    if read_after_emit:
+        board.clock.advance(1)
+        assert board.page().ids == (question.id,)
+    board.clock.advance(emitted_at + POLICY.grant_lifetime + 1 - board.clock.now())
+    board.restart()
+    board.tick()
+    assert len(board.notices) == 1 and board.charged() == 2, "Restart must not repeat or recharge a possible reminder"
+    board.restart()
+    next_at = emitted_at + POLICY.retry_delays[1] - POLICY.retry_delays[0]
+    board.tick(next_at - 1 - board.clock.now())
+    assert len(board.notices) == 1 and board.charged() == 2
+    board.tick(1)
+    assert len(board.notices) == 2 and board.charged() == 3
+    assert (board.notice_id(board.notices[-1][1]) != logical) == read_after_emit

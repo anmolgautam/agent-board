@@ -642,6 +642,7 @@ V16_TABLES = (
     generation INTEGER NOT NULL,
     reminder_id INTEGER NOT NULL,
     attempt_id INTEGER PRIMARY KEY,
+    read_at REAL CHECK (read_at IS NULL OR typeof(read_at)='real'),
     FOREIGN KEY (agent,generation,reminder_id) REFERENCES wake_reminders(agent,generation,id) ON DELETE CASCADE,
     FOREIGN KEY (agent,generation,attempt_id) REFERENCES wake_dispatch_attempts(agent,generation,id) ON DELETE CASCADE
 )""",

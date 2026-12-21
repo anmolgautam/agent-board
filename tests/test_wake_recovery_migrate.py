@@ -142,7 +142,7 @@ def test_reminders_record_the_exact_send_and_preserve_pass_invariants(tmp_path: 
         with pytest.raises(sqlite3.IntegrityError):
             db.execute("UPDATE wake_reminders SET transport_retries=3 WHERE id=1")
         with pytest.raises(sqlite3.IntegrityError):
-            db.execute("INSERT INTO wake_reminder_sends VALUES ('codex-verified',2,1,2)")
+            db.execute("INSERT INTO wake_reminder_sends(agent,generation,reminder_id,attempt_id) VALUES ('codex-verified',2,1,2)")
         assert db.execute("""SELECT r.id,r.sent_at,r.transport_retries,a.event_id FROM wake_reminder_sends s
                              JOIN wake_reminders r ON r.id=s.reminder_id
                              JOIN wake_dispatch_attempts a ON a.id=s.attempt_id""").fetchall() == [(1, 102, 2, 3)]
@@ -182,7 +182,7 @@ def test_reminder_constraints_and_immediate_rebind_cancellation(tmp_path: Path) 
                       VALUES ('codex-verified',2,3,1,102,222,0,'queued')""")
         # The reminder belongs to generation 2; only the attempt belongs to generation 1.
         with pytest.raises(sqlite3.IntegrityError):
-            db.execute("INSERT INTO wake_reminder_sends VALUES ('codex-verified',2,2,1)")
+            db.execute("INSERT INTO wake_reminder_sends(agent,generation,reminder_id,attempt_id) VALUES ('codex-verified',2,2,1)")
 
 
 def test_charge_requires_matching_source_and_cannot_discard_live_attribution(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Pending wake pages.** Bound chats can revisit unresolved duties behind their forward receipt. Continue with the exact next_after token supplied by the server. A fresh drain resumes from saved positions, including after restart.
+- **Pending wake pages.** Bound chats can revisit unresolved duties behind their forward receipt. Continue with the exact next_after token supplied by the server. A fresh drain resumes from saved positions, including after restart. A matching legacy e-N cursor in a bound chat reads one forward-only page and returns a null continuation. Omit the cursor to start a new drain.
 
 - **Unfinished wake requests.** Approved chats can receive bounded reminders while a duty is still open. A successful pending read leaves the duty open until the agent completes it. The wake status shows permission holds, exhausted retries and stalled work.
 - **Wake delivery limits.** Potentially turn-starting sends share a rolling per-agent budget across restarts and new bindings. A definite pre-emission failure gets at most two transport retries, after 5 and 15 seconds. A send with an unknown outcome follows the slower reminder schedule.

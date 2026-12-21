@@ -268,11 +268,11 @@ def respond_pending(
 class _WakePage:
     held: drains.Reservation
     saved: drains.Positions
-    previous_ceiling: int
+    previous_ceiling: int | None
     positions: drains.Positions
     ceiling: int
     quota: drains.Quota | None
-    observed: tuple[int, int] | None
+    observed: int | None
 
 
 def _wake_positions(db: sqlite3.Connection, binding: drains.Binding) -> tuple[drains.Positions, int]:
@@ -296,6 +296,17 @@ def _wake_rows(store: Store, agent: str, channel: str, ids: list[int], *, bound:
     return rows
 
 
+def _legacy_positions(db: sqlite3.Connection, binding: drains.Binding) -> drains.Positions:
+    # Keep the reservation fence's existing older coordinate untouched. The
+    # legacy compatibility path never consults the independent older pass.
+    row = db.execute(
+        """SELECT coalesce(d.received_event_id,0),coalesce(r.older_after,0) FROM wake_dispatch d
+           LEFT JOIN wake_read_drains r USING(agent,generation) WHERE d.agent=? AND d.generation=?""",
+        (binding.agent, binding.generation),
+    ).fetchone()
+    return drains.Positions(row[0], row[1]) if row else drains.Positions(0, 0)
+
+
 def _bound_wake_page(
     store: Store, binding: drains.Binding, channel: str, cursor: str | None, limit: int,
 ) -> tuple[_WakePage, dict[str, object]]:
@@ -304,18 +315,25 @@ def _bound_wake_page(
         """INSERT INTO wake_dispatch(agent,generation,state) VALUES (?,?,'idle')
            ON CONFLICT(agent,generation) DO NOTHING""", (binding.agent, binding.generation),
     )
+    if cursor is not None and cursor.startswith("e-"):
+        saved = _legacy_positions(db, binding)
+        if not saved.forward or cursor != f"e-{saved.forward}":
+            raise InvalidInput(reason="invalid_cursor")
+        held = drains.reserve(db, store._clock, binding, None, saved)
+        ids = store_actions.wake_duty_ids(db, binding.agent, channel, after=saved.forward, limit=limit)
+        positions = drains.Positions(ids[-1] if ids else saved.forward, saved.older)
+        page = _WakePage(held, saved, None, positions, 0, None,
+                         recovery.read_snapshot(db, binding.agent, binding.generation))
+        return page, {"entries": _wake_rows(store, binding.agent, channel, ids, bound=True), "next_after": None}
     saved, previous_ceiling = _wake_positions(db, binding)
-    legacy = cursor is not None and cursor.startswith("e-")
-    if legacy and (not saved.forward or cursor != f"e-{saved.forward}"):
-        raise InvalidInput(reason="invalid_cursor")
     ceiling = previous_ceiling
     older_start = saved.older
     # The entire older pass has one ceiling. Only a fresh drain can start the
     # next pass; items read in this response never reappear in its continuation.
-    if (cursor is None or legacy) and older_start >= ceiling:
+    if cursor is None and older_start >= ceiling:
         ceiling, older_start = saved.forward, 0
     start = drains.Positions(saved.forward, older_start)
-    held = drains.reserve(db, store._clock, binding, None if legacy else cursor, start)
+    held = drains.reserve(db, store._clock, binding, cursor, start)
 
     def read(after: int, size: int, through: int | None = None) -> list[int]:
         if through is not None and after >= through:
@@ -342,8 +360,14 @@ def _bound_wake_page(
 
 def _settle_wake_page(store: Store, session: Session, channel: str, page: _WakePage, now: float) -> None:
     binding, db = page.held.binding, store._db
-    if (binding_generation(db, session.name, channel, now) != binding.generation
-            or _wake_positions(db, binding) != (page.saved, page.previous_ceiling)):
+    if binding_generation(db, session.name, channel, now) != binding.generation:
+        drains.release(db, page.held)
+        return
+    if page.previous_ceiling is None:
+        positions_match = _legacy_positions(db, binding) == page.saved
+    else:
+        positions_match = _wake_positions(db, binding) == (page.saved, page.previous_ceiling)
+    if not positions_match:
         drains.release(db, page.held)
         return
     drains.settle(db, store._clock, page.held, page.positions, page.quota)

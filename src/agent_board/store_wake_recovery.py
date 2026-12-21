@@ -73,19 +73,26 @@ def watch(
         ),
     ).fetchone()
     if attempt_id is not None:
-        db.execute("INSERT INTO wake_reminder_sends VALUES (?,?,?,?)", (agent, generation, row[0], attempt_id))
+        db.execute("INSERT INTO wake_reminder_sends(agent,generation,reminder_id,attempt_id) VALUES (?,?,?,?)", (agent, generation, row[0], attempt_id))
 
 
-def read_snapshot(db: sqlite3.Connection, agent: str, generation: int) -> tuple[int, int] | None:
-    """Pin the exact delivered reminder visible before writing a pending response."""
+def read_snapshot(db: sqlite3.Connection, agent: str, generation: int) -> int | None:
+    """Pin the latest possible emission visible when the authenticated response starts."""
     row = db.execute(
-        """SELECT id,step FROM wake_reminders WHERE agent=? AND generation=? AND state='sent'""", (agent, generation)
+        """SELECT s.attempt_id FROM wake_reminders r
+           JOIN wake_reminder_sends s ON s.reminder_id=r.id
+           JOIN wake_dispatch_attempts a ON a.id=s.attempt_id
+           LEFT JOIN wake_grants g ON g.agent=s.agent AND g.generation=s.generation AND g.attempt_id=a.id
+           WHERE r.agent=? AND r.generation=? AND r.state IN ('queued','sent')
+             AND (a.state IN ('sent','uncertain','needs_permission') OR g.emitting_at IS NOT NULL)
+           ORDER BY s.attempt_id DESC LIMIT 1""",
+        (agent, generation),
     ).fetchone()
-    return (row[0], row[1]) if row is not None else None
+    return int(row[0]) if row else None
 
 
 def read_completed(
-    db: sqlite3.Connection, agent: str, generation: int, observed: tuple[int, int] | None, now: float
+    db: sqlite3.Connection, agent: str, generation: int, observed: int | None, now: float
 ) -> None:
     """Record this successful bound read without rewriting the receipt watermark."""
     db.execute(
@@ -102,9 +109,18 @@ def read_completed(
     )
     if observed is not None:
         db.execute(
-            """UPDATE wake_reminders SET state='queued' WHERE id=? AND step=?
-                      AND agent=? AND generation=? AND state='sent'""",
-            (*observed, agent, generation),
+            """UPDATE wake_reminder_sends SET read_at=coalesce(read_at,?)
+               WHERE attempt_id=? AND agent=? AND generation=?""",
+            (now, observed, agent, generation),
+        )
+        db.execute(
+            """UPDATE wake_reminders SET state='queued' WHERE agent=? AND generation=? AND state='sent'
+               AND id=(SELECT reminder_id FROM wake_reminder_sends WHERE attempt_id=?)
+               AND NOT EXISTS (SELECT 1 FROM wake_reminder_sends s JOIN wake_dispatch_attempts a ON a.id=s.attempt_id
+                   LEFT JOIN wake_grants g ON g.agent=s.agent AND g.generation=s.generation AND g.attempt_id=a.id
+                   WHERE s.reminder_id=wake_reminders.id AND s.attempt_id>?
+                     AND (a.state IN ('sent','uncertain','needs_permission') OR g.emitting_at IS NOT NULL))""",
+            (agent, generation, observed, observed),
         )
 
 
@@ -195,7 +211,7 @@ def lease(
                 row["step"],
             ),
         ).fetchone()[0]
-    db.execute("INSERT INTO wake_reminder_sends VALUES (?,?,?,?)", (agent, generation, reminder_id, attempt_id))
+    db.execute("INSERT INTO wake_reminder_sends(agent,generation,reminder_id,attempt_id) VALUES (?,?,?,?)", (agent, generation, reminder_id, attempt_id))
     logical = db.execute(
         "SELECT min(attempt_id) FROM wake_reminder_sends WHERE agent=? AND generation=? AND reminder_id=?",
         (agent, generation, reminder_id),
@@ -219,10 +235,13 @@ def send_count(db: sqlite3.Connection, attempt: int, agent: str, generation: int
     return min(eligible, 200) if last == row["event_id"] else 0
 
 
-def settle(db: sqlite3.Connection, attempt: int, channel: str, method: str, outcome: str, now: float) -> None:
+def settle(
+    db: sqlite3.Connection, attempt: int, channel: str, method: str, outcome: str, now: float,
+    *, emitted_at: float | None = None,
+) -> None:
     """Advance the bounded schedule once for a possible emission, preserving its distinct receipt."""
     row = db.execute(
-        """SELECT r.*,a.event_id FROM wake_reminder_sends s JOIN wake_reminders r ON r.id=s.reminder_id
+        """SELECT r.*,a.event_id,s.read_at FROM wake_reminder_sends s JOIN wake_reminders r ON r.id=s.reminder_id
                         JOIN wake_dispatch_attempts a ON a.id=s.attempt_id WHERE s.attempt_id=? AND r.state IN ('queued','sent')""",
         (attempt,),
     ).fetchone()
@@ -234,16 +253,18 @@ def settle(db: sqlite3.Connection, attempt: int, channel: str, method: str, outc
         db.execute("UPDATE wake_reminders SET state='settled',ended_at=? WHERE id=?", (now, row["id"]))
         return
     schedule = delays(method)
+    last_emit = now if emitted_at is None else emitted_at
     step = min(len(schedule), row["step"] + 1)
     next_due = row["baseline_at"] + (schedule[step] if step < len(schedule) else STALL_AFTER)
     if step < len(schedule):
-        next_due = max(next_due, now + schedule[step] - schedule[step - 1])
+        next_due = max(next_due, last_emit + schedule[step] - schedule[step - 1])
     possible = outcome in ("sent", "uncertain", "needs_permission")
     db.execute(
         """UPDATE wake_reminders SET state=?,sent_at=?,step=?,due_at=?,through_event_id=?,open_count=?,
                   transport_retries=CASE WHEN sent_at IS NULL THEN 0 ELSE min(2,transport_retries+1) END
                   WHERE id=?""",
-        ("sent" if possible else "queued", now if possible else None, step, next_due, covered, open_count, row["id"]),
+        ("sent" if possible and row["read_at"] is None else "queued", last_emit if possible else None,
+         step, next_due, covered, open_count, row["id"]),
     )
 
 

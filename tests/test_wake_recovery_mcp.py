@@ -103,3 +103,21 @@ def test_single_oversized_summary_returns_the_fetchable_ref_and_exact_cursor(wak
     assert _received(store, actor) == int(ids[0][2:])
     second = _frame(ctx, {"as": actor, "limit": 1, "after": reply["data"]["next_after"]})
     assert second["ok"] and second["data"]["entries"][0]["id"] == ids[1]
+
+
+@pytest.mark.parametrize("bad_cursor", ["stale", "malformed"])
+def test_cursor_refusal_survives_real_stdio_and_unix_serialization(wake_client, bad_cursor):
+    ctx, actor, ids, store = wake_client
+    args = {"as": actor, "limit": 1}
+    first = _frame(ctx, args)
+    if bad_cursor == "stale":
+        cursor = first["data"]["next_after"]
+        second = _frame(ctx, {**args, "after": cursor})
+        assert second["ok"]
+    else:
+        cursor = "invalid-private-test-value"
+    before = _received(store, actor)
+    refusal = _frame(ctx, {**args, "after": cursor})
+    assert (refusal["error"], refusal["reason"]) == ("invalid_input", "invalid_cursor")
+    assert cursor not in json.dumps(refusal)
+    assert _received(store, actor) == before

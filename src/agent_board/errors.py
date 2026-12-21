@@ -7,7 +7,7 @@ from typing import Any
 
 
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
-    "invalid_input": ("vague_name", "connection_unknown", "op_key_reused", "op_key_with_attachments"),
+    "invalid_input": ("invalid_cursor", "vague_name", "connection_unknown", "op_key_reused", "op_key_with_attachments"),
     "busy": ("limit_reached",),
     "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned"),
     "session_replaced": ("rotated",),
@@ -21,6 +21,10 @@ _ERROR_REASONS: dict[str, tuple[str, ...]] = {
 # reason can never carry a secret, a token, private text or another owner's data.
 _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
     "invalid_input": {
+        "invalid_cursor": (
+            "This continuation is invalid for the current wake binding and position.",
+            "Restart the pending read without a cursor.",
+        ),
         "signoff_commit_mismatch": (
             "The owner decision does not sign this exact commit.",
             "Use the full signed SHA or ask the owner about the intended commit.",

@@ -442,7 +442,11 @@ def recover(db: sqlite3.Connection, now: float, *, startup: bool = True) -> None
         before_emission = row["grant_id"] is not None and row["emitting_at"] is None
         if row["grant_id"] is not None:
             db.execute("DELETE FROM wake_grants WHERE id=?", (row["grant_id"],))
-        _finish(db, row["id"], key, row["event_id"], "cancelled" if before_emission else "uncertain", now)
+        settled = _finish(db, row["id"], key, row["event_id"], "cancelled" if before_emission else "uncertain", now)
+        if settled and row["emitting_at"] is not None and (target := binding(db, key, now)) is not None:
+            # An interrupted reminder consumes its step once at the original
+            # possible emission time, just as a completed host call would.
+            recovery.settle(db, row["id"], target.channel, target.method, "uncertain", now, emitted_at=row["emitting_at"])
         if before_emission:
             db.execute(
                 """UPDATE wake_dispatch SET retry_at=? WHERE agent=? AND generation=? AND state='queued'""",

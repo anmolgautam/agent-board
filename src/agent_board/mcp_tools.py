@@ -187,7 +187,10 @@ def _wake_pending(ctx: ToolContext, binding: Binding, args: _Row, budget: int) -
     size = min(_limit(args, _WAKE_PAGE_SIZE), max(1, (budget - _WAKE_ENVELOPE_BYTES) // _WAKE_ROW_BYTES))
     fields: _Row = {"mode": "wake", "limit": size}
     if "after" in args:
-        fields["after"] = _id(args["after"], _WAKE_CURSOR)
+        cursor = args["after"]
+        if not isinstance(cursor, str) or not _WAKE_CURSOR.fullmatch(cursor):
+            raise InvalidInput(reason="invalid_cursor")
+        fields["after"] = cursor
     reply = ctx.client.request(binding.session, "GET", "/pending", fields)
     rows = _rows(reply.get("entries"))
     if len(rows) > size:

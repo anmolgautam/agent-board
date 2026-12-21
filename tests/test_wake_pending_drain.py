@@ -468,3 +468,32 @@ def test_generation_change_during_older_only_write_discards_its_continuation_and
     assert store._db.execute("SELECT count(*) FROM wake_older_pass").fetchone()[0] == 0
     assert store._db.execute("SELECT continuation_id FROM wake_read_drains").fetchone()[0] is None
     assert store._db.execute("SELECT received_at FROM wake_dispatch").fetchone()[0] == initial_read
+
+
+@pytest.mark.parametrize("existing_older", [False, True])
+def test_bound_legacy_cursor_never_inspects_or_advances_older_pass(board, existing_older):
+    from agent_board import store_wake_dispatch
+
+    store = board.store
+    session, ids = _setup(board)
+    db = store._db
+    with store._write() as now:
+        assert store_wake_dispatch.receipt(db, session.name, session.handle, ids[0], now)
+        if existing_older:
+            db.execute("INSERT INTO wake_older_pass VALUES (?,1,NULL,?)", (session.name, ids[0]))
+    before = db.execute("SELECT * FROM wake_older_pass").fetchall()
+    seen, queries = [], []
+    db.set_trace_callback(queries.append)
+    try:
+        def send(page):
+            seen.append(page)
+            return True
+
+        server_wait.drain_pending(store, session, {"mode": "wake", "limit": "1", "after": f"e-{ids[0]}"}, send)
+    finally:
+        db.set_trace_callback(None)
+    assert [row["id"] for row in seen[0]["entries"]] == [f"e-{ids[1]}"]
+    assert seen[0]["next_after"] is None
+    assert not any("wake_older_pass" in query.lower() for query in queries)
+    assert db.execute("SELECT * FROM wake_older_pass").fetchall() == before
+    assert db.execute("SELECT received_event_id FROM wake_dispatch").fetchone()[0] == ids[1]
