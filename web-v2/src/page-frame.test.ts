@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DESKTOP_QUERY, PHONE_QUERY } from "./app/use-narrow";
+import { DESKTOP_MIN, DESKTOP_QUERY, PHONE_QUERY } from "./app/use-narrow";
 
 const read = (path: string): string => readFileSync(join("src", path), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const styles = read("styles.css");
@@ -124,6 +124,12 @@ describe("one shell switch", () => {
   it("exports the 1023/1024 px switch once", () => {
     expect(PHONE_QUERY).toBe("(max-width: 1023px)");
     expect(DESKTOP_QUERY).toBe("(min-width: 1024px)");
+  });
+
+  it("derives both queries from one breakpoint number", () => {
+    expect(DESKTOP_MIN).toBe(1024);
+    const source = readFileSync(join("src", "app/use-narrow.ts"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(source.match(/\b\d{3,4}\b/g)).toEqual(["1024"]);
   });
 
   it("has no other copy of the switch in script", () => {
