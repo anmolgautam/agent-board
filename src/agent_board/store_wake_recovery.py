@@ -147,6 +147,7 @@ def _release_untracked_send(db: sqlite3.Connection, agent: str, generation: int,
            AND state='sent' AND notified_event_id IS NOT NULL""", (agent, generation),
     ).fetchone()
     if sent is not None:
+        # store_actions imports this module. Keep the import local until the duty query moves below both.
         from .store_actions import wake_duty_ids
 
         first = wake_duty_ids(db, agent, channel, after=0, limit=1)
