@@ -312,7 +312,9 @@ def test_settle_with_a_replaced_reservation_is_refused(db: sqlite3.Connection) -
     assert _positions(db) == MOVED
 
 
-@pytest.mark.parametrize("change", ["fence=fence+1", "forward_after=forward_after+1", "older_after=older_after+1"])
+@pytest.mark.parametrize(
+    "change", ["fence=fence+1", "forward_after=forward_after+1", "older_after=older_after+1", "pending_id='rd.'||hex(randomblob(12))"],
+)
 def test_settle_compares_fence_and_prior_positions(db: sqlite3.Connection, change: str) -> None:
     # Only this module writes the row, so model another writer moving it under a live reservation.
     held = _reserve(db, 100)
@@ -373,13 +375,63 @@ def test_release_of_a_replaced_reservation_leaves_the_new_holder(db: sqlite3.Con
     assert _settle(db, 131, second, MOVED, None) is None
 
 
+# --- the next continuation is known before the page is written ----------------------------------
+
+
+def test_next_token_is_issued_before_the_write_and_installed_by_settle(db: sqlite3.Connection) -> None:
+    held = _reserve(db, 100)
+    next_after = held.next_token
+    assert drains.is_continuation(next_after)
+    assert _settle(db, 101, held, MOVED, Quota(3, 100, 50)) == next_after
+    resumed = _reserve(db, 102, next_after, saved=MOVED)
+    assert (resumed.positions, resumed.quota) == (MOVED, Quota(3, 100, 50))
+    assert resumed.next_token not in (next_after, held.next_token)
+
+
+def test_pending_token_is_refused_as_invalid_cursor_while_the_write_is_in_flight(db: sqlite3.Connection) -> None:
+    token = _token(db)
+    held = _reserve(db, 110, token)
+    error = _refusal(lambda: _reserve(db, 111, held.next_token))
+    assert type(error) is InvalidInput and error.details == {"reason": "invalid_cursor"}
+
+
+def test_failed_write_keeps_the_old_token_and_never_accepts_the_pending_one(db: sqlite3.Connection) -> None:
+    token = _token(db)
+    held = _reserve(db, 110, token)
+    assert _release(db, held)
+    error = _refusal(lambda: _reserve(db, 111, held.next_token))
+    assert error.details == {"reason": "invalid_cursor"}
+    again = _reserve(db, 112, token)
+    assert (again.positions, again.quota) == (START, Quota(3, 100, 50))
+    assert _row(db) is not None and _row(db)[0] == token  # type: ignore[index]
+
+
+def test_turn_end_installs_no_token_and_the_pending_one_stays_unusable(db: sqlite3.Connection) -> None:
+    token = _token(db)
+    held = _reserve(db, 110, token)
+    assert _settle(db, 111, held, MOVED, None) is None
+    for cursor in (token, held.next_token):
+        assert _refusal(lambda cursor=cursor: _reserve(db, 112, cursor, saved=MOVED)).details == {"reason": "invalid_cursor"}
+
+
+def test_slow_holders_pending_token_is_never_usable(db: sqlite3.Connection) -> None:
+    token = _token(db)
+    slow = _reserve(db, 110, token)
+    assert _refusal(lambda: _settle(db, 110 + SECONDS, slow, MOVED, Quota(2, 50, 50))).details == {"reason": "reservation_lost"}
+    assert _refusal(lambda: _reserve(db, 131, slow.next_token)).details == {"reason": "invalid_cursor"}
+    fast = _reserve(db, 131, token)
+    assert _settle(db, 132, fast, MOVED, Quota(2, 50, 50)) == fast.next_token
+    assert _refusal(lambda: _reserve(db, 133, slow.next_token, saved=MOVED)).details == {"reason": "invalid_cursor"}
+    assert _reserve(db, 134, fast.next_token, saved=MOVED).positions == MOVED
+
+
 # --- schema ----------------------------------------------------------------------------------
 
 
 _GOOD = {
     "agent": AGENT, "generation": 2, "continuation_id": "rd." + "A" * 24, "expected_group": "forward",
     "forward_after": 1, "older_after": 1, "pages_left": 3, "forward_left": 100, "older_left": 50,
-    "reservation_id": None, "reserved_until": None, "fence": 1,
+    "reservation_id": None, "reserved_until": None, "pending_id": None, "fence": 1,
 }
 
 
@@ -396,6 +448,8 @@ def _insert(db: sqlite3.Connection, **changes: object) -> None:
         {"expected_group": "sideways"}, {"forward_after": -1}, {"older_after": "x"}, {"pages_left": 4},
         {"pages_left": 0}, {"continuation_id": None}, {"forward_left": 0, "older_left": 0}, {"forward_left": 151},
         {"older_left": 201}, {"reservation_id": "B" * 24}, {"reserved_until": 120.0},
+        {"reservation_id": "B" * 24, "reserved_until": 120.0}, {"pending_id": "rd." + "D" * 24},
+        {"reservation_id": "B" * 24, "reserved_until": 120.0, "pending_id": "short"},
         {"fence": -1}, {"generation": 3}, {"continuation_id": "short"},
     ],
 )
@@ -407,7 +461,7 @@ def test_schema_checks_refuse_inconsistent_rows(db: sqlite3.Connection, changes:
 def test_schema_accepts_a_consistent_row_and_cascades_with_the_binding(db: sqlite3.Connection) -> None:
     _insert(db)
     _insert(db, agent=OTHER, generation=1, continuation_id=None, pages_left=0, forward_left=0, older_left=0,
-            reservation_id="C" * 24, reserved_until=120.0)
+            reservation_id="C" * 24, reserved_until=120.0, pending_id="rd." + "E" * 24)
     with pytest.raises(sqlite3.IntegrityError):
         _insert(db, agent=OTHER, generation=1)
     db.execute("DELETE FROM wake_dispatch WHERE agent=? AND generation=2", (AGENT,))
@@ -443,14 +497,14 @@ def test_refusals_and_logs_carry_codes_only(db: sqlite3.Connection, caplog: pyte
     ]
     fresh = _reserve(db, 150, token)
     errors.append(_refusal(lambda: _settle(db, 151, fresh, Positions(0, 0), None)))
-    secrets_seen = (token, token[3:], held.reservation_id, fresh.reservation_id, AGENT)
+    secrets_seen = (token, token[3:], held.reservation_id, fresh.reservation_id, held.next_token, fresh.next_token, AGENT)
     numbers = tuple(str(value) for value in (START.forward, START.older, MOVED.forward, MOVED.older))
     for error in errors:
         texts = (str(error), repr(error), repr(error.details), repr(error.args))
         for text in texts:
             for value in (*secrets_seen, *numbers):
                 assert value not in text, (error.code, text)
-    assert held.reservation_id not in repr(held)
+    assert held.reservation_id not in repr(held) and held.next_token not in repr(held)
     logged = caplog.text
     for value in (*secrets_seen, *numbers):
         assert value not in logged
@@ -576,7 +630,9 @@ def test_holder_killed_mid_write_leaves_positions_and_expires(
 ) -> None:
     token = _token(db)
     holder, = actors(1)
-    assert holder.call("reserve", 110, token)[0] == "ok"
+    reserved = holder.call("reserve", 110, token)
+    assert reserved[0] == "ok"
+    pending = reserved[1].next_token
     assert holder.call("hang", 111, MOVED, Quota(2, 50, 50)) == ("written", None)
     holder.process.kill()
     holder.process.join(30)
@@ -585,6 +641,9 @@ def test_holder_killed_mid_write_leaves_positions_and_expires(
     assert row is not None and row[0] == token and _positions(db) == START and row[7] is not None
     error = _refusal(lambda: _reserve(db, 110 + SECONDS - 0.001, token))
     assert error.code == "busy"
+    error = _refusal(lambda: _reserve(db, 110 + SECONDS, pending))
+    assert error.details == {"reason": "invalid_cursor"}
     reclaimed = _reserve(db, 110 + SECONDS, token)
     assert (reclaimed.positions, reclaimed.quota) == (START, Quota(3, 100, 50))
-    assert _settle(db, 131, reclaimed, MOVED, Quota(2, 50, 50)) is not None
+    assert _settle(db, 131, reclaimed, MOVED, Quota(2, 50, 50)) == reclaimed.next_token
+    assert _refusal(lambda: _reserve(db, 132, pending, saved=MOVED)).details == {"reason": "invalid_cursor"}

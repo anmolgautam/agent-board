@@ -3,10 +3,11 @@
 A bound wake read drains duties in turns of at most four pages. Each binding (agent and
 generation) has one ``wake_read_drains`` row holding the current opaque continuation, the
 forward and older positions it continues from, and what is left of the turn. A reader first
-reserves the row, writes one page, then settles (saving the new positions and issuing a
-replacement continuation) or releases (leaving the positions as they were). The reservation
-id, its expiry and a fence counter make a late or crashed holder harmless: its settle is
-refused and the positions it never committed stay as they were.
+reserves the row and receives the next continuation up front, writes one page carrying it, then
+settles (saving the new positions and installing that continuation) or releases (leaving the
+positions and the current continuation as they were). The reservation id, its expiry and a
+fence counter make a late or crashed holder harmless: its settle is refused, the positions it
+never committed stay as they were, and its pending continuation is never accepted.
 
 Every function runs under the caller's ``BEGIN IMMEDIATE`` write (``Store._write`` or
 ``immediate()``), so the caller can commit its own receipt and older-pass rows in the same
@@ -57,16 +58,19 @@ WAKE_READ_DRAINS_DDL = (
     reservation_id TEXT CHECK (reservation_id IS NULL
         OR (typeof(reservation_id)='text' AND length(reservation_id) BETWEEN 24 AND 48)),
     reserved_until REAL CHECK (reserved_until IS NULL OR (typeof(reserved_until)='real' AND reserved_until>=0)),
+    pending_id TEXT CHECK (pending_id IS NULL OR (typeof(pending_id)='text' AND length(pending_id) BETWEEN 27 AND 51)),
     fence INTEGER NOT NULL CHECK (typeof(fence)='integer' AND fence>=0),
     PRIMARY KEY (agent,generation),
     CHECK ((continuation_id IS NULL) = (pages_left=0)),
     CHECK (pages_left=0 OR forward_left+older_left>0),
     CHECK (forward_left+older_left <= {PAGE_SIZE} * pages_left),
     CHECK ((reservation_id IS NULL) = (reserved_until IS NULL)),
+    CHECK ((reservation_id IS NULL) = (pending_id IS NULL)),
     FOREIGN KEY (agent,generation) REFERENCES wake_dispatch(agent,generation) ON DELETE CASCADE
 )""",
     "CREATE UNIQUE INDEX wake_read_drains_continuation ON wake_read_drains(continuation_id) WHERE continuation_id IS NOT NULL",
     "CREATE UNIQUE INDEX wake_read_drains_reservation ON wake_read_drains(reservation_id) WHERE reservation_id IS NOT NULL",
+    "CREATE UNIQUE INDEX wake_read_drains_pending ON wake_read_drains(pending_id) WHERE pending_id IS NOT NULL",
 )
 
 
@@ -109,10 +113,15 @@ class Split:
 
 @dataclass(frozen=True, slots=True)
 class Reservation:
-    """A fenced right to write one page, then settle or release it."""
+    """A fenced right to write one page, then settle or release it.
+
+    ``next_token`` is the continuation to put in the page's ``next_after`` when the turn goes on.
+    It is pending until ``settle`` installs it; release or expiry discards it unused.
+    """
 
     binding: Binding
     reservation_id: str = field(repr=False)
+    next_token: str = field(repr=False)
     fence: int
     expires_at: float
     group: Group
@@ -169,8 +178,10 @@ def reserve(
 
     ``saved`` holds the durable positions the caller read in the same write. With no cursor a new
     drain starts from them and any earlier continuation is retired. A cursor must be the binding's
-    current continuation, and its positions must still equal ``saved``. Raises ``Busy`` while another
-    reservation is live and ``InvalidInput`` (reason ``invalid_cursor``) for any other cursor.
+    current continuation, and its positions must still equal ``saved``. Any other cursor, including a
+    pending ``next_token`` not yet settled, raises ``InvalidInput`` (reason ``invalid_cursor``). Otherwise
+    ``Busy`` is raised while another reservation is live. The returned reservation carries the
+    ``next_token`` the caller writes as ``next_after`` before settling.
     """
     _require_write(db)
     _check_positions(saved)
@@ -184,31 +195,35 @@ def reserve(
                   reservation_id,reserved_until,fence FROM wake_read_drains WHERE agent=? AND generation=?""",
         (binding.agent, binding.generation),
     ).fetchone()
+    # Only the installed continuation is accepted; a pending one is refused even while its write is in flight.
+    if cursor is not None and (
+        row is None or row[0] is None or not secrets.compare_digest(row[0], cursor) or Positions(row[2], row[3]) != saved
+    ):
+        raise _invalid_cursor()
     if row is not None and row[7] is not None and row[8] > now:
         _log.info("wake_read_busy")
         raise Busy("A wake read is already in progress")
     held = Reservation(
-        binding, secrets.token_urlsafe(_TOKEN_BYTES), (row[9] if row is not None else 0) + 1,
+        binding, secrets.token_urlsafe(_TOKEN_BYTES), _new_continuation(), (row[9] if row is not None else 0) + 1,
         now + seconds, "forward", saved, FRESH_QUOTA,
     )
     if cursor is None:
         _start(db, held)
         return held
-    if row is None or row[0] is None or not secrets.compare_digest(row[0], cursor) or Positions(row[2], row[3]) != saved:
-        raise _invalid_cursor()
     db.execute(
-        "UPDATE wake_read_drains SET reservation_id=?,reserved_until=?,fence=? WHERE agent=? AND generation=?",
-        (held.reservation_id, held.expires_at, held.fence, binding.agent, binding.generation),
+        "UPDATE wake_read_drains SET reservation_id=?,reserved_until=?,pending_id=?,fence=? WHERE agent=? AND generation=?",
+        (held.reservation_id, held.expires_at, held.next_token, held.fence, binding.agent, binding.generation),
     )
     return replace(held, group=row[1], quota=Quota(row[4], row[5], row[6]))
 
 
 def settle(db: sqlite3.Connection, clock: Clock, held: Reservation, positions: Positions, quota: Quota | None) -> str | None:
-    """Save a written page's positions and return the replacement continuation, or None when the turn is over.
+    """Save a written page's positions and install ``held.next_token``, or no token when the turn is over.
 
-    Runs under the caller's ``BEGIN IMMEDIATE`` write. The reservation id, fence and prior positions
-    must still match and the reservation must be live; otherwise ``Busy`` (reason ``reservation_lost``)
-    is raised and nothing changes.
+    Returns the installed continuation (the one the page already carried) or None. Runs under the caller's
+    ``BEGIN IMMEDIATE`` write. The reservation id, its pending token, fence and prior positions must still
+    match and the reservation must be live; otherwise ``Busy`` (reason ``reservation_lost``) is raised and
+    nothing changes.
     """
     _require_write(db)
     _check_positions(positions)
@@ -216,16 +231,16 @@ def settle(db: sqlite3.Connection, clock: Clock, held: Reservation, positions: P
         raise InvalidInput(reason="invalid_position")
     if quota is not None:
         _check_quota(quota, max_pages=held.quota.pages - 1)
-    token = _PREFIX + secrets.token_urlsafe(_TOKEN_BYTES) if quota is not None else None
+    token = held.next_token if quota is not None else None
     left = quota if quota is not None else Quota(0, 0, 0)
     group: Group = "forward" if left.forward > 0 else "older"
     updated = db.execute(
         """UPDATE wake_read_drains SET continuation_id=?,expected_group=?,forward_after=?,older_after=?,
-                  pages_left=?,forward_left=?,older_left=?,reservation_id=NULL,reserved_until=NULL
-           WHERE agent=? AND generation=? AND reservation_id=? AND fence=? AND reserved_until>?
+                  pages_left=?,forward_left=?,older_left=?,reservation_id=NULL,reserved_until=NULL,pending_id=NULL
+           WHERE agent=? AND generation=? AND reservation_id=? AND pending_id=? AND fence=? AND reserved_until>?
              AND forward_after=? AND older_after=?""",
         (token, group, positions.forward, positions.older, left.pages, left.forward, left.older,
-         held.binding.agent, held.binding.generation, held.reservation_id, held.fence, clock.now(),
+         held.binding.agent, held.binding.generation, held.reservation_id, held.next_token, held.fence, clock.now(),
          held.positions.forward, held.positions.older),
     ).rowcount
     if updated != 1:
@@ -235,10 +250,10 @@ def settle(db: sqlite3.Connection, clock: Clock, held: Reservation, positions: P
 
 
 def release(db: sqlite3.Connection, held: Reservation) -> bool:
-    """Drop a reservation after a failed page write; positions and continuation stay as they were."""
+    """Drop a reservation and its pending token after a failed page write; positions and continuation stay."""
     _require_write(db)
     released = db.execute(
-        """UPDATE wake_read_drains SET reservation_id=NULL,reserved_until=NULL
+        """UPDATE wake_read_drains SET reservation_id=NULL,reserved_until=NULL,pending_id=NULL
            WHERE agent=? AND generation=? AND reservation_id=? AND fence=?""",
         (held.binding.agent, held.binding.generation, held.reservation_id, held.fence),
     ).rowcount == 1
@@ -251,15 +266,19 @@ def _start(db: sqlite3.Connection, held: Reservation) -> None:
     """Begin a new drain: retire the old continuation and reserve from the saved positions."""
     db.execute(
         """INSERT INTO wake_read_drains(agent,generation,continuation_id,expected_group,forward_after,older_after,
-                  pages_left,forward_left,older_left,reservation_id,reserved_until,fence)
-           VALUES (?,?,NULL,'forward',?,?,0,0,0,?,?,?)
+                  pages_left,forward_left,older_left,reservation_id,reserved_until,pending_id,fence)
+           VALUES (?,?,NULL,'forward',?,?,0,0,0,?,?,?,?)
            ON CONFLICT(agent,generation) DO UPDATE SET continuation_id=NULL,expected_group='forward',
                   forward_after=excluded.forward_after,older_after=excluded.older_after,pages_left=0,forward_left=0,
                   older_left=0,reservation_id=excluded.reservation_id,reserved_until=excluded.reserved_until,
-                  fence=excluded.fence""",
+                  pending_id=excluded.pending_id,fence=excluded.fence""",
         (held.binding.agent, held.binding.generation, held.positions.forward, held.positions.older,
-         held.reservation_id, held.expires_at, held.fence),
+         held.reservation_id, held.expires_at, held.next_token, held.fence),
     )
+
+
+def _new_continuation() -> str:
+    return _PREFIX + secrets.token_urlsafe(_TOKEN_BYTES)
 
 
 def _require_write(db: sqlite3.Connection) -> None:
