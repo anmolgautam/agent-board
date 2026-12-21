@@ -504,3 +504,49 @@ def test_duty_resolved_during_initial_host_call_releases_the_forward_gate(wake_r
     board.tick(dispatch.COALESCE_SECONDS)
     assert [job.event_id for _, job, _ in board.notices] == [int(event.id[2:]) for event in (original, later)]
     assert board.receipt_mark() is None
+
+
+def _sent_range(board: RecoveryBoard) -> tuple[str, int]:
+    with board.store._read():
+        return tuple(board.store._db.execute(
+            "SELECT state,notified_event_id FROM wake_dispatch WHERE agent=?", (board.window.name,),
+        ).fetchone())
+
+
+@pytest.mark.parametrize("wake_recovery", ["claude_channel", "codex_queue"], indirect=True)
+def test_partially_resolved_advertised_range_remains_sent(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    first, second = board.questions(2)
+    board.tick(dispatch.COALESCE_SECONDS)
+    board.resolve(first)
+    assert _sent_range(board) == ("sent", int(second.id[2:]))
+    assert [row[0] for row in live_reminders(board)] == [int(second.id[2:])]
+    assert board.receipt_mark() is None
+
+
+@pytest.mark.parametrize("wake_recovery", ["claude_channel", "codex_queue"], indirect=True)
+def test_new_duty_already_waiting_at_resolution_gets_a_forward_notice(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    (original,) = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    start = board.clock.now()
+    board.clock.advance(8)
+    (waiting,) = board.questions(1)
+    board.clock.advance(2)
+    board.resolve(original)
+    board.tick()
+    assert notices(board, start) == [(0, int(original.id[2:]), 1, False), (10, int(waiting.id[2:]), 1, False)]
+    assert board.receipt_mark() is None
+
+
+@pytest.mark.parametrize("wake_recovery", ["claude_channel", "codex_queue"], indirect=True)
+def test_resolving_an_older_reminder_preserves_a_newer_sent_range(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    (original,) = board.read_initial()
+    (newer,) = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert [job.event_id for _, job, _ in board.notices] == [int(event.id[2:]) for event in (original, newer)]
+    assert [row[0] for row in live_reminders(board)] == [int(original.id[2:])]
+    board.resolve(original)
+    assert _sent_range(board) == ("sent", int(newer.id[2:]))
+    assert board.receipt_mark() == int(original.id[2:])

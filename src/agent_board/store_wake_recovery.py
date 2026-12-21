@@ -42,8 +42,8 @@ def delays(method: str) -> tuple[float, ...]:
 
 def release_resolved_send(db: sqlite3.Connection, agent: str, generation: int, through: int, now: float) -> None:
     """Release only the still-sent forward range whose last eligible duty has resolved."""
-    # The dispatch module imports this recovery module; use its canonical
-    # forward coalescing interval only when releasing an unconfirmed send.
+    # store_wake_dispatch imports store_wake_recovery. Keep this import local
+    # until the shared coalescing policy moves below both modules.
     from .store_wake_dispatch import COALESCE_SECONDS
 
     db.execute(

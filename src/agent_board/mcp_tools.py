@@ -73,7 +73,7 @@ _TOOLS = {
         ("as",), ("limit", "after"),
     ),
     "board_pending": _Tool(
-        "Read actionable work after a wake notice. Follow next_after until drained. "
+        "Read actionable work after a wake notice. Follow next_after until it is null. "
         "A verified binding receives a delivery receipt. Work and acknowledgments remain due.",
         ("as",), ("limit", "after"), default_limit=_WAKE_PAGE_SIZE,
     ),

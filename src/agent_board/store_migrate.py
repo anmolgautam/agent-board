@@ -81,7 +81,7 @@ def _counts(db: sqlite3.Connection, version: int) -> dict[str, int]:
     if version >= 15:
         tables += ("wake_dispatch", "wake_dispatch_attempts", "wake_dispatch_pauses")
     if version >= 16:
-        tables += ("wake_reminders", "wake_older_pass", "wake_budget_charges", "wake_grants", "wake_reminder_sends")
+        tables += ("wake_reminders", "wake_older_pass", "wake_budget_charges", "wake_grants", "wake_reminder_sends", "wake_read_drains")
     return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
 
 

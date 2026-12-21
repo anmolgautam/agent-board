@@ -137,3 +137,28 @@ def test_cli_and_stdio_give_the_same_restart_instruction_for_a_stale_cursor(wake
     hint = fix_line(exc.value, None)
     assert hint and "Restart the pending read without a cursor." in hint
     assert refusal["fix"] == hint and cursor not in hint
+
+
+def test_unbound_reader_rejects_an_opaque_cursor_with_its_public_reason(wake_client):
+    ctx, actor, _, store = wake_client
+    cursor = _frame(ctx, {"as": actor, "limit": 1})["data"]["next_after"]
+    unbound = store.join("unbound-reader", "codex", channels=[CHANNEL])
+    ctx.bindings[unbound.name] = Binding(unbound, "codex", "builder", (CHANNEL,), None)
+    reply = _frame(ctx, {"as": unbound.name, "after": cursor})
+    assert (reply["error"], reply["reason"]) == ("invalid_input", "invalid_cursor")
+
+
+def test_mcp_rejects_server_rows_beyond_the_requested_limit(wake_client, monkeypatch):
+    from agent_board.client import InvalidResponse
+
+    ctx, actor, _, _ = wake_client
+    request = ctx.client.request
+
+    def overlong(session, method, path, fields):
+        reply = request(session, method, path, fields)
+        assert len(reply["entries"]) == fields["limit"] == 1
+        return {**reply, "entries": reply["entries"] * 2}
+
+    monkeypatch.setattr(ctx.client, "request", overlong)
+    with pytest.raises(InvalidResponse):
+        mcp_tools._wake_pending(ctx, ctx.bindings[actor], {"limit": 1}, 8192)
