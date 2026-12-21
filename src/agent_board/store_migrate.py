@@ -23,6 +23,7 @@ from .store_schema import (
     PROVENANCE_COLUMNS,
     V14_TABLES,
     V15_TABLES,
+    V16_TABLES,
     QUESTION_TABLE,
     SCHEMA,
     SCHEMA_VERSION,
@@ -79,6 +80,8 @@ def _counts(db: sqlite3.Connection, version: int) -> dict[str, int]:
         tables += ("connections", "op_keys")
     if version >= 15:
         tables += ("wake_dispatch", "wake_dispatch_attempts", "wake_dispatch_pauses")
+    if version >= 16:
+        tables += ("wake_reminders", "wake_older_pass", "wake_budget_charges", "wake_grants")
     return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
 
 
@@ -490,8 +493,30 @@ def _v14_to_v15(db: sqlite3.Connection, now: float) -> None:
     _verify_v15_schema(db)
 
 
+def _verify_v16_schema(db: sqlite3.Connection) -> None:
+    for statement in V16_TABLES:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE sql=?", (statement,)).fetchone():
+            raise MigrationFailed(stage="v16_schema")
+
+
+def _v15_to_v16(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, V16_TABLES)
+    _verify_v16_schema(db)
+    # Preserve recent possible emissions in the rolling budget, even across binding changes.
+    cutoff = now - 86400
+    db.execute(
+        """INSERT INTO wake_budget_charges(agent,at)
+           SELECT agent,at FROM wake_dispatch_attempts
+           WHERE at>? AND state IN ('sent','uncertain','needs_permission','dispatching')
+           UNION ALL
+           SELECT agent,at FROM wake_attempts
+           WHERE at>? AND state IN ('sent','timeout','ambiguous','dispatching')""",
+        (cutoff, cutoff),
+    )
+
+
 _STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11,
-          11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14, 14: _v14_to_v15}
+          11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14, 14: _v14_to_v15, 15: _v15_to_v16}
 
 
 def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
@@ -591,6 +616,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                     _verify_v14_schema(db)
                 if SCHEMA_VERSION >= 15:
                     _verify_v15_schema(db)
+                if SCHEMA_VERSION >= 16:
+                    _verify_v16_schema(db)
                 if SCHEMA_VERSION >= 11:
                     store_directed_index.verify(db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")

@@ -69,7 +69,7 @@ def test_v15_preserves_legacy_wake_targets_and_history(tmp_path: Path) -> None:
 
         store_migrate.initialize(db, path, 101)
         store_migrate.initialize(new, fresh, 101)
-        assert db.execute("PRAGMA user_version").fetchone() == (15,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         schema = "SELECT type,name,sql FROM sqlite_schema ORDER BY type,name"
         assert db.execute(schema).fetchall() == new.execute(schema).fetchall()
         assert db.execute(f"SELECT {_LEGACY_COLUMNS} FROM wake_targets ORDER BY agent").fetchall() == legacy
@@ -302,4 +302,4 @@ def test_failed_v15_migration_rolls_back_all_wake_ddl_and_can_retry(
         assert db.execute("SELECT count(*) FROM wake_targets").fetchone() == (len(_LEGACY_STATES),)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         store_migrate.initialize(db, path, 102)
-        assert db.execute("PRAGMA user_version").fetchone() == (15,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)

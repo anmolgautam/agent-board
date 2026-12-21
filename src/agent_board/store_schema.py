@@ -3,7 +3,7 @@
 from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -566,4 +566,54 @@ V15_TABLES = (
 )""",
 )
 
-SCHEMA = (*SCHEMA_V14, *CHANNEL_V15_COLUMNS, *WAKE_TARGET_V15_COLUMNS, *V15_TABLES)
+SCHEMA_V15 = (*SCHEMA_V14, *CHANNEL_V15_COLUMNS, *WAKE_TARGET_V15_COLUMNS, *V15_TABLES)
+
+V16_TABLES = (
+    """CREATE TABLE wake_reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    through_event_id INTEGER NOT NULL REFERENCES events(id),
+    open_count INTEGER NOT NULL CHECK (typeof(open_count)='integer' AND open_count>0),
+    baseline_at REAL NOT NULL,
+    due_at REAL NOT NULL,
+    step INTEGER NOT NULL CHECK (typeof(step)='integer' AND step BETWEEN 0 AND 3),
+    state TEXT NOT NULL CHECK (state IN ('queued','sent','settled','cancelled')),
+    FOREIGN KEY (agent,generation) REFERENCES wake_dispatch(agent,generation) ON DELETE CASCADE
+)""",
+    "CREATE INDEX wake_reminders_due ON wake_reminders(state,due_at)",
+    "CREATE UNIQUE INDEX wake_reminders_active ON wake_reminders(agent,generation) WHERE state IN ('queued','sent')",
+    """CREATE TABLE wake_older_pass (
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    after_event_id INTEGER REFERENCES events(id),
+    through_event_id INTEGER NOT NULL REFERENCES events(id),
+    PRIMARY KEY (agent,generation),
+    CHECK (after_event_id IS NULL OR after_event_id <= through_event_id),
+    FOREIGN KEY (agent,generation) REFERENCES wake_dispatch(agent,generation) ON DELETE CASCADE
+)""",
+    # Charges belong to the agent even after the binding and its attempt history are removed.
+    """CREATE TABLE wake_budget_charges (
+    id INTEGER PRIMARY KEY,
+    agent TEXT NOT NULL REFERENCES agents(name),
+    at REAL NOT NULL
+)""",
+    "CREATE INDEX wake_budget_by_agent ON wake_budget_charges(agent,at)",
+    "CREATE INDEX wake_budget_by_age ON wake_budget_charges(at)",
+    # The composite foreign key fences the grant to the attempt's exact binding.
+    "CREATE UNIQUE INDEX wake_attempt_binding_key ON wake_dispatch_attempts(agent,generation,id)",
+    """CREATE TABLE wake_grants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    attempt_id INTEGER NOT NULL,
+    granted_at REAL NOT NULL CHECK (typeof(granted_at)='real'),
+    expires_at REAL NOT NULL CHECK (expires_at > granted_at AND expires_at <= granted_at + 20),
+    emitting_at REAL CHECK (emitting_at IS NULL OR (emitting_at >= granted_at AND emitting_at < expires_at)),
+    UNIQUE (agent,generation),
+    FOREIGN KEY (agent,generation,attempt_id) REFERENCES wake_dispatch_attempts(agent,generation,id) ON DELETE CASCADE
+)""",
+    "CREATE INDEX wake_grants_expiry ON wake_grants(expires_at)",
+)
+
+SCHEMA = (*SCHEMA_V15, *V16_TABLES)
