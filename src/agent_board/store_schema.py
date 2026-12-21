@@ -577,11 +577,16 @@ V16_TABLES = (
     open_count INTEGER NOT NULL CHECK (typeof(open_count)='integer' AND open_count>0),
     baseline_at REAL NOT NULL,
     due_at REAL NOT NULL,
+    sent_at REAL CHECK (sent_at IS NULL OR typeof(sent_at)='real'),
+    transport_retries INTEGER NOT NULL DEFAULT 0 CHECK (typeof(transport_retries)='integer' AND transport_retries BETWEEN 0 AND 2),
     step INTEGER NOT NULL CHECK (typeof(step)='integer' AND step BETWEEN 0 AND 3),
     state TEXT NOT NULL CHECK (state IN ('queued','sent','settled','cancelled')),
+    CHECK (state<>'sent' OR sent_at IS NOT NULL),
     FOREIGN KEY (agent,generation) REFERENCES wake_dispatch(agent,generation) ON DELETE CASCADE
 )""",
-    "CREATE INDEX wake_reminders_due ON wake_reminders(state,due_at)",
+    "CREATE UNIQUE INDEX wake_reminders_binding ON wake_reminders(agent,generation,id)",
+    "CREATE INDEX wake_reminders_active_due ON wake_reminders(due_at) WHERE state IN ('queued','sent')",
+    "CREATE INDEX wake_reminders_due ON wake_reminders(due_at) WHERE state='queued'",
     "CREATE UNIQUE INDEX wake_reminders_active ON wake_reminders(agent,generation) WHERE state IN ('queued','sent')",
     """CREATE TABLE wake_older_pass (
     agent TEXT NOT NULL,
@@ -596,12 +601,24 @@ V16_TABLES = (
     """CREATE TABLE wake_budget_charges (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL REFERENCES agents(name),
-    at REAL NOT NULL
+    at REAL NOT NULL,
+    dispatch_attempt_id INTEGER UNIQUE REFERENCES wake_dispatch_attempts(id) ON DELETE SET NULL,
+    legacy_attempt_id INTEGER UNIQUE REFERENCES wake_attempts(id) ON DELETE SET NULL,
+    CHECK (dispatch_attempt_id IS NULL OR legacy_attempt_id IS NULL)
 )""",
     "CREATE INDEX wake_budget_by_agent ON wake_budget_charges(agent,at)",
     "CREATE INDEX wake_budget_by_age ON wake_budget_charges(at)",
     # The composite foreign key fences the grant to the attempt's exact binding.
     "CREATE UNIQUE INDEX wake_attempt_binding_key ON wake_dispatch_attempts(agent,generation,id)",
+    """CREATE TABLE wake_reminder_sends (
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    reminder_id INTEGER NOT NULL,
+    attempt_id INTEGER PRIMARY KEY,
+    FOREIGN KEY (agent,generation,reminder_id) REFERENCES wake_reminders(agent,generation,id) ON DELETE CASCADE,
+    FOREIGN KEY (agent,generation,attempt_id) REFERENCES wake_dispatch_attempts(agent,generation,id) ON DELETE CASCADE
+)""",
+    "CREATE INDEX wake_reminder_sends_by_notice ON wake_reminder_sends(agent,generation,reminder_id)",
     """CREATE TABLE wake_grants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     agent TEXT NOT NULL,

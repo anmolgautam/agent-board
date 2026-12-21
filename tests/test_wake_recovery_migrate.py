@@ -104,3 +104,56 @@ def test_grants_are_exclusive_to_binding_and_attempt_and_expire_in_twenty_second
         for expiry in (100, 121, "later"):
             with pytest.raises(sqlite3.IntegrityError):
                 db.execute(insert, (1, 1, expiry))
+
+
+def test_prune_binding_and_scan_live_notices_use_history_independent_indexes(tmp_path: Path) -> None:
+    path = tmp_path / "history.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        store_migrate.initialize(db, path, 100)
+        lines = [r[3] for r in db.execute(
+            "EXPLAIN QUERY PLAN DELETE FROM wake_dispatch WHERE agent='window' AND generation=1"
+        )]
+        assert any("SEARCH wake_reminders" in line and "wake_reminders_binding" in line for line in lines)
+        lines = [r[3] for r in db.execute(
+            """EXPLAIN QUERY PLAN SELECT id FROM wake_reminders WHERE state IN ('queued','sent')
+               AND due_at<=102 ORDER BY due_at,id LIMIT 64"""
+        )]
+        assert any("wake_reminders_active_due" in line for line in lines)
+        assert all("TEMP B-TREE" not in line for line in lines)
+
+
+def test_reminders_record_the_exact_send_and_preserve_pass_invariants(tmp_path: Path) -> None:
+    path = tmp_path / "notices.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        _archive(db, path)
+        store_migrate.initialize(db, path, 101)
+        notice = """INSERT INTO wake_reminders(agent,generation,through_event_id,open_count,baseline_at,due_at,step,state)
+                    VALUES ('codex-verified',1,3,1,100,220,?,'queued')"""
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(notice, (4,))
+        db.execute(notice, (1,))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(notice, (1,))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO wake_older_pass VALUES ('codex-verified',1,3,2)")
+        db.execute("INSERT INTO wake_reminder_sends(agent,generation,reminder_id,attempt_id) VALUES ('codex-verified',1,1,1)")
+        db.execute("UPDATE wake_reminders SET state='sent',sent_at=102,transport_retries=2 WHERE id=1")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE wake_reminders SET transport_retries=3 WHERE id=1")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO wake_reminder_sends VALUES ('codex-verified',2,1,2)")
+        assert db.execute("""SELECT r.id,r.sent_at,r.transport_retries,a.event_id FROM wake_reminder_sends s
+                             JOIN wake_reminders r ON r.id=s.reminder_id
+                             JOIN wake_dispatch_attempts a ON a.id=s.attempt_id""").fetchall() == [(1, 102, 2, 3)]
+
+
+def test_backfilled_emission_can_be_reconciled_only_once(tmp_path: Path) -> None:
+    path = tmp_path / "charge.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        _archive(db, path)
+        store_migrate.initialize(db, path, 101)
+        for column, source in (("dispatch_attempt_id", 4), ("legacy_attempt_id", 1)):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(f"INSERT INTO wake_budget_charges(agent,at,{column}) VALUES ('codex-verified',103,?)", (source,))
+        db.execute("DELETE FROM wake_dispatch WHERE agent='codex-verified'")
+        assert db.execute("SELECT at FROM wake_budget_charges ORDER BY at").fetchall() == [(80,), (90,), (92,), (93,)]

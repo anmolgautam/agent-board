@@ -81,7 +81,7 @@ def _counts(db: sqlite3.Connection, version: int) -> dict[str, int]:
     if version >= 15:
         tables += ("wake_dispatch", "wake_dispatch_attempts", "wake_dispatch_pauses")
     if version >= 16:
-        tables += ("wake_reminders", "wake_older_pass", "wake_budget_charges", "wake_grants")
+        tables += ("wake_reminders", "wake_older_pass", "wake_budget_charges", "wake_grants", "wake_reminder_sends")
     return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
 
 
@@ -505,11 +505,11 @@ def _v15_to_v16(db: sqlite3.Connection, now: float) -> None:
     # Preserve recent possible emissions in the rolling budget, even across binding changes.
     cutoff = now - 86400
     db.execute(
-        """INSERT INTO wake_budget_charges(agent,at)
-           SELECT agent,at FROM wake_dispatch_attempts
+        """INSERT INTO wake_budget_charges(agent,at,dispatch_attempt_id,legacy_attempt_id)
+           SELECT agent,at,id,NULL FROM wake_dispatch_attempts
            WHERE at>? AND state IN ('sent','uncertain','needs_permission','dispatching')
            UNION ALL
-           SELECT agent,at FROM wake_attempts
+           SELECT agent,at,NULL,id FROM wake_attempts
            WHERE at>? AND state IN ('sent','timeout','ambiguous','dispatching')""",
         (cutoff, cutoff),
     )
