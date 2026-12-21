@@ -576,6 +576,7 @@ V16_TABLES = (
     through_event_id INTEGER NOT NULL REFERENCES events(id),
     open_count INTEGER NOT NULL CHECK (typeof(open_count)='integer' AND open_count>0),
     baseline_at REAL NOT NULL,
+    ended_at REAL CHECK (ended_at IS NULL OR typeof(ended_at)='real'),
     due_at REAL NOT NULL,
     sent_at REAL CHECK (sent_at IS NULL OR typeof(sent_at)='real'),
     transport_retries INTEGER NOT NULL DEFAULT 0 CHECK (typeof(transport_retries)='integer' AND transport_retries BETWEEN 0 AND 2),
@@ -592,7 +593,7 @@ V16_TABLES = (
         UPDATE wake_reminders SET state='cancelled' WHERE agent=NEW.agent AND generation=NEW.generation
           AND state IN ('queued','sent');
     END""",
-    "CREATE INDEX wake_reminder_prune ON wake_reminders(baseline_at) WHERE state IN ('settled','cancelled')",
+    "CREATE INDEX wake_reminder_prune ON wake_reminders(ended_at) WHERE state IN ('settled','cancelled')",
     "CREATE INDEX wake_pickup_hold ON pickups(request_id,target,closed_at) WHERE closed_reason='picked'",
     "CREATE INDEX wake_reminders_due ON wake_reminders(due_at) WHERE state='queued'",
     "CREATE UNIQUE INDEX wake_reminders_active ON wake_reminders(agent,generation) WHERE state IN ('queued','sent')",

@@ -1,5 +1,6 @@
 """Recovery contracts for lost and unfinished wake deliveries."""
 
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -296,3 +297,105 @@ def test_scheduler_adopts_an_unfinished_pre_recovery_dispatch(wake_recovery: Rec
     wake_recovery.restart()
     wake_recovery.tick(POLICY.retry_delays[0])
     assert [job.event_id for _, job, _ in wake_recovery.notices] == [int(question.id[2:])] * 2
+
+
+@pytest.mark.parametrize("late", [280, 880])
+def test_late_permission_clear_starts_a_fresh_quiet_period(wake_recovery: RecoveryBoard, late: int) -> None:
+    wake_recovery.send_outcome = "needs_permission"
+    wake_recovery.questions(1)
+    wake_recovery.tick(dispatch.COALESCE_SECONDS)
+    wake_recovery.tick(POLICY.retry_delays[0] + late)
+    wake_recovery.clear_permission_hold()
+    wake_recovery.tick(POLICY.read_quiet - 1)
+    assert len(wake_recovery.notices) == 1
+    wake_recovery.tick(1)
+    assert len(wake_recovery.notices) == 2
+
+
+def test_overdue_reminders_keep_the_gaps_after_pickup_hold(wake_recovery: RecoveryBoard) -> None:
+    question, = wake_recovery.read_initial()
+    wake_recovery.store.pickup(wake_recovery.window.name, question.id)
+    wake_recovery.tick(POLICY.pickup_hold)
+    for index, (earlier, later) in enumerate(pairwise(POLICY.retry_delays), 2):
+        assert len(wake_recovery.notices) == index
+        wake_recovery.tick(later - earlier - 1)
+        assert len(wake_recovery.notices) == index
+        wake_recovery.tick(1)
+    assert len(wake_recovery.notices) == 4
+
+
+def test_empty_bound_pull_clears_permission_without_forward_receipt(wake_recovery: RecoveryBoard) -> None:
+    wake_recovery.send_outcome = "needs_permission"
+    question, = wake_recovery.questions(1)
+    wake_recovery.tick(dispatch.COALESCE_SECONDS)
+    wake_recovery.resolve(question)
+    assert wake_recovery.delivery_state() == "needs_permission"
+    assert wake_recovery.page().ids == ()
+    assert wake_recovery.delivery_state() != "needs_permission"
+    assert wake_recovery.receipt_mark() is None
+
+
+def test_stale_reminder_offer_id_cannot_lease_a_replacement(wake_recovery: RecoveryBoard) -> None:
+    from dataclasses import replace
+    from agent_board import store_wake_recovery as recovery
+
+    wake_recovery.read_initial()
+    wake_recovery.clock.advance(POLICY.retry_delays[0])
+    with wake_recovery.store._write() as now:
+        db = wake_recovery.store._db
+        args = (db, wake_recovery.key.agent, wake_recovery.key.generation)
+        offer = recovery.offer(*args, "general", wake_recovery.method, now)
+        assert offer is not None
+        assert recovery.lease(*args, replace(offer, reminder_id=offer.reminder_id + 1), now, now + 20) is None
+        assert recovery.lease(*args, offer, now, now + 20) is not None
+
+
+def test_retention_starts_when_the_reminder_ends_and_prunes_one_batch(wake_recovery: RecoveryBoard) -> None:
+    from agent_board import store_wake_recovery as recovery
+
+    question, = wake_recovery.read_initial()
+    # Model a long-running, renewed binding without expiring the fixture session.
+    with wake_recovery.store._write() as now:
+        wake_recovery.store._db.execute("UPDATE wake_reminders SET baseline_at=?", (now - recovery.RETENTION - 1,))
+        wake_recovery.store._db.execute("UPDATE wake_dispatch_attempts SET at=?", (now - recovery.RETENTION - 1,))
+    wake_recovery.resolve(question)
+    db = wake_recovery.store._db
+    with wake_recovery.store._write() as now:
+        recovery.prune(db, now, 2)
+        dispatch.prune(db, now)
+        assert db.execute("SELECT count(*) FROM wake_reminder_sends").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM wake_reminders WHERE state='settled'").fetchone()[0] == 1
+        db.execute(
+            """INSERT INTO wake_reminders(agent,generation,through_event_id,open_count,baseline_at,due_at,step,state,ended_at)
+               SELECT agent,generation,through_event_id,open_count,baseline_at,due_at,step,state,ended_at FROM wake_reminders"""
+        )
+        db.execute(
+            """INSERT INTO wake_reminders(agent,generation,through_event_id,open_count,baseline_at,due_at,step,state,ended_at)
+               SELECT agent,generation,through_event_id,open_count,baseline_at,due_at,step,state,ended_at FROM wake_reminders"""
+        )
+        db.execute(
+            """INSERT INTO wake_reminders(agent,generation,through_event_id,open_count,baseline_at,due_at,step,state)
+               SELECT agent,generation,through_event_id,open_count,baseline_at,due_at,step,'queued' FROM wake_reminders LIMIT 1"""
+        )
+        for expected in (2, 0):
+            recovery.prune(db, now + recovery.RETENTION, 2)
+            assert db.execute("SELECT count(*) FROM wake_reminders WHERE state='settled'").fetchone()[0] == expected
+        assert db.execute("SELECT count(*) FROM wake_reminders WHERE state='queued'").fetchone()[0] == 1
+
+
+def test_status_posts_do_not_recount_each_bindings_open_work(wake_recovery: RecoveryBoard, monkeypatch) -> None:
+    from agent_board import store_actions
+
+    question, = wake_recovery.read_initial()
+    calls = []
+    count = store_actions.recovery_counts
+
+    def record(*args):
+        calls.append(1)
+        return count(*args)
+
+    monkeypatch.setattr(store_actions, "recovery_counts", record)
+    wake_recovery.store.post(wake_recovery.window.name, question.task_id, "A status update")
+    assert calls == []
+    wake_recovery.resolve(question)
+    assert calls

@@ -455,7 +455,9 @@ def prune(db: sqlite3.Connection, now: float) -> int:
     cutoff = now - _RETENTION
     deleted = db.execute(
         """DELETE FROM wake_dispatch_attempts WHERE id IN (
-               SELECT id FROM wake_dispatch_attempts WHERE at<=? AND state<>'dispatching' ORDER BY at,id LIMIT ?
+               SELECT a.id FROM wake_dispatch_attempts a WHERE a.at<=? AND a.state<>'dispatching'
+                 AND NOT EXISTS (SELECT 1 FROM wake_reminder_sends s WHERE s.attempt_id=a.id)
+               ORDER BY a.at,a.id LIMIT ?
            )""",
         (cutoff, _PRUNE_LIMIT),
     ).rowcount
@@ -548,6 +550,11 @@ def project_events(db: sqlite3.Connection, written: Sequence[int], now: float, d
         return False
     event_ids = set(written)
     first, last = min(event_ids), max(event_ids)
+    # A plain post may add a duty above the advertised ceiling, but cannot
+    # complete an older duty. Avoid recounting all bindings for ordinary chat.
+    may_complete = db.execute(
+        "SELECT 1 FROM events WHERE id BETWEEN ? AND ? AND type<>'post' LIMIT 1", (first, last)
+    ).fetchone() is not None
     progressed = False
     bindings = db.execute(
         """SELECT w.agent,w.generation,w.channel,w.method FROM wake_targets w
@@ -559,7 +566,8 @@ def project_events(db: sqlite3.Connection, written: Sequence[int], now: float, d
     ).fetchall()
     for target in bindings:
         key = BindingKey(target["agent"], target["generation"])
-        recovery.note_progress(db, key.agent, key.generation, target["channel"], target["method"], now)
+        if may_complete:
+            recovery.note_progress(db, key.agent, key.generation, target["channel"], target["method"], now)
         highest = None
         cursor = first - 1
         while cursor < last:

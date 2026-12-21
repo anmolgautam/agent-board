@@ -29,6 +29,7 @@ class Offer:
 def _counts(
     db: sqlite3.Connection, agent: str, channel: str, through: int, now: float
 ) -> tuple[int, int, int, float | None]:
+    # store_actions imports store_identity, which reaches this module through store_wake_dispatch.
     from .store_actions import recovery_counts
 
     return recovery_counts(db, agent, channel, through, now - PICKUP_HOLD)
@@ -88,6 +89,12 @@ def read_completed(
 ) -> None:
     """Record this successful bound read without rewriting the receipt watermark."""
     db.execute(
+        """UPDATE wake_reminders SET due_at=max(due_at,?)
+           WHERE agent=? AND generation=? AND state IN ('queued','sent') AND EXISTS (
+               SELECT 1 FROM wake_dispatch WHERE agent=? AND generation=? AND state='needs_permission')""",
+        (now, agent, generation, agent, generation),
+    )
+    db.execute(
         """UPDATE wake_dispatch SET received_at=max(coalesce(received_at,?),?),
                   state=CASE WHEN state='needs_permission' THEN 'idle' ELSE state END
                   WHERE agent=? AND generation=? AND state NOT IN ('expired','revoked')""",
@@ -110,7 +117,7 @@ def note_progress(db: sqlite3.Connection, agent: str, generation: int, channel: 
     if count >= row["open_count"]:
         return
     if count == 0:
-        db.execute("UPDATE wake_reminders SET state='settled' WHERE id=?", (row["id"],))
+        db.execute("UPDATE wake_reminders SET state='settled',ended_at=? WHERE id=?", (now, row["id"]))
     else:
         db.execute(
             """UPDATE wake_reminders SET open_count=?,baseline_at=?,due_at=?,step=0,transport_retries=0
@@ -123,7 +130,7 @@ def _read_delays(row: sqlite3.Row, method: str, now: float) -> bool:
     schedule = delays(method)
     if row["step"] >= len(schedule):
         return True
-    due = row["baseline_at"] + schedule[row["step"]]
+    due = row["due_at"]
     return row["received_at"] is not None and now < min(due + READ_DELAY_CAP, row["received_at"] + READ_QUIET)
 
 
@@ -174,7 +181,7 @@ def lease(
     )
     reminder_id = row["id"]
     if row["state"] == "queued" or row["transport_retries"] >= MAX_RETRIES:
-        db.execute("UPDATE wake_reminders SET state='settled' WHERE id=?", (reminder_id,))
+        db.execute("UPDATE wake_reminders SET state='settled',ended_at=? WHERE id=?", (now, reminder_id))
         reminder_id = db.execute(
             """INSERT INTO wake_reminders(agent,generation,through_event_id,open_count,baseline_at,
                                     due_at,step,state) VALUES (?,?,?,?,?,?,?,'queued') RETURNING id""",
@@ -199,7 +206,7 @@ def lease(
 def send_count(db: sqlite3.Connection, attempt: int, agent: str, generation: int, channel: str, now: float) -> int:
     """Recheck the same active reminder, covered duty range and pickup hold after lease."""
     row = db.execute(
-        """SELECT a.event_id,r.step,r.baseline_at,d.received_at,w.method FROM wake_reminder_sends s JOIN wake_reminders r ON r.id=s.reminder_id
+        """SELECT a.event_id,r.step,r.due_at,d.received_at,w.method FROM wake_reminder_sends s JOIN wake_reminders r ON r.id=s.reminder_id
                         JOIN wake_dispatch_attempts a ON a.id=s.attempt_id JOIN wake_dispatch d ON d.agent=s.agent AND d.generation=s.generation
                         JOIN wake_targets w ON w.agent=s.agent AND w.generation=s.generation
                         WHERE s.attempt_id=? AND s.agent=? AND s.generation=? AND r.state IN ('queued','sent')
@@ -224,11 +231,13 @@ def settle(db: sqlite3.Connection, attempt: int, channel: str, method: str, outc
     covered = max(row["through_event_id"], row["event_id"])
     open_count, _, _, _ = _counts(db, row["agent"], channel, covered, now)
     if not open_count:
-        db.execute("UPDATE wake_reminders SET state='settled' WHERE id=?", (row["id"],))
+        db.execute("UPDATE wake_reminders SET state='settled',ended_at=? WHERE id=?", (now, row["id"]))
         return
     schedule = delays(method)
     step = min(len(schedule), row["step"] + 1)
     next_due = row["baseline_at"] + (schedule[step] if step < len(schedule) else STALL_AFTER)
+    if step < len(schedule):
+        next_due = max(next_due, now + schedule[step] - schedule[step - 1])
     possible = outcome in ("sent", "uncertain", "needs_permission")
     db.execute(
         """UPDATE wake_reminders SET state=?,sent_at=?,step=?,due_at=?,through_event_id=?,open_count=?,
@@ -283,8 +292,16 @@ def reconcile(db: sqlite3.Connection, now: float, limit: int) -> None:
 
 def prune(db: sqlite3.Connection, now: float, limit: int) -> None:
     """Prune historical links and then empty notices in bounded batches."""
+    # A binding can be retired by a SQLite trigger outside the scheduler. Its
+    # first maintenance observation provides a conservative retention start.
+    db.execute(
+        """UPDATE wake_reminders SET ended_at=? WHERE id IN (
+           SELECT id FROM wake_reminders WHERE state IN ('settled','cancelled') AND ended_at IS NULL
+           ORDER BY ended_at,id LIMIT ?)""",
+        (now, limit),
+    )
     expired = """SELECT id FROM wake_reminders WHERE state IN ('settled','cancelled')
-                 AND baseline_at<=? ORDER BY baseline_at,id LIMIT ?"""
+                 AND ended_at<=? ORDER BY ended_at,id LIMIT ?"""
     db.execute(
         f"""DELETE FROM wake_reminder_sends WHERE attempt_id IN (
                    SELECT s.attempt_id FROM ({expired}) r JOIN wake_reminder_sends s ON s.reminder_id=r.id LIMIT ?)""",
@@ -292,8 +309,8 @@ def prune(db: sqlite3.Connection, now: float, limit: int) -> None:
     )
     db.execute(
         """DELETE FROM wake_reminders WHERE id IN (SELECT id FROM wake_reminders
-                  WHERE state IN ('settled','cancelled') AND baseline_at<=?
+                  WHERE state IN ('settled','cancelled') AND ended_at<=?
                   AND NOT EXISTS (SELECT 1 FROM wake_reminder_sends s WHERE s.reminder_id=wake_reminders.id)
-                  ORDER BY baseline_at,id LIMIT ?)""",
+                  ORDER BY ended_at,id LIMIT ?)""",
         (now - RETENTION, limit),
     )
