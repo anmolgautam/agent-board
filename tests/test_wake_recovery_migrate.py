@@ -49,7 +49,7 @@ def test_upgrade_keeps_history_budget_and_matches_fresh_schema(tmp_path: Path) -
             assert after[table] == rows
         # Handshake, confirmed, uncertain and in-flight emissions survive the upgrade.
         assert db.execute("SELECT at FROM wake_budget_charges ORDER BY at").fetchall() == [(80,), (90,), (92,), (93,)]
-        for table in ("wake_reminders", "wake_older_pass", "wake_grants"):
+        for table in ("wake_reminders", "wake_older_pass", "wake_grants", "wake_read_drains"):
             assert after[table] == []
         store_migrate.initialize(db, path, 102)
         assert _rows(db) == after
@@ -59,6 +59,7 @@ def test_upgrade_keeps_history_budget_and_matches_fresh_schema(tmp_path: Path) -
 @pytest.mark.parametrize("action,name", [
     (sqlite3.SQLITE_CREATE_TABLE, "wake_grants"),
     (sqlite3.SQLITE_CREATE_INDEX, "wake_reminders_due"),
+    (sqlite3.SQLITE_CREATE_TABLE, "wake_read_drains"),
 ])
 def test_failed_upgrade_leaves_v15_readable_and_retryable(tmp_path: Path, action: int, name: str) -> None:
     path = tmp_path / "retry.sqlite"
@@ -113,6 +114,7 @@ def test_prune_binding_and_scan_live_notices_use_history_independent_indexes(tmp
         lines = [r[3] for r in db.execute(
             "EXPLAIN QUERY PLAN DELETE FROM wake_dispatch WHERE agent='window' AND generation=1"
         )]
+        assert any("SEARCH wake_read_drains" in line and "INDEX" in line for line in lines)
         assert any("SEARCH wake_reminders" in line and "wake_reminders_binding" in line for line in lines)
         lines = [r[3] for r in db.execute(
             "EXPLAIN QUERY PLAN " + store_wake_recovery.DUE_QUERY, (102,64)

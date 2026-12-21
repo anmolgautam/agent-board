@@ -17,6 +17,7 @@ from .mcp_context import OPERATION_KEY_PATTERN, Binding, CodexToolCall, ToolCont
 from .store_actions import WAKE_HELPERS_PER_ENTRY
 from .store_common import MAX_PAGE_SIZE, MAX_QUESTION_BYTES, REVIEW_COMMIT_SHA
 from .store_identity import window
+from .store_wake_drains import CONTINUATION_PATTERN
 from .window import KindMismatch
 
 _Row = dict[str, Any]
@@ -35,6 +36,12 @@ _TASK = re.compile(r"T[1-9][0-9]{0,18}")
 _HOST_ARGUMENTS = frozenset({"thread", "threadId", "codex_thread", "_meta"})
 _WAKE_SETUP_WRITES = frozenset({"board_wake_enable", "board_wake_confirm"})
 _WAKE_PAGE_SIZE = 50
+_WAKE_CURSOR = re.compile(f"(?:{_EVENT.pattern}|{CONTINUATION_PATTERN})")
+# The MCP frame encodes JSON inside a JSON string. Each projected row has
+# three short public identifiers and at most eight ASCII helper names.
+_WAKE_ROW_BYTES = 1024
+_WAKE_ENVELOPE_BYTES = 512
+_WAKE_REFERENCE_BYTES = 320
 _WAKE_SETUP = {
     "claude": "In the intended Claude Code terminal, start with board wake channel-setup and obtain approval.",
 }
@@ -121,6 +128,8 @@ _PROPERTIES: dict[str, dict[str, object]] = {
 
 def _schema(tool: _Tool) -> _Row:
     properties = {key: _PROPERTIES.get(key, {"type": "string", "minLength": 1}) for key in (*tool.required, *tool.optional)}
+    if tool is _TOOLS["board_pending"]:
+        properties["after"] = {"type": "string", "pattern": f"^{_WAKE_CURSOR.pattern}$"}
     if tool.default_limit is not None:
         properties["limit"] = properties["limit"] | {"default": tool.default_limit}
     return {
@@ -172,13 +181,18 @@ def _pending(ctx: ToolContext, binding: Binding) -> list[_Row]:
         ctx.client.request(binding.session, "GET", "/pending", {}).get("entries"))[:50]]
 
 
-def _wake_pending(ctx: ToolContext, binding: Binding, args: _Row) -> _Row:
-    size = _limit(args, _WAKE_PAGE_SIZE)
+def _wake_pending(ctx: ToolContext, binding: Binding, args: _Row, budget: int) -> _Row:
+    if budget < _WAKE_REFERENCE_BYTES:
+        raise TooLarge()
+    size = min(_limit(args, _WAKE_PAGE_SIZE), max(1, (budget - _WAKE_ENVELOPE_BYTES) // _WAKE_ROW_BYTES))
     fields: _Row = {"mode": "wake", "limit": size}
     if "after" in args:
-        fields["after"] = _id(args["after"], _EVENT)
+        fields["after"] = _id(args["after"], _WAKE_CURSOR)
     reply = ctx.client.request(binding.session, "GET", "/pending", fields)
-    entries = [_wake_entry(row) for row in _rows(reply.get("entries"))[:size]]
+    rows = _rows(reply.get("entries"))
+    if len(rows) > size:
+        raise InvalidResponse()
+    entries = [_wake_entry(row) for row in rows]
     status = reply.get("receipt_status")
     if status is not None and status not in ("unbound", "binding_unavailable"):
         raise InvalidResponse()
@@ -373,7 +387,7 @@ def _work(
 
 
 def _dispatch(
-    ctx: ToolContext, tool: str, args: _Row, board_text: list[_Row], codex_call: CodexToolCall | None,
+    ctx: ToolContext, tool: str, args: _Row, board_text: list[_Row], codex_call: CodexToolCall | None, budget: int,
 ) -> tuple[_Row, Binding | None, list[_Row] | None]:
     if tool == "board_join":
         binding, data = _join(ctx, args, codex_call)
@@ -388,7 +402,7 @@ def _dispatch(
         pending = _pending(ctx, b)
         return _status(ctx, b, pending), b, pending
     if tool == "board_pending":
-        return _wake_pending(ctx, b, args), b, None
+        return _wake_pending(ctx, b, args, budget), b, None
     if tool in _WAKE_SETUP_WRITES and codex_call is not None and codex_call.unsafe_mode:
         raise UnsafeHostMode()
     session = b.session
@@ -487,12 +501,19 @@ def _encode(result: _Row) -> _Row:
     return {"isError": not result["ok"], "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
 
 
-def _bounded(result: _Row, budget: int) -> _Row:
+def _bounded(result: _Row, budget: int, *, wake_page: bool = False) -> _Row:
     while True:
         reply = _encode(result)
         if len(json.dumps(reply).encode()) <= budget:
             return reply
         data = result.get("data", {})
+        if wake_page:
+            # Never drop an ID from a page the server already settled. The
+            # pre-read bound leaves room for every reference and the cursor.
+            refs = [{"id": _id(row["id"], _EVENT)} for row in data["entries"]]
+            fix = f"Fetch {refs[0]['id']} with board_read." if len(refs) == 1 else "Use board_read for the listed events."
+            return _encode({"ok": False, "error": "too_large", "reason": None, "fix": fix,
+                            "data": {"entries": refs, **_only(data, "next_after receipt_status")}})
         if "entries" in data:
             rows, cursor, index = data["entries"], "next_after", -1
         elif "events" in data:
@@ -539,9 +560,9 @@ def call_tool(
         if _HOST_ARGUMENTS & args.keys():
             args = {key: value for key, value in args.items() if key not in _HOST_ARGUMENTS}
         notes: list[_Row] = []
-        data, binding, pending = _dispatch(ctx, name, args, notes, codex_call)
+        data, binding, pending = _dispatch(ctx, name, args, notes, codex_call, budget)
         result: _Row = {"ok": True, "data": data, "board_text": notes, "waiting": _waiting(ctx, binding, pending)}
-        return _bounded(result, budget)
+        return _bounded(result, budget, wake_page=name == "board_pending")
     except BoardError as exc:
         result = {"ok": False, "error": exc.code, "reason": error_reason(exc.code, exc.details.get("reason")),
                   "fix": _hint(exc)}

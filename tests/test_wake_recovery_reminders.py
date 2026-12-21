@@ -24,7 +24,6 @@ def test_lost_send_then_new_work_is_recovered_after_restart(wake_recovery: Recov
     assert newer.id in wake_recovery.page().ids
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Step 4: pending must return older duties after reminder")
 def test_read_unanswered_questions_receive_a_reminder_without_new_events(wake_recovery: RecoveryBoard) -> None:
     original = wake_recovery.read_initial(3)
     received, read_at = wake_recovery.receipt_mark(), wake_recovery.latest_read_time()
@@ -71,7 +70,6 @@ def test_pickup_holds_reminders_for_thirty_minutes_only_once(wake_recovery: Reco
     assert wake_recovery.notices[-1][1].event_id == int(question.id[2:])
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Step 4: pending must return the older question after claim")
 def test_claim_settles_the_assignment_and_leaves_the_question_eligible(
     wake_recovery: RecoveryBoard, git_root: Path,
 ) -> None:
@@ -184,15 +182,7 @@ def test_pending_reads_delay_reminders_for_a_bounded_time(
     "read_after_reminder",
     [
         pytest.param(False, id="earlier-receipt"),
-        pytest.param(
-            True,
-            id="later-read",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="Step 4: pending must return old duty on later read",
-            ),
-        ),
+        pytest.param(True, id="later-read"),
     ],
 )
 def test_only_a_read_after_the_reminder_settles_it(wake_recovery: RecoveryBoard, read_after_reminder: bool) -> None:

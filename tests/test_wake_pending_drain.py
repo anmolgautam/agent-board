@@ -98,7 +98,11 @@ def test_full_fifty_item_page_advertises_continuation(board):
         return True
     server_wait.drain_pending(board.store, session, {"mode": "wake", "limit": "501"}, send)
     assert len(pages[0]["entries"]) == 50
-    assert pages[0]["next_after"] == pages[0]["entries"][-1]["id"]
+    from agent_board.store_wake_drains import is_continuation
+
+    assert is_continuation(pages[0]["next_after"])
+    server_wait.drain_pending(board.store, session, {"mode": "wake", "after": pages[0]["next_after"]}, send)
+    assert pages[1]["entries"][0]["id"] != pages[0]["entries"][-1]["id"]
 
 
 def test_cli_pending_passes_the_cursor_without_registering_a_wait():
@@ -419,7 +423,10 @@ def test_returned_cursor_can_be_used_when_durable_queue_lags_or_is_absent(board,
         pages.append(payload)
         return True
     server_wait.drain_pending(store, session, {"mode": "wake", "limit": "2"}, send)
-    assert pages[0]["next_after"] == f"e-{ids[1]}"
+    from agent_board.store_wake_drains import is_continuation
+
+    assert is_continuation(pages[0]["next_after"])
+    assert pages[0]["entries"][-1]["id"] == f"e-{ids[1]}"
     server_wait.drain_pending(store, session, {"mode": "wake", "after": pages[0]["next_after"]}, send)
     assert [item["id"] for item in pages[1]["entries"]] == [f"e-{ids[2]}"]
 
@@ -438,3 +445,26 @@ def test_expired_binding_can_continue_read_only_from_its_advertised_cursor(board
     assert pages[1]["receipt_status"] == "binding_unavailable"
     assert [entry["id"] for entry in pages[1]["entries"]] == [f"e-{n}" for n in ids[1:]]
     assert store._db.execute("SELECT received_event_id FROM wake_dispatch").fetchone()[0] is None
+
+
+def test_generation_change_during_older_only_write_discards_its_continuation_and_read_time(board):
+    from agent_board import store_wake_dispatch
+
+    store = board.store
+    session, ids = _setup(board)
+    with store._write() as now:
+        assert store_wake_dispatch.receipt(store._db, session.name, session.handle, ids[-1], now)
+    initial_read = store._db.execute("SELECT received_at FROM wake_dispatch").fetchone()[0]
+    board.clock.advance(1)
+
+    def revoke(page):
+        assert [entry["id"] for entry in page["entries"]] == [f"e-{ids[0]}"]
+        assert page["next_after"]
+        with store._write():
+            store._db.execute("UPDATE wake_targets SET state='off'")
+        return True
+
+    server_wait.drain_pending(store, session, {"mode": "wake", "limit": "1"}, revoke)
+    assert store._db.execute("SELECT count(*) FROM wake_older_pass").fetchone()[0] == 0
+    assert store._db.execute("SELECT continuation_id FROM wake_read_drains").fetchone()[0] is None
+    assert store._db.execute("SELECT received_at FROM wake_dispatch").fetchone()[0] == initial_read

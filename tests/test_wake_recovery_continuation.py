@@ -35,7 +35,6 @@ def _older_work(board: RecoveryBoard, count: int) -> tuple[str, ...]:
     return ids
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: forward pending reads never revisit old open work")
 def test_two_hundred_read_duties_and_one_new_duty_are_both_covered(wake_recovery: RecoveryBoard) -> None:
     older = _older_work(wake_recovery, TURN)
     new, = wake_recovery.questions(1)
@@ -51,7 +50,6 @@ def test_two_hundred_read_duties_and_one_new_duty_are_both_covered(wake_recovery
     assert len(set(covered[:TURN + 1])) == TURN + 1, "No duty may repeat before the first pass finishes"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: older duties have no reserved capacity or saved position")
 def test_older_work_cannot_starve_while_new_work_arrives_every_turn(wake_recovery: RecoveryBoard) -> None:
     older = _older_work(wake_recovery, TURN + 1)
     backlog = set(older)
@@ -71,7 +69,6 @@ def test_older_work_cannot_starve_while_new_work_arrives_every_turn(wake_recover
 
 
 @pytest.mark.parametrize("use_returned_cursor", [True, False], ids=["cursor", "implicit"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: no durable older cursor exists across restart")
 def test_restart_during_older_pass_continues_at_the_next_page(
     wake_recovery: RecoveryBoard, use_returned_cursor: bool,
 ) -> None:
@@ -88,7 +85,6 @@ def test_restart_during_older_pass_continues_at_the_next_page(
     assert wake_recovery.receipt_mark() == forward
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T359: the last page of a turn still offers a fifth page")
 def test_forward_turn_stops_at_two_hundred_with_an_implicit_continuation(wake_recovery: RecoveryBoard) -> None:
     new = wake_recovery.questions(TURN + 1)
     page, cursor = _turn(wake_recovery)

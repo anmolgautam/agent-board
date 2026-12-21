@@ -2,6 +2,7 @@
 
 from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
+from .store_wake_drains import WAKE_READ_DRAINS_DDL
 
 SCHEMA_VERSION = 16
 
@@ -569,6 +570,7 @@ V15_TABLES = (
 SCHEMA_V15 = (*SCHEMA_V14, *CHANNEL_V15_COLUMNS, *WAKE_TARGET_V15_COLUMNS, *V15_TABLES)
 
 V16_TABLES = (
+    *WAKE_READ_DRAINS_DDL,
     """CREATE TABLE wake_reminders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     agent TEXT NOT NULL,

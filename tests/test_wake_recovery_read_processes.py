@@ -162,7 +162,6 @@ def _older(board: RecoveryBoard, count: int) -> tuple[str, ...]:
     return ids
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T363 step 4: same-binding reads need one live reservation")
 def test_simultaneous_read_writes_one_page(wake_recovery: RecoveryBoard) -> None:
     board = wake_recovery
     new = tuple(event.id for event in board.questions(3 * PAGE + 1))
@@ -190,7 +189,6 @@ def test_simultaneous_read_writes_one_page(wake_recovery: RecoveryBoard) -> None
     assert resumed.ids == new[2 * PAGE:3 * PAGE]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T363 step 4: expired responses cannot settle older work")
 def test_expired_response_cannot_overwrite_newer_older_position(wake_recovery: RecoveryBoard) -> None:
     board = wake_recovery
     older = _older(board, 3 * PAGE + 1)
@@ -214,7 +212,6 @@ def test_expired_response_cannot_overwrite_newer_older_position(wake_recovery: R
     assert board.receipt_mark() == forward
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T363 step 4: an expired lease is fenced even without a replacement")
 def test_expired_response_cannot_settle_forward_without_a_replacement(wake_recovery: RecoveryBoard) -> None:
     board = wake_recovery
     new = tuple(event.id for event in board.questions(2 * PAGE + 1))
@@ -232,7 +229,6 @@ def test_expired_response_cannot_settle_forward_without_a_replacement(wake_recov
     assert retry.ids == offered.ids == new[PAGE:2 * PAGE]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T363 step 4: a crashed response holds no progress but its lease still expires")
 def test_killed_response_can_retry_same_page_after_expiry(wake_recovery: RecoveryBoard) -> None:
     board = wake_recovery
     new = tuple(event.id for event in board.questions(3 * PAGE + 1))
@@ -252,7 +248,6 @@ def test_killed_response_can_retry_same_page_after_expiry(wake_recovery: Recover
     _refused(before_expiry, _BUSY)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T363 step 4: an older pass has a fixed ceiling")
 def test_older_pass_has_no_repeats_and_preserves_new_arrivals(wake_recovery: RecoveryBoard) -> None:
     board = wake_recovery
     older = _older(board, TURN)
@@ -274,11 +269,11 @@ def test_older_pass_has_no_repeats_and_preserves_new_arrivals(wake_recovery: Rec
     (
         (PAGE + 1, TURN + 1, PAGE, TURN - PAGE),
         (0, TURN + 1, 0, TURN),
+        (20, 300, 20, 180),
         (TURN + 1, 0, TURN, 0),
     ),
-    ids=("both-groups", "spare-old-share", "spare-new-share"),
+    ids=("both-groups", "spare-old-share", "partial-older-share", "spare-new-share"),
 )
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T363 step 4: turns need independent old and new page quotas")
 def test_turn_keeps_old_share_and_reuses_unused_share(
     wake_recovery: RecoveryBoard, old_count: int, new_count: int, expected_old: int, expected_new: int,
 ) -> None:
@@ -293,7 +288,6 @@ def test_turn_keeps_old_share_and_reuses_unused_share(
     assert not has_next_page, "Page four must end this turn"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="T363 step 4: cursors must belong to one binding and position")
 def test_cursor_refusals_are_bound_to_agent_generation_and_position(
     wake_recovery: RecoveryBoard, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -312,6 +306,8 @@ def test_cursor_refusals_are_bound_to_agent_generation_and_position(
         assert board.record_forward_receipt(mark)
         wrong_agent = _read(board, after=cursor, written=False, private=private)
 
+    _refused(_read(board, after="rd." + "Z" * 24, written=False), _INVALID_CURSOR)
+    _refused(_read(board, after="invalid", written=False), _INVALID_CURSOR)
     assert _one(_read(board, after=cursor)).ids == new[PAGE:2 * PAGE]
     moved_position = _read(board, after=cursor, written=False, private=private)
 

@@ -40,7 +40,8 @@ Group = Literal["forward", "older"]
 
 _PREFIX = "rd."
 _TOKEN_BYTES = 18
-_TOKEN = re.compile(r"rd\.[A-Za-z0-9_-]{24,48}")
+CONTINUATION_PATTERN = r"rd\.[A-Za-z0-9_-]{24,48}"
+_TOKEN = re.compile(CONTINUATION_PATTERN)
 _log = logging.getLogger(__name__)
 
 WAKE_READ_DRAINS_DDL = (
@@ -134,24 +135,31 @@ def is_continuation(cursor: str) -> bool:
     return _TOKEN.fullmatch(cursor) is not None
 
 
-def split_quota(quota: Quota, forward_ready: int, older_ready: int) -> Split:
+def split_quota(quota: Quota, forward_ready: int, older_ready: int, *, page_size: int = PAGE_SIZE) -> Split:
     """Plan one page from what each group has ready (each counted up to ``PAGE_SIZE``).
 
     New work takes its share first, then older work. A group with fewer than a page ready and
     fully taken is drained, and its unused share passes to the other group for the rest of the turn.
     """
     _check_quota(quota, max_pages=TURN_PAGES)
-    if not (_count(forward_ready, PAGE_SIZE) and _count(older_ready, PAGE_SIZE)):
+    if not (_count(page_size, PAGE_SIZE) and page_size and _count(forward_ready, page_size) and _count(older_ready, page_size)):
         raise InvalidInput(reason="invalid_quota")
-    places = min(PAGE_SIZE, quota.forward + quota.older)
+    capacity = quota.pages * page_size
+    if capacity < quota.forward + quota.older:
+        # The smaller page also reduces the remaining turn. Keep one older
+        # page when both groups have places, and transfer spare capacity.
+        older = min(page_size, quota.older)
+        forward = min(capacity - older, quota.forward)
+        quota = Quota(quota.pages, forward, capacity - forward)
+    places = min(page_size, quota.forward + quota.older)
     forward = min(forward_ready, quota.forward, places)
     older = min(older_ready, quota.older, places - forward)
     # Places stay spare only when a group ran dry; the other group may use them.
     forward += min(places - forward - older, forward_ready - forward)
     older += min(places - forward - older, older_ready - older)
     left = quota.forward + quota.older - forward - older
-    forward_dry = forward == forward_ready < PAGE_SIZE
-    older_dry = older == older_ready < PAGE_SIZE
+    forward_dry = forward == forward_ready < page_size
+    older_dry = older == older_ready < page_size
     pages = quota.pages - 1
     if pages == 0 or left == 0 or (forward_dry and older_dry):
         return Split(forward, older, None)

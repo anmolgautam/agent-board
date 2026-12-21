@@ -47,8 +47,6 @@ def db_path(tmp_path: Path) -> Path:
     db = _connect(path)
     try:
         db.execute("BEGIN IMMEDIATE")
-        for statement in drains.WAKE_READ_DRAINS_DDL:
-            db.execute(statement)
         db.executemany(
             "INSERT INTO wake_targets(agent,method,state,set_at) VALUES (?,'parent','verified',100)", [(AGENT,), (OTHER,)],
         )
@@ -647,3 +645,17 @@ def test_holder_killed_mid_write_leaves_positions_and_expires(
     assert (reclaimed.positions, reclaimed.quota) == (START, Quota(3, 100, 50))
     assert _settle(db, 131, reclaimed, MOVED, Quota(2, 50, 50)) == reclaimed.next_token
     assert _refusal(lambda: _reserve(db, 132, pending, saved=MOVED)).details == {"reason": "invalid_cursor"}
+
+
+@pytest.mark.parametrize("page_size", [1, 7, 50])
+def test_requested_page_size_limits_the_turn_and_keeps_an_older_page(page_size: int) -> None:
+    quota = FRESH_QUOTA
+    seen = []
+    for _ in range(4):
+        split = drains.split_quota(quota, page_size, page_size, page_size=page_size)
+        seen.append((split.forward, split.older))
+        if split.after is None:
+            break
+        quota = split.after
+    assert seen == [(page_size, 0)] * 3 + [(0, page_size)]
+    assert split.after is None
