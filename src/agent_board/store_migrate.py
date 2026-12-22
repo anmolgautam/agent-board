@@ -478,11 +478,6 @@ def _verify_v15_schema(db: sqlite3.Connection) -> None:
     if repo_id is None or tuple(repo_id) != ("TEXT", 0, None):
         raise MigrationFailed(stage="v15_schema")
     for statement in V15_TABLES:
-        if statement.startswith("CREATE TABLE wake_dispatch_attempts") and db.execute(
-            "SELECT 1 FROM pragma_table_info('wake_dispatch_attempts') WHERE name='native_item_id'"
-        ).fetchone():
-            # ALTER TABLE inserts new columns before the first table constraint.
-            statement = statement.replace(",\n    FOREIGN KEY", ", native_item_id TEXT, coordinator_notice_id INTEGER REFERENCES events(id),\n    FOREIGN KEY", 1)
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE sql=?", (statement,)).fetchone():
             raise MigrationFailed(stage="v15_schema")
     if db.execute("SELECT 1 FROM channels WHERE git_dir IS NOT NULL AND repo_id IS NULL LIMIT 1").fetchone():
@@ -521,8 +516,22 @@ def _v15_to_v16(db: sqlite3.Connection, now: float) -> None:
     )
 
 
+def _verify_v17_schema(db: sqlite3.Connection) -> None:
+    columns = [tuple(row) for row in db.execute(
+        """SELECT name,type,[notnull],dflt_value,pk FROM pragma_table_info('wake_dispatch_attempts')
+           WHERE name IN ('native_item_id','coordinator_notice_id') ORDER BY name"""
+    )]
+    reference = db.execute(
+        """SELECT 1 FROM pragma_foreign_key_list('wake_dispatch_attempts')
+           WHERE [from]='coordinator_notice_id' AND [table]='events' AND [to]='id'"""
+    ).fetchone()
+    if columns != [("coordinator_notice_id", "INTEGER", 0, None, 0), ("native_item_id", "TEXT", 0, None, 0)] or not reference:
+        raise MigrationFailed(stage="v17_schema")
+
+
 def _v16_to_v17(db: sqlite3.Connection, now: float) -> None:
     _statements(db, V17_COLUMNS)
+    _verify_v17_schema(db)
 
 
 _STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11,
@@ -619,7 +628,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
             if version == 0:
                 if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
                     raise SchemaOld()
-                _statements(db, SCHEMA)
+                # Verify complete historical definitions before ALTER adds v17 columns.
+                _statements(db, SCHEMA[:-len(V17_COLUMNS)] if SCHEMA_VERSION >= 17 else SCHEMA)
                 _verify_v8_indexes(db)
                 _verify_slot_schema(db)
                 if SCHEMA_VERSION >= 14:
@@ -628,6 +638,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                     _verify_v15_schema(db)
                 if SCHEMA_VERSION >= 16:
                     _verify_v16_schema(db)
+                if SCHEMA_VERSION >= 17:
+                    _v16_to_v17(db, now)
                 if SCHEMA_VERSION >= 11:
                     store_directed_index.verify(db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -638,6 +650,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
         _upgrade(db, path.absolute(), now)
     elif version != SCHEMA_VERSION:
         raise SchemaOld()
+    if SCHEMA_VERSION >= 17:
+        _verify_v17_schema(db)
     if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
         raise InvalidInput("Store requires a SQLite file with WAL support")
     db.execute("PRAGMA foreign_keys=ON")

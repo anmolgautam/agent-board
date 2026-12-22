@@ -214,3 +214,12 @@ def test_v16_upgrade_preserves_attempts_without_inventing_queue_receipts(tmp_pat
         assert db.execute("PRAGMA user_version").fetchone() == (17,)
         assert db.execute("SELECT * FROM wake_dispatch_attempts ORDER BY id").fetchall() == [(*row, None, None) for row in old]
         assert db.execute(_LAYOUT).fetchall() == fresh.execute(_LAYOUT).fetchall()
+
+
+def test_current_v17_store_rejects_missing_native_evidence_column(tmp_path):
+    path = tmp_path / "current.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        store_migrate.initialize(db, path, 100)
+        db.execute("ALTER TABLE wake_dispatch_attempts DROP COLUMN native_item_id")
+        with pytest.raises(MigrationFailed):
+            store_migrate.initialize(db, path, 101)
