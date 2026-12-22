@@ -176,7 +176,7 @@ def due_marks(db: sqlite3.Connection, key: BindingKey, now: float) -> tuple[int,
 def _range_start(db: sqlite3.Connection, key: BindingKey, row: sqlite3.Row) -> int:
     received = int(row["received_event_id"] or 0)
     if db.execute("SELECT method FROM wake_targets WHERE agent=?", (key.agent,)).fetchone()[0] == "codex_queue":
-        received = max(received, recovery.codex_submitted_through(db, key.agent, key.generation))
+        return max(received, recovery.codex_submitted_through(db, key.agent, key.generation))
     attempted = db.execute(
         """
         SELECT event_id FROM wake_dispatch_attempts

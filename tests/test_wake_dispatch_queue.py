@@ -843,8 +843,9 @@ def test_migrated_claude_binding_gets_a_count_over_the_unix_socket(http_board):
         assert row[0] in {"dispatching", "sent"} and row[1] is None
 
 
+@pytest.mark.parametrize("queue", ["codex_queue", "claude_channel"], indirect=True)
 @pytest.mark.parametrize("outcome", ["uncertain", "deferred"])
-def test_new_work_queued_during_transport_does_not_retry_the_old_slice(queue, outcome):
+def test_new_work_queued_during_transport_skips_only_the_covered_slice(queue, outcome):
     db, clock, _ = queue
     with db:
         dispatch.mark(db, _BINDING, 1, clock.now())
@@ -856,8 +857,10 @@ def test_new_work_queued_during_transport_does_not_retry_the_old_slice(queue, ou
         assert _row(db)["state"] == "queued"
         assert dispatch.due(db, clock.now()) == []
         clock.advance(2)
-        assert dispatch.due_marks(db, _BINDING, clock.now()) == (1, 2)
-        assert dispatch.begin(db, _BINDING, clock.now(), through=1) is None
+        start = 0 if first.binding.method == "codex_queue" and outcome == "deferred" else 1
+        assert dispatch.due_marks(db, _BINDING, clock.now()) == (start, 2)
+        if start:
+            assert dispatch.begin(db, _BINDING, clock.now(), through=1) is None
         second = dispatch.begin(db, _BINDING, clock.now(), through=2)
         assert second is not None and second.event_id == 2
 
