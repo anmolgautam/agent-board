@@ -67,7 +67,9 @@ def test_report_without_prior_delivery_records_the_mark(board):
     with db:
         assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
     row = db.execute("SELECT * FROM wake_dispatch WHERE agent=?", (_AGENT,)).fetchone()
-    assert (row["generation"], row["state"], row["newest_event_id"], row["retry_at"]) == (1, "needs_permission", None, None)
+    assert (row["generation"], row["state"], row["newest_event_id"], row["retry_at"]) == (
+        1, "needs_permission", None, clock.now() + dispatch.PERMISSION_HOLD_SECONDS,
+    )
 
 
 @pytest.mark.parametrize(("handle", "binding"), [
@@ -132,12 +134,12 @@ def test_no_notice_or_reminder_while_marked_and_status_shows_it(wake_recovery: R
     sent = len(board.notices)
     assert _report(board)
     board.questions(1)
-    for delay in POLICY.retry_delays:
+    for delay in POLICY.retry_delays[:2]:
         board.tick(delay)
         assert board.delivery_state() == "needs_permission"
-    board.tick(POLICY.stall_after)
+    board.tick(dispatch.PERMISSION_HOLD_SECONDS - sum(POLICY.retry_delays[:2]) - 1)
     assert len(board.notices) == sent
-    assert board.stall_visible()  # An hour-old duty still reads as stalled, as before.
+    assert board.delivery_state() == "needs_permission"
     board.pending_read()
     assert board.delivery_state() != "needs_permission"
     board.tick(POLICY.retry_delays[-1])

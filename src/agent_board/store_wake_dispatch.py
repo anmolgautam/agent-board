@@ -21,6 +21,8 @@ _RETENTION = 7 * 86400
 _PRUNE_LIMIT = 500
 _PAIR_WINDOW = 600.0
 _PAIR_SEND_LIMIT = 10
+# A permission hold lapses after this long without a fresh report, so a lost clear never silences wake.
+PERMISSION_HOLD_SECONDS = 1800.0
 Outcome = Literal["sent", "failed", "uncertain", "deferred", "needs_permission", "cancelled"]
 
 
@@ -138,9 +140,9 @@ def due(db: sqlite3.Connection, now: float) -> list[BindingKey]:
 
 
 def timers_due(db: sqlite3.Connection, now: float) -> bool:
-    """Report a due deferred expiry or a quiet partial receipt."""
+    """Report a due deferred expiry, a quiet partial receipt or a lapsed permission hold."""
     return db.execute(
-        "SELECT 1 FROM wake_dispatch WHERE state IN ('deferred','sent') AND retry_at<=? LIMIT 1", (now,),
+        "SELECT 1 FROM wake_dispatch WHERE state IN ('deferred','sent','needs_permission') AND retry_at<=? LIMIT 1", (now,),
     ).fetchone() is not None
 
 
@@ -329,6 +331,13 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     if settled.rowcount != 1:
         return False
     row = _pending(db, key)
+    if row is not None and row["state"] == "needs_permission" and outcome == "sent":
+        # A hold that landed while this notice was written must still record it, or release resends it.
+        db.execute(
+            """UPDATE wake_dispatch SET notified_event_id=max(coalesce(notified_event_id,0),?),sent_at=?
+               WHERE agent=? AND generation=? AND newest_event_id>=?""",
+            (event_id, now, key.agent, key.generation, event_id),
+        )
     if row is None or row["state"] != "dispatching":
         return True
     target = _target(db, key)
@@ -386,36 +395,61 @@ _RELEASE = f"""UPDATE wake_dispatch SET state=CASE WHEN {_UNSEEN} THEN 'queued' 
                retry_at=CASE WHEN {_UNSEEN} THEN ? END,attempt_count=0 WHERE state='needs_permission' AND """
 
 
-def hold_for_permission(db: sqlite3.Connection, key: BindingKey) -> bool:
-    """Withhold notices and reminders while a verified chat waits at a host permission prompt."""
+def hold_for_permission(db: sqlite3.Connection, key: BindingKey, now: float) -> bool:
+    """Withhold notices and reminders while a verified chat waits at a host permission prompt.
+
+    The hold lapses at its deadline, kept in ``retry_at``; each report renews it.
+    """
     # An in-flight lease is dropped as a cancellation does; its grant can no longer emit.
     db.execute(
-        f"""INSERT INTO wake_dispatch(agent,generation,state) VALUES (?,?,'needs_permission')
-            ON CONFLICT(agent,generation) DO UPDATE SET state='needs_permission',retry_at=NULL,lease_until=NULL
-            WHERE wake_dispatch.state IN {_HOLDABLE}""",
-        (key.agent, key.generation),
+        f"""INSERT INTO wake_dispatch(agent,generation,state,retry_at) VALUES (?,?,'needs_permission',?)
+            ON CONFLICT(agent,generation) DO UPDATE SET state='needs_permission',retry_at=excluded.retry_at,lease_until=NULL
+            WHERE wake_dispatch.state IN {_HOLDABLE}
+               OR (wake_dispatch.state='needs_permission' AND wake_dispatch.retry_at IS NOT NULL)""",
+        (key.agent, key.generation, now + PERMISSION_HOLD_SECONDS),
     )
     row = _pending(db, key)
     return row is not None and row["state"] == "needs_permission"
 
 
+def _quiet(db: sqlite3.Connection, released: list[sqlite3.Row], now: float) -> bool:
+    # A chat that just left its prompt gets the same quiet period a bound read starts.
+    for row in released:
+        recovery.quiet_after_activity(db, row["agent"], row["generation"], now)
+    return bool(released)
+
+
 def release_permission(db: sqlite3.Connection, key: BindingKey, now: float) -> bool:
     """Resume ordinary delivery once the chat has left its permission prompt."""
-    return db.execute(
-        _RELEASE + "agent=? AND generation=?", (now + COALESCE_SECONDS, key.agent, key.generation),
-    ).rowcount == 1
+    released = db.execute(
+        _RELEASE + "agent=? AND generation=? RETURNING agent,generation",
+        (now + COALESCE_SECONDS, key.agent, key.generation),
+    ).fetchall()
+    return _quiet(db, released, now)
+
+
+def release_expired_holds(db: sqlite3.Connection, now: float) -> None:
+    """Release a bounded batch of permission holds whose deadline passed without a fresh report."""
+    # Ordinary delivery and the reminder schedule resume at once; the chat showed no sign of life.
+    db.execute(
+        _RELEASE + """(agent,generation) IN (SELECT agent,generation FROM wake_dispatch
+                          WHERE state='needs_permission' AND retry_at<=? ORDER BY retry_at,agent LIMIT ?)""",
+        (now + COALESCE_SECONDS, now, READY_CAPACITY),
+    )
 
 
 def _release_writers(db: sqlite3.Connection, event_ids: Sequence[int], now: float) -> bool:
     # A board write by the held agent shows its chat is acting again. A hold the
     # transport itself reported (its latest attempt) waits for the bound read instead.
-    return db.execute(
+    released = db.execute(
         _RELEASE + """agent IN (SELECT author FROM events WHERE id IN (SELECT value FROM json_each(?)) AND author IS NOT NULL)
               AND coalesce((SELECT a.state FROM wake_dispatch_attempts a
                             WHERE a.agent=wake_dispatch.agent AND a.generation=wake_dispatch.generation
-                            ORDER BY a.at DESC,a.id DESC LIMIT 1),'') <> 'needs_permission'""",
+                            ORDER BY a.at DESC,a.id DESC LIMIT 1),'') <> 'needs_permission'
+            RETURNING agent,generation""",
         (now + COALESCE_SECONDS, json.dumps(sorted(event_ids))),
-    ).rowcount > 0
+    ).fetchall()
+    return _quiet(db, released, now)
 
 
 def _for_handle(db: sqlite3.Connection, agent: str, handle: str, now: float) -> BindingKey | None:

@@ -21,6 +21,10 @@ from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_
 
 _LOG = logging.getLogger(__name__)
 Reply = tuple[dict[str, object], HandshakeReservation | None]
+_HELD_LABELS = {
+    "stalled": "stalled (permission prompt open)",
+    "needs owner": "needs owner (permission prompt open)",
+}
 
 
 def _target(values: dict[str, object], actor: str) -> str:
@@ -106,6 +110,9 @@ def dispatch(
                 delivery = {"dispatching": "queued", "needs_permission": "needs permission",
                             "deferred": "deferred (waiting for the window)", "expired": None,
                             "revoked": None}.get(delivery, delivery)
+            if status["delivery"] == "needs_permission" and recovery_status in _HELD_LABELS:
+                # Owner decision: an escalated duty keeps its label and also names the open prompt.
+                recovery_status = _HELD_LABELS[recovery_status]
             reply.update(binding_state=binding_status(status["state"], status["generation"], status["expires_at"], now),
                          delivery_state=recovery_status or delivery, sent_at=status["sent_at"], received_at=status["received_at"],
                          expires_at=status["expires_at"])
@@ -150,7 +157,8 @@ def dispatch(
     if path == "/wake/permission":
         # Kind only: the hook never sends prompt text, tool input or paths.
         fields = _Fields(values, required=("binding",), optional=("state",))
-        state = fields.optional("state") or "waiting"
+        given = fields.optional("state")
+        state = "waiting" if given is None else given
         if state not in ("waiting", "clear"):
             raise InvalidInput()
         report = permission.report if state == "waiting" else permission.clear
@@ -198,6 +206,10 @@ def register_channel(
     """Check membership and persisted ownership before admitting a live poll."""
     fields = _Fields(values, required=("binding", "instance"))
     binding = fields.text("binding")
+    if channels.relaunched(binding, fields.text("instance")):
+        # A new connector process cannot be at the old process's permission prompt.
+        with store._write() as now:
+            permission.clear(store._db, actor, handle, binding, now)
     with store._read():
         db = store._db
         store_wake._require_live_kind(db, actor, handle, "claude")

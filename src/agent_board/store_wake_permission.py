@@ -21,7 +21,7 @@ def _current(db: sqlite3.Connection, agent: str, handle: str, binding: str, now:
 def report(db: sqlite3.Connection, agent: str, handle: str, binding: str, now: float) -> bool:
     """Mark the caller's current Claude channel generation as waiting at a permission prompt."""
     key = _current(db, agent, handle, binding, now)
-    return key is not None and hold_for_permission(db, key)
+    return key is not None and hold_for_permission(db, key, now)
 
 
 def clear(db: sqlite3.Connection, agent: str, handle: str, binding: str, now: float) -> bool:

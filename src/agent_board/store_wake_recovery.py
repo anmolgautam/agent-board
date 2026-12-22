@@ -140,6 +140,15 @@ def read_completed(
         )
 
 
+def quiet_after_activity(db: sqlite3.Connection, agent: str, generation: int, now: float) -> None:
+    """Hold due reminders for the read quiet period after a chat shows it is active again."""
+    db.execute(
+        """UPDATE wake_reminders SET due_at=max(due_at,?)
+           WHERE agent=? AND generation=? AND state IN ('queued','sent')""",
+        (now + READ_QUIET, agent, generation),
+    )
+
+
 def _release_untracked_send(db: sqlite3.Connection, agent: str, generation: int, channel: str, now: float) -> None:
     # A forward send can outlive an older reminder, or predate the v16 scheduler.
     sent = db.execute(
