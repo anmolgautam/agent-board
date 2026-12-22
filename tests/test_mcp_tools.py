@@ -461,3 +461,33 @@ def test_longest_public_key_fits_the_wire_limit(context):
     wire_key = ctx.client.calls[0][-1]
     assert wire_key == "c-123456789abc:" + "a" * 48
     assert len(wire_key) <= 64
+
+
+@pytest.mark.parametrize(("request_event", "expected"), [
+    ({"id": "e-5", "type": "question.ask", "task_id": "T1", "author": "lead",
+      "data": {"question_id": "Q-3", "question": "Which file?"}},
+     "The request text is in board_text for e-5. Answer it with board_answer question Q-3, then board_ack e-5."),
+    ({"id": "e-6", "type": "review.request", "task_id": "T1", "author": "lead",
+      "data": {"commit": "a" * 40, "text": "Review this"}},
+     "The request text is in board_text for e-6. Do the requested work, then board_ack e-6."),
+    ({"id": "e-7", "type": "task.assign", "task_id": "T1", "author": "lead", "data": {}},
+     "Read the request with board_read e-7, do the work, then board_ack e-7."),
+    ({"id": "bogus", "type": "task.assign", "task_id": "T1", "author": "lead", "data": {}}, None),
+])
+def test_pickup_names_the_follow_up_without_repeating_the_request_text(context, request_event, expected):
+    join(context)
+    original = context.client.request
+
+    def request(session, method, path, fields, *, op_key=None):
+        if path.endswith("/pickup"):
+            receipt = {"id": "e-9", "type": "pickup", "task_id": "T1", "author": session.name,
+                       "data": {"request": request_event["id"]}}
+            return {"receipt": receipt, "request": request_event}
+        return original(session, method, path, fields, op_key=op_key)
+
+    context.client.request = request
+    result = run(context, "pickup", **{"as": "codex-builder"}, event="e-5")
+    assert result["ok"] and result.get("next") == expected
+    for key in ("question", "text"):
+        if key in request_event["data"]:
+            assert request_event["data"][key] not in result["next"]

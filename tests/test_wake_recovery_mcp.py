@@ -85,7 +85,8 @@ def test_tight_mcp_budget_only_receipts_presented_items(wake_client):
     assert second["data"]["entries"][0]["id"] == ids[len(shown)]
 
 
-def test_single_oversized_summary_returns_the_fetchable_ref_and_exact_cursor(wake_client, monkeypatch):
+@pytest.mark.parametrize("budget", [2 * mcp_tools._WAKE_REFERENCE_BYTES, 900])
+def test_single_oversized_summary_returns_the_fetchable_ref_and_exact_cursor(wake_client, monkeypatch, budget):
     ctx, actor, ids, store = wake_client
     original = mcp_tools._wake_entry
 
@@ -95,9 +96,9 @@ def test_single_oversized_summary_returns_the_fetchable_ref_and_exact_cursor(wak
         return item
 
     monkeypatch.setattr(mcp_tools, "_wake_entry", maximal_summary)
-    encoded = mcp_tools.call_tool(ctx, "board_pending", {"as": actor}, budget=450)
+    encoded = mcp_tools.call_tool(ctx, "board_pending", {"as": actor}, budget=budget)
     reply = json.loads(encoded["content"][0]["text"])
-    assert len(json.dumps(encoded).encode()) <= 450 and reply["error"] == "too_large"
+    assert len(json.dumps(encoded).encode()) <= budget and reply["error"] == "too_large"
     assert reply["data"]["entries"] == [{"id": ids[0]}]
     assert ids[0] in reply["fix"] and "board_read" in reply["fix"]
     assert _received(store, actor) == int(ids[0][2:])
