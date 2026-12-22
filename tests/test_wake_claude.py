@@ -56,13 +56,15 @@ def test_setup_prints_copyable_commands_and_fresh_config_without_credentials(mon
         launch = shlex.split(result["launch"])
         assert launch[:2] == ["claude", "--mcp-config"]
         assert json.loads(launch[2]) == result["mcp_config"] == config
-        assert launch[3:] == ["--dangerously-load-development-channels", "server:agent-board"]
+        assert launch[3] == "--settings" and json.loads(launch[4]) == result["settings"]
+        assert launch[5:] == ["--dangerously-load-development-channels", "server:agent-board"]
         assert shlex.split(result["enable"]) == ["board", "--as", SELECTOR, "wake", "enable", "--claude-channel", binding]
         results.append(binding)
     assert results[0] != results[1]
     assert _run_cli(monkeypatch, args) == 0
-    first, second, *config = capsys.readouterr().out.splitlines()
+    first, second, *rest = capsys.readouterr().out.splitlines()
     assert first.startswith("claude ") and second.startswith("board ")
+    config = rest[:next(index for index, line in enumerate(rest) if line.startswith("If you already launch"))]
     assert json.loads("\n".join(config)) == json.loads(shlex.split(first)[2])
 
 

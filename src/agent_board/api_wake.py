@@ -7,6 +7,7 @@ import sqlite3
 
 from . import store_wake_dispatch, store_wake, store_wake_controls as controls
 from . import store_wake_recovery as recovery
+from . import store_wake_permission as permission
 from . import store_wake_budget as budget
 from .api import _Fields
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed, NotFound
@@ -20,6 +21,10 @@ from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_
 
 _LOG = logging.getLogger(__name__)
 Reply = tuple[dict[str, object], HandshakeReservation | None]
+_HELD_LABELS = {
+    "stalled": "stalled (permission prompt open)",
+    "needs owner": "needs owner (permission prompt open)",
+}
 
 
 def _target(values: dict[str, object], actor: str) -> str:
@@ -105,6 +110,9 @@ def dispatch(
                 delivery = {"dispatching": "queued", "needs_permission": "needs permission",
                             "deferred": "deferred (waiting for the window)", "expired": None,
                             "revoked": None}.get(delivery, delivery)
+            if status["delivery"] == "needs_permission" and recovery_status in _HELD_LABELS:
+                # Owner decision: an escalated duty keeps its label and also names the open prompt.
+                recovery_status = _HELD_LABELS[recovery_status]
             reply.update(binding_state=binding_status(status["state"], status["generation"], status["expires_at"], now),
                          delivery_state=recovery_status or delivery, sent_at=status["sent_at"], received_at=status["received_at"],
                          expires_at=status["expires_at"])
@@ -146,6 +154,18 @@ def dispatch(
         with store._write() as now:
             state = store_wake.confirm(db, actor, handle, nonce, now)
         return {"agent": actor, "state": state}, None
+    if path == "/wake/permission":
+        # Kind only: the hook never sends prompt text, tool input or paths.
+        fields = _Fields(values, required=("binding",), optional=("state",))
+        given = fields.optional("state")
+        state = "waiting" if given is None else given
+        if state not in ("waiting", "clear"):
+            raise InvalidInput()
+        report = permission.report if state == "waiting" else permission.clear
+        with store._write() as now:
+            if not report(db, actor, handle, fields.text("binding"), now):
+                raise NotAllowed()
+        return {"agent": actor, "state": state}, None
     if path == "/wake/disable":
         _Fields(values, optional=("agent",))
         with store._write() as now:
@@ -185,14 +205,24 @@ def register_channel(
 ) -> Connector:
     """Check membership and persisted ownership before admitting a live poll."""
     fields = _Fields(values, required=("binding", "instance"))
-    binding = fields.text("binding")
+    binding, instance = fields.text("binding"), fields.text("instance")
+    relaunched = channels.relaunched(binding, instance)
     with store._read():
         db = store._db
         store_wake._require_live_kind(db, actor, handle, "claude")
         holder = db.execute("SELECT agent,session_handle,method FROM wake_targets WHERE thread_uuid=?", (binding,)).fetchone()
         if holder is not None and (holder["agent"], holder["session_handle"], holder["method"]) != (actor, handle, "claude_channel"):
             raise NotAllowed()
-        return channels.register(actor, handle, binding, fields.text("instance"), capacity=capacity)
+        lease = channels.register(actor, handle, binding, instance, capacity=capacity)
+    if relaunched:
+        # Only an admitted new connector process proves the old prompt is gone. The lease is
+        # already polling, so a failed release is logged and left to the hold's deadline.
+        try:
+            with store._write() as now:
+                permission.clear(store._db, actor, handle, binding, now)
+        except (BoardError, sqlite3.Error):
+            _LOG.warning("wake_permission_release_failed")
+    return lease
 
 
 def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> bool:

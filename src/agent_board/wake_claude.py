@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from .client import Client, InvalidResponse
 from .errors import BoardError, IdentityConflict, InvalidInput, NotAllowed
+from .paths import Paths
 from .store_identity import Session, window
 
 _SERVER_NAME = "agent-board"
@@ -25,6 +26,18 @@ _CONFIRM = re.compile(r"w-[0-9a-f]{16}")
 _BINDING = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _MIN_RETRY = 1.0
 _MAX_RETRY = 15.0
+_HOOK_TIMEOUT = 10
+# The hook gives up quickly so an unhealthy board never holds up the end of a turn.
+_HOOK_REQUEST_SECONDS = 2.5
+_MERGE_NOTE = ("If you already launch Claude with your own --settings file, merge this hooks block into that file "
+               "and drop the inline --settings flag. The hooks carry this launch's binding id, "
+               "so a profile with them merged in goes stale at the next channel-setup:")
+
+
+def _hook(board: list[str], binding: str, *extra: str) -> dict[str, object]:
+    # Output is discarded and any failure ignored, so the hook can never block or speak to the chat.
+    command = join([*board, "permission", "--binding", binding, *extra]) + " >/dev/null 2>&1 || true"
+    return {"type": "command", "command": command, "timeout": _HOOK_TIMEOUT}
 
 
 def setup(selector: str) -> tuple[dict[str, object], str]:
@@ -34,11 +47,43 @@ def setup(selector: str) -> tuple[dict[str, object], str]:
     config = {"mcpServers": {_SERVER_NAME: {
         "type": "stdio", "command": board[0], "args": [*board[1:], "channel", "--binding", binding],
     }}}
+    # A prompt marks the chat as waiting; every way a turn ends clears it. Hooks add no permissions.
+    # Interrupt (which includes a denied prompt) needs a recent Claude Code; older versions skip
+    # an unknown hook event with a settings warning and keep the rest, and the board bound covers them.
+    clear = [{"hooks": [_hook(board, binding, "--clear")]}]
+    settings = {"hooks": {
+        "Notification": [{"matcher": "permission_prompt", "hooks": [_hook(board, binding)]}],
+        "Stop": clear, "StopFailure": clear, "Interrupt": clear,
+    }}
     launch = join(["claude", "--mcp-config", json.dumps(config, separators=(",", ":")),
+                   "--settings", json.dumps(settings, separators=(",", ":")),
                    "--dangerously-load-development-channels", f"server:{_SERVER_NAME}"])
     enable = join([*board, "enable", "--claude-channel", binding])
-    result: dict[str, object] = {"binding": binding, "mcp_config": config, "launch": launch, "enable": enable}
-    return result, "\n".join((launch, enable, json.dumps(config, indent=2)))
+    result: dict[str, object] = {
+        "binding": binding, "mcp_config": config, "settings": settings, "launch": launch, "enable": enable,
+    }
+    text = (launch, enable, json.dumps(config, indent=2), _MERGE_NOTE, json.dumps(settings, indent=2))
+    return result, "\n".join(text)
+
+
+def report_permission(paths: Paths, flag: str | None, env: str | None, binding: str, *, clear: bool) -> None:
+    """Tell the board this chat waits at, or has left, a host permission prompt.
+
+    Only the binding and the kind are sent. The hook's input, which can hold
+    prompt text, tool input and paths, is never read.
+    """
+    if flag is None or not _BINDING.fullmatch(binding):
+        raise InvalidInput()
+    identity = window(flag)
+    if env is not None and window(env) != identity:
+        raise IdentityConflict()
+    session = paths.read_session("@".join(identity))
+    if (session.name, session.handle) != identity:
+        raise IdentityConflict()
+    Client(paths.socket, session).request(
+        "POST", "/wake/permission", deadline=monotonic() + _HOOK_REQUEST_SECONDS,
+        binding=binding, state="clear" if clear else "waiting",
+    )
 
 
 def _doorbell(reply: dict[str, object], selector: str) -> str | None:

@@ -11,6 +11,8 @@ from .store_wake_delivery import DeliveryOutcome
 
 POLL_SECONDS = 25.0
 LEASE_SECONDS = 2 * POLL_SECONDS
+# Recent connector processes per binding, kept to tell a relaunch from the same process polling again.
+_INSTANCE_MEMORY = 1024
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -76,6 +78,7 @@ class ChannelRegistry:
         self._clock = clock
         self._changed = Condition()
         self._leases: dict[str, Connector] = {}
+        self._instances: dict[str, str] = {}
         self._closed = False
 
     def register(self, actor: str, handle: str, binding: str, instance: str, *, capacity: int) -> Connector:
@@ -103,7 +106,17 @@ class ChannelRegistry:
                 raise InvalidTransition()
             lease.expires = now + LEASE_SECONDS
             lease.polling = True
+            self._instances.pop(binding, None)
+            self._instances[binding] = instance
+            if len(self._instances) > _INSTANCE_MEMORY:
+                del self._instances[next(iter(self._instances))]
             return lease
+
+    def relaunched(self, binding: str, instance: str) -> bool:
+        """Report whether a different connector process last polled for this binding."""
+        with self._changed:
+            previous = self._instances.get(binding)
+            return previous is not None and previous != instance
 
     def active(self) -> bool:
         """Return whether any terminal can currently receive a wake."""

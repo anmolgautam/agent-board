@@ -142,6 +142,7 @@ class _Doorbells:
         if repair:
             with self._store._write() as now:
                 store_wake_dispatch.release_stalls(self._store._db, now)
+                store_wake_dispatch.release_expired_holds(self._store._db, now)
                 if maintenance:
                     store_wake_dispatch.recover(self._store._db, now, startup=False)
                     store_wake_dispatch.prune(self._store._db, now)

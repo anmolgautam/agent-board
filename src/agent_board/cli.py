@@ -951,6 +951,15 @@ def _serve_mcp(paths: Paths, *, host: str | None = None) -> int:
     return 0
 
 
+def _permission_hook(args: argparse.Namespace) -> int:
+    """Report a Claude permission prompt; a host hook never fails, prints or reads its input."""
+    from . import wake_claude
+
+    with suppress(BoardError, OSError, UnicodeError):
+        wake_claude.report_permission(Paths(), args.selector, os.environ.get("BOARD_AS"), args.binding, clear=args.clear)
+    return 0
+
+
 def main() -> int:
     """Run the installed board command and return its process exit status."""
     for stream in (sys.stdout, sys.stderr):
@@ -959,6 +968,8 @@ def main() -> int:
     parser = _parser()
     args = parser.parse_args()
     _validate(parser, args)
+    if args.command == "wake" and args.action == "permission":
+        return _permission_hook(args)
     output = _Output(args.json)
     try:
         if args.command == "mcp":

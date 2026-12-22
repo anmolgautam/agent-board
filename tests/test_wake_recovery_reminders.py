@@ -319,7 +319,7 @@ def test_permission_hold_keeps_stall_visible_until_same_bound_pull(wake_recovery
     wake_recovery.doorbells.seen(wake_recovery.window)
     wake_recovery.tick(question.created_at + POLICY.stall_after - wake_recovery.clock.now())
     assert len(wake_recovery.notices) == 1
-    assert wake_recovery.stall_visible()
+    assert wake_recovery.delivery_state() == "stalled_(permission_prompt_open)"
 
 
 def test_scheduler_adopts_an_unfinished_pre_recovery_dispatch(wake_recovery: RecoveryBoard) -> None:
