@@ -463,16 +463,52 @@ def test_longest_public_key_fits_the_wire_limit(context):
     assert len(wire_key) <= 64
 
 
+
+_SHA = "a" * 40
+_TASK_READ = "Read the task with board_handoff T1 and board_read T1"
+
+
+def _request(event, kind, data, task="T1", subject="T1"):
+    return {"id": event, "type": kind, "task_id": task, "subject": subject, "author": "lead", "data": data}
+
+
+# Request payloads match what the store writes for each pickup-able type.
 @pytest.mark.parametrize(("request_event", "expected"), [
-    ({"id": "e-5", "type": "question.ask", "task_id": "T1", "author": "lead",
-      "data": {"question_id": "Q-3", "question": "Which file?"}},
-     "The request text is in board_text for e-5. Answer it with board_answer question Q-3, then board_ack e-5."),
-    ({"id": "e-6", "type": "review.request", "task_id": "T1", "author": "lead",
-      "data": {"commit": "a" * 40, "text": "Review this"}},
-     "The request text is in board_text for e-6. Do the requested work, then board_ack e-6."),
-    ({"id": "e-7", "type": "task.assign", "task_id": "T1", "author": "lead", "data": {}},
-     "Read the request with board_read e-7, do the work, then board_ack e-7."),
-    ({"id": "bogus", "type": "task.assign", "task_id": "T1", "author": "lead", "data": {}}, None),
+    (_request("e-5", "question.ask", {"question_id": "Q-3", "target": "codex-builder", "question": "Which file?"}),
+     "The question text is in board_text for e-5. Answer it with board_answer question Q-3, then board_ack e-5."),
+    (_request("e-6", "review.request", {"commit": _SHA}),
+     "This review request has no text of its own. Review the commit in data.receipt.data.commit. "
+     f"{_TASK_READ}, then board_ack e-6."),
+    (_request("e-7", "task.create", {"text": "Build the thing", "owned_files": [], "builder": "codex-builder",
+                                     "reviewer": None, "team": "codex", "group": None, "brief_path": None}),
+     "The brief is in board_text for e-7. Claim T1 with the board CLI before working, do the work, "
+     "then board_ack e-7."),
+    (_request("e-8", "task.assign", {"builder": "codex-builder", "reviewer": "grok", "team": "codex"}),
+     f"This assignment has no text of its own. {_TASK_READ}. Claim T1 with the board CLI before working, "
+     "do the work, then board_ack e-8."),
+    (_request("e-9", "task.move", {"team": "codex", "requested_builder": None, "requested_reviewer": None}),
+     f"This assignment has no text of its own. {_TASK_READ}. Claim T1 with the board CLI before working, "
+     "do the work, then board_ack e-9."),
+    (_request("e-10", "task.promoted", {}),
+     f"This assignment has no text of its own. {_TASK_READ}. Claim T1 with the board CLI before working, "
+     "do the work, then board_ack e-10."),
+    (_request("e-11", "decision.answer", {"decision_id": "D-2", "answer": "Use option A", "source": "owner"}),
+     "The owner's answer is in board_text for e-11. Read the task with board_handoff T1, carry out the decision, "
+     "then board_ack e-11."),
+    (_request("e-12", "doc.review.request", {"version": 2, "reviewer": "codex-builder"}, task=None,
+              subject="Design notes"),
+     "This document review request has no text of its own. Follow your board skill for document reviews, "
+     "then board_ack e-12."),
+    (_request("e-14", "task.create", {"text": "", "owned_files": [], "builder": "codex-builder",
+                                      "reviewer": None, "team": "codex", "group": None, "brief_path": "brief.md"}),
+     f"This assignment has no text of its own. {_TASK_READ}. Claim T1 with the board CLI before working, "
+     "do the work, then board_ack e-14."),
+    (_request("e-15", "decision.answer", {"decision_id": "D-2", "source": "owner"}),
+     f"This request has no text of its own. {_TASK_READ}, then board_ack e-15."),
+    (_request("e-16", "question.ask", {"question_id": "bad", "question": "Which file?"}), None),
+    (_request("e-17", "post", {"text": "hello"}), None),
+    (_request("bogus", "task.assign", {}), None),
+    (_request("e-13", "review.request", {"commit": _SHA}, task="not-a-task"), None),
 ])
 def test_pickup_names_the_follow_up_without_repeating_the_request_text(context, request_event, expected):
     join(context)
@@ -480,14 +516,16 @@ def test_pickup_names_the_follow_up_without_repeating_the_request_text(context, 
 
     def request(session, method, path, fields, *, op_key=None):
         if path.endswith("/pickup"):
-            receipt = {"id": "e-9", "type": "pickup", "task_id": "T1", "author": session.name,
-                       "data": {"request": request_event["id"]}}
+            receipt = {"id": "e-99", "type": "pickup", "task_id": request_event["task_id"], "author": session.name,
+                       "data": {"request": request_event["id"], "commit": request_event["data"].get("commit")}}
             return {"receipt": receipt, "request": request_event}
         return original(session, method, path, fields, op_key=op_key)
 
     context.client.request = request
     result = run(context, "pickup", **{"as": "codex-builder"}, event="e-5")
     assert result["ok"] and result.get("next") == expected
-    for key in ("question", "text"):
-        if key in request_event["data"]:
-            assert request_event["data"][key] not in result["next"]
+    if expected is not None:
+        assert "board_read e-" not in expected
+        for value in (*request_event["data"].values(), request_event["subject"]):
+            if isinstance(value, str) and " " in value:
+                assert value not in expected

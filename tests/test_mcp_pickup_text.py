@@ -63,29 +63,24 @@ def test_pickup_content_shows_the_question_text_with_the_request_and_next_step(w
     question = value["data"]["request"]["data"]["question_id"]
     assert {"event": asked.id, "author": COORDINATOR, "text": _QUESTION} in value["board_text"]
     hint = value["next"]
-    assert f"board_text for {asked.id}" in hint
+    assert f"The question text is in board_text for {asked.id}." in hint
     assert f"board_answer question {question}" in hint and f"board_ack {asked.id}" in hint
     assert _QUESTION not in hint
-
-
-def test_every_result_repeats_its_content_in_structured_content(woken):
-    for result in _flow(woken):
-        assert result["structuredContent"] == json.loads(result["content"][0]["text"])
-        assert result["structuredContent"]["ok"] is True
 
 
 def test_pending_result_points_to_pickup_or_read_for_the_text(woken):
     _, _, asked, _, _ = woken
     pending, _ = _flow(woken)
-    value = pending["structuredContent"]
+    value = json.loads(pending["content"][0]["text"])
     assert [entry["id"] for entry in value["data"]["entries"]] == [asked.id]
     assert _QUESTION not in json.dumps(pending)
-    assert "board_pickup" in value["next"] and "board_read" in value["next"]
+    assert value["next"].startswith("For a request addressed to you, call board_pickup")
+    assert "board_read only reads" in value["next"]
 
 
 def test_new_text_carries_no_secret_handle_or_local_path(woken):
     _, _, _, window, board = woken
-    texts = [result["structuredContent"]["next"] for result in _flow(woken)]
+    texts = [json.loads(result["content"][0]["text"])["next"] for result in _flow(woken)]
     texts += [tool["description"] for tool in tool_descriptors()]
     for private in (window.secret, window.handle, str(board.repo), str(Path.home())):
         assert all(private not in text for text in texts)
@@ -110,16 +105,16 @@ def test_real_board_mcp_process_shows_the_question_text_after_pending(http_board
             call(0, "initialize", {"protocolVersion": "2025-11-25"})
             joined = call(1, "tools/call", {"name": "board_join", "arguments": {
                 "mode": "new", "kind": "codex", "role": "builder", "channel": CHANNEL, "op_key": "join-key1"}})
-            actor = joined["structuredContent"]["data"]["as"]
+            actor = json.loads(joined["content"][0]["text"])["data"]["as"]
             with closing(Store(http_board.database, clock=http_board.clock)) as store:
                 task = store.create_task(COORDINATOR, CHANNEL, "Fixture task", team="claude")
                 asked = store.ask(COORDINATOR, task.task_id, actor, _QUESTION)
             pending = call(2, "tools/call", {"name": "board_pending", "arguments": {"as": actor}})
-            assert [row["id"] for row in pending["structuredContent"]["data"]["entries"]] == [asked.id]
+            assert [row["id"] for row in json.loads(pending["content"][0]["text"])["data"]["entries"]] == [asked.id]
             pickup = call(3, "tools/call", {"name": "board_pickup", "arguments": {"as": actor, "event": asked.id}})
         finally:
             process.stdin.close()
             process.wait(timeout=10)
     shown = pickup["content"][0]["text"]
     assert _QUESTION in shown and f"board_text for {asked.id}" in shown
-    assert pickup["structuredContent"] == json.loads(shown)
+    assert set(pickup) == {"isError", "content"}
