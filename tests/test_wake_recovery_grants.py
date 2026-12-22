@@ -526,3 +526,16 @@ def test_codex_crash_after_emitting_posts_overdue_notice_on_restart(wake_recover
     assert board.event_total() == before + 1
     assert board.delivery_state() == "Delivery_unconfirmed"
     assert board.charged() == 1
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_final_grant_check_refuses_a_range_already_submitted(wake_recovery):
+    board = wake_recovery
+    board.questions(1)
+    board.clock.advance(dispatch.COALESCE_SECONDS)
+    offer = board.reserve()
+    assert offer is not None and board.may_emit(offer)
+    with board.store._write() as now:
+        board.store._db.execute("""INSERT INTO wake_dispatch_attempts(agent,generation,event_id,at,state)
+                                  VALUES (?,1,?,?,'uncertain')""", (board.window.name, offer.event_id, now))
+    assert not board.may_emit(offer)

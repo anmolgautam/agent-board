@@ -310,7 +310,10 @@ def finish(db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: flo
         return False
     if outcome in ("failed", "deferred", "cancelled"):
         budget.refund(db, "dispatch_attempt_id", attempt.attempt_id)
-    return _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
+    settled = _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
+    if settled and attempt.binding.method == "codex_queue" and row[0] is not None and outcome in ("sent", "uncertain"):
+        db.execute("UPDATE wake_dispatch_attempts SET at=? WHERE id=?", (row[0], attempt.attempt_id))
+    return settled
 
 
 def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: int, outcome: Outcome, now: float) -> bool:

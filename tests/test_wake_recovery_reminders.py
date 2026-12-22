@@ -703,3 +703,88 @@ def test_coordinator_deadline_is_from_the_possible_send_after_a_definite_failure
     assert rows[0]["coordinator_notice_id"] is None
     assert rows[1]["coordinator_notice_id"] and rows[1]["cause"] == int(question.id[2:])
     assert board.event_total() == before + 1
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+@pytest.mark.parametrize("picked", [1, 2])
+def test_notice_requires_a_still_open_unpicked_duty_in_the_submitted_range(wake_recovery, picked):
+    board = wake_recovery
+    questions = board.read_initial(2)
+    board.clock.advance(10)
+    for question in questions[:picked]:
+        board.store.pickup(board.window.name, question.id)
+    before = board.event_total()
+    board.tick(POLICY.codex_retry_delays[0])
+    assert board.event_total() == before + (picked == 1)
+    assert len(board.notices) == 1
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_two_submitted_ranges_each_post_one_independent_notice(wake_recovery):
+    board = wake_recovery
+    first, = board.read_initial()
+    board.clock.advance(100)
+    second, = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    before = board.event_total()
+    board.tick(500)
+    assert board.event_total() == before + 1
+    board.tick(100)
+    assert board.event_total() == before + 2
+    with board.store._read():
+        causes = board.store._db.execute("SELECT cause FROM events WHERE type='post' AND author IS NULL ORDER BY id").fetchall()
+    assert [r[0] for r in causes] == [int(q.id[2:]) for q in (first, second)]
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_notice_failure_rolls_back_only_its_target_and_retries_next_maintenance(wake_recovery, caplog):
+    board = wake_recovery
+    board.read_initial()
+    other = board.store.join("second-reader", "codex", channels=["general"])
+    with board.store._write():
+        board.store._db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,
+               generation_floor,channel,repo_id,expires_at) SELECT ?,method,?,state,?,set_at,generation,
+               generation_floor,channel,repo_id,expires_at FROM wake_targets WHERE agent=?""",
+            (other.name, "00000000-0000-7000-8000-000000000020", other.handle, board.window.name),
+        )
+    task = board.store.create_task(board.sender, "general", "Independent notice", team="codex")
+    board.store.ask(board.sender, task.task_id, other.name, "Fixture")
+    board.tick(dispatch.COALESCE_SECONDS)
+    board.clock.advance(POLICY.codex_retry_delays[0])
+    before = board.event_total()
+    with board.store._write():
+        board.store._db.execute("""CREATE TEMP TRIGGER fault_notice BEFORE UPDATE OF coordinator_notice_id
+                                  ON wake_dispatch_attempts WHEN NEW.agent='recovery-window' BEGIN SELECT raise(ABORT,'synthetic fault'); END""")
+        board.store._db.execute("UPDATE wake_dispatch SET state='sent',retry_at=0")
+    board.schedule()
+    assert board.event_total() == before + 1
+    assert "wake_coordinator_notice_failed" in caplog.text and "synthetic fault" not in caplog.text
+    with board.store._write():
+        assert board.store._db.execute("SELECT state FROM wake_dispatch").fetchone()[0] == "queued"
+        board.store._db.execute("DROP TRIGGER fault_notice")
+    board.schedule(30)
+    assert board.event_total() == before + 2
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_same_recipient_is_not_notified_of_its_own_missed_range(wake_recovery):
+    board = wake_recovery
+    board.read_initial()
+    with board.store._write():
+        board.store._db.execute("UPDATE teams SET coordinator=? WHERE channel=? AND name='codex'", (board.window.name, "general"))
+        board.store._db.execute("UPDATE channels SET lead=? WHERE channel=?", (board.window.name, "general"))
+    before = board.event_total()
+    board.tick(POLICY.codex_retry_delays[0])
+    assert board.event_total() == before
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_slow_queue_response_keeps_first_possible_emission_deadline(wake_recovery):
+    board = wake_recovery
+    board.questions(1)
+    board.on_send = lambda _: board.clock.advance(10)
+    board.tick(dispatch.COALESCE_SECONDS)
+    before = board.event_total()
+    board.tick(POLICY.codex_retry_delays[0] - 10)
+    assert board.event_total() == before + 1

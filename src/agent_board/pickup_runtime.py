@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Protocol
 from . import store_actions, store_wake, store_wake_delivery, store_wake_dispatch
 from . import store_wake_recovery as recovery
 from . import store_wake_budget as budget
-from .errors import Busy
+from .errors import BoardError, Busy
 from .paths import Paths
 from .pickup_scheduler import PickupScheduler, WakeScheduler
 from .pickup_worker import PickupWorker
@@ -76,6 +76,31 @@ class _Doorbells:
         self.scheduler = WakeScheduler(self._scan, self.deliver, clock=store._clock.now)
         store.configure_wake_dispatch(duties, self.scheduler.signal)
 
+    def _notify_codex_target(self, target: sqlite3.Row, now: float, missed_by: float) -> None:
+        db = self._store._db
+        key = store_wake_dispatch.BindingKey(target["agent"], target["generation"])
+        if store_wake_dispatch.binding(db, key, now) is None:
+            return
+        channel = target["channel"]
+        coordinator = db.execute(
+            """SELECT holder.agent FROM team_members m JOIN teams t ON t.channel=m.channel AND t.name=m.team
+               JOIN team_members holder ON holder.channel=t.channel AND holder.agent=t.coordinator
+               WHERE m.channel=? AND m.agent=? AND holder.agent<>m.agent""",
+            (channel, key.agent),
+        ).fetchone()
+        recipient = (coordinator[0] if coordinator else None) or self._store._coordinator(channel)
+        if recipient is None or recipient == key.agent:
+            return
+        for row in store_actions.codex_outstanding_ranges(db, key.agent, key.generation, channel,
+                                                           target["newest_event_id"] or 0, missed_by=missed_by):
+            event = self._store._write_event(
+                row["thread_id"], "post", None, row["state"], now,
+                {"text": f"Wake for {key.agent} still has unresolved work through e-{row['event_id']}."},
+                {recipient}, cause=row["event_id"],
+            )
+            db.execute("UPDATE wake_dispatch_attempts SET coordinator_notice_id=? WHERE id=?",
+                       (int(event.id[2:]), row["id"]))
+
     def _missed_codex_notices(self, now: float) -> float:
         db = self._store._db
         missed_by = now - recovery.CODEX_RETRY_DELAYS[0]
@@ -88,28 +113,16 @@ class _Doorbells:
                ORDER BY w.agent LIMIT ?""", (now, missed_by, store_wake.MAX_ACTIVE_BINDINGS),
         )
         for target in targets:
-            key = store_wake_dispatch.BindingKey(target["agent"], target["generation"])
-            if store_wake_dispatch.binding(db, key, now) is None:
-                continue
-            channel = target["channel"]
-            coordinator = db.execute(
-                """SELECT holder.agent FROM team_members m JOIN teams t ON t.channel=m.channel AND t.name=m.team
-                   JOIN team_members holder ON holder.channel=t.channel AND holder.agent=t.coordinator
-                   WHERE m.channel=? AND m.agent=? AND holder.agent<>m.agent""",
-                (channel, key.agent),
-            ).fetchone()
-            recipient = (coordinator[0] if coordinator else None) or self._store._coordinator(channel)
-            if recipient is None:
-                continue
-            for row in store_actions.codex_outstanding_ranges(db, key.agent, key.generation, channel,
-                                                               target["newest_event_id"] or 0, missed_by=missed_by):
-                event = self._store._write_event(
-                    row["thread_id"], "post", None, row["state"], now,
-                    {"text": f"Wake for {key.agent} still has unresolved work through e-{row['event_id']}."},
-                    {recipient}, cause=row["event_id"],
-                )
-                db.execute("UPDATE wake_dispatch_attempts SET coordinator_notice_id=? WHERE id=?",
-                           (int(event.id[2:]), row["id"]))
+            written = len(self._store._written)
+            db.execute("SAVEPOINT codex_notice_target")
+            try:
+                self._notify_codex_target(target, now, missed_by)
+            except (BoardError, sqlite3.Error):
+                db.execute("ROLLBACK TO codex_notice_target")
+                del self._store._written[written:]
+                _LOG.warning("wake_coordinator_notice_failed")
+            finally:
+                db.execute("RELEASE codex_notice_target")
 
         # Discover upcoming deadlines during maintenance, then check at the first
         # scheduler tick after the deadline even if the next maintenance is later.

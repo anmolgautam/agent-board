@@ -434,9 +434,11 @@ def codex_outstanding_ranges(
             SELECT r.id,r.event_id,r.native_item_id,e.thread_id,coalesce(t.state,'') AS state
             FROM ranges r JOIN events e ON e.id=r.event_id LEFT JOIN tasks t ON t.id=e.thread_id
             WHERE r.at<=:missed AND r.coordinator_notice_id IS NULL
-                AND EXISTS (SELECT 1 FROM owed WHERE owed.id>r.previous AND owed.id<=r.event_id)
+                AND EXISTS (SELECT 1 FROM owed WHERE owed.id>r.previous AND owed.id<=r.event_id
+                    AND NOT EXISTS (SELECT 1 FROM pickups p WHERE p.request_id=owed.id AND p.closed_reason='picked'
+                        AND p.closed_at>=r.at AND (p.target=:actor OR :actor=({TOP_PARENT_SQL.format(helper="p.target", channel=":channel")}))))
             ORDER BY r.id DESC LIMIT 32""",
-        {"actor": agent, "generation": generation, "channels": json.dumps([channel]), "size": -1,
+        {"actor": agent, "generation": generation, "channels": json.dumps([channel]), "channel": channel, "size": -1,
          "first": 1, "through": through, "include_answered": 0, "include_parent_duties": 1, "missed": missed_by},
     ).fetchall()
 
