@@ -558,3 +558,19 @@ def test_child_argv_uses_resolved_executable_path(job):
         return subprocess.CompletedProcess(argv, 0)
 
     assert run_wake(job, runner=fake).outcome == "sent"
+
+
+@pytest.mark.parametrize("variant", ["confirmed", "wrong_thread", "no_output", "trailing_text"])
+def test_doorbell_extracts_only_matching_native_receipt(job, variant):
+    from agent_board.wake_codex import DoorbellJob
+
+    item = "00000000-0000-7000-8000-000000000010"
+    thread = _THREAD if variant != "wrong_thread" else item
+    line = f"Queued message {item} for thread {thread}.\n".encode()
+    output = b"" if variant == "no_output" else line + (b"unexpected" if variant == "trailing_text" else b"")
+    def runner(argv, **kw):
+        assert kw["stdout"] == subprocess.PIPE
+        return subprocess.CompletedProcess(argv, 0, stdout=output)
+    result = run_wake(DoorbellJob(1, _THREAD, job.codex_path_file, job.cwd), runner=runner)
+    assert result.native_item_id == (item if variant == "confirmed" else None)
+    assert item not in repr(result)
