@@ -7,10 +7,6 @@
   color: var(--t1);
 }
 
-@media (min-width: 1024px) {
-  .at-page { max-width: var(--feed-list-width); margin-inline: auto; }
-}
-
 .at-ico { width: 16px; height: 16px; flex: none; }
 .at-ico-sm { width: 14px; height: 14px; }
 .at-filter-icon { width: 13px; height: 13px; flex: none; }

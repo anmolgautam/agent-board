@@ -129,10 +129,13 @@ it("hides the page heading visually but keeps it in the document", () => {
   expect(screen.getByText("agent-board")).toBeTruthy();
 });
 
-it("shares the header's left edge: 48 px on desktop, 16 px on a phone, never centred", () => {
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred only by the shared data frame", () => {
   const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "dashboard.css"), "utf8");
   const base = /\.dashboard-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(base).toMatch(/padding-inline:\s*48px/);
   expect(base).not.toMatch(/margin-inline:\s*auto/);
+  expect(base).not.toMatch(/max-inline-size/);
+  const styles = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../styles.css"), "utf8");
+  expect(styles).toMatch(/\.ab-main:has\(> :is\([^)]*\.dashboard-tab[^)]*\)\)\s*\{[^}]*--frame:\s*var\(--page-max-data\)/);
   expect(css).toMatch(/@media \(max-width: 1023px\)\s*\{\s*\.dashboard-tab\s*\{[^}]*padding-inline:\s*16px/);
 });

@@ -36,13 +36,17 @@
 .task-dot-find { background: var(--risk); }
 .task-dot-pass { background: var(--pass); }
 
-/* Page: a 680 px reading column, and the properties rail beside it when there is room. */
+/* Page: a 680 px reading column on phone and tablet; on desktop the thread fills the page frame (styles.css), with
+   the properties rail (--side-w) beside it when there is room. */
 .task-page { display: grid; grid-template-columns: minmax(0, 680px); column-gap: 64px; padding: 40px 48px 120px; }
 .task-thread { min-width: 0; }
 .task-rail { display: none; }
+@media (min-width: 1024px) {
+  .task-page { grid-template-columns: minmax(0, 1fr); }
+}
 @media (min-width: 1280px) {
   @container (min-width: 960px) {
-    .task-page { grid-template-columns: minmax(0, 680px) 256px; }
+    .task-page { grid-template-columns: minmax(0, 1fr) var(--side-w); }
     .task-rail { display: grid; }
   }
 }
@@ -199,7 +203,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-count b { color: var(--t1); font-weight: 600; }
 .task-body { margin-top: 8px; padding-left: 32px; color: var(--t2); }
 /* Bodies are the shared Markdown, set at the reading measure. The brief measures its lines from this line height. */
-.task-view .markdown { max-width: 64ch; line-height: 1.6; }
+.task-view .markdown { max-width: var(--measure); line-height: 1.6; }
 .task-body .word-reveal, .task-body > p { font-size: var(--fs-15); line-height: 1.6; }
 .task-sha { font-family: var(--font-mono); font-size: var(--fs-12); font-weight: 400; color: var(--t2); background: var(--task-code-bg); border-radius: var(--radius-row); padding: 1px 5px; overflow-wrap: anywhere; }
 .task-loc { margin: 6px 0 0 32px; font-family: var(--font-mono); font-size: var(--fs-12); color: var(--t3); }
