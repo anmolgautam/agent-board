@@ -38,8 +38,9 @@ CALL_SECONDS = 120.0
 EXIT_SECONDS = 60.0
 # A held reply sends one byte this often: well inside the board client's 10 s per-read timeout.
 TRICKLE_SECONDS = 2.0
-TOOLS = ("board_join", "board_status", "board_inbox", "board_read", "board_handoff",
-         "board_tasks", "board_post", "board_ask")
+TOOLS = ("board_join", "board_status", "board_inbox", "board_pending", "board_wake_enable",
+         "board_wake_confirm", "board_wake_show", "board_wake_disable", "board_pickup", "board_answer",
+         "board_ack", "board_read", "board_handoff", "board_tasks", "board_post", "board_ask")
 # Host markers that would make the child detect a host kind; the tests pick kinds explicitly.
 HOST_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT",
                 "GROK_SESSION_ID", "BOARD_AS", "BOARD_AGENT", "BOARD_TOKEN", "BOARD_URL")
