@@ -219,6 +219,39 @@ def test_no_secret_handle_or_home_path_in_any_result_or_log_line(
                   forbidden, handles)
 
 
+def test_an_unexpected_failure_is_internal_and_leaks_nothing(
+    mcp_board: McpBoard, proxy, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A tool that fails in an unexpected way answers ``internal`` with no detail, and the
+    failure's own data never reaches a result or a log."""
+    caplog.set_level(logging.DEBUG, logger="agent_board")
+    wire: UnixProxy = proxy()
+    child = mcp_board.spawn(state=wire.state)
+    joined = child.join()
+    name, handle = joined["as"], joined["resume"]["handle"]
+    sentinel = f"{Path.home()}/unexpected-reply-sentinel-5d1f"
+
+    # Fixture-only fault: a well-formed board reply whose task row has a title but no id. The tool
+    # cannot project it, so the call reaches the unexpected-exception path, every time.
+    wire.replace("GET", "/tasks", json.dumps({"tasks": [{"title": sentinel}]}).encode())
+    reply = child.call("board_tasks", {"as": name})
+    assert [line.split(" ")[:2] for line in wire.replaced] == [["GET", "/tasks"]]
+    assert reply.is_error
+    assert (reply.error, reply.reason, reply.payload.get("fix")) == ("internal", None, None), reply.payload
+    assert set(reply.payload) == {"ok", "error", "reason", "fix"}
+    # The child keeps serving after it.
+    assert child.call("board_status", {"as": name}).ok
+    assert child.close() == 0
+
+    forbidden = _forbidden(mcp_board, {name: handle}, state=wire.state) | {
+        "reply sentinel": sentinel, "sentinel tail": "unexpected-reply-sentinel"}
+    handles = {"agent handle": handle, **_fixture_handles(mcp_board)}
+    outputs = {"results": child.scan_text(), "child log": child.stderr_text, "board log": _board_logs(caplog)}
+    _assert_clean(outputs, forbidden, handles)
+    for where, text in outputs.items():
+        assert "KeyError" not in text, where
+
+
 def test_the_connection_opens_lazily_on_the_first_board_call(mcp_board: McpBoard, proxy) -> None:
     """Spec 2b, S2: the handshake, tools/list, ping and status with no ``as`` make no board request;
     the first board call opens the one connection."""

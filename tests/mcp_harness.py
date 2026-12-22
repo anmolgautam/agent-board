@@ -481,9 +481,10 @@ def leaks(text: str, forbidden: dict[str, str]) -> list[str]:
 @dataclass
 class _Rule:
     prefix: bytes
-    action: str  # "drop" or "hold"
+    action: str  # "drop", "hold" or "replace"
     remaining: int
     gate: Event = field(default_factory=Event)
+    body: bytes = b""
 
 
 class UnixProxy:
@@ -491,7 +492,8 @@ class UnixProxy:
 
     ``drop`` forwards a matching request, lets the board commit and answer, then closes the
     child's connection without the reply: a lost reply. ``hold`` keeps the board's reply until
-    ``release``: a slow read. Everything else passes straight through.
+    ``release``: a slow read. ``replace`` keeps the board's status and headers but swaps the body
+    (a well-formed reply the child does not expect). Everything else passes straight through.
     """
 
     def __init__(self, upstream: Path) -> None:
@@ -502,6 +504,7 @@ class UnixProxy:
         self._rules: list[_Rule] = []
         self._lock = Condition()
         self.dropped: list[str] = []
+        self.replaced: list[str] = []
         self.held = 0
         self.seen: list[str] = []
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -520,6 +523,10 @@ class UnixProxy:
         with self._lock:
             self._rules.append(rule)
         return rule.gate
+
+    def replace(self, method: str, path_prefix: str, body: bytes, *, times: int = 1) -> None:
+        with self._lock:
+            self._rules.append(_Rule(f"{method} {path_prefix}".encode(), "replace", times, body=body))
 
     def wait_held(self, count: int, *, timeout: float = CALL_SECONDS) -> None:
         end = monotonic() + timeout
@@ -592,6 +599,10 @@ class UnixProxy:
                 with self._lock:
                     self.dropped.append(line.decode("latin-1"))
                 return
+            if rule is not None and rule.action == "replace":
+                with self._lock:
+                    self.replaced.append(line.decode("latin-1"))
+                reply = _with_body(reply, rule.body)
             if rule is not None and rule.action == "hold":
                 with self._lock:
                     self.held += 1
@@ -634,6 +645,13 @@ def _read_reply(up: socket.socket) -> bytes:
             break
         body += chunk
     return head + b"\r\n\r\n" + body
+
+
+def _with_body(reply: bytes, body: bytes) -> bytes:
+    """The same status line and headers with ``body`` and a matching Content-Length."""
+    head = reply.partition(b"\r\n\r\n")[0].split(b"\r\n")
+    kept = [line for line in head if line.partition(b":")[0].strip().lower() != b"content-length"]
+    return b"\r\n".join([*kept, b"Content-Length: " + str(len(body)).encode()]) + b"\r\n\r\n" + body
 
 
 @pytest.fixture
