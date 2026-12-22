@@ -629,7 +629,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                 if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
                     raise SchemaOld()
                 # Verify complete historical definitions before ALTER adds v17 columns.
-                _statements(db, SCHEMA[:-len(V17_COLUMNS)] if SCHEMA_VERSION >= 17 else SCHEMA)
+                historical_end = SCHEMA.index(V17_COLUMNS[0]) if SCHEMA_VERSION >= 17 else len(SCHEMA)
+                _statements(db, SCHEMA[:historical_end])
                 _verify_v8_indexes(db)
                 _verify_slot_schema(db)
                 if SCHEMA_VERSION >= 14:
@@ -639,7 +640,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                 if SCHEMA_VERSION >= 16:
                     _verify_v16_schema(db)
                 if SCHEMA_VERSION >= 17:
-                    _v16_to_v17(db, now)
+                    _statements(db, SCHEMA[historical_end:])
+                    _verify_v17_schema(db)
                 if SCHEMA_VERSION >= 11:
                     store_directed_index.verify(db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
