@@ -67,6 +67,7 @@ class McpChange:
     preview: str = ""
     hint: str = ""
     home: Path | None = None
+    code: str = ""
 
     @property
     def shown(self) -> str:
@@ -85,15 +86,27 @@ class McpChange:
 
     def json(self) -> dict[str, object]:
         """Render the same facts for ``--json``."""
-        return {"app": self.app, "path": self.shown, "action": self.action, "note": self.note, "hint": self.hint}
+        return {
+            "app": self.app, "path": self.shown, "action": self.action, "note": self.note, "hint": self.hint,
+            "code": self.code,
+        }
 
 
 class _Unsafe(Exception):
-    """The file cannot be edited without risking its content."""
+    """The file cannot be edited without risking its content; ``code`` names the refusal when it has one."""
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+_MOVED = "config_moved"
+_UNSETTLED = "intent_unsettled"
 
 
 @dataclass(frozen=True)
 class _Snapshot:
+    path: str
     resolved: str
     raw: bytes | None
 
@@ -110,9 +123,9 @@ class _Snapshot:
 def _snapshot(path: Path) -> _Snapshot:
     resolved = os.path.realpath(path)
     try:
-        return _Snapshot(resolved, Path(resolved).read_bytes())
+        return _Snapshot(str(path), resolved, Path(resolved).read_bytes())
     except FileNotFoundError:
-        return _Snapshot(resolved, None)
+        return _Snapshot(str(path), resolved, None)
 
 
 def _digest(raw: bytes | None) -> str:
@@ -122,7 +135,9 @@ def _digest(raw: bytes | None) -> str:
 def _write_checked(before: _Snapshot, data: bytes) -> None:
     """Write ``data`` to the verified referent, unless the file differs from ``before`` just before the swap.
 
-    The temporary file is written and synced first so the check sits right next to the rename.
+    The temporary file is written and synced first so the checks sit right next to the rename. The path
+    must still resolve to the referent that was read (a link repointed or replaced meanwhile is refused),
+    and the referent must still hold the bytes that were read.
     """
     target = Path(before.resolved)
     mode = stat.S_IMODE(target.stat().st_mode) if before.raw is not None else 0o600
@@ -134,6 +149,8 @@ def _write_checked(before: _Snapshot, data: bytes) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(name, mode)
+        if os.path.realpath(before.path) != before.resolved:
+            raise _Unsafe("The path now points to a different file than the board read, so nothing was changed.", _MOVED)
         try:
             current = target.read_bytes()
         except FileNotFoundError:
@@ -439,8 +456,8 @@ def _add(
 ) -> McpChange:
     path = home / _USER_CONFIG[app]
 
-    def change(action: _Action, note: str = "", preview: str = "") -> McpChange:
-        return McpChange(app, path, action, note, preview, _HINTS[app], home)
+    def change(action: _Action, note: str = "", preview: str = "", code: str = "") -> McpChange:
+        return McpChange(app, path, action, note, preview, _HINTS[app], home, code)
 
     try:
         snap = _snapshot(path)
@@ -472,7 +489,7 @@ def _add(
         except (_Unsafe, OSError):
             notes.append("The entry is in place, but the ownership record could not be finalized; the next board init or uninstall will finish it.")
     except _Unsafe as error:
-        return change("skipped", str(error))
+        return change("skipped", str(error), code=error.code)
     except OSError as error:
         return change("skipped", f"Could not access the file ({error.strerror or 'I/O error'}); nothing was changed.")
     return change("added", " ".join(notes), preview)
@@ -504,7 +521,8 @@ def configure(
             return tuple(_add(app, home, project, dry_run, ledger) for app in unique)
     except (_Unsafe, OSError) as error:
         note = str(error) if isinstance(error, _Unsafe) else "The board's ownership files could not be used; nothing was changed."
-        return tuple(McpChange(app, home / _USER_CONFIG[app], "skipped", note, home=home) for app in unique)
+        code = error.code if isinstance(error, _Unsafe) else ""
+        return tuple(McpChange(app, home / _USER_CONFIG[app], "skipped", note, home=home, code=code) for app in unique)
 
 
 def _toml_without(text: str, block: str, expected: dict[str, object]) -> str:
@@ -547,8 +565,8 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
     """Remove one recorded entry, moving its row through ``removing`` so a failure can be reconciled."""
     app, path = str(item.get("app")), Path(str(item.get("path")))
 
-    def change(action: _Action, note: str = "") -> McpChange:
-        return McpChange(app, path, action, note, home=home)
+    def change(action: _Action, note: str = "", code: str = "") -> McpChange:
+        return McpChange(app, path, action, note, home=home, code=code)
 
     def forget(note: str) -> McpChange:
         if not dry_run:
@@ -560,7 +578,7 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
     try:
         snap = _snapshot(path)
         if snap.resolved != item.get("target"):
-            return change("kept", "The config now resolves to a different file than the board edited, so it was left alone.")
+            return change("kept", "The config now resolves to a different file than the board edited, so it was left alone.", _MOVED)
         if snap.raw is None:
             return forget("The config file is gone; nothing to remove.")
         new, reason = _drop(app, snap.text, item)
@@ -584,7 +602,7 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
         except (_Unsafe, OSError):
             return change("removed", "The entry is gone, but the ownership record could not be updated; the next run will settle it.")
     except _Unsafe as error:
-        return change("kept", str(error))
+        return change("kept", str(error), error.code)
     except OSError as error:
         return change("kept", f"Could not access the file ({error.strerror or 'I/O error'}); ownership was kept for a retry.")
     return change("removed")
@@ -601,7 +619,7 @@ def remove(*, record: Path, home: Path | None = None, dry_run: bool = False) -> 
             return tuple(_remove_one(item, home, dry_run, ledger) for item in list(ledger.entries))
     except (_Unsafe, OSError) as error:
         note = str(error) if isinstance(error, _Unsafe) else "The board's ownership files could not be used; nothing was removed."
-        return (McpChange("all", record, "kept", note, home=home),)
+        return (McpChange("all", record, "kept", note, home=home, code=error.code if isinstance(error, _Unsafe) else ""),)
 
 
 def record_path(board_home: Path) -> Path:
