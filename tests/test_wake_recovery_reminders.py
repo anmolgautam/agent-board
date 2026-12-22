@@ -6,7 +6,10 @@ from pathlib import Path
 import pytest
 
 from agent_board import store_wake_dispatch as dispatch
-from _wake_recovery import RecoveryBoard, WAKE_RECOVERY_POLICY as POLICY, WAKE_RECOVERY_TIMING as TIMING, wake_recovery as wake_recovery
+from _wake_recovery import (
+    RecoveryBoard, WAKE_RECOVERY_PAGE, WAKE_RECOVERY_POLICY as POLICY, WAKE_RECOVERY_TIMING as TIMING, WAKE_RECOVERY_TURN,
+    wake_recovery as wake_recovery,
+)
 
 
 def test_lost_send_then_new_work_is_recovered_after_restart(wake_recovery: RecoveryBoard) -> None:
@@ -22,6 +25,49 @@ def test_lost_send_then_new_work_is_recovered_after_restart(wake_recovery: Recov
         "The newer duty needs a notice despite a lost earlier send"
     )
     assert newer.id in wake_recovery.page().ids
+
+
+def test_due_claude_reminder_and_new_forward_work_share_one_channel_write(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    first, second = board.read_initial(2)
+    initial_receipt = int(second.id[2:])
+    start = board.clock.now()
+    first_due, second_due, _ = POLICY.retry_delays
+    board.clock.advance(first_due - dispatch.COALESCE_SECONDS)
+    newer, = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    board.tick()  # Another worker is allowed to run immediately after settlement.
+
+    new_id = int(newer.id[2:])
+    assert [(job.event_id, count) for _, job, count in board.notices[1:]] == [(new_id, 3)]
+    assert board.charged() == 2  # Initial delivery and the combined delivery.
+    assert board.receipt_mark() == initial_receipt
+    assert live_reminders(board) == [(new_id, "sent", start + second_due)]
+    board.restart()
+    board.tick(second_due - first_due - 1)
+    assert len(board.notices) == 2
+    board.tick(1)
+    assert [(job.event_id, count) for _, job, count in board.notices[2:]] == [(new_id, 3)]
+    assert board.page().ids == (newer.id, first.id, second.id)
+
+
+def test_bounded_claude_reminder_keeps_uncovered_forward_duty_prompt(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    older = board.questions(WAKE_RECOVERY_TURN)
+    board.tick(dispatch.COALESCE_SECONDS)
+    cursor = None
+    for _ in range(0, len(older), WAKE_RECOVERY_PAGE):
+        cursor = board.page(cursor).cursor
+    assert board.receipt_mark() == int(older[-1].id[2:])
+    board.clock.advance(POLICY.retry_delays[0] - dispatch.COALESCE_SECONDS)
+    newer, = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+
+    _, job, count = board.notices[-1]
+    assert (job.event_id, count, job.reminder_notice_id) == (int(newer.id[2:]), 1, None)
+    board.tick()
+    assert board.notices[-1][1].event_id == int(older[-1].id[2:])
+    assert board.notices[-1][2] == WAKE_RECOVERY_TURN
 
 
 def test_read_unanswered_questions_receive_a_reminder_without_new_events(wake_recovery: RecoveryBoard) -> None:

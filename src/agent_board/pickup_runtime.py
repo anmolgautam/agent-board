@@ -178,7 +178,12 @@ class _Doorbells:
             if target is None or listener_live:
                 store_wake_dispatch.begin(db, key, now, listener_live=listener_live)
                 return False
-            if marks is not None:
+            reminder = None
+            if marks is None or target.method == "claude_channel":
+                reminder = recovery.offer(db, key.agent, key.generation, target.channel, target.method, now)
+            # One due Channel notice can cover the new forward work and advance the
+            # older reminder. Keep forward priority if the bounded reminder misses it.
+            if marks is not None and (reminder is None or reminder.through != marks[1]):
                 after, through = marks
                 item_count = self._count(db, key.agent, target.channel, after=after, through=through)
                 if not item_count:
@@ -189,7 +194,6 @@ class _Doorbells:
                     item_count = _DOORBELL_ITEM_LIMIT
                 job = store_wake_dispatch.begin(db, key, now, through=through)
             else:
-                reminder = recovery.offer(db, key.agent, key.generation, target.channel, target.method, now)
                 if reminder is None or store_wake_dispatch.next_allowed(db, key, now) > now:
                     return False
                 reservation = recovery.lease(
