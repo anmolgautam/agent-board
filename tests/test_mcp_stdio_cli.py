@@ -187,11 +187,22 @@ class FakeClient:
 mcp_context.Client = FakeClient
 if mode == "worker_signal":
     def signal_a_worker():
-        # The kernel may hand a process signal to any thread; force it onto a server worker.
+        # A signal taken off the main thread leaves its handler pending while main waits for input.
         os.read(int(sys.argv[3]), 1)
-        worker, = (thread for thread in threading.enumerate() if thread.name == "board-mcp-0")
-        signal.pthread_kill(worker.ident, signal.SIGTERM)
+        while not (workers := [thread for thread in threading.enumerate() if thread.name == "board-mcp-0"]):
+            Event().wait(0.01)
+        signal.pthread_kill(workers[0].ident, signal.SIGTERM)
     threading.Thread(target=signal_a_worker, daemon=True).start()
+if mode == "start_signal":
+    start_thread = threading.Thread.start
+    def start_and_record(thread):
+        if thread.name == "board-mcp-1":
+            signal.raise_signal(signal.SIGTERM)
+        start_thread(thread)
+        if thread.name.startswith("board-mcp-") and thread.name != "board-mcp-close":
+            with trace.open("a") as log:
+                log.write(thread.name + "\\n")
+    threading.Thread.start = start_and_record
 sys.argv = ["board", "mcp"]
 raise SystemExit(cli.main())
 """
@@ -257,7 +268,7 @@ def test_mcp_signal_closes_only_its_used_connection_within_a_short_deadline(tmp_
         assert 0 < float(budget) <= 1
 
 
-def test_mcp_signal_taken_by_a_worker_thread_still_ends_a_server_waiting_for_input(tmp_path):
+def test_mcp_signal_left_pending_while_waiting_for_input_still_ends_the_server(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     source = Path(__file__).resolve().parents[1] / "src"
     env = {**os.environ, "PYTHONPATH": str(source), "BOARD_HOME": str(tmp_path), "BOARD_STATE": str(tmp_path / "state"),
@@ -274,7 +285,7 @@ def test_mcp_signal_taken_by_a_worker_thread_still_ends_a_server_waiting_for_inp
                 request = {"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {"protocolVersion": "2025-11-25"}}
                 process.stdin.write(json.dumps(request).encode() + b"\n")
                 assert json.loads(_ready_line(process.stdout))["id"] == 1
-                # Let the main thread settle in its read of the open input before the worker takes the signal.
+                # Let the main thread settle in its wait for input; a worker then takes the signal.
                 with suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=0.5)
                 os.write(trigger_write, b"x")
@@ -286,3 +297,27 @@ def test_mcp_signal_taken_by_a_worker_thread_still_ends_a_server_waiting_for_inp
     finally:
         os.close(trigger_read)
         os.close(trigger_write)
+
+
+def test_mcp_signal_while_workers_start_ends_the_server_after_they_start(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    started = tmp_path / "started"
+    source = Path(__file__).resolve().parents[1] / "src"
+    env = {**os.environ, "PYTHONPATH": str(source), "BOARD_HOME": str(tmp_path), "BOARD_STATE": str(tmp_path / "state"),
+           "CLAUDECODE": "", "CURSOR_AGENT": "", "CODEX_THREAD_ID": "test-window"}
+    with subprocess.Popen(
+        [sys.executable, "-c", _SIGNAL_CLIENT, str(started), "start_signal"], cwd=tmp_path, env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+    ) as process:
+        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+        try:
+            request = {"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {"protocolVersion": "2025-11-25"}}
+            process.stdin.write(json.dumps(request).encode() + b"\n")
+            assert json.loads(_ready_line(process.stdout))["id"] == 1
+            assert process.wait(timeout=4) == 128 + signal.SIGTERM
+            assert not process.stdout.read() and not process.stderr.read()
+        finally:
+            if process.poll() is None:
+                process.kill()
+    # The signal waits until no worker start is in flight, so it never lands inside threading internals.
+    assert started.read_text().splitlines() == [f"board-mcp-{index}" for index in range(4)]

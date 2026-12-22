@@ -25,6 +25,7 @@ _INTERNAL_ERROR = -32603
 _SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 _CLOSE_GRACE_SECONDS = 2
 _READ_CHUNK_BYTES = 64 * 1024
+_SELECT_FD_LIMIT = 1024  # FD_SETSIZE on Linux and macOS
 
 
 @dataclass(frozen=True)
@@ -89,22 +90,27 @@ def _dispatch(request: _Request, context: ToolContext | None) -> dict[str, objec
 
 
 class _WakeableInput:
-    """Read bounded input lines on the main thread, waking when any thread takes a signal.
+    """Read bounded input lines on the main thread without sleeping through a pending signal.
 
-    The kernel can hand a process signal to a worker thread. Its handler then only
-    marks the signal pending while the main thread stays blocked reading open input.
-    The signal wakeup pipe makes that delivery visible to the main thread's wait.
+    A signal's C handler can run just after Python's last check for pending signals and
+    before the main thread enters its read, or on another thread. Either way the Python
+    handler stays pending while the read blocks on open input. The C handler also writes
+    to the signal wakeup pipe, so watching that pipe ends the wait. This covers only the
+    wait for input, not the main thread's other blocking calls.
     """
 
     def __init__(self, fd: int) -> None:
         self._fd = fd
         self._buffer = bytearray()
         self._eof = False
-        self._selector = selectors.DefaultSelector()
+        # select(), unlike kqueue, reports the end of a named pipe.
+        self._selector = selectors.SelectSelector()
         self._wake_read = self._wake_write = -1
         try:
             self._selector.register(fd, selectors.EVENT_READ)
             self._wake_read, self._wake_write = os.pipe()
+            if max(fd, self._wake_read) >= _SELECT_FD_LIMIT:
+                raise ValueError("descriptor beyond the select limit")
             os.set_blocking(self._wake_read, False)
             os.set_blocking(self._wake_write, False)
             self._selector.register(self._wake_read, selectors.EVENT_READ)
@@ -136,11 +142,13 @@ class _WakeableInput:
                 self._eof = not chunk
 
     def close(self) -> None:
-        """Restore the previous wakeup target before closing the pipe it no longer uses."""
+        """Restore the previous wakeup target, or none if it is gone, then close the pipe."""
         try:
             signal.set_wakeup_fd(self._previous_wakeup)
-        finally:
-            self._release()
+        except (OSError, ValueError):
+            # The previous owner closed its target; never leave the wakeup aimed at this pipe.
+            signal.set_wakeup_fd(-1)
+        self._release()
 
     def _release(self) -> None:
         self._selector.close()
@@ -155,12 +163,12 @@ def _wakeable_input(stdin: BinaryIO) -> _WakeableInput | None:
         return None
     try:
         fd = stdin.fileno()
-        # Reads of a regular file never wait on a peer, and kqueue never reports its end as readable.
+        # Reads of a regular file never wait on a peer.
         if stat.S_ISREG(os.fstat(fd).st_mode):
             return None
         return _WakeableInput(fd)
     except (OSError, ValueError):
-        # No descriptor, or one the selector refuses, such as /dev/null on macOS.
+        # No descriptor, or one beyond the select limit.
         return None
 
 
@@ -177,13 +185,20 @@ def serve_stdio(
     workers: list[Thread] = []
     context: ToolContext | None = None
     stopping = False
+    starting_workers = False
+    deferred_signal: int | None = None
     previous_handlers = {}
 
     def interrupt(signum: int, _frame: object) -> None:
-        nonlocal stopping
-        if not stopping:
-            stopping = True
-            raise SystemExit(128 + signum)
+        nonlocal stopping, deferred_signal
+        if stopping:
+            return
+        if starting_workers:
+            # An exception raised inside Thread.start can break threading's own locks.
+            deferred_signal = deferred_signal or signum
+            return
+        stopping = True
+        raise SystemExit(128 + signum)
 
     def close(active_context: ToolContext) -> None:
         # Shutdown has no peer for a reply. Keep cleanup exceptions out of the process logs.
@@ -280,10 +295,14 @@ def serve_stdio(
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "agent-board", "version": "1.0"},
                 }})
+                starting_workers = True
                 for index in range(_WORKER_COUNT):
                     worker = Thread(target=work, args=(context,), name=f"board-mcp-{index}", daemon=True)
                     worker.start()
                     workers.append(worker)
+                starting_workers = False
+                if deferred_signal is not None:
+                    interrupt(deferred_signal, None)
             elif method == "ping" or context is None:
                 respond(request, context)
             else:
@@ -306,7 +325,9 @@ def serve_stdio(
                 closer.start()
                 closer.join(_CLOSE_GRACE_SECONDS)
         finally:
-            if wakeable is not None:
-                wakeable.close()
-            for sig, handler in previous_handlers.items():
-                signal.signal(sig, handler)
+            try:
+                if wakeable is not None:
+                    wakeable.close()
+            finally:
+                for sig, handler in previous_handlers.items():
+                    signal.signal(sig, handler)
