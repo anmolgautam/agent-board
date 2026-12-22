@@ -55,14 +55,17 @@ _PENDING_NEXT = (
     "text. board_read only reads, for extra context."
 )
 _TASK_READ = "Read the task with board_handoff {task} and board_read {task}"
-_CLAIM = "Claim {task} with the board CLI before working, do the work, then board_ack {event}."
+_CLAIM = (
+    "If this task is assigned to you, claim {task} with the board CLI before working and do the work; "
+    "if you coordinate it, route it to a builder. Then board_ack {event}."
+)
 # Pickup follow-ups by request type: (text field the store writes or None, template).
 _PICKUP_NEXT: dict[str, tuple[str | None, str]] = {
     "question.ask": ("question", "The question text is in board_text for {event}. "
                                  "Answer it with board_answer question {question}, then board_ack {event}."),
     "task.create": ("text", "The brief is in board_text for {event}. " + _CLAIM),
-    "decision.answer": ("answer", "The owner's answer is in board_text for {event}. Read the task with "
-                                  "board_handoff {task}, carry out the decision, then board_ack {event}."),
+    "decision.answer": ("answer", "The answer recorded on the decision is in board_text for {event}. Read the "
+                                  "task with board_handoff {task}, carry out the decision, then board_ack {event}."),
     "review.request": (None, "This review request has no text of its own. Review the commit in "
                              f"data.receipt.data.commit. {_TASK_READ}, then board_ack {{event}}."),
     "task.assign": (None, f"This assignment has no text of its own. {_TASK_READ}. {_CLAIM}"),
@@ -549,14 +552,15 @@ def _next_step(tool: str, data: _Row, board_text: list[_Row]) -> str | None:
     if rule is None or not isinstance(event, str) or not _EVENT.fullmatch(event):
         return None
     field, template = rule
+    if field is not None and not any(item["event"] == event and item["text"] for item in board_text):
+        template = (_PICKUP_NEXT["task.assign"][1] if field == "text"
+                    else f"This request has no text of its own. {_TASK_READ}, then board_ack {{event}}.")
+    # Validate every ID the chosen template formats, after any fallback swap.
     if "{task}" in template and not (isinstance(task, str) and _TASK.fullmatch(task)):
         return None
     question = fields.get("question_id") if isinstance(fields, dict) else None
     if "{question}" in template and not (isinstance(question, str) and _QUESTION.fullmatch(question)):
         return None
-    if field is not None and not any(item["event"] == event and item["text"] for item in board_text):
-        template = (_PICKUP_NEXT["task.assign"][1] if field == "text"
-                    else f"This request has no text of its own. {_TASK_READ}, then board_ack {{event}}.")
     return template.format(event=event, task=task, question=question)
 
 

@@ -466,6 +466,8 @@ def test_longest_public_key_fits_the_wire_limit(context):
 
 _SHA = "a" * 40
 _TASK_READ = "Read the task with board_handoff T1 and board_read T1"
+_CLAIM = ("If this task is assigned to you, claim T1 with the board CLI before working and do the work; "
+          "if you coordinate it, route it to a builder. Then board_ack {event}.")
 
 
 def _request(event, kind, data, task="T1", subject="T1"):
@@ -481,19 +483,16 @@ def _request(event, kind, data, task="T1", subject="T1"):
      f"{_TASK_READ}, then board_ack e-6."),
     (_request("e-7", "task.create", {"text": "Build the thing", "owned_files": [], "builder": "codex-builder",
                                      "reviewer": None, "team": "codex", "group": None, "brief_path": None}),
-     "The brief is in board_text for e-7. Claim T1 with the board CLI before working, do the work, "
-     "then board_ack e-7."),
+     "The brief is in board_text for e-7. " + _CLAIM.format(event="e-7")),
     (_request("e-8", "task.assign", {"builder": "codex-builder", "reviewer": "grok", "team": "codex"}),
-     f"This assignment has no text of its own. {_TASK_READ}. Claim T1 with the board CLI before working, "
-     "do the work, then board_ack e-8."),
+     f"This assignment has no text of its own. {_TASK_READ}. " + _CLAIM.format(event="e-8")),
     (_request("e-9", "task.move", {"team": "codex", "requested_builder": None, "requested_reviewer": None}),
-     f"This assignment has no text of its own. {_TASK_READ}. Claim T1 with the board CLI before working, "
-     "do the work, then board_ack e-9."),
+     f"This assignment has no text of its own. {_TASK_READ}. " + _CLAIM.format(event="e-9")),
     (_request("e-10", "task.promoted", {}),
-     f"This assignment has no text of its own. {_TASK_READ}. Claim T1 with the board CLI before working, "
-     "do the work, then board_ack e-10."),
+     f"This assignment has no text of its own. {_TASK_READ}. " + _CLAIM.format(event="e-10")),
     (_request("e-11", "decision.answer", {"decision_id": "D-2", "answer": "Use option A", "source": "owner"}),
-     "The owner's answer is in board_text for e-11. Read the task with board_handoff T1, carry out the decision, "
+     "The answer recorded on the decision is in board_text for e-11. "
+     "Read the task with board_handoff T1, carry out the decision, "
      "then board_ack e-11."),
     (_request("e-12", "doc.review.request", {"version": 2, "reviewer": "codex-builder"}, task=None,
               subject="Design notes"),
@@ -501,12 +500,16 @@ def _request(event, kind, data, task="T1", subject="T1"):
      "then board_ack e-12."),
     (_request("e-14", "task.create", {"text": "", "owned_files": [], "builder": "codex-builder",
                                       "reviewer": None, "team": "codex", "group": None, "brief_path": "brief.md"}),
-     f"This assignment has no text of its own. {_TASK_READ}. Claim T1 with the board CLI before working, "
-     "do the work, then board_ack e-14."),
+     f"This assignment has no text of its own. {_TASK_READ}. " + _CLAIM.format(event="e-14")),
     (_request("e-15", "decision.answer", {"decision_id": "D-2", "source": "owner"}),
      f"This request has no text of its own. {_TASK_READ}, then board_ack e-15."),
     (_request("e-16", "question.ask", {"question_id": "bad", "question": "Which file?"}), None),
     (_request("e-17", "post", {"text": "hello"}), None),
+    # A textless question falls back to the task template; its task id must still be validated.
+    (_request("e-18", "question.ask", {"question_id": "Q-3", "target": "codex-builder"},
+              task="T1; drop it", subject="T1; drop it"), None),
+    (_request("e-19", "question.ask", {"question_id": "Q-3", "target": "codex-builder"}, task=None, subject=None),
+     None),
     (_request("bogus", "task.assign", {}), None),
     (_request("e-13", "review.request", {"commit": _SHA}, task="not-a-task"), None),
 ])
