@@ -98,17 +98,31 @@ def test_production_listener_precedence_and_host_deadline(runtime, presence, sup
     assert _row(runtime)["received_event_id"] is None
 
 
-def test_spawn_failure_retries_without_waiting_for_authenticated_activity(runtime):
+@pytest.mark.parametrize("outcome", ["unavailable", "spawn_failed"])
+def test_pre_enqueue_failure_retries_without_waiting_for_authenticated_activity(runtime, outcome):
     runtime.clock.advance(dispatch.COALESCE_SECONDS)
-    runtime.outcomes[:] = ["spawn_failed"]
-    for delay in (5, 15, 30):
+    runtime.outcomes[:] = [outcome]
+    for delay in (5, 15):
         runtime.runner._doorbells.deliver(runtime.key)
         row = _row(runtime)
         assert (row["state"], row["retry_at"]) == ("queued", runtime.clock.now() + delay)
         runtime.clock.advance(delay)
     runtime.runner._doorbells.deliver(runtime.key)
     assert _row(runtime)["state"] == "failed"
-    assert len(runtime.calls) == 4
+    assert len(runtime.calls) == 3
+
+
+def test_a_third_transport_retry_never_runs(runtime):
+    runtime.outcomes[:] = ["spawn_failed"]
+    for delay in (dispatch.COALESCE_SECONDS, 5, 15):
+        runtime.clock.advance(delay)
+        runtime.runner._doorbells.deliver(runtime.key)
+    for seconds in (30, 60, 600):
+        runtime.clock.advance(seconds)
+        runtime.runner._doorbells._scan()
+        runtime.runner._doorbells.deliver(runtime.key)
+    assert _row(runtime)["state"] == "failed"
+    assert len(runtime.calls) == 3
 
 
 def test_adapter_spawn_error_schedules_first_retry(runtime, tmp_path, monkeypatch):
@@ -136,7 +150,8 @@ def test_adapter_spawn_error_schedules_first_retry(runtime, tmp_path, monkeypatc
 def _start_attempt(runtime):
     runtime.clock.advance(dispatch.COALESCE_SECONDS)
     with runtime.store._write() as now:
-        assert dispatch.begin(runtime.store._db, runtime.key, now) is not None
+        attempt = dispatch.begin(runtime.store._db, runtime.key, now)
+        assert attempt is not None and dispatch.mark_emitting(runtime.store._db, attempt, now)
     assert _row(runtime)["state"] == "dispatching"
 
 
@@ -234,7 +249,7 @@ def test_binding_seen_skips_writer_for_current_lease_and_throttles_reoffer(runti
     runtime.runner.binding_seen(runtime.actor)
     assert writes == []
     runtime.clock.advance(dispatch.COALESCE_SECONDS)
-    runtime.outcomes[:] = ["unavailable"]
+    runtime.runner._wake_available = False
     runtime.runner._doorbells.deliver(runtime.key)
     assert _row(runtime)["state"] == "deferred"
     runtime.runner.binding_seen(runtime.actor)

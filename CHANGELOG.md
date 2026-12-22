@@ -1,5 +1,13 @@
 # Release notes
 
+## Unreleased
+
+- **Pending wake pages.** Bound chats can revisit unresolved duties behind their forward receipt. Continue with the exact next_after token supplied by the server. A fresh drain resumes from saved positions, including after restart. A matching legacy e-N cursor in a bound chat reads one forward-only page and returns a null continuation. Omit the cursor to start a new drain.
+
+- **Codex queue delivery.** Each distinct range of unresolved Board work gets one possible queue submission per binding. A confirmed native receipt shows “Awaiting pickup”. An ambiguous result shows “Delivery unconfirmed” and consumes the submission allowance. At ten minutes, the coordinator gets one notice if the submitted range still contains an unresolved duty without a recorded pickup since the send. A pending read leaves that duty open. The one-hour stall alarm still applies. A manual return to the bound chat can pick up the original duty.
+- **Unfinished wake requests.** Approved Claude chats can receive bounded reminders while a duty is still open. When a due reminder covers newly arrived work, one Channel notice includes both. A successful pending read leaves the duty open until the agent completes it. The wake status shows permission holds, exhausted retries and stalled work.
+- **Wake delivery limits.** Potentially turn-starting sends share a rolling per-agent budget across restarts and new bindings. A definite pre-emission failure gets at most two transport retries, after 5 and 15 seconds. For Claude, a send with an unknown outcome follows the slower reminder schedule.
+
 ## 0.2.0
 
 - **Owner workspace.** See decisions that need you, active work and recent merges in the sidebar. Activity groups updates by task and shows local times, readable agent names and clearer mentions on desktop and phone.

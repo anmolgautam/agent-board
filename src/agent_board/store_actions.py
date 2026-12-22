@@ -12,7 +12,8 @@ from .errors import InvalidInput, NotAllowed
 from .store_identity import Session
 
 from .store_common import MAX_PAGE_SIZE, _id_number, _limit
-from .store_pickup_read import TOP_PARENT_SQL, _RESOLVE_TARGETS
+from . import store_wake_recovery
+from .store_pickup_read import TOP_PARENT_SQL, _RESOLVE_TARGETS, top_parent
 from .store_records import Event
 
 if TYPE_CHECKING:
@@ -376,7 +377,8 @@ def _pending_query(predicate: str = "", *, directed: bool = False, wake: bool = 
 _PENDING = _pending_query()
 _REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))")
 _COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after") + ")"
-_WAKE_COUNT = "SELECT count(*) FROM (" + _pending_query("BETWEEN :first AND :through", directed=True, wake=True) + ")"
+_WAKE_RANGE = _pending_query("BETWEEN :first AND :through", directed=True, wake=True)
+_WAKE_COUNT = "SELECT count(*) FROM (" + _WAKE_RANGE + ")"
 _WAKE_PAGE = _pending_query("> :after", directed=True, wake=True)
 _WAKE_LATEST = "SELECT max(id) FROM (" + _pending_query("> :after", directed=True, wake=True, newest=True) + ")"
 _PARENT_PAGE_META = (
@@ -418,6 +420,29 @@ def _actions(db: sqlite3.Connection, params: dict[str, str | int], *, directed: 
     return [row[0] for row in db.execute(_DIRECTED_PENDING if directed else _PENDING, params)]
 
 
+def codex_outstanding_ranges(
+    db: sqlite3.Connection, agent: str, generation: int, channel: str, through: int, *,
+    missed_by: float,
+) -> list[sqlite3.Row]:
+    """Find pending queue submissions that still cover at least one actionable event."""
+    return db.execute(
+        f"""WITH owed AS ({_WAKE_RANGE}), ranges AS (
+              SELECT a.*, coalesce(max(event_id) OVER (
+                ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS previous
+              FROM wake_dispatch_attempts a WHERE a.agent=:actor AND a.generation=:generation
+                  AND a.state IN ('sent','uncertain','needs_permission'))
+            SELECT r.id,r.event_id,r.native_item_id,e.thread_id,coalesce(t.state,'') AS state
+            FROM ranges r JOIN events e ON e.id=r.event_id LEFT JOIN tasks t ON t.id=e.thread_id
+            WHERE r.at<=:missed AND r.coordinator_notice_id IS NULL
+                AND EXISTS (SELECT 1 FROM owed WHERE owed.id>r.previous AND owed.id<=r.event_id
+                    AND NOT EXISTS (SELECT 1 FROM pickups p WHERE p.request_id=owed.id AND p.closed_reason='picked'
+                        AND p.closed_at>=r.at AND (p.target=:actor OR :actor=({TOP_PARENT_SQL.format(helper="p.target", channel=":channel")}))))
+            ORDER BY r.id DESC LIMIT 32""",
+        {"actor": agent, "generation": generation, "channels": json.dumps([channel]), "channel": channel, "size": -1,
+         "first": 1, "through": through, "include_answered": 0, "include_parent_duties": 1, "missed": missed_by},
+    ).fetchall()
+
+
 def wake_duty_count(db: sqlite3.Connection, actor: str, channel: str, *, after: int, through: int) -> int:
     """Count distinct wake duties in this channel above the receipt and through the dispatch mark."""
     if after >= through:
@@ -425,6 +450,66 @@ def wake_duty_count(db: sqlite3.Connection, actor: str, channel: str, *, after: 
     params = {"actor": actor, "channels": json.dumps([channel]), "size": -1, "include_answered": 0, "include_parent_duties": 1,
               "first": after + 1, "through": through}
     return int(db.execute(_WAKE_COUNT, params).fetchone()[0])
+
+
+def ack_progress(db: sqlite3.Connection, actor: str, now: float) -> None:
+    """Recheck active reminders owned by the acknowledging actor or its bound top parent."""
+    anyone_waiting = db.execute(
+        """SELECT EXISTS (SELECT 1 FROM wake_reminders INDEXED BY wake_reminders_active
+                          WHERE state IN ('queued','sent'))
+               OR EXISTS (SELECT 1 FROM wake_dispatch WHERE state='sent')""",
+    ).fetchone()[0]
+    if not anyone_waiting:
+        return
+    owners: list[tuple[str, str | None]] = [(actor, None)]
+    helper = db.execute("SELECT channels FROM agents WHERE name=? AND joined_by IS NOT NULL", (actor,)).fetchone()
+    if helper:
+        for channel in json.loads(helper[0]):
+            parent = top_parent(db, channel, actor)
+            if parent:
+                owners.append((parent, channel))
+    for agent, inherited_channel in owners:
+        row = db.execute(
+            """SELECT w.generation,w.channel,w.method
+               FROM wake_targets w JOIN wake_dispatch d USING(agent,generation)
+               LEFT JOIN wake_reminders r INDEXED BY wake_reminders_active ON r.agent=w.agent
+                 AND r.generation=w.generation AND r.state IN ('queued','sent')
+               WHERE w.agent=? AND w.state='verified' AND w.expires_at>?
+                 AND (r.id IS NOT NULL OR d.state='sent')""", (agent, now),
+        ).fetchone()
+        if row is None or (inherited_channel is not None and inherited_channel != row["channel"]):
+            continue
+        store_wake_recovery.note_progress(db, agent, row["generation"], row["channel"], row["method"], now)
+
+
+def recovery_counts(
+    db: sqlite3.Connection, actor: str, channel: str, through: int, hold_since: float
+) -> tuple[int, int, int, float | None]:
+    """Count still-open, eligible and oldest covered work from the authoritative duty projection."""
+    row = db.execute(
+        f"""WITH owed AS ({_WAKE_RANGE}), current AS (
+                SELECT owed.id,e.created_at,NOT EXISTS (
+                    SELECT 1 FROM pickups p WHERE p.request_id=owed.id AND p.target=:actor
+                    AND p.closed_reason='picked' AND p.closed_at>:hold_since
+                ) AND NOT EXISTS (SELECT 1 FROM wake_dispatch_pauses w WHERE w.thread_id=e.thread_id
+                    AND w.agent_low=min(e.author,:actor) AND w.agent_high=max(e.author,:actor)
+                    AND w.paused_at IS NOT NULL) AS eligible FROM owed JOIN events e ON e.id=owed.id)
+            SELECT count(*),coalesce(sum(eligible),0),coalesce((
+                SELECT max(id) FROM (SELECT id FROM current WHERE eligible ORDER BY id LIMIT 200)
+            ),0),
+                   min(created_at) FROM current""",
+        {
+            "actor": actor,
+            "channels": json.dumps([channel]),
+            "size": -1,
+            "include_answered": 0,
+            "include_parent_duties": 1,
+            "first": 1,
+            "through": through,
+            "hold_since": hold_since,
+        },
+    ).fetchone()
+    return int(row[0]), int(row[1]), int(row[2]), row[3]
 
 
 def wake_duty_ids(

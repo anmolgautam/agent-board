@@ -906,6 +906,8 @@ class Store(IdentityStore):
             self._agent(actor)
             matched = self._db.execute("SELECT count(*) FROM inbox" + condition, args).fetchone()[0]
             count = self._db.execute("UPDATE inbox SET acked_at=?" + condition + " AND acked_at IS NULL", (now, *args)).rowcount
+            if count and self._wake_schema:
+                store_actions.ack_progress(self._db, actor, now)
             return count, len(numbers) - matched
 
     def ack_all(
@@ -916,12 +918,13 @@ class Store(IdentityStore):
         with self._write() as now:
             self._agent(actor)
             newest = self._db.execute("SELECT max(event_id) FROM inbox WHERE agent=? AND acked_at IS NULL", (actor,)).fetchone()[0]
-            if newest is None:
-                return 0
-            return self._db.execute(
+            count = self._db.execute(
                 "UPDATE inbox SET acked_at=? WHERE agent=? AND acked_at IS NULL AND event_id<=?" + clause,
                 (now, actor, newest, *args),
             ).rowcount
+            if count and self._wake_schema:
+                store_actions.ack_progress(self._db, actor, now)
+            return count
 
     def review_request(
         self, actor: str, task_id: str, claim_id: str, commit: str, *, cause: str | None = None,

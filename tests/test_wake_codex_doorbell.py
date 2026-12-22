@@ -34,7 +34,8 @@ def test_doorbell_sends_only_the_tagged_count_to_the_bound_thread(doorbell):
         ]
         assert options["cwd"] == doorbell.cwd and options["timeout"] == 2
         assert options["shell"] is False
-        assert options["stdin"] == options["stdout"] == options["stderr"] == subprocess.DEVNULL
+        assert options["stdin"] == options["stderr"] == subprocess.DEVNULL
+        assert options["stdout"] == subprocess.PIPE
         inboxes[argv[3]].append(argv[-1])
         return subprocess.CompletedProcess(argv, 0)
 
@@ -133,6 +134,8 @@ def test_doorbell_stays_unavailable_if_executable_becomes_inaccessible(doorbell,
 
 def test_doorbell_does_not_report_a_spawn_failure_if_child_has_started(doorbell, monkeypatch):
     class StartedChild:
+        stdout = None
+
         def wait(self, *, timeout):
             raise OSError(errno.EMFILE, "wait failed")
 

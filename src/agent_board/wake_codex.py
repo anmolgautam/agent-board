@@ -17,6 +17,7 @@ from typing import Literal
 from .errors import InvalidInput
 
 _THREAD_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+_QUEUE_RECEIPT = re.compile(rf"Queued message ({_THREAD_ID.pattern}) for thread ({_THREAD_ID.pattern})\.?\n?")
 _NONCE = re.compile(r"w-[0-9a-f]{16}")
 _HANDSHAKE = "Agent Board: to confirm wake for this window run: board wake confirm {nonce}"
 _MESSAGE = "Agent Board: pick up e-{number}. Run: board pickup e-{number}"
@@ -70,6 +71,14 @@ class WakeResult:
     exit_class: Literal["zero", "nonzero", "signal"] | None
     duration: float
     timed_out: bool = False
+    native_item_id: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmedEnqueue:
+    """Correlated native submission receipt for the exact thread."""
+
+    item_id: str = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +160,15 @@ def _run_group(
         raise _SpawnError(unavailable=True) from error
     except (OSError, OverflowError, ValueError, subprocess.SubprocessError) as error:
         raise _SpawnError() from error
+    if stdout == subprocess.PIPE and process.stdout is not None:
+        deadline = monotonic() + timeout
+        try:
+            with process.stdout as pipe:
+                output = _read_version_output(pipe.fileno(), argv, deadline, timeout, limit=128)
+            return subprocess.CompletedProcess(argv, process.wait(timeout=max(0.0, deadline - monotonic())), stdout=output)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            _kill_unreaped_group(process)
+            raise
     try:
         returncode = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -167,15 +185,15 @@ def _kill_unreaped_group(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=1.0)
 
 
-def _read_version_output(fd: int, argv: list[str], deadline: float, timeout: float) -> bytes:
+def _read_version_output(fd: int, argv: list[str], deadline: float, timeout: float, limit: int = _VERSION_BYTES) -> bytes:
     output = bytearray()
     with selectors.DefaultSelector() as ready:
         ready.register(fd, selectors.EVENT_READ)
-        while len(output) <= _VERSION_BYTES:
+        while len(output) <= limit:
             remaining = deadline - monotonic()
             if remaining <= 0 or not ready.select(remaining):
                 raise subprocess.TimeoutExpired(argv, timeout)
-            chunk = os.read(fd, _VERSION_BYTES + 1 - len(output))
+            chunk = os.read(fd, limit + 1 - len(output))
             if not chunk:
                 return bytes(output)
             output.extend(chunk)
@@ -275,7 +293,8 @@ def run_wake(
             return WakeResult("unavailable", None, clock() - started)
         process = runner(
             argv, shell=False, check=False, timeout=timeout, cwd=job.cwd, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if isinstance(job, DoorbellJob) else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:
         return WakeResult("timeout", None, clock() - started, timed_out=True)
@@ -284,10 +303,16 @@ def run_wake(
             return WakeResult("spawn_failed", None, clock() - started)
         return WakeResult("unavailable", None, clock() - started)
     except (OSError, OverflowError, ValueError, subprocess.SubprocessError):
-        return WakeResult("failed" if isinstance(job, DoorbellJob) else "unavailable", None, clock() - started)
+        # A runner can fail in wait() after the child reached the host.
+        return WakeResult("failed", None, clock() - started)
     duration = clock() - started
     if process.returncode == 0:
-        return WakeResult("sent", "zero", duration)
+        item = None
+        if isinstance(job, DoorbellJob) and process.stdout and len(process.stdout) <= 128:
+            match = _QUEUE_RECEIPT.fullmatch(process.stdout.decode("ascii", errors="replace"))
+            if match and match[2] == job.thread_id:
+                item = match[1]
+        return WakeResult("sent", "zero", duration, native_item_id=item)
     return WakeResult("failed", "signal" if process.returncode < 0 else "nonzero", duration)
 
 

@@ -523,7 +523,7 @@ def test_last_connector_check_and_slot_release_on_response_paths(tmp_path, monke
     from hashlib import sha256
     from threading import Condition
     from types import SimpleNamespace
-    from agent_board import api_wake, server_wait
+    from agent_board import api_wake, server_wait, store_wake_budget
     from agent_board.clock import FakeClock
     from agent_board.store import Store
     from agent_board.wake_channel_registry import ChannelNotice, ChannelRegistry, Offer
@@ -544,6 +544,8 @@ def test_last_connector_check_and_slot_release_on_response_paths(tmp_path, monke
                 "INSERT INTO wake_attempts(stage,agent,at,state) VALUES ('H',?,100,?)",
                 (worker.name, "cancelled" if scenario == "settled" else "dispatching"),
             ).lastrowid
+            if scenario != "settled":
+                assert store_wake_budget.acquire(store._db, worker.name, "legacy_attempt_id", attempt, 100)
         service = SimpleNamespace(store=store, pickup_runtime=SimpleNamespace(channels=registry),
                                   _changed=Condition(), _channel_waits=0, _waits={}, _max_waiters=1, _closing=False,
                                   _admit_wait=lambda actor: None, _park_connection=lambda: None, _finish_wait=lambda: None)

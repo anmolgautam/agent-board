@@ -2,9 +2,12 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+import json
 import sqlite3
 from typing import Literal, Protocol
 
+from . import store_wake_budget as budget
+from . import store_wake_recovery as recovery
 from .store_common import MAX_PAGE_SIZE
 from .store_wake_binding import binding_status
 
@@ -12,8 +15,7 @@ COALESCE_SECONDS = 2.0
 ATTEMPT_LEASE_SECONDS = 20.0
 READY_CAPACITY = 64
 _BINDING_CAPACITY = 32
-_RETRY_SECONDS = (5.0, 15.0, 30.0)
-_NOTICE_WINDOW = 60.0
+_RETRY_SECONDS = (5.0, 15.0)
 _STALL_SECONDS = 30.0
 _RETENTION = 7 * 86400
 _PRUNE_LIMIT = 500
@@ -60,6 +62,8 @@ class Dispatch:
     attempt_id: int
     binding: Binding
     event_id: int
+    reminder_notice_id: int | None = None
+    grant_id: int | None = None
 
 
 def _target(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
@@ -110,13 +114,16 @@ def mark(db: sqlite3.Connection, key: BindingKey, event_id: int, now: float) -> 
         INSERT INTO wake_dispatch(agent,generation,newest_event_id,state,retry_at) VALUES (?,?,?,'queued',?)
         ON CONFLICT(agent,generation) DO UPDATE SET
           newest_event_id=excluded.newest_event_id,
-          state=CASE WHEN wake_dispatch.state IN ('idle','failed','deferred','uncertain') THEN 'queued' ELSE wake_dispatch.state END,
-          retry_at=CASE WHEN wake_dispatch.state IN ('idle','failed','deferred','uncertain') THEN excluded.retry_at ELSE wake_dispatch.retry_at END,
-          attempt_count=CASE WHEN wake_dispatch.state IN ('idle','failed','deferred','uncertain') THEN 0 ELSE wake_dispatch.attempt_count END
+          state=CASE WHEN (wake_dispatch.state IN ('idle','failed','deferred','uncertain')
+                        OR (wake_dispatch.state='sent' AND ?='codex_queue')) THEN 'queued' ELSE wake_dispatch.state END,
+          retry_at=CASE WHEN (wake_dispatch.state IN ('idle','failed','deferred','uncertain')
+                        OR (wake_dispatch.state='sent' AND ?='codex_queue')) THEN excluded.retry_at ELSE wake_dispatch.retry_at END,
+          attempt_count=CASE WHEN (wake_dispatch.state IN ('idle','failed','deferred','uncertain')
+                        OR (wake_dispatch.state='sent' AND ?='codex_queue')) THEN 0 ELSE wake_dispatch.attempt_count END
         WHERE wake_dispatch.state NOT IN ('expired','revoked')
           AND (wake_dispatch.newest_event_id IS NULL OR excluded.newest_event_id>wake_dispatch.newest_event_id)
         """,
-        (key.agent, key.generation, event_id, now + COALESCE_SECONDS),
+        (key.agent, key.generation, event_id, now + COALESCE_SECONDS, target.method, target.method, target.method),
     )
     return changed.rowcount == 1
 
@@ -168,6 +175,8 @@ def due_marks(db: sqlite3.Connection, key: BindingKey, now: float) -> tuple[int,
 
 def _range_start(db: sqlite3.Connection, key: BindingKey, row: sqlite3.Row) -> int:
     received = int(row["received_event_id"] or 0)
+    if db.execute("SELECT method FROM wake_targets WHERE agent=?", (key.agent,)).fetchone()[0] == "codex_queue":
+        return max(received, recovery.codex_submitted_through(db, key.agent, key.generation))
     attempted = db.execute(
         """
         SELECT event_id FROM wake_dispatch_attempts
@@ -209,7 +218,7 @@ def begin(
         return None
     if target is None:
         return None
-    eligible_at = now + COALESCE_SECONDS if listener_live else _next_allowed(db, key, now)
+    eligible_at = now + COALESCE_SECONDS if listener_live else next_allowed(db, key, now)
     if eligible_at > now:
         db.execute(
             "UPDATE wake_dispatch SET retry_at=? WHERE agent=? AND generation=?",
@@ -237,33 +246,74 @@ def begin(
     attempt_id = cursor.lastrowid
     if attempt_id is None:
         raise sqlite3.IntegrityError("Wake dispatch attempt was not created")
-    return Dispatch(attempt_id, Binding(key, target["channel"], target["method"], target["live_handle"], target["thread_uuid"]), event_id)
+    target_binding = Binding(key, target["channel"], target["method"], target["live_handle"], target["thread_uuid"])
+    return issue_grant(db, attempt_id, target_binding, event_id, now)
 
 
-def _next_allowed(db: sqlite3.Connection, key: BindingKey, now: float) -> float:
-    recent = db.execute(
-        """
-        SELECT at FROM wake_dispatch_attempts WHERE agent=? AND generation=? AND at>?
-          AND state IN ('sent','uncertain','needs_permission') ORDER BY at DESC LIMIT 2
-        """,
-        (key.agent, key.generation, now - _NOTICE_WINDOW),
-    ).fetchall()
-    return float(recent[-1]["at"]) + _NOTICE_WINDOW if len(recent) == 2 else now
+def next_allowed(db: sqlite3.Connection, key: BindingKey, now: float) -> float:
+    """Return the earliest time the binding can admit another possible send."""
+    return budget.available_at(db, key.agent, now)
+
+
+def issue_grant(
+    db: sqlite3.Connection, attempt_id: int, target: Binding, event_id: int, now: float, logical_id: int | None = None
+) -> Dispatch:
+    """Fence an exact attempt with a fresh DB identity in the reservation transaction."""
+    row = db.execute(
+        """INSERT INTO wake_grants(agent,generation,attempt_id,granted_at,expires_at)
+                        VALUES (?,?,?,?,?) RETURNING id""",
+        (target.key.agent, target.key.generation, attempt_id, now, now + ATTEMPT_LEASE_SECONDS),
+    ).fetchone()
+    return Dispatch(attempt_id, target, event_id, logical_id, int(row[0]))
 
 
 def can_send(db: sqlite3.Connection, attempt: Dispatch, now: float) -> bool:
-    """Check the attempt is still leased and its mark has not already been received."""
+    """Check that this holder still owns an eligible, unexpired pre-emission grant."""
     key = attempt.binding.key
-    row = _pending(db, key)
-    return bool(
-        row is not None and row["state"] == "dispatching" and row["lease_until"] > now
-        and (row["received_event_id"] or 0) < attempt.event_id and binding(db, key, now) == attempt.binding
-    )
+    row = db.execute(
+        """SELECT d.state,d.received_event_id FROM wake_grants g
+                        JOIN wake_dispatch d USING(agent,generation) JOIN wake_dispatch_attempts a ON a.id=g.attempt_id
+                        WHERE g.id=? AND g.attempt_id=? AND g.agent=? AND g.generation=?
+                        AND d.state='dispatching' AND a.state='dispatching' AND g.expires_at>?
+                        AND g.emitting_at IS NULL""",
+        (attempt.grant_id, attempt.attempt_id, key.agent, key.generation, now),
+    ).fetchone()
+    if row is None or binding(db, key, now) != attempt.binding:
+        return False
+    if attempt.binding.method == "codex_queue" and recovery.codex_submitted_through(db, key.agent, key.generation) >= attempt.event_id:
+        return False
+    if attempt.reminder_notice_id is not None:
+        return bool(
+            recovery.send_count(db, attempt.attempt_id, key.agent, key.generation, attempt.binding.channel, now)
+        )
+    return (row["received_event_id"] or 0) < attempt.event_id
+
+
+def mark_emitting(db: sqlite3.Connection, attempt: Dispatch, now: float) -> bool:
+    """Charge and consume the holder's single right to emit in one writer transaction."""
+    if not can_send(db, attempt, now) or not budget.acquire(
+        db, attempt.binding.key.agent, "dispatch_attempt_id", attempt.attempt_id, now
+    ):
+        return False
+    db.execute("UPDATE wake_grants SET emitting_at=? WHERE id=?", (now, attempt.grant_id))
+    return True
 
 
 def finish(db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: float) -> bool:
-    """Settle one attempt without using transport acceptance as a receipt."""
-    return _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
+    """Accept settlement only from the live holder; retain every uncertain charge."""
+    row = db.execute(
+        """DELETE FROM wake_grants WHERE id=? AND attempt_id=? AND expires_at>?
+                      RETURNING emitting_at""",
+        (attempt.grant_id, attempt.attempt_id, now),
+    ).fetchone()
+    if row is None:
+        return False
+    if outcome in ("failed", "deferred", "cancelled"):
+        budget.refund(db, "dispatch_attempt_id", attempt.attempt_id)
+    settled = _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
+    if settled and attempt.binding.method == "codex_queue" and row[0] is not None and outcome in ("sent", "uncertain"):
+        db.execute("UPDATE wake_dispatch_attempts SET at=? WHERE id=?", (row[0], attempt.attempt_id))
+    return settled
 
 
 def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: int, outcome: Outcome, now: float) -> bool:
@@ -291,10 +341,14 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     received_at = row["received_at"]
     state: str = outcome
     retry_at = None
-    if received >= event_id:
+    if outcome == "needs_permission":
+        state = "needs_permission"
+    elif received >= event_id:
         state, retry_at = _after_receipt(row["newest_event_id"], received, now)
         failures = 0
-    elif outcome in {"deferred", "uncertain"} and row["newest_event_id"] > event_id:
+    elif row["newest_event_id"] > event_id and (
+        outcome in {"deferred", "uncertain"} or (outcome == "sent" and target is not None and target["method"] == "codex_queue")
+    ):
         state, retry_at, failures = "queued", now + COALESCE_SECONDS, 0
     elif outcome == "failed":
         failures += 1
@@ -388,26 +442,60 @@ def reconnect(db: sqlite3.Connection, agent: str, handle: str, now: float) -> bo
 def recover(db: sqlite3.Connection, now: float, *, startup: bool = True) -> None:
     """Move interrupted or expired dispatch attempts to uncertainty."""
     attempts = db.execute(
-        """
-        SELECT a.id,a.agent,a.generation,a.event_id FROM wake_dispatch_attempts a
-        JOIN wake_dispatch d ON (d.agent,d.generation)=(a.agent,a.generation)
-        WHERE a.state='dispatching' AND (? OR d.lease_until<=? OR d.state IN ('expired','revoked'))
-        ORDER BY a.id LIMIT ?
-        """,
-        (startup, now, READY_CAPACITY),
+        """SELECT a.id,a.agent,a.generation,a.event_id,g.id AS grant_id,g.emitting_at,g.expires_at,d.state
+           FROM wake_dispatch_attempts a JOIN wake_dispatch d USING(agent,generation)
+           LEFT JOIN wake_grants g ON g.attempt_id=a.id
+           WHERE a.state='dispatching' AND (g.id IS NULL OR g.expires_at<=?
+              OR (? AND g.emitting_at IS NOT NULL) OR d.state IN ('expired','revoked'))
+           ORDER BY a.id LIMIT ?""",
+        (now, startup, READY_CAPACITY),
     ).fetchall()
     for row in attempts:
-        _finish(db, row["id"], BindingKey(row["agent"], row["generation"]), row["event_id"], "uncertain", now)
+        key = BindingKey(row["agent"], row["generation"])
+        before_emission = row["grant_id"] is not None and row["emitting_at"] is None
+        if row["grant_id"] is not None:
+            db.execute("DELETE FROM wake_grants WHERE id=?", (row["grant_id"],))
+        settled = _finish(db, row["id"], key, row["event_id"], "cancelled" if before_emission else "uncertain", now)
+        if settled and row["emitting_at"] is not None and (target := binding(db, key, now)) is not None:
+            if target.method == "codex_queue":
+                db.execute("UPDATE wake_dispatch_attempts SET at=? WHERE id=?", (row["emitting_at"], row["id"]))
+            # An interrupted reminder consumes its step once at the original
+            # possible emission time, just as a completed host call would.
+            recovery.settle(db, row["id"], target.channel, target.method, "uncertain", now, emitted_at=row["emitting_at"])
+        if before_emission:
+            db.execute(
+                """UPDATE wake_dispatch SET retry_at=? WHERE agent=? AND generation=? AND state='queued'""",
+                (now, key.agent, key.generation),
+            )
 
 
 def prune(db: sqlite3.Connection, now: float) -> int:
     """Drop at most 500 old diagnostics and ended generations without losing active state."""
     cutoff = now - _RETENTION
+    # A pending duty may outlive diagnostic retention. Keep its covering range
+    # across restart, even after /pending has advanced the forward receipt.
+    from .store_actions import wake_duty_ids
+
+    floors = []
+    for target in db.execute(
+        """SELECT agent,generation,channel FROM wake_targets w WHERE method='codex_queue' AND state='verified'
+           AND expires_at>? AND EXISTS (SELECT 1 FROM wake_dispatch_attempts a WHERE a.agent=w.agent
+               AND a.generation=w.generation AND a.at<=? AND a.state IN ('sent','uncertain','needs_permission'))
+           LIMIT ?""", (now, cutoff, _BINDING_CAPACITY),
+    ):
+        first = wake_duty_ids(db, target["agent"], target["channel"], after=0, limit=1)
+        if first:
+            floors.append((target["agent"], target["generation"], first[0]))
     deleted = db.execute(
         """DELETE FROM wake_dispatch_attempts WHERE id IN (
-               SELECT id FROM wake_dispatch_attempts WHERE at<=? AND state<>'dispatching' ORDER BY at,id LIMIT ?
+               SELECT a.id FROM wake_dispatch_attempts a WHERE a.at<=? AND a.state<>'dispatching'
+                 AND NOT EXISTS (SELECT 1 FROM wake_reminder_sends s WHERE s.attempt_id=a.id)
+                 AND NOT EXISTS (SELECT 1 FROM json_each(?) f WHERE a.state IN ('sent','uncertain','needs_permission')
+                     AND json_extract(f.value,'$[0]')=a.agent AND json_extract(f.value,'$[1]')=a.generation
+                     AND a.event_id>=json_extract(f.value,'$[2]'))
+               ORDER BY a.at,a.id LIMIT ?
            )""",
-        (cutoff, _PRUNE_LIMIT),
+        (cutoff, json.dumps(floors), _PRUNE_LIMIT),
     ).rowcount
     if deleted == _PRUNE_LIMIT:
         return deleted
@@ -498,9 +586,14 @@ def project_events(db: sqlite3.Connection, written: Sequence[int], now: float, d
         return False
     event_ids = set(written)
     first, last = min(event_ids), max(event_ids)
+    # A plain post may add a duty above the advertised ceiling, but cannot
+    # complete an older duty. Avoid recounting all bindings for ordinary chat.
+    may_complete = db.execute(
+        "SELECT 1 FROM events WHERE id BETWEEN ? AND ? AND type<>'post' LIMIT 1", (first, last)
+    ).fetchone() is not None
     progressed = False
     bindings = db.execute(
-        """SELECT w.agent,w.generation,w.channel FROM wake_targets w
+        """SELECT w.agent,w.generation,w.channel,w.method FROM wake_targets w
            JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
            JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL AND c.repo_id=w.repo_id
            WHERE w.generation>0 AND w.state='verified' AND w.expires_at>?
@@ -509,6 +602,8 @@ def project_events(db: sqlite3.Connection, written: Sequence[int], now: float, d
     ).fetchall()
     for target in bindings:
         key = BindingKey(target["agent"], target["generation"])
+        if may_complete:
+            recovery.note_progress(db, key.agent, key.generation, target["channel"], target["method"], now)
         highest = None
         cursor = first - 1
         while cursor < last:
@@ -550,6 +645,17 @@ def channel_notice_current(
     target = binding(db, key, now)
     if target is None or (target.method, target.handle, target.thread) != ("claude_channel", handle, thread):
         return False
+    if (
+        db.execute(
+            """SELECT 1 FROM wake_grants WHERE attempt_id=? AND agent=? AND generation=?
+                     AND emitting_at IS NOT NULL AND expires_at>?""",
+            (attempt_id, key.agent, key.generation, now),
+        ).fetchone()
+        is None
+    ):
+        return False
+    if db.execute("SELECT 1 FROM wake_reminder_sends WHERE attempt_id=?", (attempt_id,)).fetchone():
+        return recovery.send_count(db, attempt_id, key.agent, key.generation, target.channel, now) > 0
     return db.execute(
         """
         SELECT 1 FROM wake_dispatch_attempts a

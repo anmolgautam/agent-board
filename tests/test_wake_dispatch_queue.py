@@ -6,13 +6,13 @@ from threading import Event, Lock
 
 import pytest
 
+from _wake_recovery import begin_emitting
 from conftest import BUILDER, COORDINATOR, OWNER, REVIEWER
 from helpers_server import http_board
 
 from agent_board import store_migrate, store_wake_dispatch as dispatch
 from agent_board.clock import FakeClock
 from agent_board.pickup_worker import PickupWorker
-
 
 _AGENT = "wake-builder"
 _HANDLE = "a" * 12
@@ -49,6 +49,7 @@ def _row(db):
     return db.execute("SELECT * FROM wake_dispatch WHERE agent=? AND generation=1", (_AGENT,)).fetchone()
 
 
+@pytest.mark.parametrize("queue", ["claude_channel"], indirect=True)
 def test_coalesces_new_duties_and_acceptance_waits_for_a_bound_receipt(queue):
     db, clock, _path = queue
     with db:
@@ -79,7 +80,7 @@ def test_retry_budget_counts_only_definite_failures_and_honors_deadlines(queue):
     with db:
         assert dispatch.mark(db, _BINDING, 1, clock.now())
         clock.advance(2)
-        for retry_delay in (5, 15, 30):
+        for retry_delay in (5, 15):  # N8 permits two retries after the initial definite failure.
             job = dispatch.begin(db, _BINDING, clock.now())
             assert job is not None
             assert dispatch.finish(db, job, "failed", clock.now())
@@ -90,7 +91,7 @@ def test_retry_budget_counts_only_definite_failures_and_honors_deadlines(queue):
         job = dispatch.begin(db, _BINDING, clock.now())
         assert job is not None
         assert dispatch.finish(db, job, "failed", clock.now())
-        assert (_row(db)["state"], _row(db)["attempt_count"]) == ("failed", 4)
+        assert (_row(db)["state"], _row(db)["attempt_count"]) == ("failed", 3)  # Initial failure plus both retries.
 
 
 def test_disconnected_binding_defers_until_the_same_handle_reconnects(queue):
@@ -110,7 +111,7 @@ def test_disconnected_binding_defers_until_the_same_handle_reconnects(queue):
         assert dispatch.due(db, clock.now()) == [_BINDING]
 
 
-def test_restart_recovers_queued_work_and_never_replays_an_inflight_attempt(queue):
+def test_restart_recovers_queued_work_and_never_replays_an_already_emitting_attempt(queue):
     db, clock, path = queue
     with db:
         dispatch.mark(db, _BINDING, 1, clock.now())
@@ -119,7 +120,7 @@ def test_restart_recovers_queued_work_and_never_replays_an_inflight_attempt(queu
         resumed.row_factory = sqlite3.Row
         assert dispatch.due(resumed, clock.now()) == [_BINDING]
         with resumed:
-            job = dispatch.begin(resumed, _BINDING, clock.now())
+            job = begin_emitting(resumed, _BINDING, clock.now())
             assert job is not None
     with closing(sqlite3.connect(path)) as restarted:
         restarted.row_factory = sqlite3.Row
@@ -172,7 +173,7 @@ def test_binding_rate_limit_reopens_at_the_minute_boundary(queue):
         for event_id in (1, 2):
             dispatch.mark(db, _BINDING, event_id, clock.now())
             clock.advance(2)
-            job = dispatch.begin(db, _BINDING, clock.now())
+            job = begin_emitting(db, _BINDING, clock.now())
             assert job is not None
             dispatch.finish(db, job, "sent", clock.now())
             dispatch.receipt(db, _AGENT, _HANDLE, event_id, clock.now())
@@ -423,7 +424,7 @@ def test_channel_rechecks_live_attempt_and_exact_generation_before_delivery(queu
     with db:
         dispatch.mark(db, _BINDING, 1, clock.now())
         clock.advance(2)
-        job = dispatch.begin(db, _BINDING, clock.now())
+        job = begin_emitting(db, _BINDING, clock.now())
         assert job is not None
         accepts = dispatch.channel_notice_current
         args = (db, job.attempt_id, _BINDING, _HANDLE, job.binding.thread, clock.now())
@@ -466,11 +467,11 @@ def test_approved_binding_can_offer_existing_duties_and_resume_a_paused_pair(que
 
 
 @pytest.mark.parametrize(("report", "exit_class", "expected"), [
-    ("sent", "zero", "sent"),
+    ("sent", "zero", "uncertain"),
     ("failed", "nonzero", "uncertain"),
     pytest.param("failed", None, "uncertain", id="unknown-post-launch-error"),
     ("timeout", None, "uncertain"),
-    ("unavailable", None, "deferred"),
+    ("unavailable", None, "failed"),
 ])
 def test_codex_transport_classification_preserves_uncertainty(queue, report, exit_class, expected):
     from agent_board.paths import Paths
@@ -650,6 +651,7 @@ def test_burst_rings_for_200_and_then_30_without_bypassing_the_binding_rate_limi
         store.close()
 
 
+@pytest.mark.parametrize("queue", ["claude_channel"], indirect=True)
 def test_partial_receipt_stall_rings_once_after_30_seconds_of_no_progress(queue):
     db, clock, _ = queue
     runtime, store, calls = _batched_runtime(queue)
@@ -841,8 +843,9 @@ def test_migrated_claude_binding_gets_a_count_over_the_unix_socket(http_board):
         assert row[0] in {"dispatching", "sent"} and row[1] is None
 
 
+@pytest.mark.parametrize("queue", ["codex_queue", "claude_channel"], indirect=True)
 @pytest.mark.parametrize("outcome", ["uncertain", "deferred"])
-def test_new_work_queued_during_transport_does_not_retry_the_old_slice(queue, outcome):
+def test_new_work_queued_during_transport_skips_only_the_covered_slice(queue, outcome):
     db, clock, _ = queue
     with db:
         dispatch.mark(db, _BINDING, 1, clock.now())
@@ -854,8 +857,10 @@ def test_new_work_queued_during_transport_does_not_retry_the_old_slice(queue, ou
         assert _row(db)["state"] == "queued"
         assert dispatch.due(db, clock.now()) == []
         clock.advance(2)
-        assert dispatch.due_marks(db, _BINDING, clock.now()) == (1, 2)
-        assert dispatch.begin(db, _BINDING, clock.now(), through=1) is None
+        start = 0 if first.binding.method == "codex_queue" and outcome == "deferred" else 1
+        assert dispatch.due_marks(db, _BINDING, clock.now()) == (start, 2)
+        if start:
+            assert dispatch.begin(db, _BINDING, clock.now(), through=1) is None
         second = dispatch.begin(db, _BINDING, clock.now(), through=2)
         assert second is not None and second.event_id == 2
 
@@ -904,7 +909,7 @@ def test_uncertain_attempts_count_toward_the_binding_cap(queue):
         for event_id in (1, 2):
             dispatch.mark(db, _BINDING, event_id, clock.now())
             clock.advance(2)
-            job = dispatch.begin(db, _BINDING, clock.now())
+            job = begin_emitting(db, _BINDING, clock.now())
             assert job is not None
             dispatch.finish(db, job, "uncertain", clock.now())
         dispatch.mark(db, _BINDING, 3, clock.now())
@@ -967,6 +972,7 @@ def test_terminal_dispatch_retention_shares_the_batch_cap_and_preserves_current_
         assert [row[0] for row in db.execute("SELECT generation FROM wake_dispatch ORDER BY generation")] == [1, 507]
 
 
+@pytest.mark.parametrize("queue", ["claude_channel"], indirect=True)
 def test_successful_notice_can_be_received_after_its_diagnostics_are_pruned(queue):
     db, clock, _ = queue
     with db:
