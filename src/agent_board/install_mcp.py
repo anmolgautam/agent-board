@@ -4,6 +4,10 @@ Edits are textual so every byte outside the entry is kept. An entry is only ever
 added when no ``agent-board`` key exists, and only entries listed in the ownership
 record are removed. Every proposed file is parsed and compared with the original
 before it is written, and a file that changed in the meantime is never replaced.
+
+Known limits: ownership is judged by the file's bytes alone, so a byte-for-byte backup restored over a
+file the board edited looks like the board's own write. The last path and byte checks sit just before
+the rename, but no portable call makes them atomic with it, so a change in that instant is not seen.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
@@ -562,7 +566,10 @@ def _drop(app: str, text: str, item: dict[str, object]) -> tuple[str | None, str
 
 
 def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledger: _Ledger) -> McpChange:
-    """Remove one recorded entry, moving its row through ``removing`` so a failure can be reconciled."""
+    """Remove one recorded entry, moving its row through ``removing`` so a failure can be reconciled.
+
+    Only a settled ``installed`` row whose path still resolves to its recorded target is acted on.
+    """
     app, path = str(item.get("app")), Path(str(item.get("path")))
 
     def change(action: _Action, note: str = "", code: str = "") -> McpChange:
@@ -575,6 +582,9 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
 
     if app not in APPS:
         return change("kept", "Unknown app in the ownership record.")
+    if item.get("state", "installed") != "installed":
+        # A row still pending or removing could not be settled (its file could not be read); it never authorizes removal.
+        return change("kept", "The board could not confirm it owns this entry yet; nothing was removed, try again later.", _UNSETTLED)
     try:
         snap = _snapshot(path)
         if snap.resolved != item.get("target"):
