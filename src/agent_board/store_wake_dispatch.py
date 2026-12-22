@@ -378,6 +378,46 @@ def _after_receipt(newest: int, received: int, now: float) -> tuple[str, float |
     return "queued", now + COALESCE_SECONDS
 
 
+# A delivery in any of these states can be held while the chat waits at a host prompt.
+_HOLDABLE = "('idle','queued','dispatching','sent','uncertain','deferred','failed')"
+# Releasing offers only work that arrived after the last advertised or received mark.
+_UNSEEN = "coalesce(newest_event_id,0)>max(coalesce(notified_event_id,0),coalesce(received_event_id,0))"
+_RELEASE = f"""UPDATE wake_dispatch SET state=CASE WHEN {_UNSEEN} THEN 'queued' ELSE 'idle' END,
+               retry_at=CASE WHEN {_UNSEEN} THEN ? END,attempt_count=0 WHERE state='needs_permission' AND """
+
+
+def hold_for_permission(db: sqlite3.Connection, key: BindingKey) -> bool:
+    """Withhold notices and reminders while a verified chat waits at a host permission prompt."""
+    # An in-flight lease is dropped as a cancellation does; its grant can no longer emit.
+    db.execute(
+        f"""INSERT INTO wake_dispatch(agent,generation,state) VALUES (?,?,'needs_permission')
+            ON CONFLICT(agent,generation) DO UPDATE SET state='needs_permission',retry_at=NULL,lease_until=NULL
+            WHERE wake_dispatch.state IN {_HOLDABLE}""",
+        (key.agent, key.generation),
+    )
+    row = _pending(db, key)
+    return row is not None and row["state"] == "needs_permission"
+
+
+def release_permission(db: sqlite3.Connection, key: BindingKey, now: float) -> bool:
+    """Resume ordinary delivery once the chat has left its permission prompt."""
+    return db.execute(
+        _RELEASE + "agent=? AND generation=?", (now + COALESCE_SECONDS, key.agent, key.generation),
+    ).rowcount == 1
+
+
+def _release_writers(db: sqlite3.Connection, event_ids: Sequence[int], now: float) -> bool:
+    # A board write by the held agent shows its chat is acting again. A hold the
+    # transport itself reported (its latest attempt) waits for the bound read instead.
+    return db.execute(
+        _RELEASE + """agent IN (SELECT author FROM events WHERE id IN (SELECT value FROM json_each(?)) AND author IS NOT NULL)
+              AND coalesce((SELECT a.state FROM wake_dispatch_attempts a
+                            WHERE a.agent=wake_dispatch.agent AND a.generation=wake_dispatch.generation
+                            ORDER BY a.at DESC,a.id DESC LIMIT 1),'') <> 'needs_permission'""",
+        (now + COALESCE_SECONDS, json.dumps(sorted(event_ids))),
+    ).rowcount > 0
+
+
 def _for_handle(db: sqlite3.Connection, agent: str, handle: str, now: float) -> BindingKey | None:
     target = db.execute(
         "SELECT generation FROM wake_targets WHERE agent=? AND generation>0 AND session_handle=?", (agent, handle),
@@ -586,12 +626,13 @@ def project_events(db: sqlite3.Connection, written: Sequence[int], now: float, d
         return False
     event_ids = set(written)
     first, last = min(event_ids), max(event_ids)
+    released = _release_writers(db, list(event_ids), now)
     # A plain post may add a duty above the advertised ceiling, but cannot
     # complete an older duty. Avoid recounting all bindings for ordinary chat.
     may_complete = db.execute(
         "SELECT 1 FROM events WHERE id BETWEEN ? AND ? AND type<>'post' LIMIT 1", (first, last)
     ).fetchone() is not None
-    progressed = False
+    progressed = released
     bindings = db.execute(
         """SELECT w.agent,w.generation,w.channel,w.method FROM wake_targets w
            JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
