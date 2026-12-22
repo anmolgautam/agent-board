@@ -461,3 +461,74 @@ def test_longest_public_key_fits_the_wire_limit(context):
     wire_key = ctx.client.calls[0][-1]
     assert wire_key == "c-123456789abc:" + "a" * 48
     assert len(wire_key) <= 64
+
+
+
+_SHA = "a" * 40
+_TASK_READ = "Read the task with board_handoff T1 and board_read T1"
+_CLAIM = ("If this task is assigned to you, claim T1 with the board CLI before working and do the work; "
+          "if you coordinate it, route it to a builder. Then board_ack {event}.")
+
+
+def _request(event, kind, data, task="T1", subject="T1"):
+    return {"id": event, "type": kind, "task_id": task, "subject": subject, "author": "lead", "data": data}
+
+
+# Request payloads match what the store writes for each pickup-able type.
+@pytest.mark.parametrize(("request_event", "expected"), [
+    (_request("e-5", "question.ask", {"question_id": "Q-3", "target": "codex-builder", "question": "Which file?"}),
+     "The question text is in board_text for e-5. Answer it with board_answer question Q-3, then board_ack e-5."),
+    (_request("e-6", "review.request", {"commit": _SHA}),
+     "This review request has no text of its own. Review the commit in data.receipt.data.commit. "
+     f"{_TASK_READ}, then board_ack e-6."),
+    (_request("e-7", "task.create", {"text": "Build the thing", "owned_files": [], "builder": "codex-builder",
+                                     "reviewer": None, "team": "codex", "group": None, "brief_path": None}),
+     "The brief is in board_text for e-7. " + _CLAIM.format(event="e-7")),
+    (_request("e-8", "task.assign", {"builder": "codex-builder", "reviewer": "grok", "team": "codex"}),
+     f"This assignment has no text of its own. {_TASK_READ}. " + _CLAIM.format(event="e-8")),
+    (_request("e-9", "task.move", {"team": "codex", "requested_builder": None, "requested_reviewer": None}),
+     f"This assignment has no text of its own. {_TASK_READ}. " + _CLAIM.format(event="e-9")),
+    (_request("e-10", "task.promoted", {}),
+     f"This assignment has no text of its own. {_TASK_READ}. " + _CLAIM.format(event="e-10")),
+    (_request("e-11", "decision.answer", {"decision_id": "D-2", "answer": "Use option A", "source": "owner"}),
+     "The answer recorded on the decision is in board_text for e-11. "
+     "Read the task with board_handoff T1, carry out the decision, "
+     "then board_ack e-11."),
+    (_request("e-12", "doc.review.request", {"version": 2, "reviewer": "codex-builder"}, task=None,
+              subject="Design notes"),
+     "This document review request has no text of its own. Follow your board skill for document reviews, "
+     "then board_ack e-12."),
+    (_request("e-14", "task.create", {"text": "", "owned_files": [], "builder": "codex-builder",
+                                      "reviewer": None, "team": "codex", "group": None, "brief_path": "brief.md"}),
+     f"This assignment has no text of its own. {_TASK_READ}. " + _CLAIM.format(event="e-14")),
+    (_request("e-15", "decision.answer", {"decision_id": "D-2", "source": "owner"}),
+     f"This request has no text of its own. {_TASK_READ}, then board_ack e-15."),
+    (_request("e-16", "question.ask", {"question_id": "bad", "question": "Which file?"}), None),
+    (_request("e-17", "post", {"text": "hello"}), None),
+    # A textless question falls back to the task template; its task id must still be validated.
+    (_request("e-18", "question.ask", {"question_id": "Q-3", "target": "codex-builder"},
+              task="T1; drop it", subject="T1; drop it"), None),
+    (_request("e-19", "question.ask", {"question_id": "Q-3", "target": "codex-builder"}, task=None, subject=None),
+     None),
+    (_request("bogus", "task.assign", {}), None),
+    (_request("e-13", "review.request", {"commit": _SHA}, task="not-a-task"), None),
+])
+def test_pickup_names_the_follow_up_without_repeating_the_request_text(context, request_event, expected):
+    join(context)
+    original = context.client.request
+
+    def request(session, method, path, fields, *, op_key=None):
+        if path.endswith("/pickup"):
+            receipt = {"id": "e-99", "type": "pickup", "task_id": request_event["task_id"], "author": session.name,
+                       "data": {"request": request_event["id"], "commit": request_event["data"].get("commit")}}
+            return {"receipt": receipt, "request": request_event}
+        return original(session, method, path, fields, op_key=op_key)
+
+    context.client.request = request
+    result = run(context, "pickup", **{"as": "codex-builder"}, event="e-5")
+    assert result["ok"] and result.get("next") == expected
+    if expected is not None:
+        assert "board_read e-" not in expected
+        for value in (*request_event["data"].values(), request_event["subject"]):
+            if isinstance(value, str) and " " in value:
+                assert value not in expected
