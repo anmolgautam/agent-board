@@ -340,6 +340,9 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     method.add_argument("--claude-channel", metavar="UUID")
     _command(wake, "channel-setup", "print the Claude terminal launch and MCP config")
     _command(wake, "channel", "serve the Claude terminal channel over stdio").add_argument("--binding", required=True, metavar="UUID")
+    hook = _command(wake, "permission", _HIDDEN)  # Run only by the printed Claude hooks.
+    hook.add_argument("--binding", required=True, metavar="UUID")
+    hook.add_argument("--clear", action="store_true")
     _command(wake, "approve", "approve a wake binding").add_argument("name")
     _command(wake, "confirm", "confirm this window's wake handshake").add_argument("nonce")
     _command(wake, "disable", "turn off wake").add_argument("name", nargs="?")

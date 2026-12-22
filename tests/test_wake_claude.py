@@ -56,7 +56,8 @@ def test_setup_prints_copyable_commands_and_fresh_config_without_credentials(mon
         launch = shlex.split(result["launch"])
         assert launch[:2] == ["claude", "--mcp-config"]
         assert json.loads(launch[2]) == result["mcp_config"] == config
-        assert launch[3:] == ["--dangerously-load-development-channels", "server:agent-board"]
+        assert launch[3] == "--settings" and json.loads(launch[4]) == result["settings"]
+        assert launch[5:] == ["--dangerously-load-development-channels", "server:agent-board"]
         assert shlex.split(result["enable"]) == ["board", "--as", SELECTOR, "wake", "enable", "--claude-channel", binding]
         results.append(binding)
     assert results[0] != results[1]

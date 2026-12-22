@@ -7,6 +7,7 @@ import sqlite3
 
 from . import store_wake_dispatch, store_wake, store_wake_controls as controls
 from . import store_wake_recovery as recovery
+from . import store_wake_permission as permission
 from . import store_wake_budget as budget
 from .api import _Fields
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed, NotFound
@@ -145,6 +146,17 @@ def dispatch(
             raise InvalidInput()
         with store._write() as now:
             state = store_wake.confirm(db, actor, handle, nonce, now)
+        return {"agent": actor, "state": state}, None
+    if path == "/wake/permission":
+        # Kind only: the hook never sends prompt text, tool input or paths.
+        fields = _Fields(values, required=("binding",), optional=("state",))
+        state = fields.optional("state") or "waiting"
+        if state not in ("waiting", "clear"):
+            raise InvalidInput()
+        report = permission.report if state == "waiting" else permission.clear
+        with store._write() as now:
+            if not report(db, actor, handle, fields.text("binding"), now):
+                raise NotAllowed()
         return {"agent": actor, "state": state}, None
     if path == "/wake/disable":
         _Fields(values, optional=("agent",))
