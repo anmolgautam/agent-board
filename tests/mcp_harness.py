@@ -496,8 +496,9 @@ class UnixProxy:
     (a well-formed reply the child does not expect). Everything else passes straight through.
     """
 
-    def __init__(self, upstream: Path) -> None:
-        self._dir = TemporaryDirectory(dir="/tmp", prefix="mcpx-")
+    def __init__(self, upstream: Path, *, parent: Path | None = None) -> None:
+        # A short parent keeps the socket path inside the Unix limit; the smoke passes its scratch dir.
+        self._dir = TemporaryDirectory(dir=str(parent or "/tmp"), prefix="mcpx-")
         self.state = Path(self._dir.name)
         self.path = self.state / "board.sock"
         self.upstream = upstream
