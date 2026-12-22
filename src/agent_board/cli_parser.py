@@ -12,6 +12,7 @@ import sys
 from typing import Any, NoReturn, cast
 
 from .install import execute_cli
+from .install_mcp import APPS as MCP_APPS
 from .release import TOOLS
 from .store_common import MAX_PAGE_SIZE
 
@@ -372,6 +373,10 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument(
         "--link-skills", action="append", choices=TOOLS, metavar="TOOL",
         help=f"link this tool's skill even if it is not detected ({', '.join(TOOLS)}); repeatable",
+    )
+    init.add_argument(
+        "--mcp", action="append", choices=MCP_APPS, metavar="APP",
+        help=f"add the agent-board MCP server entry to this app's user config ({', '.join(MCP_APPS)}); repeatable",
     )
     binding = init.add_mutually_exclusive_group()
     binding.add_argument("--channel", metavar="CHANNEL", help="attach this checkout to the channel from the owner terminal")
