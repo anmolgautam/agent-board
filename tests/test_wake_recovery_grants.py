@@ -128,7 +128,10 @@ def test_second_unreceived_codex_submission_charges_an_independent_slot(wake_rec
     wake_recovery.tick(POLICY.codex_retry_delays[0] - TIMING.tick)
     assert len(wake_recovery.notices) == 1
     wake_recovery.tick(2 * TIMING.tick)
-    assert wake_recovery.charged() == 2, "Two independent Codex submissions must consume two budget slots"
+    assert wake_recovery.charged() == 1
+    wake_recovery.questions(1)
+    wake_recovery.tick(dispatch.COALESCE_SECONDS)
+    assert wake_recovery.charged() == 2, "A distinct new range must consume a separate slot"
 
 
 def test_helper_lost_before_emission_can_be_replaced_after_restart(wake_recovery: RecoveryBoard) -> None:
@@ -505,4 +508,21 @@ def test_replaced_process_cannot_emit_and_current_grant_wins_once(wake_recovery:
         assert sum(worker.receive() is True for worker in children[2:]) == 1
         for child in children:
             child.wait()
+    assert board.charged() == 1
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_codex_crash_after_emitting_posts_overdue_notice_on_restart(wake_recovery):
+    board = wake_recovery
+    board.questions(1)
+    board.clock.advance(dispatch.COALESCE_SECONDS)
+    original = board.reserve()
+    assert original is not None and board.mark_emitting(original)
+    before = board.event_total()
+    board.clock.advance(POLICY.codex_retry_delays[0] + 1)
+    board.restart()
+    board.tick()
+    assert board.notices == []
+    assert board.event_total() == before + 1
+    assert board.delivery_state() == "Delivery_unconfirmed"
     assert board.charged() == 1

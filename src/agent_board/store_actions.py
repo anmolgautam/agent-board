@@ -422,7 +422,7 @@ def _actions(db: sqlite3.Connection, params: dict[str, str | int], *, directed: 
 
 def codex_outstanding_ranges(
     db: sqlite3.Connection, agent: str, generation: int, channel: str, through: int, *,
-    missed_by: float | None = None,
+    missed_by: float,
 ) -> list[sqlite3.Row]:
     """Find pending queue submissions that still cover at least one actionable event."""
     return db.execute(
@@ -433,7 +433,7 @@ def codex_outstanding_ranges(
                   AND a.state IN ('sent','uncertain','needs_permission'))
             SELECT r.id,r.event_id,r.native_item_id,e.thread_id,coalesce(t.state,'') AS state
             FROM ranges r JOIN events e ON e.id=r.event_id LEFT JOIN tasks t ON t.id=e.thread_id
-            WHERE (:missed IS NULL OR (r.at<=:missed AND r.coordinator_notice_id IS NULL))
+            WHERE r.at<=:missed AND r.coordinator_notice_id IS NULL
                 AND EXISTS (SELECT 1 FROM owed WHERE owed.id>r.previous AND owed.id<=r.event_id)
             ORDER BY r.id DESC LIMIT 32""",
         {"actor": agent, "generation": generation, "channels": json.dumps([channel]), "size": -1,

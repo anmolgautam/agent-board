@@ -321,10 +321,16 @@ def status(
     if count and oldest is not None and now >= oldest + STALL_AFTER:
         return "stalled"
     if count and method == "codex_queue":
-        from .store_actions import codex_outstanding_ranges
+        # store_actions depends on this module. Use the canonical latest open duty.
+        from .store_actions import wake_duty_latest
 
-        rows = codex_outstanding_ranges(db, agent, generation, channel, through)
-        return "Awaiting pickup" if rows and rows[0]["native_item_id"] is not None else "Delivery unconfirmed"
+        latest = wake_duty_latest(db, agent, channel, after=0)
+        receipt = db.execute(
+            """SELECT native_item_id FROM wake_dispatch_attempts WHERE agent=? AND generation=?
+               AND state IN ('sent','uncertain','needs_permission') AND event_id>=? ORDER BY id LIMIT 1""",
+            (agent, generation, latest),
+        ).fetchone()
+        return "Awaiting pickup" if receipt and receipt[0] is not None else "Delivery unconfirmed"
     return "needs owner" if count and row is not None and row["step"] >= len(delays(method)) else None
 
 

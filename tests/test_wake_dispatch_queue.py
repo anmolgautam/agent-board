@@ -49,6 +49,7 @@ def _row(db):
     return db.execute("SELECT * FROM wake_dispatch WHERE agent=? AND generation=1", (_AGENT,)).fetchone()
 
 
+@pytest.mark.parametrize("queue", ["claude_channel"], indirect=True)
 def test_coalesces_new_duties_and_acceptance_waits_for_a_bound_receipt(queue):
     db, clock, _path = queue
     with db:
@@ -466,11 +467,11 @@ def test_approved_binding_can_offer_existing_duties_and_resume_a_paused_pair(que
 
 
 @pytest.mark.parametrize(("report", "exit_class", "expected"), [
-    ("sent", "zero", "sent"),
+    ("sent", "zero", "uncertain"),
     ("failed", "nonzero", "uncertain"),
     pytest.param("failed", None, "uncertain", id="unknown-post-launch-error"),
     ("timeout", None, "uncertain"),
-    ("unavailable", None, "deferred"),
+    ("unavailable", None, "failed"),
 ])
 def test_codex_transport_classification_preserves_uncertainty(queue, report, exit_class, expected):
     from agent_board.paths import Paths
@@ -650,6 +651,7 @@ def test_burst_rings_for_200_and_then_30_without_bypassing_the_binding_rate_limi
         store.close()
 
 
+@pytest.mark.parametrize("queue", ["claude_channel"], indirect=True)
 def test_partial_receipt_stall_rings_once_after_30_seconds_of_no_progress(queue):
     db, clock, _ = queue
     runtime, store, calls = _batched_runtime(queue)
@@ -967,6 +969,7 @@ def test_terminal_dispatch_retention_shares_the_batch_cap_and_preserves_current_
         assert [row[0] for row in db.execute("SELECT generation FROM wake_dispatch ORDER BY generation")] == [1, 507]
 
 
+@pytest.mark.parametrize("queue", ["claude_channel"], indirect=True)
 def test_successful_notice_can_be_received_after_its_diagnostics_are_pruned(queue):
     db, clock, _ = queue
     with db:

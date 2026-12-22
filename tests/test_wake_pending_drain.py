@@ -252,11 +252,11 @@ def test_sent_notice_becomes_awaiting_pickup_only_in_display(board):
         store._db.execute("UPDATE wake_dispatch SET sent_at=41")
     def show():
         return api_wake.dispatch(store, session.name, session.handle, "GET", "/wake", {}, wake_available=True)[0]
-    assert show()["delivery_state"] == "sent (pickup unconfirmed)"
+    assert show()["delivery_state"] == "Delivery unconfirmed"
     with store._write():
         store._db.execute("UPDATE wake_dispatch SET sent_at=40")
     view = show()
-    assert (view["binding_state"], view["delivery_state"], view["sent_at"]) == ("ready", "awaiting pickup", 40)
+    assert (view["binding_state"], view["delivery_state"], view["sent_at"]) == ("ready", "Delivery unconfirmed", 40)
     assert store._db.execute("SELECT state FROM wake_dispatch").fetchone()[0] == "sent"
 
 

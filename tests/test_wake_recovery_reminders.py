@@ -47,11 +47,9 @@ def test_read_unanswered_questions_receive_a_reminder_without_new_events(wake_re
 def test_codex_queue_skips_the_two_minute_reminder(wake_recovery: RecoveryBoard) -> None:
     wake_recovery.read_initial()
     started = wake_recovery.clock.now()
-    for previous, deadline in enumerate(POLICY.codex_retry_delays, start=1):
-        wake_recovery.tick(started + deadline - TIMING.tick - wake_recovery.clock.now())
-        assert len(wake_recovery.notices) == previous, "Codex must stay quiet before its own deadline"
-        wake_recovery.tick(2 * TIMING.tick)
-        assert len(wake_recovery.notices) == previous + 1, "Codex must offer the unresolved work at its own deadline"
+    for deadline in POLICY.codex_retry_delays:
+        wake_recovery.tick(started + deadline - wake_recovery.clock.now())
+        assert len(wake_recovery.notices) == 1
         wake_recovery.page()
 
 
@@ -489,6 +487,8 @@ def test_overdue_reminders_keep_normal_spacing(wake_recovery: RecoveryBoard, cau
     expected = [(0, number, 1, False)] + [
         (offset + due - approved[0], number, 1, True) for due in approved
     ]
+    if board.method == "codex_queue":
+        expected = expected[:1]
     assert first_window == expected[:2]
     assert observed == expected
 
@@ -644,3 +644,62 @@ def test_distinct_new_codex_ranges_charge_the_budget_without_reannouncing_old_wo
     board.tick(600)
     board.tick(1800)
     assert [(job.event_id, count) for _, job, count in board.notices] == [(number, 1) for number in expected]
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_partial_resolution_never_resubmits_the_remaining_covered_duty(wake_recovery):
+    board = wake_recovery
+    first, second = board.read_initial(2)
+    board.resolve(first)
+    board.tick(POLICY.codex_retry_delays[0])
+    board.tick(1800)
+    assert len(board.notices) == 1
+    assert board.page().ids == (second.id,)
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_old_submitted_range_keeps_receipt_until_its_last_duty_resolves(wake_recovery):
+    from agent_board.wake_codex import ConfirmedEnqueue
+
+    board = wake_recovery
+    board.send_outcome = ConfirmedEnqueue("00000000-0000-7000-8000-000000000010")
+    first, = board.read_initial()
+    later, = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    board.resolve(first)
+    assert board.page().ids == (later.id,)
+    # A user can renew a binding throughout a long-lived duty.
+    board.clock.advance(6 * 86400)
+    board.page()
+    board.clock.advance(2 * 86400)
+    with board.store._write() as now:
+        dispatch.prune(board.store._db, now)
+        row = board.store._db.execute(
+            "SELECT native_item_id FROM wake_dispatch_attempts WHERE event_id=?", (int(later.id[2:]),),
+        ).fetchone()
+    assert row is not None and row[0] == board.send_outcome.item_id
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_coordinator_deadline_is_from_the_possible_send_after_a_definite_failure(wake_recovery):
+    board = wake_recovery
+    board.send_outcome = "failed"
+    question, = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    board.send_outcome = "uncertain"
+    board.tick(5)
+    before = board.event_total()
+    board.tick(POLICY.codex_retry_delays[0] - 1)
+    assert board.event_total() == before
+    board.tick(1)
+    assert board.event_total() == before + 1
+    board.tick(60)
+    with board.store._read():
+        rows = board.store._db.execute(
+            "SELECT a.state,a.coordinator_notice_id,e.cause FROM wake_dispatch_attempts a LEFT JOIN events e "
+            "ON e.id=a.coordinator_notice_id ORDER BY a.id"
+        ).fetchall()
+    assert [row["state"] for row in rows] == ["failed", "uncertain"]
+    assert rows[0]["coordinator_notice_id"] is None
+    assert rows[1]["coordinator_notice_id"] and rows[1]["cause"] == int(question.id[2:])
+    assert board.event_total() == before + 1

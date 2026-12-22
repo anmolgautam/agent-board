@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+import json
 import sqlite3
 from typing import Literal, Protocol
 
@@ -175,7 +176,7 @@ def due_marks(db: sqlite3.Connection, key: BindingKey, now: float) -> tuple[int,
 def _range_start(db: sqlite3.Connection, key: BindingKey, row: sqlite3.Row) -> int:
     received = int(row["received_event_id"] or 0)
     if db.execute("SELECT method FROM wake_targets WHERE agent=?", (key.agent,)).fetchone()[0] == "codex_queue":
-        return max(received, recovery.codex_submitted_through(db, key.agent, key.generation))
+        received = max(received, recovery.codex_submitted_through(db, key.agent, key.generation))
     attempted = db.execute(
         """
         SELECT event_id FROM wake_dispatch_attempts
@@ -298,9 +299,7 @@ def mark_emitting(db: sqlite3.Connection, attempt: Dispatch, now: float) -> bool
     return True
 
 
-def finish(
-    db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: float, *, native_item_id: str | None = None,
-) -> bool:
+def finish(db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: float) -> bool:
     """Accept settlement only from the live holder; retain every uncertain charge."""
     row = db.execute(
         """DELETE FROM wake_grants WHERE id=? AND attempt_id=? AND expires_at>?
@@ -311,10 +310,7 @@ def finish(
         return False
     if outcome in ("failed", "deferred", "cancelled"):
         budget.refund(db, "dispatch_attempt_id", attempt.attempt_id)
-    settled = _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
-    if settled and native_item_id is not None and outcome == "sent" and attempt.binding.method == "codex_queue":
-        db.execute("UPDATE wake_dispatch_attempts SET native_item_id=? WHERE id=?", (native_item_id, attempt.attempt_id))
-    return settled
+    return _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
 
 
 def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: int, outcome: Outcome, now: float) -> bool:
@@ -458,6 +454,8 @@ def recover(db: sqlite3.Connection, now: float, *, startup: bool = True) -> None
             db.execute("DELETE FROM wake_grants WHERE id=?", (row["grant_id"],))
         settled = _finish(db, row["id"], key, row["event_id"], "cancelled" if before_emission else "uncertain", now)
         if settled and row["emitting_at"] is not None and (target := binding(db, key, now)) is not None:
+            if target.method == "codex_queue":
+                db.execute("UPDATE wake_dispatch_attempts SET at=? WHERE id=?", (row["emitting_at"], row["id"]))
             # An interrupted reminder consumes its step once at the original
             # possible emission time, just as a completed host call would.
             recovery.settle(db, row["id"], target.channel, target.method, "uncertain", now, emitted_at=row["emitting_at"])
@@ -471,13 +469,30 @@ def recover(db: sqlite3.Connection, now: float, *, startup: bool = True) -> None
 def prune(db: sqlite3.Connection, now: float) -> int:
     """Drop at most 500 old diagnostics and ended generations without losing active state."""
     cutoff = now - _RETENTION
+    # A pending duty may outlive diagnostic retention. Keep its covering range
+    # across restart, even after /pending has advanced the forward receipt.
+    from .store_actions import wake_duty_ids
+
+    floors = []
+    for target in db.execute(
+        """SELECT agent,generation,channel FROM wake_targets w WHERE method='codex_queue' AND state='verified'
+           AND expires_at>? AND EXISTS (SELECT 1 FROM wake_dispatch_attempts a WHERE a.agent=w.agent
+               AND a.generation=w.generation AND a.at<=? AND a.state IN ('sent','uncertain','needs_permission'))
+           LIMIT ?""", (now, cutoff, _BINDING_CAPACITY),
+    ):
+        first = wake_duty_ids(db, target["agent"], target["channel"], after=0, limit=1)
+        if first:
+            floors.append((target["agent"], target["generation"], first[0]))
     deleted = db.execute(
         """DELETE FROM wake_dispatch_attempts WHERE id IN (
                SELECT a.id FROM wake_dispatch_attempts a WHERE a.at<=? AND a.state<>'dispatching'
                  AND NOT EXISTS (SELECT 1 FROM wake_reminder_sends s WHERE s.attempt_id=a.id)
+                 AND NOT EXISTS (SELECT 1 FROM json_each(?) f WHERE a.state IN ('sent','uncertain','needs_permission')
+                     AND json_extract(f.value,'$[0]')=a.agent AND json_extract(f.value,'$[1]')=a.generation
+                     AND a.event_id>=json_extract(f.value,'$[2]'))
                ORDER BY a.at,a.id LIMIT ?
            )""",
-        (cutoff, _PRUNE_LIMIT),
+        (cutoff, json.dumps(floors), _PRUNE_LIMIT),
     ).rowcount
     if deleted == _PRUNE_LIMIT:
         return deleted
