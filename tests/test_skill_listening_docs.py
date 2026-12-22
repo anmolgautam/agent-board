@@ -28,3 +28,7 @@ def test_woken_mcp_chat_is_told_where_the_request_text_is():
     skill = (ROOT / "SKILL.md").read_text()
     row = next(line for line in skill.splitlines() if line.startswith("| Assignment, question or owner answer"))
     assert "`board_text`" in row
+    assert "`board pickup` (CLI) also clears that inbox delivery" in row
+    assert "`board_pickup` does not" in row and "`board_ack e-N`" in row
+    assert "`board pickup` (CLI) also clears its inbox delivery" in section
+    assert "`board_pickup` does not clear" in section
