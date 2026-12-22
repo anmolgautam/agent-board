@@ -4,7 +4,7 @@ from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
 from .store_wake_drains import WAKE_READ_DRAINS_DDL
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -666,4 +666,9 @@ V16_TABLES = (
     "CREATE INDEX wake_grants_expiry ON wake_grants(expires_at)",
 )
 
-SCHEMA = (*SCHEMA_V15, *V16_TABLES)
+SCHEMA_V16 = (*SCHEMA_V15, *V16_TABLES)
+V17_COLUMNS = (
+    "ALTER TABLE wake_dispatch_attempts ADD COLUMN native_item_id TEXT",
+    "ALTER TABLE wake_dispatch_attempts ADD COLUMN coordinator_notice_id INTEGER REFERENCES events(id)",
+)
+SCHEMA = (*SCHEMA_V16, *V17_COLUMNS)

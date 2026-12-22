@@ -42,12 +42,13 @@ def test_upgrade_keeps_history_budget_and_matches_fresh_schema(tmp_path: Path) -
         before = _rows(db)
         store_migrate.initialize(db, path, 101)
         store_migrate.initialize(fresh, tmp_path / "fresh.sqlite", 101)
-        assert db.execute("PRAGMA user_version").fetchone() == (16,)
+        assert db.execute("PRAGMA user_version").fetchone() == (17,)
         assert db.execute(_LAYOUT).fetchall() == fresh.execute(_LAYOUT).fetchall()
         assert store_migrate._counts(db, 16)["wake_read_drains"] == 0
         after = _rows(db)
         for table, rows in before.items():
-            assert after[table] == rows
+            expected = [(*row, None, None) for row in rows] if table == "wake_dispatch_attempts" else rows
+            assert after[table] == expected
         # Handshake, confirmed, uncertain and in-flight emissions survive the upgrade.
         assert db.execute("SELECT at FROM wake_budget_charges ORDER BY at").fetchall() == [(80,), (90,), (92,), (93,)]
         for table in ("wake_reminders", "wake_older_pass", "wake_grants", "wake_read_drains"):
@@ -75,7 +76,7 @@ def test_failed_upgrade_leaves_v15_readable_and_retryable(tmp_path: Path, action
         assert db.execute(_LAYOUT).fetchall() == schema
         assert _rows(db) == rows
         store_migrate.initialize(db, path, 102)
-        assert db.execute("PRAGMA user_version").fetchone() == (16,)
+        assert db.execute("PRAGMA user_version").fetchone() == (17,)
 
 
 @pytest.mark.parametrize("query,index", [
@@ -199,3 +200,17 @@ def test_charge_requires_matching_source_and_cannot_discard_live_attribution(tmp
             db.execute("UPDATE wake_budget_charges SET legacy_attempt_id=NULL WHERE legacy_attempt_id=1")
         db.execute("DELETE FROM wake_attempts WHERE id=1")
         assert db.execute("SELECT legacy_attempt_id FROM wake_budget_charges WHERE at=80").fetchone() == (None,)
+
+
+def test_v16_upgrade_preserves_attempts_without_inventing_queue_receipts(tmp_path):
+    path = tmp_path / "previous.sqlite"
+    with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(tmp_path / "fresh.sqlite")) as fresh:
+        _archive(db, path)
+        with patch.object(store_migrate, "SCHEMA_VERSION", 16):
+            store_migrate.initialize(db, path, 101)
+        old = db.execute("SELECT * FROM wake_dispatch_attempts ORDER BY id").fetchall()
+        store_migrate.initialize(db, path, 102)
+        store_migrate.initialize(fresh, tmp_path / "fresh.sqlite", 102)
+        assert db.execute("PRAGMA user_version").fetchone() == (17,)
+        assert db.execute("SELECT * FROM wake_dispatch_attempts ORDER BY id").fetchall() == [(*row, None, None) for row in old]
+        assert db.execute(_LAYOUT).fetchall() == fresh.execute(_LAYOUT).fetchall()

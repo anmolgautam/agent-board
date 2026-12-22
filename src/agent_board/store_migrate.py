@@ -24,6 +24,7 @@ from .store_schema import (
     V14_TABLES,
     V15_TABLES,
     V16_TABLES,
+    V17_COLUMNS,
     QUESTION_TABLE,
     SCHEMA,
     SCHEMA_VERSION,
@@ -477,6 +478,11 @@ def _verify_v15_schema(db: sqlite3.Connection) -> None:
     if repo_id is None or tuple(repo_id) != ("TEXT", 0, None):
         raise MigrationFailed(stage="v15_schema")
     for statement in V15_TABLES:
+        if statement.startswith("CREATE TABLE wake_dispatch_attempts") and db.execute(
+            "SELECT 1 FROM pragma_table_info('wake_dispatch_attempts') WHERE name='native_item_id'"
+        ).fetchone():
+            # ALTER TABLE inserts new columns before the first table constraint.
+            statement = statement.replace(",\n    FOREIGN KEY", ", native_item_id TEXT, coordinator_notice_id INTEGER REFERENCES events(id),\n    FOREIGN KEY", 1)
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE sql=?", (statement,)).fetchone():
             raise MigrationFailed(stage="v15_schema")
     if db.execute("SELECT 1 FROM channels WHERE git_dir IS NOT NULL AND repo_id IS NULL LIMIT 1").fetchone():
@@ -515,8 +521,12 @@ def _v15_to_v16(db: sqlite3.Connection, now: float) -> None:
     )
 
 
+def _v16_to_v17(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, V17_COLUMNS)
+
+
 _STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11,
-          11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14, 14: _v14_to_v15, 15: _v15_to_v16}
+          11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14, 14: _v14_to_v15, 15: _v15_to_v16, 16: _v16_to_v17}
 
 
 def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
