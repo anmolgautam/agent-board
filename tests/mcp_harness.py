@@ -9,13 +9,15 @@ hold a reply on the wire. Wall-clock limits are generous on purpose: CI runners
 are slow, and a limit here only bounds a hung test, it never proves speed.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 import itertools
 import json
 import os
 from pathlib import Path
+import re
+import selectors
 import socket
 import sqlite3
 import subprocess
@@ -112,18 +114,24 @@ def child_env(*, state: Path | None = None, extra: dict[str, str] | None = None)
 class McpProcess:
     """One ``board mcp`` child. Replies are matched by id, so calls may be in flight together."""
 
-    def __init__(self, cwd: Path, env: dict[str, str], log: Path) -> None:
+    def __init__(self, cwd: Path, env: dict[str, str], log: Path, *, argv: Sequence[str] | None = None) -> None:
         self.stderr_path = log
         self._stderr = log.open("wb")
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "agent_board.cli", "mcp"],
+            list(argv or (sys.executable, "-m", "agent_board.cli", "mcp")),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, cwd=cwd, env=env,
         )
+        assert self.proc.stdin is not None
+        # Frames go straight to the descriptor; the buffered writer is only ever closed.
+        self._stdin_fd = self.proc.stdin.fileno()
+        os.set_blocking(self._stdin_fd, False)
         self.frames: list[bytes] = []
         self._replies: dict[object, dict[str, object]] = {}
         self._changed = Condition()
         self._eof = False
         self._ids = itertools.count(1)
+        # Request ids of board_join calls: the only replies whose resume handle a leak scan may skip.
+        self.join_ids: set[int] = set()
         self._write_lock = Lock()
         self._reader = Thread(target=self._read, daemon=True, name="mcp-harness-reader")
         self._reader.start()
@@ -147,12 +155,26 @@ class McpProcess:
 
     # Wire level -------------------------------------------------------------------------
 
-    def write_raw(self, frame: bytes) -> None:
+    def write_raw(self, frame: bytes, *, timeout: float = CALL_SECONDS) -> None:
+        """Write a whole frame to the child's stdin by ``timeout``, or kill and reap the child and fail.
+
+        The pipe is non-blocking, so a child that stops reading fails the test instead of hanging it.
+        """
         stdin = self.proc.stdin
         assert stdin is not None
-        with self._write_lock:
-            stdin.write(frame)
-            stdin.flush()
+        end = monotonic() + timeout
+        with self._write_lock, selectors.DefaultSelector() as ready:
+            ready.register(self._stdin_fd, selectors.EVENT_WRITE)
+            remaining = memoryview(frame)
+            while remaining:
+                left = end - monotonic()
+                if left <= 0:
+                    self.kill()
+                    raise AssertionError(f"board mcp did not take a {len(frame)}-byte frame within {timeout:g}s; "
+                                         f"{len(frame) - len(remaining)} bytes written; child killed")
+                if ready.select(min(left, 1.0)):
+                    with suppress(BlockingIOError):
+                        remaining = remaining[os.write(self._stdin_fd, remaining):]
 
     def send(self, method: str, params: dict[str, object] | None = None) -> int:
         request_id = next(self._ids)
@@ -204,7 +226,10 @@ class McpProcess:
         return result
 
     def start_call(self, tool: str, args: dict[str, object]) -> int:
-        return self.send("tools/call", {"name": tool, "arguments": args})
+        request_id = self.send("tools/call", {"name": tool, "arguments": args})
+        if tool == "board_join":
+            self.join_ids.add(request_id)
+        return request_id
 
     def finish_call(self, request_id: int, *, timeout: float = CALL_SECONDS) -> ToolReply:
         return decode_tool_result(self.reply(request_id, timeout))
@@ -244,6 +269,10 @@ class McpProcess:
                 self.proc.stdin.close()
         self._stderr.close()
 
+    def scan_text(self) -> str:
+        """Everything the child wrote to stdout, decoded for a leak scan, without join handles."""
+        return without_join_handles(self.stdout_text, self.join_ids)
+
     @property
     def stdout_text(self) -> str:
         with self._changed:
@@ -251,7 +280,8 @@ class McpProcess:
 
     @property
     def stderr_text(self) -> str:
-        self._stderr.flush()
+        with suppress(ValueError):  # Already closed by kill().
+            self._stderr.flush()
         return self.stderr_path.read_bytes().decode("utf-8", "replace")
 
 
@@ -377,8 +407,50 @@ def wait_until(predicate: Callable[[], bool], *, timeout: float = CALL_SECONDS, 
 # Leak scans -------------------------------------------------------------------------------
 
 
-def without_resume(frame_text: str) -> str:
-    """Drop the one place a handle may appear (``data.resume`` of a join result), keep the rest."""
+_HANDLE_SHAPE = re.compile(r"[a-z0-9]{1,32}")
+_RESUME_KEYS = {"name", "handle", "kind"}
+HANDLE_PLACEHOLDER = "<handle>"
+
+
+def _tool_payload(message: object) -> dict[str, object] | None:
+    """The JSON object inside a ``tools/call`` result's single text item, if there is one."""
+    result = message.get("result") if isinstance(message, dict) else None
+    content = result.get("content") if isinstance(result, dict) else None
+    if not (isinstance(content, list) and content and isinstance(content[0], dict)):
+        return None
+    text = content[0].get("text")
+    if not isinstance(text, str):
+        return None
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _scrub_join(payload: dict[str, object]) -> None:
+    """Check a successful join's ``data.resume`` is exactly name, handle and kind; blank the handle."""
+    data = payload.get("data")
+    assert isinstance(data, dict), "join reply without data"
+    resume = data.get("resume")
+    assert isinstance(resume, dict) and set(resume) == _RESUME_KEYS, \
+        f"join reply resume has keys {sorted(resume) if isinstance(resume, dict) else type(resume).__name__}"
+    assert resume["name"] == data.get("as"), "join reply resume names another agent"
+    assert resume["kind"] == data.get("kind"), "join reply resume has another kind"
+    handle = resume["handle"]
+    assert isinstance(handle, str) and _HANDLE_SHAPE.fullmatch(handle), "join reply resume handle has the wrong shape"
+    resume["handle"] = HANDLE_PLACEHOLDER
+
+
+def without_join_handles(frame_text: str, join_ids: Collection[object]) -> str:
+    """Text for a leak scan: every frame, minus only the resume handle of each successful join.
+
+    A reply counts as a join only when its id is one of ``join_ids`` (the ids of ``board_join``
+    calls) and its result is ``ok``; its ``data.resume`` must then hold exactly name, handle and
+    kind for the joined agent, and only the handle value is replaced. Every other frame and field
+    stays in the scan. Each decoded payload is added unescaped, so a non-ASCII value that the wire
+    escapes twice is still found.
+    """
     out = []
     for line in frame_text.splitlines():
         try:
@@ -386,17 +458,15 @@ def without_resume(frame_text: str) -> str:
         except ValueError:
             out.append(line)
             continue
-        result = message.get("result") if isinstance(message, dict) else None
-        content = result.get("content") if isinstance(result, dict) else None
-        if isinstance(content, list) and content and isinstance(content[0], dict) and isinstance(content[0].get("text"), str):
-            try:
-                payload = json.loads(content[0]["text"])
-            except ValueError:
-                payload = None
-            if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
-                payload["data"].pop("resume", None)
-                content[0]["text"] = json.dumps(payload)
-        out.append(json.dumps(message))
+        payload = _tool_payload(message)
+        if payload is not None and message.get("id") in join_ids and payload.get("ok") is True:
+            _scrub_join(payload)
+            message["result"]["content"][0]["text"] = json.dumps(payload, ensure_ascii=False)
+        else:
+            out.append(line)
+        out.append(json.dumps(message, ensure_ascii=False))
+        if payload is not None:
+            out.append(json.dumps(payload, ensure_ascii=False))
     return "\n".join(out)
 
 

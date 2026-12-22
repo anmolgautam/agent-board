@@ -7,6 +7,7 @@ database or the child's output. The multi-process and wire-fault tests are in
 
 from pathlib import Path
 import json
+import logging
 import re
 
 import pytest
@@ -14,7 +15,7 @@ import pytest
 from agent_board.paths import Paths
 from conftest import BUILDER, COORDINATOR, OWNER
 from helpers_server import http_board
-from mcp_harness import TOOLS, McpBoard, RpcError, UnixProxy, leaks, mcp_board, proxy, wait_until, without_resume
+from mcp_harness import TOOLS, McpBoard, UnixProxy, leaks, mcp_board, proxy, wait_until
 
 
 _SECRET_SHAPE = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
@@ -128,8 +129,60 @@ def test_an_agent_bound_in_another_process_is_not_bound_here(mcp_board: McpBoard
     assert len(mcp_board.posts(prefix="bound-here:")) == 1
 
 
-def test_no_secret_handle_or_home_path_in_any_result_or_log_line(mcp_board: McpBoard) -> None:
+def _forbidden(mcp_board: McpBoard, bound: dict[str, str], *, state: Path | None = None) -> dict[str, str]:
+    """Labelled values that must never reach a result or a log: paths, secrets and tokens.
+
+    ``state`` is the child's own ``BOARD_STATE`` when it differs from the test's (a proxied child).
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        if state is not None:
+            patch.setenv("BOARD_STATE", str(state))
+        child_paths = Paths()
+        secrets = {name: child_paths.read_session(f"{name}@{handle}").secret for name, handle in bound.items()}
+    paths = Paths()
+    forbidden = {
+        "home directory": str(Path.home()),
+        "board home": str(paths.home),
+        "board state": str(paths.state),
+        "test root": str(mcp_board.repo.parent),
+        "child state": str(child_paths.state),
+        "owner token": mcp_board.http.tokens[OWNER],
+    }
+    for name, secret in secrets.items():
+        forbidden[f"{name} secret"] = secret
+    for agent, token in mcp_board.http.tokens.items():
+        if agent != OWNER:
+            forbidden[f"{agent} secret"] = _token_parts(token)[2]
+    return forbidden
+
+
+def _assert_clean(outputs: dict[str, str], forbidden: dict[str, str], handles: dict[str, str]) -> None:
+    """No forbidden value, handle, 64-hex secret or traceback in any of ``outputs`` (labels only on failure)."""
+    for where, text in outputs.items():
+        assert leaks(text, forbidden) == [], where
+        for label, value in handles.items():
+            pattern = re.compile(rf"(?<![0-9a-z]){re.escape(value)}(?![0-9a-z])")
+            assert not pattern.search(text), (where, label)
+        # Connection secrets are 64 hex digits too; no such string belongs in any output.
+        assert not _SECRET_SHAPE.search(text), where
+        assert "Traceback" not in text, where
+
+
+def _fixture_handles(mcp_board: McpBoard) -> dict[str, str]:
+    return {f"{a} handle": _token_parts(t)[1] for a, t in mcp_board.http.tokens.items() if a != OWNER}
+
+
+def _board_logs(caplog: pytest.LogCaptureFixture) -> str:
+    """The in-process board's log records, plus its log file when it wrote one."""
+    logfile = Paths().logfile
+    return caplog.text + (logfile.read_text("utf-8", "replace") if logfile.exists() else "")
+
+
+def test_no_secret_handle_or_home_path_in_any_result_or_log_line(
+    mcp_board: McpBoard, caplog: pytest.LogCaptureFixture,
+) -> None:
     """Stop rule: a secret, a handle or a home path never reaches a result or the child's log."""
+    caplog.set_level(logging.DEBUG, logger="agent_board")
     task = mcp_board.task()
     child = mcp_board.spawn()
     joined = child.join()
@@ -149,47 +202,21 @@ def test_no_secret_handle_or_home_path_in_any_result_or_log_line(mcp_board: McpB
         ("board_read", {"as": name, "target": posted.data["id"]}),
         ("board_inbox", {"as": helper_name}),
         ("board_ask", {"as": name, "task": task, "target": COORDINATOR, "text": "leak-scan: question?"}),
-        # Refusals and the internal path must stay just as clean.
+        # Refusals must stay just as clean; the internal path has its own test below.
         ("board_post", {"as": BUILDER, "task": task, "text": "x"}),
         ("board_read", {"as": name, "target": "T999999"}),
         ("board_post", {"as": name, "task": "not-a-task", "text": "x"}),
         ("board_join", {"mode": "resume", "name": name, "handle": "000000000000", "kind": "codex"}),
+        ("board_nope", {}),
     ]
     for tool, args in calls:
         child.call(tool, args)
-    # An unknown tool may be a JSON-RPC error or an isError result; either way it must stay clean.
-    try:
-        assert child.call("board_nope", {}).is_error
-    except RpcError:
-        pass
     assert child.close() == 0
 
-    paths = Paths()
-    forbidden = {
-        "home directory": str(Path.home()),
-        "board home": str(paths.home),
-        "board state": str(paths.state),
-        "test root": str(mcp_board.repo.parent),
-        "agent secret": paths.read_session(f"{name}@{handle}").secret,
-        "helper secret": paths.read_session(f"{helper_name}@{helper_handle}").secret,
-        "owner token": mcp_board.http.tokens[OWNER],
-    }
-    for agent, token in mcp_board.http.tokens.items():
-        if agent != OWNER:
-            forbidden[f"{agent} secret"] = _token_parts(token)[2]
-    results = without_resume(child.stdout_text)
-    log = child.stderr_text
-    assert leaks(results, forbidden) == []
-    assert leaks(log, forbidden) == []
-    for label, value in {"agent handle": handle, "helper handle": helper_handle,
-                         **{f"{a} handle": _token_parts(t)[1] for a, t in mcp_board.http.tokens.items() if a != OWNER}}.items():
-        pattern = re.compile(rf"(?<![0-9a-z]){re.escape(value)}(?![0-9a-z])")
-        assert not pattern.search(results), label
-        assert not pattern.search(log), label
-    # Connection secrets are 64 hex digits too; no such string belongs in any output.
-    assert not _SECRET_SHAPE.search(results)
-    assert not _SECRET_SHAPE.search(log)
-    assert "Traceback" not in log
+    forbidden = _forbidden(mcp_board, {name: handle, helper_name: helper_handle})
+    handles = {"agent handle": handle, "helper handle": helper_handle, **_fixture_handles(mcp_board)}
+    _assert_clean({"results": child.scan_text(), "child log": child.stderr_text, "board log": _board_logs(caplog)},
+                  forbidden, handles)
 
 
 def test_the_connection_opens_lazily_on_the_first_board_call(mcp_board: McpBoard, proxy) -> None:
@@ -233,7 +260,8 @@ def test_an_oversized_frame_is_never_executed(mcp_board: McpBoard) -> None:
     message = {"jsonrpc": "2.0", "id": 9001, "method": "tools/call", "params": {
         "name": "board_post", "arguments": {"as": name, "task": task, "text": "oversized: must never land"},
         "_meta": {"padding": "x" * (70 * 1024)}}}
-    child.write_raw(json.dumps(message).encode() + b"\n")
+    # Bounded: if the child stopped reading, the write fails at its deadline and the child is reaped.
+    child.write_raw(json.dumps(message).encode() + b"\n", timeout=60)
     if child.proc.poll() is None:
         # Either the child answers with an error and keeps serving, or it ends cleanly.
         try:
