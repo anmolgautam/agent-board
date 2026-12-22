@@ -6,7 +6,9 @@ from dataclasses import dataclass, field, replace
 import json
 import os
 from queue import Full, Queue
+import selectors
 import signal
+import stat
 from threading import Lock, Thread, current_thread, main_thread
 from typing import BinaryIO, Never
 
@@ -22,6 +24,7 @@ _SERVER_ERROR = -32000
 _INTERNAL_ERROR = -32603
 _SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 _CLOSE_GRACE_SECONDS = 2
+_READ_CHUNK_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,82 @@ def _dispatch(request: _Request, context: ToolContext | None) -> dict[str, objec
     result = mcp_tools.call_tool(context, name, arguments, budget=_MAX_OUTPUT_BYTES - envelope_size,
                                  codex_call=codex_call)
     return {"id": request_id, "result": result}
+
+
+class _WakeableInput:
+    """Read bounded input lines on the main thread, waking when any thread takes a signal.
+
+    The kernel can hand a process signal to a worker thread. Its handler then only
+    marks the signal pending while the main thread stays blocked reading open input.
+    The signal wakeup pipe makes that delivery visible to the main thread's wait.
+    """
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+        self._buffer = bytearray()
+        self._eof = False
+        self._selector = selectors.DefaultSelector()
+        self._wake_read = self._wake_write = -1
+        try:
+            self._selector.register(fd, selectors.EVENT_READ)
+            self._wake_read, self._wake_write = os.pipe()
+            os.set_blocking(self._wake_read, False)
+            os.set_blocking(self._wake_write, False)
+            self._selector.register(self._wake_read, selectors.EVENT_READ)
+            self._previous_wakeup = signal.set_wakeup_fd(self._wake_write, warn_on_full_buffer=False)
+        except BaseException:
+            # A shutdown signal can land just after set_wakeup_fd returns: never leave it aimed at a closed pipe.
+            if (current := signal.set_wakeup_fd(-1)) != self._wake_write:
+                signal.set_wakeup_fd(current)
+            self._release()
+            raise
+
+    def readline(self, limit: int) -> bytes:
+        """Return one line of at most ``limit`` bytes, a shorter tail at EOF, or empty at EOF."""
+        while True:
+            end = self._buffer.find(b"\n", 0, limit)
+            if end >= 0 or len(self._buffer) >= limit or self._eof:
+                size = end + 1 if end >= 0 else min(limit, len(self._buffer))
+                line = bytes(self._buffer[:size])
+                del self._buffer[:size]
+                return line
+            for key, _events in self._selector.select():
+                if key.fd == self._wake_read:
+                    # A handler that raises runs before the loop waits again.
+                    with suppress(BlockingIOError):
+                        os.read(self._wake_read, _READ_CHUNK_BYTES)
+                    continue
+                chunk = os.read(self._fd, _READ_CHUNK_BYTES)
+                self._buffer += chunk
+                self._eof = not chunk
+
+    def close(self) -> None:
+        """Restore the previous wakeup target before closing the pipe it no longer uses."""
+        try:
+            signal.set_wakeup_fd(self._previous_wakeup)
+        finally:
+            self._release()
+
+    def _release(self) -> None:
+        self._selector.close()
+        for fd in (self._wake_read, self._wake_write):
+            if fd >= 0:
+                os.close(fd)
+
+
+def _wakeable_input(stdin: BinaryIO) -> _WakeableInput | None:
+    """Watch the input's descriptor when this thread owns signal handling; otherwise return None."""
+    if current_thread() is not main_thread():
+        return None
+    try:
+        fd = stdin.fileno()
+        # Reads of a regular file never wait on a peer, and kqueue never reports its end as readable.
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return _WakeableInput(fd)
+    except (OSError, ValueError):
+        # No descriptor, or one the selector refuses, such as /dev/null on macOS.
+        return None
 
 
 def serve_stdio(
@@ -150,15 +229,18 @@ def serve_stdio(
                 return
             respond(request, active_context)
 
+    wakeable: _WakeableInput | None = None
     try:
         if current_thread() is main_thread():
             for sig in _SHUTDOWN_SIGNALS:
                 previous_handlers[sig] = signal.signal(sig, interrupt)
-        while frame := stdin.readline(_MAX_FRAME_BYTES + 1):
+        wakeable = _wakeable_input(stdin)
+        readline = stdin.readline if wakeable is None else wakeable.readline
+        while frame := readline(_MAX_FRAME_BYTES + 1):
             if len(frame) > _MAX_FRAME_BYTES or not frame.endswith(b"\n"):
                 # Discard chunks of this line without parsing its tail as a request.
                 while frame and not frame.endswith(b"\n"):
-                    frame = stdin.readline(_MAX_FRAME_BYTES + 1)
+                    frame = readline(_MAX_FRAME_BYTES + 1)
                 send(_error(-32700, "Parse error"))
                 continue
             try:
@@ -224,5 +306,7 @@ def serve_stdio(
                 closer.start()
                 closer.join(_CLOSE_GRACE_SECONDS)
         finally:
+            if wakeable is not None:
+                wakeable.close()
             for sig, handler in previous_handlers.items():
                 signal.signal(sig, handler)

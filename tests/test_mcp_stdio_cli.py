@@ -1,5 +1,6 @@
 """CLI boundary checks for the MCP stdio command."""
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -136,7 +137,9 @@ def test_mcp_adapter_shutdown_never_reopens_or_repeats_a_failed_close(monkeypatc
 _SIGNAL_CLIENT = """
 import os
 from pathlib import Path
+import signal
 import sys
+import threading
 from threading import Event
 from time import monotonic
 
@@ -182,6 +185,13 @@ class FakeClient:
             Event().wait(15)
 
 mcp_context.Client = FakeClient
+if mode == "worker_signal":
+    def signal_a_worker():
+        # The kernel may hand a process signal to any thread; force it onto a server worker.
+        os.read(int(sys.argv[3]), 1)
+        worker, = (thread for thread in threading.enumerate() if thread.name == "board-mcp-0")
+        signal.pthread_kill(worker.ident, signal.SIGTERM)
+    threading.Thread(target=signal_a_worker, daemon=True).start()
 sys.argv = ["board", "mcp"]
 raise SystemExit(cli.main())
 """
@@ -245,3 +255,34 @@ def test_mcp_signal_closes_only_its_used_connection_within_a_short_deadline(tmp_
     else:
         budget, = trace.read_text().splitlines()
         assert 0 < float(budget) <= 1
+
+
+def test_mcp_signal_taken_by_a_worker_thread_still_ends_a_server_waiting_for_input(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    source = Path(__file__).resolve().parents[1] / "src"
+    env = {**os.environ, "PYTHONPATH": str(source), "BOARD_HOME": str(tmp_path), "BOARD_STATE": str(tmp_path / "state"),
+           "CLAUDECODE": "", "CURSOR_AGENT": "", "CODEX_THREAD_ID": "test-window"}
+    trigger_read, trigger_write = os.pipe()
+    try:
+        with subprocess.Popen(
+            [sys.executable, "-c", _SIGNAL_CLIENT, str(tmp_path / "close-attempts"), "worker_signal", str(trigger_read)],
+            cwd=tmp_path, env=env, pass_fds=(trigger_read,),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+        ) as process:
+            assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+            try:
+                request = {"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {"protocolVersion": "2025-11-25"}}
+                process.stdin.write(json.dumps(request).encode() + b"\n")
+                assert json.loads(_ready_line(process.stdout))["id"] == 1
+                # Let the main thread settle in its read of the open input before the worker takes the signal.
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=0.5)
+                os.write(trigger_write, b"x")
+                assert process.wait(timeout=4) == 128 + signal.SIGTERM
+                assert not process.stdout.read() and not process.stderr.read()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        os.close(trigger_read)
+        os.close(trigger_write)
