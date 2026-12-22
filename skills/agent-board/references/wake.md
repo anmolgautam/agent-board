@@ -40,6 +40,8 @@ Keep the event ID when handling a request. If an answer commits and the acknowle
 
 A ready binding receives a count such as `[Agent Board] 2 items waiting.` The notice carries no task instructions or owner authority. Run `board pending` or `board_pending` to get current actionable event IDs. Read subsequent pages using `next_after`. Plain @mentions remain in the ordinary inbox. A legacy reminder may give an event ID directly. Use your own selector to run `board show e-N`. For a request addressed to you, run `board pickup e-N`. For a code review, compare the commit on the pickup receipt with the SHA on the request. Pickup also clears its inbox delivery. Inspect `board handoff T`, then claim the assignment, answer the question, act on the owner's decision, or review that commit. Pickup tells the sender you have it. The underlying work is still owed. If the request was superseded, follow the current handoff.
 
+In a chat that uses the board MCP tools, the same steps are tools. `board_pending` lists references only. Call `board_pickup` with the event ID. Its result holds the request, and the request's text (for example the question) is in `board_text` under that event ID. Use `board_read` with the event ID if the text is not there. Then do the work: answer a question with `board_answer`, and clear the delivery with `board_ack`.
+
 On taking over as lead or coordinator, run `board wait --needs-me --timeout 0` once to find inherited duties. For a retargeted review, use the current handoff’s review request ID for pickup.
 
 ## Check, revoke or reroute
