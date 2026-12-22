@@ -433,19 +433,18 @@ def release_expired_holds(db: sqlite3.Connection, now: float) -> None:
     # Ordinary delivery and the reminder schedule resume at once; the chat showed no sign of life.
     db.execute(
         _RELEASE + """(agent,generation) IN (SELECT agent,generation FROM wake_dispatch
-                          WHERE state='needs_permission' AND retry_at<=? ORDER BY retry_at,agent LIMIT ?)""",
+                          WHERE state='needs_permission' AND retry_at IS NOT NULL AND retry_at<=?
+                          ORDER BY retry_at,agent LIMIT ?)""",
         (now + COALESCE_SECONDS, now, READY_CAPACITY),
     )
 
 
 def _release_writers(db: sqlite3.Connection, event_ids: Sequence[int], now: float) -> bool:
-    # A board write by the held agent shows its chat is acting again. A hold the
-    # transport itself reported (its latest attempt) waits for the bound read instead.
+    # A board write by the held agent shows its chat is acting again. Only a hook hold carries a
+    # deadline; a hold the transport itself reported (no deadline) waits for the bound read instead.
     released = db.execute(
-        _RELEASE + """agent IN (SELECT author FROM events WHERE id IN (SELECT value FROM json_each(?)) AND author IS NOT NULL)
-              AND coalesce((SELECT a.state FROM wake_dispatch_attempts a
-                            WHERE a.agent=wake_dispatch.agent AND a.generation=wake_dispatch.generation
-                            ORDER BY a.at DESC,a.id DESC LIMIT 1),'') <> 'needs_permission'
+        _RELEASE + """retry_at IS NOT NULL
+              AND agent IN (SELECT author FROM events WHERE id IN (SELECT value FROM json_each(?)) AND author IS NOT NULL)
             RETURNING agent,generation""",
         (now + COALESCE_SECONDS, json.dumps(sorted(event_ids))),
     ).fetchall()

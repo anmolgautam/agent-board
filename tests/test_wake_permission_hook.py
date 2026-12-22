@@ -203,7 +203,9 @@ def test_text_setup_also_prints_the_bare_hooks_block_to_merge_into_a_profile(mon
     monkeypatch.setattr(sys, "argv", ["board", "--as", SELECTOR, "wake", "channel-setup"])
     assert cli.main() == 0
     text = capsys.readouterr().out
-    note = "If you already launch Claude with your own --settings file, merge this hooks block into that file and drop the inline --settings flag:"
+    note = ("If you already launch Claude with your own --settings file, merge this hooks block into that file "
+            "and drop the inline --settings flag. The hooks carry this launch's binding id, "
+            "so a profile with them merged in goes stale at the next channel-setup:")
     head, _, tail = text.partition(note + "\n")
     assert tail, text
     launch = shlex.split(head.splitlines()[0])

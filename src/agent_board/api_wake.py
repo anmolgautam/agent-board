@@ -205,18 +205,24 @@ def register_channel(
 ) -> Connector:
     """Check membership and persisted ownership before admitting a live poll."""
     fields = _Fields(values, required=("binding", "instance"))
-    binding = fields.text("binding")
-    if channels.relaunched(binding, fields.text("instance")):
-        # A new connector process cannot be at the old process's permission prompt.
-        with store._write() as now:
-            permission.clear(store._db, actor, handle, binding, now)
+    binding, instance = fields.text("binding"), fields.text("instance")
+    relaunched = channels.relaunched(binding, instance)
     with store._read():
         db = store._db
         store_wake._require_live_kind(db, actor, handle, "claude")
         holder = db.execute("SELECT agent,session_handle,method FROM wake_targets WHERE thread_uuid=?", (binding,)).fetchone()
         if holder is not None and (holder["agent"], holder["session_handle"], holder["method"]) != (actor, handle, "claude_channel"):
             raise NotAllowed()
-        return channels.register(actor, handle, binding, fields.text("instance"), capacity=capacity)
+        lease = channels.register(actor, handle, binding, instance, capacity=capacity)
+    if relaunched:
+        # Only an admitted new connector process proves the old prompt is gone. The lease is
+        # already polling, so a failed release is logged and left to the hold's deadline.
+        try:
+            with store._write() as now:
+                permission.clear(store._db, actor, handle, binding, now)
+        except (BoardError, sqlite3.Error):
+            _LOG.warning("wake_permission_release_failed")
+    return lease
 
 
 def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> bool:

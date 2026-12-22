@@ -238,3 +238,80 @@ def test_a_hold_alone_still_reads_needs_permission(wake_recovery: RecoveryBoard)
     board.read_initial(1)
     assert _report(board)
     assert board.delivery_state() == "needs_permission"
+
+
+def _channel_rig(board: RecoveryBoard):
+    now = [0.0]
+    channels = ChannelRegistry(clock=lambda: now[0])
+    window = board.window
+
+    def register(instance: str):
+        values = {"binding": _RECOVERY_THREAD, "instance": instance}
+        return api_wake.register_channel(board.store, channels, window.name, window.handle, values, capacity=4)
+
+    def held() -> bool:
+        with board.store._read():
+            row = board.store._db.execute("SELECT state FROM wake_dispatch WHERE agent=?", (window.name,)).fetchone()
+        return row is not None and row[0] == "needs_permission"
+
+    return now, register, held
+
+
+def test_a_refused_competing_connector_leaves_the_hold(wake_recovery: RecoveryBoard) -> None:
+    from agent_board.errors import InvalidTransition
+
+    _now, register, held = _channel_rig(wake_recovery)
+    register(_FIRST)  # The chat's own connector is still polling.
+    assert _report(wake_recovery)
+    with pytest.raises(InvalidTransition):
+        register(_SECOND)
+    assert held()
+
+
+def test_a_refused_invalid_instance_leaves_the_hold(wake_recovery: RecoveryBoard) -> None:
+    from agent_board.errors import InvalidInput
+
+    _now, register, held = _channel_rig(wake_recovery)
+    register(_FIRST).polling = False
+    assert _report(wake_recovery)
+    with pytest.raises(InvalidInput):
+        register("not-a-connector-instance")
+    assert held()
+
+
+def test_a_write_clears_a_hook_hold_after_an_old_transport_hold_was_read(board):
+    # The hook hold is told apart by its deadline, not by attempt history.
+    db, clock = board
+    with db:
+        assert dispatch.mark(db, _KEY, 1, clock.now())
+        clock.advance(dispatch.COALESCE_SECONDS)
+        job = dispatch.begin(db, _KEY, clock.now())
+        assert job is not None and dispatch.finish(db, job, "needs_permission", clock.now())
+        assert dispatch.receipt(db, _AGENT, _HANDLE, 1, clock.now())
+        assert _row(db)["state"] == "idle"
+        assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        db.execute("INSERT INTO events(id,thread_id,type,author,state,created_at,data) VALUES (9,1,'post',?,'',100,'{}')",
+                   (_AGENT,))
+        dispatch.project_events(db, [9], clock.now(), lambda *_a, **_k: [])
+        assert _row(db)["state"] == "idle"
+
+
+def test_a_failed_release_after_admission_keeps_the_lease_and_logs_a_code(
+    wake_recovery: RecoveryBoard, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    now, register, held = _channel_rig(wake_recovery)
+    register(_FIRST).polling = False
+    assert _report(wake_recovery)
+    now[0] += LEASE_SECONDS + 1
+
+    def fail(*_args: object) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(permission, "clear", fail)
+    caplog.set_level(logging.WARNING)
+    lease = register(_SECOND)
+    assert lease.instance == _SECOND and lease.polling
+    assert held()  # The hold's own deadline still bounds it.
+    assert "wake_permission_release_failed" in caplog.text and "locked" not in caplog.text

@@ -29,8 +29,9 @@ _MAX_RETRY = 15.0
 _HOOK_TIMEOUT = 10
 # The hook gives up quickly so an unhealthy board never holds up the end of a turn.
 _HOOK_REQUEST_SECONDS = 2.5
-_MERGE_NOTE = ("If you already launch Claude with your own --settings file, "
-               "merge this hooks block into that file and drop the inline --settings flag:")
+_MERGE_NOTE = ("If you already launch Claude with your own --settings file, merge this hooks block into that file "
+               "and drop the inline --settings flag. The hooks carry this launch's binding id, "
+               "so a profile with them merged in goes stale at the next channel-setup:")
 
 
 def _hook(board: list[str], binding: str, *extra: str) -> dict[str, object]:
