@@ -62,8 +62,9 @@ def test_setup_prints_copyable_commands_and_fresh_config_without_credentials(mon
         results.append(binding)
     assert results[0] != results[1]
     assert _run_cli(monkeypatch, args) == 0
-    first, second, *config = capsys.readouterr().out.splitlines()
+    first, second, *rest = capsys.readouterr().out.splitlines()
     assert first.startswith("claude ") and second.startswith("board ")
+    config = rest[:next(index for index, line in enumerate(rest) if line.startswith("If you already launch"))]
     assert json.loads("\n".join(config)) == json.loads(shlex.split(first)[2])
 
 

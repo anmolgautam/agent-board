@@ -27,6 +27,10 @@ _BINDING = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _MIN_RETRY = 1.0
 _MAX_RETRY = 15.0
 _HOOK_TIMEOUT = 10
+# The hook gives up quickly so an unhealthy board never holds up the end of a turn.
+_HOOK_REQUEST_SECONDS = 2.5
+_MERGE_NOTE = ("If you already launch Claude with your own --settings file, "
+               "merge this hooks block into that file and drop the inline --settings flag:")
 
 
 def _hook(board: list[str], binding: str, *extra: str) -> dict[str, object]:
@@ -42,10 +46,13 @@ def setup(selector: str) -> tuple[dict[str, object], str]:
     config = {"mcpServers": {_SERVER_NAME: {
         "type": "stdio", "command": board[0], "args": [*board[1:], "channel", "--binding", binding],
     }}}
-    # A prompt marks the chat as waiting; the end of the turn clears it. Hooks add no permissions.
+    # A prompt marks the chat as waiting; every way a turn ends clears it. Hooks add no permissions.
+    # Interrupt (which includes a denied prompt) needs a recent Claude Code; older versions skip
+    # an unknown hook event with a settings warning and keep the rest, and the board bound covers them.
+    clear = [{"hooks": [_hook(board, binding, "--clear")]}]
     settings = {"hooks": {
         "Notification": [{"matcher": "permission_prompt", "hooks": [_hook(board, binding)]}],
-        "Stop": [{"hooks": [_hook(board, binding, "--clear")]}],
+        "Stop": clear, "StopFailure": clear, "Interrupt": clear,
     }}
     launch = join(["claude", "--mcp-config", json.dumps(config, separators=(",", ":")),
                    "--settings", json.dumps(settings, separators=(",", ":")),
@@ -54,7 +61,8 @@ def setup(selector: str) -> tuple[dict[str, object], str]:
     result: dict[str, object] = {
         "binding": binding, "mcp_config": config, "settings": settings, "launch": launch, "enable": enable,
     }
-    return result, "\n".join((launch, enable, json.dumps(config, indent=2)))
+    text = (launch, enable, json.dumps(config, indent=2), _MERGE_NOTE, json.dumps(settings, indent=2))
+    return result, "\n".join(text)
 
 
 def report_permission(paths: Paths, flag: str | None, env: str | None, binding: str, *, clear: bool) -> None:
@@ -72,7 +80,8 @@ def report_permission(paths: Paths, flag: str | None, env: str | None, binding: 
     if (session.name, session.handle) != identity:
         raise IdentityConflict()
     Client(paths.socket, session).request(
-        "POST", "/wake/permission", binding=binding, state="clear" if clear else "waiting",
+        "POST", "/wake/permission", deadline=monotonic() + _HOOK_REQUEST_SECONDS,
+        binding=binding, state="clear" if clear else "waiting",
     )
 
 

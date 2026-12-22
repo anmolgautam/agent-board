@@ -49,11 +49,12 @@ def test_setup_adds_quiet_permission_hooks_to_the_printed_launch(monkeypatch, ca
     assert settings == result["settings"]
     assert set(settings) == {"hooks"}  # No permission rules or other keys are added.
     hooks = settings["hooks"]
-    assert set(hooks) == {"Notification", "Stop"}
-    (notify,), (stop,) = hooks["Notification"], hooks["Stop"]
-    assert notify["matcher"] == "permission_prompt" and "matcher" not in stop
+    assert set(hooks) == {"Notification", "Stop", "StopFailure", "Interrupt"}
+    (notify,), (stop,), (failure,), (interrupt,) = (hooks[name] for name in ("Notification", "Stop", "StopFailure", "Interrupt"))
+    assert notify["matcher"] == "permission_prompt"
+    assert all("matcher" not in entry for entry in (stop, failure, interrupt))
     base = ["board", "--as", SELECTOR, "wake", "permission", "--binding", binding]
-    for entry, extra in ((notify, []), (stop, ["--clear"])):
+    for entry, extra in ((notify, []), (stop, ["--clear"]), (failure, ["--clear"]), (interrupt, ["--clear"])):
         (hook,) = entry["hooks"]
         assert hook["type"] == "command" and 0 < hook["timeout"] <= 10
         command = shlex.split(hook["command"])
@@ -63,7 +64,11 @@ def test_setup_adds_quiet_permission_hooks_to_the_printed_launch(monkeypatch, ca
 def test_hook_sends_only_the_binding_and_kind_and_never_prints(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(Paths, "read_session", lambda *_: FAKE_SESSION)
-    monkeypatch.setattr(Client, "request", lambda self, method, path, **fields: calls.append((method, path, fields)) or {})
+    def request(self, method, path, *, deadline=None, **fields):
+        calls.append((method, path, fields))  # The deadline bounds the local call and is not sent.
+        return {}
+
+    monkeypatch.setattr(Client, "request", request)
     assert _hook(monkeypatch, ["--as", SELECTOR, "wake", "permission", "--binding", BINDING]) == 0
     assert _hook(monkeypatch, ["--as", SELECTOR, "wake", "permission", "--binding", BINDING, "--clear"]) == 0
     assert calls == [
@@ -187,8 +192,74 @@ def test_printed_hook_command_is_silent_and_succeeds_in_a_shell_even_if_board_fa
     stub.write_text("#!/bin/sh\necho refused; echo broken >&2; exit 2\n")
     stub.chmod(0o700)
     env = {**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"}
-    for event in ("Notification", "Stop"):
+    for event in ("Notification", "Stop", "StopFailure", "Interrupt"):
         command = result["settings"]["hooks"][event][0]["hooks"][0]["command"]
         done = subprocess.run(["/bin/sh", "-c", command], input=HOOK_INPUT, capture_output=True, text=True, env=env,
                               timeout=10, check=False)
         assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
+def test_text_setup_also_prints_the_bare_hooks_block_to_merge_into_a_profile(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["board", "--as", SELECTOR, "wake", "channel-setup"])
+    assert cli.main() == 0
+    text = capsys.readouterr().out
+    note = "If you already launch Claude with your own --settings file, merge this hooks block into that file and drop the inline --settings flag:"
+    head, _, tail = text.partition(note + "\n")
+    assert tail, text
+    launch = shlex.split(head.splitlines()[0])
+    assert json.loads(tail) == json.loads(launch[launch.index("--settings") + 1])
+
+
+def test_hook_request_has_a_short_deadline(monkeypatch):
+    from time import monotonic
+
+    seen = []
+    monkeypatch.setattr(Paths, "read_session", lambda *_: FAKE_SESSION)
+
+    def request(self, method, path, *, deadline=None, **fields):
+        seen.append(None if deadline is None else deadline - monotonic())
+        return {}
+
+    monkeypatch.setattr(Client, "request", request)
+    assert _hook(monkeypatch, ["--as", SELECTOR, "wake", "permission", "--binding", BINDING]) == 0
+    (left,) = seen
+    assert left is not None and 0 < left <= 3
+
+
+@pytest.mark.parametrize(("env", "binding"), [
+    ("other-reviewer@123abc", BINDING),          # BOARD_AS names another window
+    (None, "not-a-uuid"),
+    (None, BINDING.upper()),
+])
+def test_hook_refuses_a_mismatched_window_or_malformed_binding_before_sending(monkeypatch, capsys, env, binding):
+    if env is not None:
+        monkeypatch.setenv("BOARD_AS", env)
+    monkeypatch.setattr(Paths, "read_session", lambda *_: FAKE_SESSION)
+    monkeypatch.setattr(Client, "request", lambda *_a, **_k: pytest.fail("nothing may be sent"))
+    assert _hook(monkeypatch, ["--as", SELECTOR, "wake", "permission", "--binding", binding]) == 0
+    output = capsys.readouterr()
+    assert output.out == output.err == ""
+
+
+def test_route_refuses_an_empty_state(http_board):
+    _bind(http_board)
+    assert http_board.call("POST", "/wake/permission", as_agent=REVIEWER, body={"binding": BINDING, "state": ""}).status == 400
+    assert _held(http_board) is None
+
+
+def test_hook_gives_up_quickly_on_a_board_that_never_answers(monkeypatch, capsys):
+    import socket
+    from time import monotonic
+
+    paths = Paths()
+    paths.save_session(FAKE_SESSION)
+    paths.socket.parent.mkdir(parents=True, exist_ok=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as hung:
+        hung.bind(str(paths.socket))
+        hung.listen(8)  # Accepts connections in the backlog and never replies.
+        started = monotonic()
+        assert _hook(monkeypatch, ["--as", SELECTOR, "wake", "permission", "--binding", BINDING, "--clear"]) == 0
+        elapsed = monotonic() - started
+    assert elapsed < 4
+    output = capsys.readouterr()
+    assert output.out == output.err == ""
