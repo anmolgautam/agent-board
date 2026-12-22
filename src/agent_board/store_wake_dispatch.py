@@ -113,13 +113,16 @@ def mark(db: sqlite3.Connection, key: BindingKey, event_id: int, now: float) -> 
         INSERT INTO wake_dispatch(agent,generation,newest_event_id,state,retry_at) VALUES (?,?,?,'queued',?)
         ON CONFLICT(agent,generation) DO UPDATE SET
           newest_event_id=excluded.newest_event_id,
-          state=CASE WHEN wake_dispatch.state IN ('idle','failed','deferred','uncertain') THEN 'queued' ELSE wake_dispatch.state END,
-          retry_at=CASE WHEN wake_dispatch.state IN ('idle','failed','deferred','uncertain') THEN excluded.retry_at ELSE wake_dispatch.retry_at END,
-          attempt_count=CASE WHEN wake_dispatch.state IN ('idle','failed','deferred','uncertain') THEN 0 ELSE wake_dispatch.attempt_count END
+          state=CASE WHEN (wake_dispatch.state IN ('idle','failed','deferred','uncertain')
+                        OR (wake_dispatch.state='sent' AND ?='codex_queue')) THEN 'queued' ELSE wake_dispatch.state END,
+          retry_at=CASE WHEN (wake_dispatch.state IN ('idle','failed','deferred','uncertain')
+                        OR (wake_dispatch.state='sent' AND ?='codex_queue')) THEN excluded.retry_at ELSE wake_dispatch.retry_at END,
+          attempt_count=CASE WHEN (wake_dispatch.state IN ('idle','failed','deferred','uncertain')
+                        OR (wake_dispatch.state='sent' AND ?='codex_queue')) THEN 0 ELSE wake_dispatch.attempt_count END
         WHERE wake_dispatch.state NOT IN ('expired','revoked')
           AND (wake_dispatch.newest_event_id IS NULL OR excluded.newest_event_id>wake_dispatch.newest_event_id)
         """,
-        (key.agent, key.generation, event_id, now + COALESCE_SECONDS),
+        (key.agent, key.generation, event_id, now + COALESCE_SECONDS, target.method, target.method, target.method),
     )
     return changed.rowcount == 1
 
@@ -171,6 +174,8 @@ def due_marks(db: sqlite3.Connection, key: BindingKey, now: float) -> tuple[int,
 
 def _range_start(db: sqlite3.Connection, key: BindingKey, row: sqlite3.Row) -> int:
     received = int(row["received_event_id"] or 0)
+    if db.execute("SELECT method FROM wake_targets WHERE agent=?", (key.agent,)).fetchone()[0] == "codex_queue":
+        return max(received, recovery.codex_submitted_through(db, key.agent, key.generation))
     attempted = db.execute(
         """
         SELECT event_id FROM wake_dispatch_attempts
@@ -274,6 +279,8 @@ def can_send(db: sqlite3.Connection, attempt: Dispatch, now: float) -> bool:
     ).fetchone()
     if row is None or binding(db, key, now) != attempt.binding:
         return False
+    if attempt.binding.method == "codex_queue" and recovery.codex_submitted_through(db, key.agent, key.generation) >= attempt.event_id:
+        return False
     if attempt.reminder_notice_id is not None:
         return bool(
             recovery.send_count(db, attempt.attempt_id, key.agent, key.generation, attempt.binding.channel, now)
@@ -291,7 +298,9 @@ def mark_emitting(db: sqlite3.Connection, attempt: Dispatch, now: float) -> bool
     return True
 
 
-def finish(db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: float) -> bool:
+def finish(
+    db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: float, *, native_item_id: str | None = None,
+) -> bool:
     """Accept settlement only from the live holder; retain every uncertain charge."""
     row = db.execute(
         """DELETE FROM wake_grants WHERE id=? AND attempt_id=? AND expires_at>?
@@ -302,7 +311,10 @@ def finish(db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: flo
         return False
     if outcome in ("failed", "deferred", "cancelled"):
         budget.refund(db, "dispatch_attempt_id", attempt.attempt_id)
-    return _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
+    settled = _finish(db, attempt.attempt_id, attempt.binding.key, attempt.event_id, outcome, now)
+    if settled and native_item_id is not None and outcome == "sent" and attempt.binding.method == "codex_queue":
+        db.execute("UPDATE wake_dispatch_attempts SET native_item_id=? WHERE id=?", (native_item_id, attempt.attempt_id))
+    return settled
 
 
 def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: int, outcome: Outcome, now: float) -> bool:
@@ -335,7 +347,9 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     elif received >= event_id:
         state, retry_at = _after_receipt(row["newest_event_id"], received, now)
         failures = 0
-    elif outcome in {"deferred", "uncertain"} and row["newest_event_id"] > event_id:
+    elif row["newest_event_id"] > event_id and (
+        outcome in {"deferred", "uncertain"} or (outcome == "sent" and target is not None and target["method"] == "codex_queue")
+    ):
         state, retry_at, failures = "queued", now + COALESCE_SECONDS, 0
     elif outcome == "failed":
         failures += 1

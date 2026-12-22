@@ -420,6 +420,27 @@ def _actions(db: sqlite3.Connection, params: dict[str, str | int], *, directed: 
     return [row[0] for row in db.execute(_DIRECTED_PENDING if directed else _PENDING, params)]
 
 
+def codex_outstanding_ranges(
+    db: sqlite3.Connection, agent: str, generation: int, channel: str, through: int, *,
+    missed_by: float | None = None,
+) -> list[sqlite3.Row]:
+    """Find pending queue submissions that still cover at least one actionable event."""
+    return db.execute(
+        f"""WITH owed AS ({_WAKE_RANGE}), ranges AS (
+              SELECT a.*, coalesce(max(event_id) OVER (
+                ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS previous
+              FROM wake_dispatch_attempts a WHERE a.agent=:actor AND a.generation=:generation
+                  AND a.state IN ('sent','uncertain','needs_permission'))
+            SELECT r.id,r.event_id,r.native_item_id,e.thread_id,coalesce(t.state,'') AS state
+            FROM ranges r JOIN events e ON e.id=r.event_id LEFT JOIN tasks t ON t.id=e.thread_id
+            WHERE (:missed IS NULL OR (r.at<=:missed AND r.coordinator_notice_id IS NULL))
+                AND EXISTS (SELECT 1 FROM owed WHERE owed.id>r.previous AND owed.id<=r.event_id)
+            ORDER BY r.id DESC LIMIT 32""",
+        {"actor": agent, "generation": generation, "channels": json.dumps([channel]), "size": -1,
+         "first": 1, "through": through, "include_answered": 0, "include_parent_duties": 1, "missed": missed_by},
+    ).fetchall()
+
+
 def wake_duty_count(db: sqlite3.Connection, actor: str, channel: str, *, after: int, through: int) -> int:
     """Count distinct wake duties in this channel above the receipt and through the dispatch mark."""
     if after >= through:

@@ -22,7 +22,7 @@ from .store_identity import Session
 from .store_pickup_due import Reserve, WakeStage
 from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
-from .wake_codex import DoorbellJob, HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
+from .wake_codex import ConfirmedEnqueue, DoorbellJob, HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
 
 if TYPE_CHECKING:
     from .server import BoardService
@@ -61,7 +61,7 @@ class _Doorbells:
         self, store: Store, duties: store_wake_dispatch.DutyQuery, count: DutyCount,
         listener_live: Callable[[str, str], bool],
         channel_connected: Callable[[str, str, str], bool],
-        send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome],
+        send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome | ConfirmedEnqueue],
     ) -> None:
         self._store = store
         self._duties = duties
@@ -74,6 +74,40 @@ class _Doorbells:
         self._next_reconnect: OrderedDict[store_wake_dispatch.BindingKey, float] = OrderedDict()
         self.scheduler = WakeScheduler(self._scan, self.deliver, clock=store._clock.now)
         store.configure_wake_dispatch(duties, self.scheduler.signal)
+
+    def _missed_codex_notices(self, now: float) -> None:
+        db = self._store._db
+        missed_by = now - recovery.CODEX_RETRY_DELAYS[0]
+        targets = db.execute(
+            """SELECT d.agent,d.generation,w.channel,d.newest_event_id FROM wake_targets w
+               JOIN wake_dispatch d USING(agent,generation) WHERE w.method='codex_queue'
+                 AND w.state='verified' AND w.expires_at>? AND EXISTS (
+                    SELECT 1 FROM wake_dispatch_attempts a WHERE a.agent=d.agent AND a.generation=d.generation
+                    AND a.at<=? AND a.state IN ('sent','uncertain','needs_permission') AND a.coordinator_notice_id IS NULL)
+               ORDER BY w.agent LIMIT ?""", (now, missed_by, store_wake.MAX_ACTIVE_BINDINGS),
+        )
+        for target in targets:
+            key = store_wake_dispatch.BindingKey(target["agent"], target["generation"])
+            if store_wake_dispatch.binding(db, key, now) is None:
+                continue
+            channel = target["channel"]
+            coordinator = db.execute(
+                """SELECT t.coordinator FROM team_members m JOIN teams t ON t.channel=m.channel AND t.name=m.team
+                   WHERE m.channel=? AND m.agent=?""",
+                (channel, key.agent),
+            ).fetchone()
+            recipient = (coordinator[0] if coordinator else None) or self._store._coordinator(channel)
+            if recipient is None:
+                continue
+            for row in store_actions.codex_outstanding_ranges(db, key.agent, key.generation, channel,
+                                                               target["newest_event_id"] or 0, missed_by=missed_by):
+                event = self._store._write_event(
+                    row["thread_id"], "post", None, row["state"], now,
+                    {"text": f"Wake for {key.agent} still has unresolved work through e-{row['event_id']}."},
+                    {recipient}, cause=row["event_id"],
+                )
+                db.execute("UPDATE wake_dispatch_attempts SET coordinator_notice_id=? WHERE id=?",
+                           (int(event.id[2:]), row["id"]))
 
     def _scan(self) -> list[store_wake_dispatch.BindingKey]:
         with self._store._read() as now:
@@ -88,6 +122,7 @@ class _Doorbells:
                     recovery.prune(self._store._db, now, 500)
                     budget.prune(self._store._db, now)
                     recovery.reconcile(self._store._db, now, store_wake.MAX_ACTIVE_BINDINGS)
+                    self._missed_codex_notices(now)
                     self._next_maintenance = now + _WAKE_MAINTENANCE_SECONDS
         with self._store._read() as now:
             db = self._store._db
@@ -141,6 +176,7 @@ class _Doorbells:
         if job is None:
             return False
         outcome: store_wake_dispatch.Outcome = "uncertain"
+        native_item_id = None
         try:
             listening = self._listener_live(key.agent, job.binding.handle)
             with self._store._write() as now:
@@ -158,13 +194,17 @@ class _Doorbells:
                     )
                 emitting = current and item_count and not listening and store_wake_dispatch.mark_emitting(db, job, now)
             if emitting:
-                outcome = self._send(job, item_count, _DOORBELL_TIMEOUT)
+                result = self._send(job, item_count, _DOORBELL_TIMEOUT)
+                if isinstance(result, ConfirmedEnqueue):
+                    native_item_id, outcome = result.item_id, "sent"
+                else:
+                    outcome = result
             else:
                 outcome = "cancelled"
         finally:
             with self._store._write() as now:
                 db = self._store._db
-                settled = store_wake_dispatch.finish(db, job, outcome, now)
+                settled = store_wake_dispatch.finish(db, job, outcome, now, native_item_id=native_item_id)
                 if settled and store_wake_dispatch.binding(db, key, now) == job.binding:
                     if job.reminder_notice_id is not None:
                         recovery.settle(db, job.attempt_id, target.channel, target.method, outcome, now)
@@ -259,7 +299,7 @@ class PickupRuntime:
 
     def configure_wake(
         self, duties: store_wake_dispatch.DutyQuery, count: DutyCount, listener_live: Callable[[str, str], bool],
-        send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome],
+        send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome | ConfirmedEnqueue],
     ) -> None:
         """Supply milestone doorbell routing before the server starts."""
         self._doorbells = _Doorbells(self._store, duties, count, listener_live, self.channels.connected, send)
@@ -285,7 +325,7 @@ class PickupRuntime:
     def send_doorbell(
         self, job: store_wake_dispatch.Dispatch, count: int, timeout: float, *,
         codex: Callable[[store_wake_dispatch.Binding, int, float], WakeResult],
-    ) -> store_wake_dispatch.Outcome:
+    ) -> store_wake_dispatch.Outcome | ConfirmedEnqueue:
         """Deliver close to the bound window and distinguish rejection from uncertain delivery."""
         target = job.binding
         if target.method == "claude_channel":
@@ -302,8 +342,10 @@ class PickupRuntime:
             return "uncertain"
         if target.method != "codex_queue" or not self._wake_available:
             return "deferred"
-        codex_outcome = codex(target, count, timeout).outcome
-        return _CODEX_OUTCOMES.get(codex_outcome, "uncertain")
+        result = codex(target, count, timeout)
+        if result.outcome == "sent" and result.native_item_id is not None:
+            return ConfirmedEnqueue(result.native_item_id)
+        return _CODEX_OUTCOMES.get(result.outcome, "uncertain")
 
     def binding_seen(self, session: Session) -> None:
         """Reoffer deferred work after authenticated activity from its bound session."""

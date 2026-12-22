@@ -606,3 +606,41 @@ def test_completion_before_scheduler_adoption_releases_the_next_notice(wake_reco
     board.tick(dispatch.COALESCE_SECONDS)
     assert [job.event_id for _, job, _ in board.notices] == [int(e.id[2:]) for e in (earlier, advertised, later)]
     assert board.receipt_mark() == int(earlier.id[2:])
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_codex_submitted_duty_survives_read_stop_and_manual_resume(wake_recovery, confirmed):
+    from agent_board.wake_codex import ConfirmedEnqueue
+
+    board = wake_recovery
+    board.send_outcome = ConfirmedEnqueue("00000000-0000-7000-8000-000000000010") if confirmed else "uncertain"
+    question, = board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert board.page().ids == (question.id,)
+    board.restart()
+    assert board.delivery_state() == ("Awaiting_pickup" if confirmed else "Delivery_unconfirmed")
+    before = board.event_total()
+    board.tick(POLICY.codex_retry_delays[0])
+    board.tick(1200)
+    assert len(board.notices) == 1
+    assert board.event_total() == before + 1
+    assert board.page().ids == (question.id,)
+    board.store.pickup(board.window.name, question.id)
+    board.resolve(question)
+    assert board.page().ids == ()
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+def test_distinct_new_codex_ranges_charge_the_budget_without_reannouncing_old_work(wake_recovery):
+    board = wake_recovery
+    expected = []
+    for _ in range(3):
+        event, = board.questions(1)
+        expected.append(int(event.id[2:]))
+        board.tick(dispatch.COALESCE_SECONDS)
+    assert len(board.notices) == 2
+    board.tick(60)
+    board.tick(600)
+    board.tick(1800)
+    assert [(job.event_id, count) for _, job, count in board.notices] == [(number, 1) for number in expected]

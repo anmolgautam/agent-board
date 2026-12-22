@@ -183,6 +183,15 @@ def _read_delays(row: sqlite3.Row, method: str, now: float) -> bool:
     return row["received_at"] is not None and now < min(due + READ_DELAY_CAP, row["received_at"] + READ_QUIET)
 
 
+def codex_submitted_through(db: sqlite3.Connection, agent: str, generation: int) -> int:
+    """Return the covered ceiling of completed and potentially emitted queue calls."""
+    return int(db.execute(
+        """SELECT coalesce(max(event_id),0) FROM wake_dispatch_attempts
+           WHERE agent=? AND generation=? AND state IN ('sent','uncertain','needs_permission')""",
+        (agent, generation),
+    ).fetchone()[0])
+
+
 def offer(db: sqlite3.Connection, agent: str, generation: int, channel: str, method: str, now: float) -> Offer | None:
     """Recheck the current open range, read delay, retry cap and permission before a send."""
     row = db.execute(
@@ -203,6 +212,8 @@ def offer(db: sqlite3.Connection, agent: str, generation: int, channel: str, met
     if _read_delays(row, method, now):
         return None
     through = max(row["through_event_id"], row["newest_event_id"] or 0)
+    if method == "codex_queue" and codex_submitted_through(db, agent, generation) >= through:
+        return None
     _, eligible, last, _ = _counts(db, agent, channel, through, now)
     return Offer(row["id"], min(eligible, 200), last) if eligible else None
 
@@ -309,6 +320,11 @@ def status(
     count, _, _, oldest = _counts(db, agent, channel, through, now)
     if count and oldest is not None and now >= oldest + STALL_AFTER:
         return "stalled"
+    if count and method == "codex_queue":
+        from .store_actions import codex_outstanding_ranges
+
+        rows = codex_outstanding_ranges(db, agent, generation, channel, through)
+        return "Awaiting pickup" if rows and rows[0]["native_item_id"] is not None else "Delivery unconfirmed"
     return "needs owner" if count and row is not None and row["step"] >= len(delays(method)) else None
 
 
