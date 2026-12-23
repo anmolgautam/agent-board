@@ -6,7 +6,9 @@ from dataclasses import dataclass, field, replace
 import json
 import os
 from queue import Full, Queue
+import selectors
 import signal
+import stat
 from threading import Lock, Thread, current_thread, main_thread
 from typing import BinaryIO, Never
 
@@ -22,6 +24,8 @@ _SERVER_ERROR = -32000
 _INTERNAL_ERROR = -32603
 _SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 _CLOSE_GRACE_SECONDS = 2
+_READ_CHUNK_BYTES = 64 * 1024
+_SELECT_FD_LIMIT = 1024  # FD_SETSIZE on Linux and macOS
 
 
 @dataclass(frozen=True)
@@ -85,6 +89,89 @@ def _dispatch(request: _Request, context: ToolContext | None) -> dict[str, objec
     return {"id": request_id, "result": result}
 
 
+class _WakeableInput:
+    """Read bounded input lines on the main thread without sleeping through a pending signal.
+
+    A signal's C handler can run just after Python's last check for pending signals and
+    before the main thread enters its read, or on another thread. Either way the Python
+    handler stays pending while the read blocks on open input. The C handler also writes
+    to the signal wakeup pipe, so watching that pipe ends the wait. This covers only the
+    wait for input, not the main thread's other blocking calls.
+    """
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+        self._buffer = bytearray()
+        self._eof = False
+        # select(), unlike kqueue, reports the end of a named pipe.
+        self._selector = selectors.SelectSelector()
+        self._wake_read = self._wake_write = -1
+        try:
+            self._selector.register(fd, selectors.EVENT_READ)
+            self._wake_read, self._wake_write = os.pipe()
+            if max(fd, self._wake_read) >= _SELECT_FD_LIMIT:
+                raise ValueError("descriptor beyond the select limit")
+            os.set_blocking(self._wake_read, False)
+            os.set_blocking(self._wake_write, False)
+            self._selector.register(self._wake_read, selectors.EVENT_READ)
+            self._previous_wakeup = signal.set_wakeup_fd(self._wake_write, warn_on_full_buffer=False)
+        except BaseException:
+            # A shutdown signal can land just after set_wakeup_fd returns: never leave it aimed at a closed pipe.
+            if (current := signal.set_wakeup_fd(-1)) != self._wake_write:
+                signal.set_wakeup_fd(current)
+            self._release()
+            raise
+
+    def readline(self, limit: int) -> bytes:
+        """Return one line of at most ``limit`` bytes, a shorter tail at EOF, or empty at EOF."""
+        while True:
+            end = self._buffer.find(b"\n", 0, limit)
+            if end >= 0 or len(self._buffer) >= limit or self._eof:
+                size = end + 1 if end >= 0 else min(limit, len(self._buffer))
+                line = bytes(self._buffer[:size])
+                del self._buffer[:size]
+                return line
+            for key, _events in self._selector.select():
+                if key.fd == self._wake_read:
+                    # A handler that raises runs before the loop waits again.
+                    with suppress(BlockingIOError):
+                        os.read(self._wake_read, _READ_CHUNK_BYTES)
+                    continue
+                chunk = os.read(self._fd, _READ_CHUNK_BYTES)
+                self._buffer += chunk
+                self._eof = not chunk
+
+    def close(self) -> None:
+        """Restore the previous wakeup target, or none if it is gone, then close the pipe."""
+        try:
+            signal.set_wakeup_fd(self._previous_wakeup)
+        except (OSError, ValueError):
+            # The previous owner closed its target; never leave the wakeup aimed at this pipe.
+            signal.set_wakeup_fd(-1)
+        self._release()
+
+    def _release(self) -> None:
+        self._selector.close()
+        for fd in (self._wake_read, self._wake_write):
+            if fd >= 0:
+                os.close(fd)
+
+
+def _wakeable_input(stdin: BinaryIO) -> _WakeableInput | None:
+    """Watch the input's descriptor when this thread owns signal handling; otherwise return None."""
+    if current_thread() is not main_thread():
+        return None
+    try:
+        fd = stdin.fileno()
+        # Reads of a regular file never wait on a peer.
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return _WakeableInput(fd)
+    except (OSError, ValueError):
+        # No descriptor, or one beyond the select limit.
+        return None
+
+
 def serve_stdio(
     stdin: BinaryIO, stdout: BinaryIO, *, open_connection: Callable[[], ToolContext],
     close_connection: Callable[[ToolContext], None],
@@ -98,13 +185,20 @@ def serve_stdio(
     workers: list[Thread] = []
     context: ToolContext | None = None
     stopping = False
+    starting_workers = False
+    deferred_signal: int | None = None
     previous_handlers = {}
 
     def interrupt(signum: int, _frame: object) -> None:
-        nonlocal stopping
-        if not stopping:
-            stopping = True
-            raise SystemExit(128 + signum)
+        nonlocal stopping, deferred_signal
+        if stopping:
+            return
+        if starting_workers:
+            # An exception raised inside Thread.start can break threading's own locks.
+            deferred_signal = deferred_signal or signum
+            return
+        stopping = True
+        raise SystemExit(128 + signum)
 
     def close(active_context: ToolContext) -> None:
         # Shutdown has no peer for a reply. Keep cleanup exceptions out of the process logs.
@@ -150,15 +244,18 @@ def serve_stdio(
                 return
             respond(request, active_context)
 
+    wakeable: _WakeableInput | None = None
     try:
         if current_thread() is main_thread():
             for sig in _SHUTDOWN_SIGNALS:
                 previous_handlers[sig] = signal.signal(sig, interrupt)
-        while frame := stdin.readline(_MAX_FRAME_BYTES + 1):
+        wakeable = _wakeable_input(stdin)
+        readline = stdin.readline if wakeable is None else wakeable.readline
+        while frame := readline(_MAX_FRAME_BYTES + 1):
             if len(frame) > _MAX_FRAME_BYTES or not frame.endswith(b"\n"):
                 # Discard chunks of this line without parsing its tail as a request.
                 while frame and not frame.endswith(b"\n"):
-                    frame = stdin.readline(_MAX_FRAME_BYTES + 1)
+                    frame = readline(_MAX_FRAME_BYTES + 1)
                 send(_error(-32700, "Parse error"))
                 continue
             try:
@@ -198,10 +295,14 @@ def serve_stdio(
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "agent-board", "version": "1.0"},
                 }})
+                starting_workers = True
                 for index in range(_WORKER_COUNT):
                     worker = Thread(target=work, args=(context,), name=f"board-mcp-{index}", daemon=True)
                     worker.start()
                     workers.append(worker)
+                starting_workers = False
+                if deferred_signal is not None:
+                    interrupt(deferred_signal, None)
             elif method == "ping" or context is None:
                 respond(request, context)
             else:
@@ -224,5 +325,9 @@ def serve_stdio(
                 closer.start()
                 closer.join(_CLOSE_GRACE_SECONDS)
         finally:
-            for sig, handler in previous_handlers.items():
-                signal.signal(sig, handler)
+            try:
+                if wakeable is not None:
+                    wakeable.close()
+            finally:
+                for sig, handler in previous_handlers.items():
+                    signal.signal(sig, handler)
