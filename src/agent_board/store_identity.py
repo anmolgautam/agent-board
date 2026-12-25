@@ -1,7 +1,7 @@
 """Canonical board names, window credentials and transactional identity operations."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 import hashlib
@@ -33,6 +33,9 @@ _SECRET = re.compile(r"[0-9a-f]{64}")
 # Recovery without a handle refuses an identity seen within two minutes. The durable seen time
 # lags live requests by up to the server's 30 s flush interval, so that lag is added on top.
 RECOVER_QUIET_SECONDS = 120.0 + 30.0
+
+# True while a terminal connector holds a live lease for this exact (agent, handle) window.
+ChannelPin = Callable[[str, str], bool]
 
 _LIVE_CODEX_PINS = """
     SELECT w.thread_uuid FROM wake_targets w
@@ -128,6 +131,7 @@ class IdentityStore(ABC):
     _db: sqlite3.Connection
     _lock: RLock
     _clock: Clock
+    _channel_pin: ChannelPin | None = None
 
     @abstractmethod
     def _read(self) -> AbstractContextManager[float]: ...
@@ -345,6 +349,23 @@ class IdentityStore(ABC):
         with self._lock:
             yield self.authenticate(session)
 
+    def configure_channel_pin(self, holds: ChannelPin) -> None:
+        """Let a live Claude terminal connector pin its window against resume and recovery.
+
+        Reclaim is not pinned: it rotates and the old wake binding then reads expired. A store
+        never given a callback (one opened without the server) skips the guard; with no server
+        registry no connector can hold a lease, so nothing is lost.
+        """
+        with self._lock:
+            self._channel_pin = holds
+
+    def _refuse_live_channel(self, agent: Agent, session: Session) -> None:
+        # Runs under the store lock that connector registration also takes, so no connector is
+        # admitted between this check and the rotation's commit. A lapsed lease no longer pins.
+        # The kind is the agent's own record, never the caller's argument.
+        if agent.kind == "claude" and self._channel_pin is not None and self._channel_pin(session.name, session.handle):
+            raise IdentityConflict(reason="pinned")
+
     def resume(self, session: Session, kind: str, *, cwd: str | Path | None = None) -> Session:
         """Replace a live window without changing its agent or claims."""
         window(f"{session.name}@{session.handle}")
@@ -361,6 +382,9 @@ class IdentityStore(ABC):
             if agent.kind == kind and self._match_wake_pin(kind, codex_thread, now, session):
                 self._verify_resume_worktree(agent.name, cwd, now)
                 return session
+            if agent.kind == kind:
+                # Before activity, a live connector is the clearer refusal; a mismatched kind never learns of it.
+                self._refuse_live_channel(agent, session)
             if recover:
                 self._require_quiet_window(agent, session, now, observed)
             if agent.kind != kind:
@@ -424,6 +448,6 @@ class IdentityStore(ABC):
         self._verify_resume_worktree(session.name, cwd, now)
         self._db.execute("UPDATE sessions SET ended_at=?, end_reason='replaced' WHERE name=? AND handle=?",
                          (now, session.name, session.handle))
-        if kind == "codex":
-            store_wake.invalidate_session(self._db, session.name, now)
+        # The wake binding names the ended handle, so it must read expired, whichever host it wakes.
+        store_wake.invalidate_session(self._db, session.name, now)
         return self._issue(session.name)

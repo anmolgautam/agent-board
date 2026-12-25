@@ -164,7 +164,9 @@ class _Output:
             )
             return
         if error.code == "identity_conflict" and error.details.get("reason") == "pinned":
-            self._print("identity_conflict: pinned. Ask the channel lead to run board wake disable NAME, then retry the join.", sys.stderr)
+            self._print("identity_conflict: pinned. This agent's chat is being woken right now; keep using board --as NAME@HANDLE there. "
+                        "For a Claude terminal, close it and retry the join in about a minute. "
+                        "For a Codex chat, ask the channel lead to run board wake disable NAME, then retry the join.", sys.stderr)
             return
         if error.code == "pick_board":
             if args is not None and hasattr(args, "channel"):
