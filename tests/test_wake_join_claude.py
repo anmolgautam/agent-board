@@ -17,7 +17,7 @@ from agent_board.store import Store
 from agent_board.store_identity import RECOVER_QUIET_SECONDS, Session
 from agent_board.store_repo import Repository
 from agent_board.store_wake_binding import binding_status
-from agent_board.wake_channel_registry import LEASE_SECONDS, ChannelRegistry
+from agent_board.wake_channel_registry import LEASE_SECONDS, ChannelNotice, ChannelRegistry
 from conftest import BUILDER, COORDINATOR, REVIEWER
 from helpers_server import CHANNEL, http_board  # noqa: F401
 from test_cli import cli  # noqa: F401
@@ -110,12 +110,18 @@ def _resume_body(http, name=REVIEWER, **extra):
     return {"name": name, "kind": "claude", "resume": _session(http, name).handle, "cwd": str(http.repo), **extra}
 
 
-def _assert_untouched(board, state="verified"):
+def _dump(http):
+    """Every row of every table, to compare a refused attempt against the state before it."""
+    with closing(Store(http.database, clock=http.clock)) as store, store._read():
+        tables = [row[0] for row in store._db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        return {table: sorted(map(repr, map(tuple, store._db.execute(f'SELECT * FROM "{table}"')))) for table in tables}
+
+
+def _assert_untouched(board, before, after=None):
+    after = _dump(board.http) if after is None else after
+    changed = [table for table in before if before[table] != after.get(table)]
+    assert changed == [] and after.keys() == before.keys(), f"A refused attempt changed {changed}"
     handle = _session(board.http).handle
-    assert _sessions(board.http) == [(handle, 1)], "A refused rotation must not end or issue a session"
-    current = _row(board.http)
-    if state is not None:
-        assert current[:2] == (state, handle)
     assert board.registry.connected(REVIEWER, handle, _BINDING), "A refusal must leave the connector lease alone"
 
 
@@ -128,25 +134,36 @@ def _assert_rotated(board, reply, old_handle):
 # --- Part 2: a live connector lease pins the identity on every rotating path ---------------------
 
 
-def test_mcp_resume_is_refused_while_the_connector_lease_is_live(board):
-    _seed(board)
-    _connect(board)
+def _mcp_resume(board, host_kind):
     http = board.http
-    handle = _session(http).handle
     client = StdioClient(Paths())
     try:
-        ctx = ToolContext(client, str(http.repo), str(http.repo), Repository.inspect(http.repo).git_dir, "claude",
+        client.connection_id()  # open the MCP connection before taking the snapshot
+        before = _dump(http)
+        ctx = ToolContext(client, str(http.repo), str(http.repo), Repository.inspect(http.repo).git_dir, host_kind,
                           connection_id=client.connection_id)
-        result = mcp_tools.call_tool(ctx, "board_join", {"mode": "resume", "kind": "claude", "name": REVIEWER, "handle": handle})
+        args = {"mode": "resume", "kind": "claude", "name": REVIEWER, "handle": _session(http).handle}
+        result = mcp_tools.call_tool(ctx, "board_join", args)
+        after = _dump(http)  # before closing, which deletes the connection row
     finally:
         client.close()
+    return result, before, after
+
+
+@pytest.mark.parametrize("host_kind", ["claude", None], ids=["detected-host", "undetected-host"])
+def test_mcp_resume_is_refused_while_the_connector_lease_is_live(board, host_kind):
+    _seed(board)
+    _connect(board)
+
+    result, before, after = _mcp_resume(board, host_kind)
 
     payload = json.loads(result["content"][0]["text"])
     assert result["isError"] is True, payload
     assert (payload["error"], payload["reason"]) == ("identity_conflict", "pinned")
+    # Without a detected host the hint falls back to the join's own kind argument.
     assert "board --as NAME@HANDLE" in payload["fix"] and "about a minute" in payload["fix"]
     assert "Codex" not in payload["fix"]
-    _assert_untouched(board)
+    _assert_untouched(board, before, after)
     assert board.http.ok("GET", "/wake", as_agent=REVIEWER)["binding_state"] == "ready"
 
 
@@ -155,10 +172,11 @@ def test_http_resume_with_live_connector_and_no_row_keeps_enable_working(board, 
     _connect(board)
     monkeypatch.setattr(pickup_runtime.PickupRuntime, "enqueue_handshake", lambda *_: True)
 
+    before = _dump(board.http)
     refused = board.http.call("POST", "/join", as_agent=REVIEWER, body=_resume_body(board.http))
 
     assert (refused.status, refused.data) == (409, _PINNED)
-    _assert_untouched(board, state=None)
+    _assert_untouched(board, before)
     enabled = board.http.ok("POST", "/wake/enable", as_agent=REVIEWER, body={"claude_channel": _BINDING})
     assert enabled["state"] == "pending"
 
@@ -167,27 +185,59 @@ def test_recover_is_refused_while_the_connector_lease_is_live(board):
     _seed(board)
     _connect(board)
     board.http.clock.advance(RECOVER_QUIET_SECONDS + 1)
+    before = _dump(board.http)
 
     refused = board.http.call("POST", "/join", as_agent=REVIEWER, body=_resume_body(board.http, recover=True))
 
     assert (refused.status, refused.data) == (409, _PINNED)
-    _assert_untouched(board)
+    _assert_untouched(board, before)
+
+
+def test_recover_succeeds_once_the_lease_lapses_and_the_old_row_reads_expired(board):
+    _seed(board)
+    _connect(board)
+    old_handle = _session(board.http).handle
+    board.http.clock.advance(RECOVER_QUIET_SECONDS + 1)
+    board.lease_clock.now += LEASE_SECONDS - 1
+    still = board.http.call("POST", "/join", as_agent=REVIEWER, body=_resume_body(board.http, recover=True))
+    assert (still.status, still.data) == (409, _PINNED)
+
+    board.lease_clock.now += 1
+    reply = board.http.call("POST", "/join", as_agent=REVIEWER, body=_resume_body(board.http, recover=True))
+
+    _assert_rotated(board, reply, old_handle)
+    assert _row(board.http) == ("stale", old_handle, "expired")
+
+
+def test_recover_with_another_kind_is_invalid_before_the_pin_shows(board):
+    _seed(board)
+    _connect(board)
+    board.http.clock.advance(RECOVER_QUIET_SECONDS + 1)
+    before = _dump(board.http)
+    body = {**_resume_body(board.http, recover=True), "kind": "codex"}
+
+    refused = board.http.call("POST", "/join", as_agent=REVIEWER, body=body)
+
+    assert (refused.status, refused.data) == (400, {"error": "invalid_input"})
+    _assert_untouched(board, before)
 
 
 def test_recover_reports_the_pin_before_recent_activity(board):
     _seed(board)
     _connect(board)
+    before = _dump(board.http)
 
     refused = board.http.call("POST", "/join", as_agent=REVIEWER, body=_resume_body(board.http, recover=True))
 
     assert (refused.status, refused.data) == (409, _PINNED), "Recovery must refuse the same way as resume"
-    _assert_untouched(board)
+    _assert_untouched(board, before)
 
 
 def test_cli_resume_is_refused_with_the_claude_hint(board, cli):
     _seed(board)
     _connect(board)
     handle = _session(board.http).handle
+    before = _dump(board.http)
 
     result = cli.call(REVIEWER, "join", REVIEWER, "--resume", handle, "--kind", "claude")
 
@@ -195,7 +245,7 @@ def test_cli_resume_is_refused_with_the_claude_hint(board, cli):
     assert result.stderr.startswith("identity_conflict: pinned.")
     assert "Claude terminal" in result.stderr and "about a minute" in result.stderr
     assert "board --as NAME@HANDLE" in result.stderr
-    _assert_untouched(board)
+    _assert_untouched(board, before)
 
 
 def _reviewer_task(http):
@@ -203,36 +253,45 @@ def _reviewer_task(http):
     return http.ok("POST", "/tasks", as_agent=COORDINATOR, body=body)["task_id"]
 
 
-def test_cli_reclaim_is_refused_and_keeps_the_stale_claim(board, cli):
-    task = _reviewer_task(board.http)
-    old = cli.data(REVIEWER, "task", "claim", task, "--worktree", ".")
-    board.http.clock.advance(601)
-    _seed(board)
-    _connect(board)
-
-    result = cli.call(REVIEWER, "task", "reclaim", task)
-
-    assert result.returncode != 0
-    assert result.stderr.startswith("identity_conflict: pinned."), result.stderr
-    _assert_untouched(board)
-    with closing(Store(board.http.database, clock=board.http.clock)) as store, store._read():
-        claims = store._db.execute("SELECT id,superseded FROM claims WHERE agent=?", (REVIEWER,)).fetchall()
-    assert [tuple(row) for row in claims] == [(int(old["id"].removeprefix("c-")), 0)]
+def _poll_in_flight(board, workers):
+    """Start one real connector poll as the agent's current window and wait for its lease."""
+    poll = workers.submit(board.http.call, "POST", "/wake/channel/next", as_agent=REVIEWER,
+                          body={"binding": _BINDING, "instance": _INSTANCE})
+    handle = _session(board.http).handle
+    for _ in range(200):
+        if board.registry.holds(REVIEWER, handle):
+            return poll
+        sleep(0.01)
+    raise AssertionError("the connector poll was not admitted")
 
 
-def test_reclaim_succeeds_after_the_lease_lapses_and_stales_the_row(board, cli):
+def test_cli_reclaim_with_a_live_connector_rotates_and_nothing_reaches_the_old_lease(board, cli):
+    # Reclaim is exempt from the pin: a woken builder must be able to recover its own stale claim.
     task = _reviewer_task(board.http)
     cli.data(REVIEWER, "task", "claim", task, "--worktree", ".")
     board.http.clock.advance(601)
     _seed(board)
-    _connect(board)
-    old_handle = _session(board.http).handle
+    old = _session(board.http)
+    with ThreadPoolExecutor(1) as workers:
+        poll = _poll_in_flight(board, workers)
+
+        result = cli.data(REVIEWER, "task", "reclaim", task)
+
+        new_handle = result["session"]["handle"]
+        assert new_handle != old.handle
+        assert _row(board.http) == ("stale", old.handle, "expired")
+        # The old lease stays in the registry until it lapses, but no notice can be delivered through it.
+        assert board.registry.holds(REVIEWER, old.handle)
+        outcome = board.registry.send(REVIEWER, old.handle, _BINDING, ChannelNotice(1, count=1, generation=1), timeout=2)
+        reply = poll.result(5)
+    assert outcome != "sent"
+    assert (reply.status, reply.data.get("error")) == (409, "session_replaced")
+    assert "notification" not in reply.data
+    assert _row(board.http)[2] != "ready"
+    live = cli.data(None, "--as", f"{REVIEWER}@{new_handle}", "claim", "check", task)
+    assert live["id"] == result["claim"]["id"], "The reclaimed claim must be usable from the new window"
     board.lease_clock.now += LEASE_SECONDS
-
-    result = cli.data(REVIEWER, "task", "reclaim", task)
-
-    assert result["session"]["handle"] != old_handle
-    assert _row(board.http) == ("stale", old_handle, "expired")
+    assert not board.registry.holds(REVIEWER, old.handle)
 
 
 # --- Lockout: no live lease means no pin, whatever the row says ----------------------------------
@@ -366,10 +425,11 @@ def test_resume_racing_a_connector_registration_never_leaves_a_ready_row_on_a_de
             board.http.tokens[REVIEWER] = f"{REVIEWER}@{resumed.handle}.{resumed.secret}"
         with closing(Store(board.http.database, clock=board.http.clock)) as store, store._read() as now:
             for row in store._db.execute(
-                """SELECT w.state,w.generation,w.expires_at FROM wake_targets w JOIN sessions s
+                """SELECT w.state,w.generation,w.expires_at,w.session_handle FROM wake_targets w JOIN sessions s
                    ON s.name=w.agent AND s.handle=w.session_handle WHERE s.ended_at IS NOT NULL""",
             ):
-                assert binding_status(row[0], row[1], row[2], now) != "ready"
+                # A lease may outlive its ended handle (reclaim is not pinned) only beside a row that is not ready.
+                assert binding_status(row[0], row[1], row[2], now) != "ready", (row[3], board.registry.holds(REVIEWER, row[3]))
     assert outcomes == {"refused", "rotated"}, outcomes
 
 
@@ -392,11 +452,12 @@ def test_wake_disable_alone_does_not_end_a_live_connector_pin(board):
     _seed(board)
     _connect(board)
     assert board.http.ok("POST", "/wake/disable", as_agent=REVIEWER, body={})["state"] == "off"
+    before = _dump(board.http)
 
     refused = board.http.call("POST", "/join", as_agent=REVIEWER, body=_resume_body(board.http))
 
     assert (refused.status, refused.data) == (409, _PINNED)
-    _assert_untouched(board, state="off")
+    _assert_untouched(board, before)
 
 
 def test_a_codex_window_is_never_pinned_by_a_connector_lease(board):

@@ -350,14 +350,20 @@ class IdentityStore(ABC):
             yield self.authenticate(session)
 
     def configure_channel_pin(self, holds: ChannelPin) -> None:
-        """Let a live Claude terminal connector pin its window against rotation."""
+        """Let a live Claude terminal connector pin its window against resume and recovery.
+
+        Reclaim is not pinned: it rotates and the old wake binding then reads expired. A store
+        never given a callback (one opened without the server) skips the guard; with no server
+        registry no connector can hold a lease, so nothing is lost.
+        """
         with self._lock:
             self._channel_pin = holds
 
-    def _refuse_live_channel(self, session: Session, kind: str) -> None:
+    def _refuse_live_channel(self, agent: Agent, session: Session) -> None:
         # Runs under the store lock that connector registration also takes, so no connector is
         # admitted between this check and the rotation's commit. A lapsed lease no longer pins.
-        if kind == "claude" and self._channel_pin is not None and self._channel_pin(session.name, session.handle):
+        # The kind is the agent's own record, never the caller's argument.
+        if agent.kind == "claude" and self._channel_pin is not None and self._channel_pin(session.name, session.handle):
             raise IdentityConflict(reason="pinned")
 
     def resume(self, session: Session, kind: str, *, cwd: str | Path | None = None) -> Session:
@@ -376,9 +382,10 @@ class IdentityStore(ABC):
             if agent.kind == kind and self._match_wake_pin(kind, codex_thread, now, session):
                 self._verify_resume_worktree(agent.name, cwd, now)
                 return session
+            if agent.kind == kind:
+                # Before activity, a live connector is the clearer refusal; a mismatched kind never learns of it.
+                self._refuse_live_channel(agent, session)
             if recover:
-                # A live connector is the clearer refusal, so it is reported before activity.
-                self._refuse_live_channel(session, agent.kind)
                 self._require_quiet_window(agent, session, now, observed)
             if agent.kind != kind:
                 raise InvalidInput()
@@ -438,7 +445,6 @@ class IdentityStore(ABC):
         return self._rotate_session(session, kind, now, cwd)
 
     def _rotate_session(self, session: Session, kind: str, now: float, cwd: str | Path | None) -> Session:
-        self._refuse_live_channel(session, kind)
         self._verify_resume_worktree(session.name, cwd, now)
         self._db.execute("UPDATE sessions SET ended_at=?, end_reason='replaced' WHERE name=? AND handle=?",
                          (now, session.name, session.handle))
