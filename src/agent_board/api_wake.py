@@ -21,10 +21,8 @@ from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_
 
 _LOG = logging.getLogger(__name__)
 Reply = tuple[dict[str, object], HandshakeReservation | None]
-_HELD_LABELS = {
-    "stalled": "stalled (permission prompt open)",
-    "needs owner": "needs owner (permission prompt open)",
-}
+_PROMPT_OPEN = " (permission prompt open)"
+_HELD_LABELS = {label: label + _PROMPT_OPEN for label in ("stalled", "needs owner")}
 
 
 def _target(values: dict[str, object], actor: str) -> str:
@@ -67,7 +65,8 @@ def dispatch(
             if view["wake"] == "pending":
                 view.update(approval_route(db))
             status = db.execute(
-                """SELECT w.state,w.generation,w.expires_at,w.channel,w.method,d.newest_event_id,d.state AS delivery,d.sent_at,d.received_at
+                """SELECT w.state,w.generation,w.expires_at,w.channel,w.method,d.newest_event_id,d.state AS delivery,d.sent_at,d.received_at,
+                          d.permission_reported_at
                    FROM wake_targets w LEFT JOIN wake_dispatch d USING(agent,generation)
                    WHERE w.agent=? AND (w.repo_id IS NOT NULL OR w.generation_floor>0)""", (target,),
             ).fetchone()
@@ -113,8 +112,12 @@ def dispatch(
             if status["delivery"] == "needs_permission" and recovery_status in _HELD_LABELS:
                 # Owner decision: an escalated duty keeps its label and also names the open prompt.
                 recovery_status = _HELD_LABELS[recovery_status]
+            label = recovery_status or delivery
+            if label and status["delivery"] != "needs_permission" and status["permission_reported_at"] is not None:
+                # Owner decision: once the hold lapses, every label names the prompt reported and never cleared.
+                label += _PROMPT_OPEN
             reply.update(binding_state=binding_status(status["state"], status["generation"], status["expires_at"], now),
-                         delivery_state=recovery_status or delivery, sent_at=status["sent_at"], received_at=status["received_at"],
+                         delivery_state=label, sent_at=status["sent_at"], received_at=status["received_at"],
                          expires_at=status["expires_at"])
         if pauses:
             reply["pauses"] = [{"task": f"T{p[0]}", "first": p[1], "second": p[2], "since": p[3]} for p in pauses]
