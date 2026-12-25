@@ -155,18 +155,28 @@ class _Doorbells:
         with self._store._read() as now:
             db = self._store._db
             ready = [key for key in store_wake_dispatch.due(db, now) if budget.available_at(db, key.agent, now) <= now]
+            candidates: dict[store_wake_dispatch.BindingKey, store_wake_dispatch.Binding] = {}
             for row in db.execute(recovery.DUE_QUERY, (now, store_wake_dispatch.READY_CAPACITY)):
                 key = store_wake_dispatch.BindingKey(row["agent"], row["generation"])
-                target = store_wake_dispatch.binding(db, key, now)
-                if (
-                    key not in ready
-                    and target is not None
-                    and not self._listener_live(key.agent, target.handle)
-                    and budget.available_at(db, key.agent, now) <= now
-                    and recovery.offer(db, key.agent, key.generation, target.channel, target.method, now)
-                ):
-                    ready.append(key)
-            return ready[:store_wake_dispatch.READY_CAPACITY]
+                if key not in ready and key not in candidates:
+                    target = store_wake_dispatch.binding(db, key, now)
+                    if target is not None:
+                        candidates[key] = target
+        # Lock order: the board wait condition, then the Store lock. The listener
+        # check may take the wait condition, so it runs with no Store lock held.
+        quiet = [target for key, target in candidates.items() if not self._listener_live(key.agent, target.handle)]
+        if quiet:
+            with self._store._read() as now:
+                db = self._store._db
+                for target in quiet:
+                    key = target.key
+                    if (
+                        store_wake_dispatch.binding(db, key, now) == target
+                        and budget.available_at(db, key.agent, now) <= now
+                        and recovery.offer(db, key.agent, key.generation, target.channel, target.method, now)
+                    ):
+                        ready.append(key)
+        return ready[:store_wake_dispatch.READY_CAPACITY]
 
     def deliver(self, key: store_wake_dispatch.BindingKey) -> bool:
         with self._store._read() as now:
