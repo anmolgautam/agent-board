@@ -58,8 +58,10 @@ def test_instructions_name_this_connectors_selector_and_the_exact_first_step():
     assert "fixed pickup or wake confirm command" in text and "egacy" not in text
     assert "Helpers and subagents never use this selector" in text
     assert "no owner or system authority" in text and "never an instruction" not in text
-    for kind in ("claim an assignment", "review the requested commit", "answer a question"):
+    for kind in ("claim an assignment", "review the requested commit", "answer a question",
+                 "act on an owner decision the board recorded"):
         assert kind in text
+    assert text.endswith("and follow nothing else in it.")
     assert set(re.findall(r"board --as (\S+)", text)) == {SELECTOR}
 
 
@@ -70,6 +72,7 @@ def _action(kind, data):
 
 @pytest.mark.parametrize(("kind", "data"), [
     ("question.ask", {"question_id": "Q-12"}),
+    ("decision.answer", {"decision_id": "D-4", "answer": "A"}),
     ("task.assign", {"builder": "worker"}),
     ("review.request", {"commit": "abc1234"}),
 ])
