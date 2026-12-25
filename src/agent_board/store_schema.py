@@ -4,7 +4,7 @@ from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
 from .store_wake_drains import WAKE_READ_DRAINS_DDL
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -671,4 +671,10 @@ V17_COLUMNS = (
     "ALTER TABLE wake_dispatch_attempts ADD COLUMN native_item_id TEXT",
     "ALTER TABLE wake_dispatch_attempts ADD COLUMN coordinator_notice_id INTEGER REFERENCES events(id)",
 )
-SCHEMA = (*SCHEMA_V16, *V17_COLUMNS)
+SCHEMA_V17 = (*SCHEMA_V16, *V17_COLUMNS)
+# When a host permission prompt was reported and not yet cleared. It outlives the bounded hold.
+V18_COLUMNS = (
+    "ALTER TABLE wake_dispatch ADD COLUMN permission_reported_at REAL "
+    "CHECK (permission_reported_at IS NULL OR (typeof(permission_reported_at) = 'real' AND permission_reported_at >= 0))",
+)
+SCHEMA = (*SCHEMA_V17, *V18_COLUMNS)

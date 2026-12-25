@@ -119,7 +119,7 @@ def read_completed(
     )
     db.execute(
         """UPDATE wake_dispatch SET received_at=max(coalesce(received_at,?),?),
-                  state=CASE WHEN state='needs_permission' THEN 'idle' ELSE state END
+                  state=CASE WHEN state='needs_permission' THEN 'idle' ELSE state END,permission_reported_at=NULL
                   WHERE agent=? AND generation=? AND state NOT IN ('expired','revoked')""",
         (now, now, agent, generation),
     )
