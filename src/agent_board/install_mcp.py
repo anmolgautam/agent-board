@@ -308,7 +308,10 @@ def _parse(app: str, text: str) -> dict[str, object]:
 
 def _canon(app: str, data: dict[str, object], *, drop: bool = False) -> dict[str, object]:
     """Copy ``data``, optionally without our entry, treating an empty servers table as absent."""
-    copy = deepcopy(data)
+    try:
+        copy = deepcopy(data)
+    except RecursionError as error:
+        raise _Unsafe("The file could not be parsed, so it was left untouched.") from error
     servers = copy.get(_key(app))
     if isinstance(servers, dict):
         if drop:
@@ -321,14 +324,14 @@ def _canon(app: str, data: dict[str, object], *, drop: bool = False) -> dict[str
 def _load_record(record: Path) -> list[dict[str, object]]:
     """Read the ownership record; a record that exists but cannot be read fails closed."""
     try:
-        raw = record.read_text()
+        raw = record.read_bytes().decode("utf-8")
     except FileNotFoundError:
         return []
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise _Unsafe("The ownership record could not be read; nothing was changed.") from error
     try:
         entries = json.loads(raw)["entries"]
-    except (ValueError, KeyError, TypeError) as error:
+    except (ValueError, KeyError, TypeError, RecursionError) as error:
         raise _Unsafe("The ownership record is unreadable; nothing was changed.") from error
     if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
         raise _Unsafe("The ownership record is unreadable; nothing was changed.")
