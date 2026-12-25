@@ -221,6 +221,7 @@ def _start_connector(process, received):
     assert init["jsonrpc"] == "2.0" and init["id"] == "setup"
     assert init["result"]["protocolVersion"] == "2025-03-26"
     assert init["result"]["capabilities"] == {"experimental": {"claude/channel": {}}}
+    assert f"`board --as {SELECTOR} pending`" in init["result"]["instructions"]
     assert "fixed pickup" in init["result"]["instructions"]
     assert received.empty()
     _send(process.stdin, method="notifications/initialized")
