@@ -311,7 +311,7 @@ def _canon(app: str, data: dict[str, object], *, drop: bool = False) -> dict[str
     try:
         copy = deepcopy(data)
     except RecursionError as error:
-        raise _Unsafe("The file could not be parsed, so it was left untouched.") from error
+        raise _Unsafe("The file is nested too deeply to check safely, so it was left untouched.") from error
     servers = copy.get(_key(app))
     if isinstance(servers, dict):
         if drop:
@@ -340,7 +340,11 @@ def _load_record(record: Path) -> list[dict[str, object]]:
 
 def _save_record(record: Path, entries: list[dict[str, object]]) -> None:
     if entries:
-        _write_checked(_snapshot(record), (json.dumps({"version": 1, "entries": entries}, indent=2) + "\n").encode())
+        try:
+            body = json.dumps({"version": 1, "entries": entries}, indent=2)
+        except (RecursionError, ValueError) as error:
+            raise _Unsafe("The ownership record could not be written; nothing was changed.") from error
+        _write_checked(_snapshot(record), (body + "\n").encode())
     else:
         record.unlink(missing_ok=True)
 

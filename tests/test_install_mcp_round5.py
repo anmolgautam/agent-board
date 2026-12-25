@@ -71,7 +71,42 @@ def test_deeply_nested_record_fails_closed(env):
     config = home / ".claude.json"
     config.write_text('{"keep": 1}')
     record.parent.mkdir(parents=True)
-    text = '{"entries": ' + _nested(2000) + "}"
+    text = '{"entries": ' + _nested(100_000) + "}"
+    record.write_text(text)
+    assert _add(env)[0].action == "skipped"
+    assert _rm(env)[0].action == "kept"
+    assert config.read_text() == '{"keep": 1}'
+    assert record.read_text() == text
+
+
+def _depth_loads_but_indented_dumps_fails():
+    for depth in (1200, 1100, 1000, 1300, 1400, 900, 800):
+        try:
+            data = json.loads(_nested(depth))
+        except (ValueError, RecursionError):
+            continue
+        try:
+            json.dumps(data, indent=2)
+        except RecursionError:
+            return depth
+    return None
+
+
+@pytest.mark.parametrize("state", ["pending", "installed"])
+def test_record_too_deep_to_rewrite_fails_closed(env, state):
+    depth = _depth_loads_but_indented_dumps_fails()
+    if depth is None:
+        pytest.skip("no nesting depth separates json loading from indented dumping here")
+    home, record = env
+    config = home / ".claude.json"
+    config.write_text('{"keep": 1}')
+    record.parent.mkdir(parents=True)
+    owned = config if state == "pending" else home / ".other.json"
+    row = (
+        '{"app": "claude", "path": ' + json.dumps(str(owned)) + ', "state": "' + state
+        + '", "new_sha": "none", "old_sha": "x", "junk": ' + _nested(depth) + "}"
+    )
+    text = '{"version": 1, "entries": [' + row + "]}"
     record.write_text(text)
     assert _add(env)[0].action == "skipped"
     assert _rm(env)[0].action == "kept"
