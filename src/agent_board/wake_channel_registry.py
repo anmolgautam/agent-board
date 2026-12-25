@@ -129,6 +129,12 @@ class ChannelRegistry:
             lease = self._leases.get(binding)
             return bool(lease and (lease.actor, lease.handle) == (actor, handle) and lease.expires > self._clock())
 
+    def holds(self, actor: str, handle: str) -> bool:
+        """Report whether any connector holds a current lease for this exact window."""
+        with self._changed:
+            now = self._clock()
+            return any((lease.actor, lease.handle) == (actor, handle) and lease.expires > now for lease in self._leases.values())
+
     def receive(
         self, lease: Connector, *, timeout: float = POLL_SECONDS, disconnected: Callable[[], bool] | None = None,
     ) -> Offer | None:

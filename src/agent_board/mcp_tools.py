@@ -595,7 +595,7 @@ def _bounded(result: _Row, budget: int, *, wake_page: bool = False) -> _Row:
     return _encode({"ok": False, "error": "too_large", "reason": None, "fix": "Request a smaller page."})
 
 
-def _hint(exc: BoardError) -> str | None:
+def _hint(exc: BoardError, kind: object = None) -> str | None:
     if exc.code == "kind_mismatch":
         detected = exc.details.get("detected")
         if isinstance(detected, str) and detected in KINDS:
@@ -609,6 +609,9 @@ def _hint(exc: BoardError) -> str | None:
         if name:
             return f"Join again with a fresh operation key. The first agent {name} will go idle."
         return _HINTS["join_reply_lost"]
+    if exc.code == "identity_conflict" and exc.details.get("reason") == "pinned" and kind == "claude":
+        return ("Wake is pinned: this agent's Claude terminal is being woken through its channel right now. "
+                "Keep using board --as NAME@HANDLE in that terminal, or close it and retry in about a minute.")
     if exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
         return "Wake is pinned. Resume from the original Codex chat or ask the channel lead to run board wake disable NAME."
     if exc.code == "identity_conflict" and exc.details.get("reason") is None:
@@ -635,7 +638,7 @@ def call_tool(
         return _bounded(result, budget, wake_page=name == "board_pending")
     except BoardError as exc:
         result = {"ok": False, "error": exc.code, "reason": error_reason(exc.code, exc.details.get("reason")),
-                  "fix": _hint(exc)}
+                  "fix": _hint(exc, ctx.host_kind or args.get("kind"))}
     except (KeyError, ValueError, OSError, TypeError, RuntimeError, AttributeError, IndexError):
         result = {"ok": False, "error": "internal", "reason": None, "fix": None}
     return _encode(result)

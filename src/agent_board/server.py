@@ -187,8 +187,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(response.body)
 
     def _service(self) -> dict[str, object]:
-        url = self.board.origin + "/"
-        return {"url": url, "login_hint": OWNER_SIGN_IN}
+        return {"url": self.board.origin + "/", "login_hint": OWNER_SIGN_IN}
 
     def _request_proof(self) -> Session:
         proof = session_proof(self.headers)
@@ -958,6 +957,7 @@ def create_server(
             server.pickup_runtime = _make_runtime(store, paths, server.notify_waiters)
             if isinstance(server.pickup_runtime, PickupRuntime):
                 server.pickup_runtime.configure_host_wake(server)
+                store.configure_channel_pin(server.pickup_runtime.channels.holds)
             server.listeners = listeners.pop_all()
             server.resources = resources.pop_all()
             return server
