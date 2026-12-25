@@ -47,7 +47,7 @@ While the chat waits, the board sends it no notices and no reminders, and `board
 - the connector is relaunched;
 - 30 minutes pass without a new prompt report. The board then forgets the prompt: new work is offered, the 2/10/30 minute reminders start or resume, and the label no longer mentions the prompt, even if it is still open. If a woken chat stays quiet after that, look at its terminal.
 
-The hooks send only the binding and the kind, never prompt text, tool input or paths. The board request gives up after about 2.5 seconds, never print, and always exit 0. Rerun `channel-setup` and relaunch to get the hooks on an older launch line.
+The hooks send only the binding and the kind, never prompt text, tool input or paths. The board request gives up after about 2.5 seconds. The hooks never print and always exit 0. Rerun `channel-setup` and relaunch to get the hooks on an older launch line.
 
 **Optional: a locked-down profile.** If the chat should only do board work, launch it with your own `--settings` file that allows `Bash(board --as NAME@HANDLE *)` and lists no other allow rules. The wake channel itself has no tools, so it needs no tool rule. After you sign in, open `/permissions` once and read the allow list. Claude Code can show allow rules you did not write, for tool servers your setup adds. A server-level deny, for example `mcp__computer-use`, blocks every tool of that server and wins over any allow rule. Add a deny for each extra server this chat should not use. The list can still show the extra rules; the deny governs.
 
