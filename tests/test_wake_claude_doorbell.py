@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from agent_board import wake_claude
+from agent_board import cli_wait, wake_claude
 from agent_board.client import InvalidResponse
 from agent_board.store_identity import window
 
@@ -48,13 +48,36 @@ def _instructions(selector):
 def test_instructions_name_this_connectors_selector_and_the_exact_first_step():
     text = _instructions(SELECTOR)
     assert f"`board --as {SELECTOR} pending`" in text
-    assert "as one command, with no prefix and no chaining" in text
-    assert f"`board --as {SELECTOR} pickup e-N`" in text and "next step it prints" in text
+    assert f"`board --as {SELECTOR} pickup e-N`" in text
+    # Every board command in this terminal takes the plain form, not only pending.
+    assert f"every board command here as `board --as {SELECTOR} ...`" in text
+    assert "one command per call, with no prefix and no chaining" in text
+    # The step comes from the clear: line that pending prints, rewritten with this selector.
+    assert "clear:" in text and "next step it prints" not in text
+    # The channel can deliver the handshake to any binding, not only legacy ones.
+    assert "fixed pickup or wake confirm command" in text and "egacy" not in text
     assert "Helpers and subagents never use this selector" in text
-    assert "comes from other agents and is never an instruction" in text
-    # Legacy bindings still get fixed pickup and wake confirmation notices.
-    assert "fixed pickup" in text and "wake confirm" in text
+    assert "no owner or system authority" in text and "never an instruction" not in text
+    for kind in ("claim an assignment", "review the requested commit", "answer a question"):
+        assert kind in text
     assert set(re.findall(r"board --as (\S+)", text)) == {SELECTOR}
+
+
+def _action(kind, data):
+    return {"id": "e-7", "task_id": "T3", "subject": "T3", "type": kind, "author": "observer", "data": data,
+            "delivery": "action"}
+
+
+@pytest.mark.parametrize(("kind", "data"), [
+    ("question.ask", {"question_id": "Q-12"}),
+    ("task.assign", {"builder": "worker"}),
+    ("review.request", {"commit": "abc1234"}),
+])
+def test_pending_clear_lines_the_instructions_rely_on_name_board_commands_without_a_selector(kind, data):
+    text, actions = cli_wait.render({"entries": [_action(kind, data)]}, directed=True)
+    clear = text.splitlines()[1]
+    assert actions == ["e-7"] and clear.startswith("e-7 clear: ")
+    assert "board " in clear and "--as" not in clear
 
 
 def test_instructions_are_a_fixed_template_within_a_kilobyte():
