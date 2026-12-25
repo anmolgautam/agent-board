@@ -393,20 +393,30 @@ _HOLDABLE = "('idle','queued','dispatching','sent','uncertain','deferred','faile
 _UNSEEN = "coalesce(newest_event_id,0)>max(coalesce(notified_event_id,0),coalesce(received_event_id,0))"
 _RELEASE = f"""UPDATE wake_dispatch SET state=CASE WHEN {_UNSEEN} THEN 'queued' ELSE 'idle' END,
                retry_at=CASE WHEN {_UNSEEN} THEN ? END,attempt_count=0 WHERE state='needs_permission' AND """
+# A sign that the chat left its prompt forgets the reported prompt in any delivery state. The
+# hold's own lapse never does, so the owner still sees a prompt that was reported and never cleared.
+_FORGET = "UPDATE wake_dispatch SET permission_reported_at=NULL WHERE permission_reported_at IS NOT NULL AND "
+PROMPT_CLEAR_BY_KEY = _FORGET + "agent=? AND generation=?"
+PROMPT_CLEAR_BY_AUTHOR = _FORGET + (
+    "agent IN (SELECT author FROM events WHERE id IN (SELECT value FROM json_each(?)) AND author IS NOT NULL)"
+)
 
 
 def hold_for_permission(db: sqlite3.Connection, key: BindingKey, now: float) -> bool:
     """Withhold notices and reminders while a verified chat waits at a host permission prompt.
 
-    The hold lapses at its deadline, kept in ``retry_at``; each report renews it.
+    The hold lapses at its deadline, kept in ``retry_at``; each report renews it. The report time
+    is kept separately and outlives the hold until the chat shows it left the prompt.
     """
     # An in-flight lease is dropped as a cancellation does; its grant can no longer emit.
     db.execute(
-        f"""INSERT INTO wake_dispatch(agent,generation,state,retry_at) VALUES (?,?,'needs_permission',?)
-            ON CONFLICT(agent,generation) DO UPDATE SET state='needs_permission',retry_at=excluded.retry_at,lease_until=NULL
+        f"""INSERT INTO wake_dispatch(agent,generation,state,retry_at,permission_reported_at)
+            VALUES (?,?,'needs_permission',?,?)
+            ON CONFLICT(agent,generation) DO UPDATE SET state='needs_permission',retry_at=excluded.retry_at,lease_until=NULL,
+              permission_reported_at=excluded.permission_reported_at
             WHERE wake_dispatch.state IN {_HOLDABLE}
                OR (wake_dispatch.state='needs_permission' AND wake_dispatch.retry_at IS NOT NULL)""",
-        (key.agent, key.generation, now + PERMISSION_HOLD_SECONDS),
+        (key.agent, key.generation, now + PERMISSION_HOLD_SECONDS, float(now)),
     )
     row = _pending(db, key)
     return row is not None and row["state"] == "needs_permission"
@@ -425,6 +435,7 @@ def release_permission(db: sqlite3.Connection, key: BindingKey, now: float) -> b
         _RELEASE + "agent=? AND generation=? RETURNING agent,generation",
         (now + COALESCE_SECONDS, key.agent, key.generation),
     ).fetchall()
+    db.execute(PROMPT_CLEAR_BY_KEY, (key.agent, key.generation))
     return _quiet(db, released, now)
 
 
@@ -442,12 +453,14 @@ def release_expired_holds(db: sqlite3.Connection, now: float) -> None:
 def _release_writers(db: sqlite3.Connection, event_ids: Sequence[int], now: float) -> bool:
     # A board write by the held agent shows its chat is acting again. Only a hook hold carries a
     # deadline; a hold the transport itself reported (no deadline) waits for the bound read instead.
+    written = json.dumps(sorted(event_ids))
     released = db.execute(
         _RELEASE + """retry_at IS NOT NULL
               AND agent IN (SELECT author FROM events WHERE id IN (SELECT value FROM json_each(?)) AND author IS NOT NULL)
             RETURNING agent,generation""",
-        (now + COALESCE_SECONDS, json.dumps(sorted(event_ids))),
+        (now + COALESCE_SECONDS, written),
     ).fetchall()
+    db.execute(PROMPT_CLEAR_BY_AUTHOR, (written,))
     return _quiet(db, released, now)
 
 

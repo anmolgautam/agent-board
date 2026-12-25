@@ -25,6 +25,7 @@ from .store_schema import (
     V15_TABLES,
     V16_TABLES,
     V17_COLUMNS,
+    V18_COLUMNS,
     QUESTION_TABLE,
     SCHEMA,
     SCHEMA_VERSION,
@@ -534,8 +535,23 @@ def _v16_to_v17(db: sqlite3.Connection, now: float) -> None:
     _verify_v17_schema(db)
 
 
+def _verify_v18_schema(db: sqlite3.Connection) -> None:
+    column = db.execute(
+        """SELECT type,[notnull],dflt_value,pk FROM pragma_table_info('wake_dispatch')
+           WHERE name='permission_reported_at'"""
+    ).fetchone()
+    if column is None or tuple(column) != ("REAL", 0, None, 0):
+        raise MigrationFailed(stage="v18_schema")
+
+
+def _v17_to_v18(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, V18_COLUMNS)
+    _verify_v18_schema(db)
+
+
 _STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11,
-          11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14, 14: _v14_to_v15, 15: _v15_to_v16, 16: _v16_to_v17}
+          11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14, 14: _v14_to_v15, 15: _v15_to_v16, 16: _v16_to_v17,
+          17: _v17_to_v18}
 
 
 def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
@@ -628,7 +644,7 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
             if version == 0:
                 if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
                     raise SchemaOld()
-                # Verify complete historical definitions before ALTER adds v17 columns.
+                # Verify complete historical definitions before ALTER adds v17 and later columns.
                 historical_end = SCHEMA.index(V17_COLUMNS[0]) if SCHEMA_VERSION >= 17 else len(SCHEMA)
                 _statements(db, SCHEMA[:historical_end])
                 _verify_v8_indexes(db)
@@ -642,6 +658,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                 if SCHEMA_VERSION >= 17:
                     _statements(db, SCHEMA[historical_end:])
                     _verify_v17_schema(db)
+                if SCHEMA_VERSION >= 18:
+                    _verify_v18_schema(db)
                 if SCHEMA_VERSION >= 11:
                     store_directed_index.verify(db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -654,6 +672,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
         raise SchemaOld()
     if SCHEMA_VERSION >= 17:
         _verify_v17_schema(db)
+    if SCHEMA_VERSION >= 18:
+        _verify_v18_schema(db)
     if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
         raise InvalidInput("Store requires a SQLite file with WAL support")
     db.execute("PRAGMA foreign_keys=ON")

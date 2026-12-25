@@ -1,0 +1,327 @@
+"""A reported permission prompt is remembered after its hold lapses, until the chat shows it left."""
+
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from unittest.mock import patch
+
+import pytest
+
+from agent_board import api_wake, store_migrate, store_schema, store_wake_dispatch as dispatch
+from agent_board import store_wake_permission as permission
+from agent_board.clock import FakeClock
+from agent_board.errors import MigrationFailed
+from agent_board.wake_channel_registry import LEASE_SECONDS, ChannelRegistry
+from _wake_recovery import _RECOVERY_THREAD, RecoveryBoard, wake_recovery as wake_recovery
+
+_AGENT = "wake-chat"
+_HANDLE = "a" * 12
+_BINDING = "13131313-1313-4313-8313-131313131313"
+_KEY = dispatch.BindingKey(_AGENT, 1)
+_HOLD = dispatch.PERMISSION_HOLD_SECONDS
+_LAYOUT = "SELECT type,name,sql FROM sqlite_schema ORDER BY type,name"
+
+
+def _seed(db: sqlite3.Connection) -> None:
+    with db:
+        db.execute("INSERT INTO channels(channel,git_dir,repo_id) VALUES ('general','fixture.git',?)", ("c" * 32,))
+        db.execute("INSERT INTO threads(id,channel,kind,name) VALUES (1,'general','room','leads')")
+        db.execute("INSERT INTO agents(name,kind,channels) VALUES (?,'claude','[\"general\"]')", (_AGENT,))
+        db.execute("INSERT INTO sessions(name,handle,secret_hash) VALUES (?,?,'hash-chat')", (_AGENT, _HANDLE))
+        db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,
+               generation_floor,channel,repo_id,expires_at)
+               VALUES (?,'claude_channel',?,'verified',?,100,1,1,'general',?,1000000.0)""",
+            (_AGENT, _BINDING, _HANDLE, "c" * 32),
+        )
+        db.executemany(
+            "INSERT INTO events(id,thread_id,type,author,state,created_at,data) VALUES (?,1,'post',NULL,'',100,'{}')",
+            [(number,) for number in range(1, 9)],
+        )
+
+
+@pytest.fixture
+def board(tmp_path):
+    path = tmp_path / "lapse.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.row_factory = sqlite3.Row
+        store_migrate.initialize(db, path, 100)
+        _seed(db)
+        yield db, FakeClock(100)
+
+
+def _reported(db: sqlite3.Connection, generation: int = 1) -> float | None:
+    row = db.execute(
+        "SELECT permission_reported_at FROM wake_dispatch WHERE agent=? AND generation=?", (_AGENT, generation),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def _state(db: sqlite3.Connection) -> str:
+    return db.execute("SELECT state FROM wake_dispatch WHERE agent=? AND generation=1", (_AGENT,)).fetchone()[0]
+
+
+def _lapse(db: sqlite3.Connection, clock: FakeClock) -> None:
+    """Report a prompt with unseen work waiting, then let the hold run out with no clear."""
+    assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+    assert dispatch.mark(db, _KEY, 2, clock.now())
+    clock.advance(_HOLD)
+    dispatch.release_expired_holds(db, clock.now())
+    assert _state(db) == "queued"
+
+
+def _send(db: sqlite3.Connection, clock: FakeClock) -> None:
+    clock.advance(dispatch.COALESCE_SECONDS)
+    job = dispatch.begin(db, _KEY, clock.now())
+    assert job is not None and dispatch.finish(db, job, "sent", clock.now())
+
+
+def test_a_report_records_when_the_prompt_was_reported(board):
+    db, clock = board
+    with db:
+        assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        assert _reported(db) == clock.now()
+        clock.advance(600)
+        assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        assert _reported(db) == clock.now()
+
+
+def test_neither_the_lapse_nor_a_send_forgets_the_reported_prompt(board):
+    db, clock = board
+    with db:
+        _lapse(db, clock)
+        reported = clock.now() - _HOLD
+        assert _reported(db) == reported
+        _send(db, clock)
+        assert _state(db) == "sent"
+        assert _reported(db) == reported
+
+
+def test_a_report_that_cannot_hold_does_not_record_the_prompt(board):
+    db, clock = board
+    with db:
+        assert dispatch.mark(db, _KEY, 1, clock.now())
+        clock.advance(dispatch.COALESCE_SECONDS)
+        job = dispatch.begin(db, _KEY, clock.now())
+        # The transport itself reported the prompt: a hold with no deadline that a hook report leaves alone.
+        assert job is not None and dispatch.finish(db, job, "needs_permission", clock.now())
+        permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        row = db.execute("SELECT retry_at,permission_reported_at FROM wake_dispatch WHERE agent=?", (_AGENT,)).fetchone()
+        assert tuple(row) == (None, None)
+
+
+def test_the_column_refuses_anything_but_a_non_negative_real_time(board):
+    db, _clock = board
+    insert = "INSERT INTO wake_dispatch(agent,generation,state,permission_reported_at) VALUES (?,1,'idle',?)"
+    for value in ("soon", -1.0):
+        with pytest.raises(sqlite3.IntegrityError) as refused:
+            db.execute(insert, (_AGENT, value))
+        assert "CHECK constraint failed" in str(refused.value)
+    db.execute(insert, (_AGENT, 100.5))
+    assert _reported(db) == 100.5
+
+
+def test_a_stop_clear_forgets_the_prompt_after_the_lapse(board):
+    db, clock = board
+    with db:
+        _lapse(db, clock)
+        _send(db, clock)
+        assert permission.clear(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        assert _reported(db) is None
+        assert _state(db) == "sent"  # Delivery is untouched; only the fact goes.
+
+
+def test_a_stop_clear_forgets_the_prompt_during_the_hold(board):
+    db, clock = board
+    with db:
+        assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        assert permission.clear(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        assert _reported(db) is None
+
+
+def _write(db: sqlite3.Connection, clock: FakeClock, event: int, author: str | None) -> None:
+    db.execute("INSERT INTO events(id,thread_id,type,author,state,created_at,data) VALUES (?,1,'post',?,'',?,'{}')",
+               (event, author, clock.now()))
+    dispatch.project_events(db, [event], clock.now(), lambda *_a, **_k: [])
+
+
+def test_a_board_write_by_the_agent_forgets_the_prompt_after_the_lapse(board):
+    db, clock = board
+    with db:
+        db.execute("INSERT INTO agents(name,kind,channels) VALUES ('wake-peer','claude','[\"general\"]')")
+        _lapse(db, clock)
+        _write(db, clock, 20, None)
+        _write(db, clock, 21, "wake-peer")
+        assert _reported(db) is not None  # A system event or another agent's write says nothing about this chat.
+        _write(db, clock, 22, _AGENT)
+        assert _reported(db) is None
+        assert _state(db) == "queued"
+
+
+def _channel_register(board: RecoveryBoard, channels: ChannelRegistry, instance: str):
+    values = {"binding": _RECOVERY_THREAD, "instance": instance}
+    window = board.window
+    return api_wake.register_channel(board.store, channels, window.name, window.handle, values, capacity=4)
+
+
+def _board_report(board: RecoveryBoard) -> None:
+    with board.store._write() as now:
+        assert permission.report(board.store._db, board.window.name, board.window.handle, _RECOVERY_THREAD, now)
+
+
+def _board_reported(board: RecoveryBoard) -> float | None:
+    with board.store._read():
+        row = board.store._db.execute(
+            "SELECT permission_reported_at FROM wake_dispatch WHERE agent=? AND generation=?",
+            (board.key.agent, board.key.generation),
+        ).fetchone()
+    return None if row is None else row[0]
+
+
+def _board_lapse(board: RecoveryBoard) -> None:
+    board.read_initial(1)
+    _board_report(board)
+    board.questions(1)
+    board.tick(_HOLD)
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert board.delivery_state() not in (None, "needs_permission")
+    assert _board_reported(board) is not None
+
+
+def test_a_connector_relaunch_forgets_the_prompt_after_the_lapse(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    now = [0.0]
+    channels = ChannelRegistry(clock=lambda: now[0])
+    _channel_register(board, channels, "aaaaaaaa-1111-4111-8111-111111111111").polling = False
+    _board_lapse(board)
+    now[0] += LEASE_SECONDS + 1
+    _channel_register(board, channels, "bbbbbbbb-2222-4222-8222-222222222222")
+    assert _board_reported(board) is None
+
+
+def test_a_bound_pending_read_forgets_the_prompt_after_the_lapse(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    _board_lapse(board)
+    board.pending_read()
+    assert _board_reported(board) is None
+
+
+def test_a_new_generation_starts_without_the_reported_prompt(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    _board_lapse(board)
+    board.bind(2)
+    board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    assert _board_reported(board) is None
+    with board.store._read():
+        old = board.store._db.execute(
+            "SELECT state FROM wake_dispatch WHERE agent=? AND generation=1", (board.window.name,),
+        ).fetchone()
+    assert old[0] == "expired"
+
+
+def _archive(db: sqlite3.Connection, path: Path) -> None:
+    """Create a version 17 board with a live held row and an ordinary queued row."""
+    db.row_factory = sqlite3.Row
+    with patch.object(store_migrate, "SCHEMA_VERSION", 17), patch.object(store_migrate, "SCHEMA", store_schema.SCHEMA_V17):
+        store_migrate.initialize(db, path, 100)
+    _seed(db)
+    with db:
+        db.execute("INSERT INTO agents(name,kind,channels) VALUES ('wake-other','claude','[\"general\"]')")
+        db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at)
+               VALUES ('wake-other','claude_channel','14141414-1414-4414-8414-141414141414','off','b',100)""",
+        )
+        db.execute("""INSERT INTO wake_dispatch(agent,generation,newest_event_id,state,retry_at)
+                      VALUES (?,1,3,'needs_permission',1900.0)""", (_AGENT,))
+        db.execute("""INSERT INTO wake_dispatch_attempts(agent,generation,event_id,at,state)
+                      VALUES (?,1,3,99.0,'needs_permission')""", (_AGENT,))
+    db.row_factory = None
+
+
+def _rows(db: sqlite3.Connection) -> dict[str, list[tuple]]:
+    return {name: db.execute(f'SELECT * FROM "{name}" ORDER BY rowid').fetchall()
+            for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+
+
+def _column(db: sqlite3.Connection) -> list[tuple]:
+    return [tuple(row) for row in db.execute(
+        "SELECT name,type,[notnull],dflt_value,pk FROM pragma_table_info('wake_dispatch') WHERE name='permission_reported_at'"
+    )]
+
+
+def test_a_version_17_board_upgrades_with_rows_and_a_held_row_intact(tmp_path: Path) -> None:
+    path, fresh_path = tmp_path / "v17.sqlite", tmp_path / "fresh.sqlite"
+    with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(fresh_path)) as fresh:
+        _archive(db, path)
+        before = _rows(db)
+        store_migrate.initialize(db, path, 101)
+        store_migrate.initialize(fresh, fresh_path, 101)
+        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert db.execute(_LAYOUT).fetchall() == fresh.execute(_LAYOUT).fetchall()
+        after = _rows(db)
+        for table, rows in before.items():
+            assert after[table] == ([(*row, None) for row in rows] if table == "wake_dispatch" else rows)
+        held = db.execute("SELECT state,retry_at,permission_reported_at FROM wake_dispatch").fetchall()
+        assert held == [("needs_permission", 1900.0, None)]
+        store_migrate.initialize(db, path, 102)  # A second run is a no-op.
+        assert _rows(db) == after
+        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_a_fresh_board_has_the_column(tmp_path: Path) -> None:
+    path = tmp_path / "fresh.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        store_migrate.initialize(db, path, 100)
+        assert _column(db) == [("permission_reported_at", "REAL", 0, None, 0)]
+
+
+def test_a_fresh_board_whose_column_was_skipped_is_never_stamped(tmp_path: Path) -> None:
+    path = tmp_path / "fresh-skipped.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.set_authorizer(lambda op, _arg, table, *_: sqlite3.SQLITE_IGNORE
+                          if (op, table) == (sqlite3.SQLITE_ALTER_TABLE, "wake_dispatch") else sqlite3.SQLITE_OK)
+        with pytest.raises(MigrationFailed):
+            store_migrate.initialize(db, path, 100)
+        # The fresh-board check refuses before the version is stamped, so nothing half-built is committed.
+        assert db.execute("PRAGMA user_version").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM sqlite_schema").fetchone() == (0,)
+
+
+def test_a_skipped_column_fails_the_upgrade_and_leaves_version_17_retryable(tmp_path: Path) -> None:
+    path = tmp_path / "retry.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        _archive(db, path)
+        rows, schema = _rows(db), db.execute(_LAYOUT).fetchall()
+        db.set_authorizer(lambda op, *_: sqlite3.SQLITE_IGNORE if op == sqlite3.SQLITE_ALTER_TABLE else sqlite3.SQLITE_OK)
+        with pytest.raises(MigrationFailed):
+            store_migrate.initialize(db, path, 101)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (17,)
+        assert (db.execute(_LAYOUT).fetchall(), _rows(db)) == (schema, rows)
+        store_migrate.initialize(db, path, 102)
+        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert _column(db) == [("permission_reported_at", "REAL", 0, None, 0)]
+
+
+def test_a_current_board_missing_the_column_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "current.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        store_migrate.initialize(db, path, 100)
+        db.execute("ALTER TABLE wake_dispatch DROP COLUMN permission_reported_at")
+        with pytest.raises(MigrationFailed):
+            store_migrate.initialize(db, path, 101)
+
+
+@pytest.mark.parametrize("name,params", [
+    ("PROMPT_CLEAR_BY_KEY", ("a", 1)),
+    ("PROMPT_CLEAR_BY_AUTHOR", ("[1,2]",)),
+])
+def test_clears_search_by_binding_key(tmp_path: Path, name: str, params: tuple) -> None:
+    path = tmp_path / "plan.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        store_migrate.initialize(db, path, 100)
+        lines = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {getattr(dispatch, name)}", params)]
+        assert any(line.startswith("SEARCH wake_dispatch USING") and "(agent=?" in line for line in lines), lines
+        assert not any(line.startswith("SCAN wake_dispatch") for line in lines), lines

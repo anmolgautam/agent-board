@@ -21,10 +21,36 @@ from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_
 
 _LOG = logging.getLogger(__name__)
 Reply = tuple[dict[str, object], HandshakeReservation | None]
-_HELD_LABELS = {
-    "stalled": "stalled (permission prompt open)",
-    "needs owner": "needs owner (permission prompt open)",
-}
+_PROMPT_OPEN = " (permission prompt open)"
+_HELD_LABELS = {label: label + _PROMPT_OPEN for label in ("stalled", "needs owner")}
+
+
+def _delivery_label(
+    state: str | None, recovery_status: str | None, now: float, *,
+    sent_at: float | None, received_at: float | None, reported_at: float | None,
+) -> str | None:
+    """Return the owner-facing delivery label for one dispatch row, or None when there is nothing to show.
+
+    A recovery status wins over the delivery state. While a permission hold is in force the label
+    is the hold's own; once it lapses, a prompt reported and never cleared is named on every label.
+    """
+    delivery: str | None
+    if state == "sent":
+        delivery = "awaiting pickup" if sent_at is not None and now - sent_at >= 60 else "sent (pickup unconfirmed)"
+    elif state == "idle":
+        delivery = "received" if received_at is not None else None
+    else:
+        delivery = {"dispatching": "queued", "needs_permission": "needs permission",
+                    "deferred": "deferred (waiting for the window)", "expired": None,
+                    "revoked": None}.get(state or "", state)
+    if state == "needs_permission" and recovery_status in _HELD_LABELS:
+        # Owner decision: an escalated duty keeps its label and also names the open prompt.
+        return _HELD_LABELS[recovery_status]
+    label = recovery_status or delivery
+    if label and state != "needs_permission" and reported_at is not None:
+        # Owner decision: once the hold lapses, every label names the prompt reported and never cleared.
+        label += _PROMPT_OPEN
+    return label
 
 
 def _target(values: dict[str, object], actor: str) -> str:
@@ -67,7 +93,8 @@ def dispatch(
             if view["wake"] == "pending":
                 view.update(approval_route(db))
             status = db.execute(
-                """SELECT w.state,w.generation,w.expires_at,w.channel,w.method,d.newest_event_id,d.state AS delivery,d.sent_at,d.received_at
+                """SELECT w.state,w.generation,w.expires_at,w.channel,w.method,d.newest_event_id,d.state AS delivery,d.sent_at,d.received_at,
+                          d.permission_reported_at
                    FROM wake_targets w LEFT JOIN wake_dispatch d USING(agent,generation)
                    WHERE w.agent=? AND (w.repo_id IS NOT NULL OR w.generation_floor>0)""", (target,),
             ).fetchone()
@@ -100,21 +127,10 @@ def dispatch(
             ).fetchall()
         reply: dict[str, object] = dict(view)
         if status is not None:
-            delivery = status["delivery"]
-            if delivery == "sent":
-                delivery = ("awaiting pickup" if status["sent_at"] is not None and now - status["sent_at"] >= 60
-                            else "sent (pickup unconfirmed)")
-            elif delivery == "idle":
-                delivery = "received" if status["received_at"] is not None else None
-            else:
-                delivery = {"dispatching": "queued", "needs_permission": "needs permission",
-                            "deferred": "deferred (waiting for the window)", "expired": None,
-                            "revoked": None}.get(delivery, delivery)
-            if status["delivery"] == "needs_permission" and recovery_status in _HELD_LABELS:
-                # Owner decision: an escalated duty keeps its label and also names the open prompt.
-                recovery_status = _HELD_LABELS[recovery_status]
+            label = _delivery_label(status["delivery"], recovery_status, now, sent_at=status["sent_at"],
+                                    received_at=status["received_at"], reported_at=status["permission_reported_at"])
             reply.update(binding_state=binding_status(status["state"], status["generation"], status["expires_at"], now),
-                         delivery_state=recovery_status or delivery, sent_at=status["sent_at"], received_at=status["received_at"],
+                         delivery_state=label, sent_at=status["sent_at"], received_at=status["received_at"],
                          expires_at=status["expires_at"])
         if pauses:
             reply["pauses"] = [{"task": f"T{p[0]}", "first": p[1], "second": p[2], "since": p[3]} for p in pauses]
@@ -216,7 +232,8 @@ def register_channel(
         lease = channels.register(actor, handle, binding, instance, capacity=capacity)
     if relaunched:
         # Only an admitted new connector process proves the old prompt is gone. The lease is
-        # already polling, so a failed release is logged and left to the hold's deadline.
+        # already polling, so a failed release is only logged: the hold's deadline still resumes
+        # reminders, and the label keeps naming the prompt until the next clear, bound read or board write.
         try:
             with store._write() as now:
                 permission.clear(store._db, actor, handle, binding, now)
