@@ -19,7 +19,6 @@ _HANDLE = "a" * 12
 _BINDING = "13131313-1313-4313-8313-131313131313"
 _KEY = dispatch.BindingKey(_AGENT, 1)
 _HOLD = dispatch.PERMISSION_HOLD_SECONDS
-_V17 = (*store_schema.SCHEMA_V16, *store_schema.V17_COLUMNS)
 _LAYOUT = "SELECT type,name,sql FROM sqlite_schema ORDER BY type,name"
 
 
@@ -98,6 +97,30 @@ def test_neither_the_lapse_nor_a_send_forgets_the_reported_prompt(board):
         assert _reported(db) == reported
 
 
+def test_a_report_that_cannot_hold_does_not_record_the_prompt(board):
+    db, clock = board
+    with db:
+        assert dispatch.mark(db, _KEY, 1, clock.now())
+        clock.advance(dispatch.COALESCE_SECONDS)
+        job = dispatch.begin(db, _KEY, clock.now())
+        # The transport itself reported the prompt: a hold with no deadline that a hook report leaves alone.
+        assert job is not None and dispatch.finish(db, job, "needs_permission", clock.now())
+        permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        row = db.execute("SELECT retry_at,permission_reported_at FROM wake_dispatch WHERE agent=?", (_AGENT,)).fetchone()
+        assert tuple(row) == (None, None)
+
+
+def test_the_column_refuses_anything_but_a_non_negative_real_time(board):
+    db, _clock = board
+    insert = "INSERT INTO wake_dispatch(agent,generation,state,permission_reported_at) VALUES (?,1,'idle',?)"
+    for value in ("soon", -1.0):
+        with pytest.raises(sqlite3.IntegrityError) as refused:
+            db.execute(insert, (_AGENT, value))
+        assert "CHECK constraint failed" in str(refused.value)
+    db.execute(insert, (_AGENT, 100.5))
+    assert _reported(db) == 100.5
+
+
 def test_a_stop_clear_forgets_the_prompt_after_the_lapse(board):
     db, clock = board
     with db:
@@ -125,10 +148,12 @@ def _write(db: sqlite3.Connection, clock: FakeClock, event: int, author: str | N
 def test_a_board_write_by_the_agent_forgets_the_prompt_after_the_lapse(board):
     db, clock = board
     with db:
+        db.execute("INSERT INTO agents(name,kind,channels) VALUES ('wake-peer','claude','[\"general\"]')")
         _lapse(db, clock)
         _write(db, clock, 20, None)
-        assert _reported(db) is not None  # Someone else's write says nothing about this chat.
-        _write(db, clock, 21, _AGENT)
+        _write(db, clock, 21, "wake-peer")
+        assert _reported(db) is not None  # A system event or another agent's write says nothing about this chat.
+        _write(db, clock, 22, _AGENT)
         assert _reported(db) is None
         assert _state(db) == "queued"
 
@@ -198,7 +223,7 @@ def test_a_new_generation_starts_without_the_reported_prompt(wake_recovery: Reco
 def _archive(db: sqlite3.Connection, path: Path) -> None:
     """Create a version 17 board with a live held row and an ordinary queued row."""
     db.row_factory = sqlite3.Row
-    with patch.object(store_migrate, "SCHEMA_VERSION", 17), patch.object(store_migrate, "SCHEMA", _V17):
+    with patch.object(store_migrate, "SCHEMA_VERSION", 17), patch.object(store_migrate, "SCHEMA", store_schema.SCHEMA_V17):
         store_migrate.initialize(db, path, 100)
     _seed(db)
     with db:
@@ -250,9 +275,18 @@ def test_a_fresh_board_has_the_column(tmp_path: Path) -> None:
     with closing(sqlite3.connect(path)) as db:
         store_migrate.initialize(db, path, 100)
         assert _column(db) == [("permission_reported_at", "REAL", 0, None, 0)]
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute("""INSERT INTO wake_dispatch(agent,generation,state,permission_reported_at)
-                          VALUES ('nobody',1,'idle','soon')""")
+
+
+def test_a_fresh_board_whose_column_was_skipped_is_never_stamped(tmp_path: Path) -> None:
+    path = tmp_path / "fresh-skipped.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.set_authorizer(lambda op, _arg, table, *_: sqlite3.SQLITE_IGNORE
+                          if (op, table) == (sqlite3.SQLITE_ALTER_TABLE, "wake_dispatch") else sqlite3.SQLITE_OK)
+        with pytest.raises(MigrationFailed):
+            store_migrate.initialize(db, path, 100)
+        # The fresh-board check refuses before the version is stamped, so nothing half-built is committed.
+        assert db.execute("PRAGMA user_version").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM sqlite_schema").fetchone() == (0,)
 
 
 def test_a_skipped_column_fails_the_upgrade_and_leaves_version_17_retryable(tmp_path: Path) -> None:
