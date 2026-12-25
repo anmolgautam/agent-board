@@ -142,3 +142,24 @@ def test_a_bound_read_after_the_lapse_drops_the_suffix(wake_recovery: RecoveryBo
     board.pending_read()
     assert not _label(board).endswith(_OPEN)
 
+
+def test_a_lapsed_hold_moves_the_schedule_end_onto_the_stall_alarm(tmp_path) -> None:
+    # The hold length plus the last reminder delay equals the stall age, so after a lapsed hold the
+    # schedule ends just as the stall alarm fires, and stalled (checked first) wins almost at once.
+    assert dispatch.PERMISSION_HOLD_SECONDS + POLICY.retry_delays[-1] == POLICY.stall_after
+
+    def window(hold: bool) -> tuple[float, float]:
+        board = RecoveryBoard(tmp_path / f"timing-{hold}.sqlite", "claude_channel")
+        try:
+            _, changes = _replay(board, hold=hold, gap=6 if hold else 0, until=POLICY.stall_after + 60)
+        finally:
+            board.store.close()
+        owner = next(at for at, label in changes if label and label.startswith("needs owner"))
+        stalled = next(at for at, label in changes if label and label.startswith("stalled"))
+        return owner, stalled
+
+    owner, stalled = window(hold=False)
+    assert (owner, stalled) == (1802, POLICY.stall_after)  # About 30 minutes of needs owner first.
+    owner, stalled = window(hold=True)
+    assert stalled == POLICY.stall_after
+    assert 0 < stalled - owner < 60  # Needs owner shows for seconds; the 2/10/30 schedule ended late.
