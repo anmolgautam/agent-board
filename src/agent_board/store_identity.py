@@ -424,6 +424,6 @@ class IdentityStore(ABC):
         self._verify_resume_worktree(session.name, cwd, now)
         self._db.execute("UPDATE sessions SET ended_at=?, end_reason='replaced' WHERE name=? AND handle=?",
                          (now, session.name, session.handle))
-        if kind == "codex":
-            store_wake.invalidate_session(self._db, session.name, now)
+        # The wake binding names the ended handle, so it must read expired, whichever host it wakes.
+        store_wake.invalidate_session(self._db, session.name, now)
         return self._issue(session.name)
