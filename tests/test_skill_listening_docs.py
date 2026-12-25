@@ -45,6 +45,9 @@ def test_wake_card_tells_a_new_conversation_to_run_plain_board_commands():
     assert "board --as NAME@HANDLE pending" in section
     assert "no prefix and no chaining" in section
     assert "`env -u BOARD_AS`" in section
+    assert "`clear:` line" in section
+    assert "the printed launch adds no permission rules" in section
+    assert "the duties your role card gives you" in (ROOT / "SKILL.md").read_text()
     skill = (ROOT / "SKILL.md").read_text()
     assert "references/wake.md#wake-a-claude-code-terminal-session" in skill
     assert "/clear" not in section
