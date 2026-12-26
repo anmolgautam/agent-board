@@ -1,6 +1,9 @@
 """Wake texts a woken Claude chat reads: stale-claim route, reclaim warning, enable hint, replaced session."""
 
+from contextlib import closing
 import json
+import re
+import shlex
 import sys
 from threading import Event, Thread
 
@@ -10,18 +13,20 @@ from agent_board import cli, wake_claude
 from agent_board.client import Client
 from agent_board.errors import Busy, InvalidTransition, SessionReplaced
 from agent_board.paths import Paths
-from conftest import REVIEWER
-from helpers_server import http_board  # noqa: F401
+from agent_board.store import Store
+from agent_board.store_repo import Repository
+from conftest import COORDINATOR, REVIEWER
+from helpers_server import CHANNEL, http_board  # noqa: F401
 from test_cli import cli as cli_runner  # noqa: F401
 from test_wake_claude import BINDING, FAKE_SESSION, SELECTOR
 from agent_board.wake_channel_registry import LEASE_SECONDS, ChannelNotice
-from test_wake_join_claude import _BINDING, _INSTANCE, _reviewer_task, _seed, _session, board  # noqa: F401
+from test_wake_join_claude import _BINDING, _INSTANCE, _connect, _reviewer_task, _seed, _session, board  # noqa: F401
 
 STALE = {"id": "e-7", "task_id": "T3", "subject": "T3", "type": "state.stale", "author": "system",
          "data": {"claim_id": "c-3"}, "delivery": "action"}
 OLD_STALE_LINE = "e-7 clear: board task claim T3 from your worktree; if refused, post once and wait for the lead"
 LEAD_ROUTE_LINE = ('e-7 clear: board post T3 "..." --cause e-7 once to ask the lead to run board task assign T3 '
-                   "--builder claude-reviewer --restart, then wait for its notice; "
+                   "--builder claude-reviewer --restart --cause e-7, then wait for its notice; "
                    "recovering the claim yourself ends this terminal's wake")
 READY_CLAUDE = {"agent": "claude-reviewer", "method": "claude_channel", "wake": "verified", "binding_state": "ready"}
 
@@ -250,6 +255,45 @@ def test_reclaim_without_a_live_claude_binding_prints_no_wake_warning(board, cli
     result = cli_runner.call(REVIEWER, "task", "claim", task)
     assert result.returncode == 0, result.stderr
     assert "wake" not in result.stderr
+
+
+# --- The lead route, run as printed --------------------------------------------------------------------
+
+
+def _woken_stale_chat(board, cli_runner):
+    """A chat with a ready Claude binding and a stale claim; return its task and printed clear line."""
+    task = _stale_claim(board, cli_runner)
+    with closing(Store(board.http.database, clock=board.http.clock)) as store:
+        store.expire_due()
+        with store._write():
+            branch = Repository.inspect(board.http.repo).branch
+            store._db.execute("UPDATE channels SET branch=? WHERE channel=?", (branch, CHANNEL))
+    _seed(board)
+    _connect(board)
+    return task, _stale_step(cli_runner, task)
+
+
+def _stale_step(cli_runner, task):
+    page = cli_runner.data(REVIEWER, "pending")
+    return next(entry for entry in page["entries"] if entry["type"] in ("state.stale", "claim.stale"))
+
+
+def test_the_printed_lead_command_runs_and_the_chat_claims_again_on_the_same_selector(board, cli_runner):
+    task, duty = _woken_stale_chat(board, cli_runner)
+    selector = _session(board.http).handle
+    command = re.search(rf"board (task assign {task} .*?--restart(?: --cause e-\d+)?)", duty["clear"])
+    assert command is not None, duty["clear"]
+
+    cli_runner.ok(COORDINATOR, *shlex.split(command[1]))
+
+    page = cli_runner.data(REVIEWER, "pending")
+    moved = next(entry for entry in page["entries"] if entry["type"] == "task.move")
+    claim = re.match(r"board (task claim \S+ --new-worktree --cause e-\d+)", moved["clear"])
+    assert claim is not None, moved["clear"]
+    claimed = cli_runner.data(REVIEWER, *shlex.split(claim[1]), cwd=board.http.repo)
+    assert (claimed["agent"], claimed["task_id"]) == (REVIEWER, task)
+    assert _session(board.http).handle == selector
+    assert board.registry.connected(REVIEWER, selector, _BINDING)
 
 
 # --- Sentinels ---------------------------------------------------------------------------------------
