@@ -448,6 +448,12 @@ def _archive(db: sqlite3.Connection, path: Path) -> None:
             ("wake-other", 1, "expired", None), ("wake-other", 2, "needs_permission", 1000.0),
             ("wake-third", 1, "needs_permission", None),
         ])
+        # Rows with a deadline in other states: only a hold may gain a reported time.
+        for agent, state in (("wake-queued", "queued"), ("wake-sent", "sent"), ("wake-deferred", "deferred")):
+            db.execute("INSERT INTO agents(name,kind,channels) VALUES (?,'claude','[\"general\"]')", (agent,))
+            db.execute("""INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at)
+                          VALUES (?,'claude_channel',?,'off',?,100)""", (agent, f"{agent}-binding", agent))
+            db.execute("INSERT INTO wake_dispatch(agent,generation,state,retry_at) VALUES (?,1,?,2500.0)", (agent, state))
         db.execute("""INSERT INTO wake_dispatch_attempts(agent,generation,event_id,at,state)
                       VALUES (?,1,3,99.0,'needs_permission')""", (_AGENT,))
     db.row_factory = None
@@ -478,7 +484,8 @@ def test_a_version_17_board_upgrades_with_rows_and_a_held_row_intact(tmp_path: P
             assert (after[table] if table != "wake_dispatch" else [row[:-1] for row in after[table]]) == rows
         # A hook hold open at the upgrade keeps its prompt, dated from when the hold started.
         facts = db.execute("SELECT agent,generation,permission_reported_at FROM wake_dispatch ORDER BY agent,generation")
-        assert facts.fetchall() == [(_AGENT, 1, 100.0), ("wake-other", 1, None), ("wake-other", 2, 0.0),
+        assert facts.fetchall() == [(_AGENT, 1, 100.0), ("wake-deferred", 1, None), ("wake-other", 1, None),
+                                    ("wake-other", 2, 0.0), ("wake-queued", 1, None), ("wake-sent", 1, None),
                                     ("wake-third", 1, None)]
         store_migrate.initialize(db, path, 102)  # A second run is a no-op.
         assert _rows(db) == after
