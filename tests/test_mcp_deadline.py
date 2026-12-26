@@ -14,8 +14,8 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import errno
 import re
-import shutil
 import socket
 import tempfile
 from threading import Condition, Event, Thread
@@ -500,11 +500,22 @@ class _RawBoard:
 
 
 @pytest.fixture
-def raw_board(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., _RawBoard]]:
+def short_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A board state folder with a socket path short enough for a Unix socket, removed on every exit.
+
+    ``TemporaryDirectory`` cleans up when the block ends and, after an interrupt, when the
+    interpreter exits; the pytest temp folder is too deep for a socket path.
+    """
+    with tempfile.TemporaryDirectory(prefix="dl-", dir="/tmp") as name:
+        directory = Path(name)
+        monkeypatch.setenv("BOARD_HOME", str(directory / "home"))
+        monkeypatch.setenv("BOARD_STATE", str(directory))
+        yield directory
+
+
+@pytest.fixture
+def raw_board(monkeypatch: pytest.MonkeyPatch, short_state: Path) -> Iterator[Callable[..., _RawBoard]]:
     made: list[_RawBoard] = []
-    directory = Path(tempfile.mkdtemp(prefix="dl-", dir="/tmp"))
-    monkeypatch.setenv("BOARD_HOME", str(directory / "home"))
-    monkeypatch.setenv("BOARD_STATE", str(directory))
 
     class _ShortRead(client.UnixConnection):
         def __init__(self, path: Path, timeout: float, *, deadline: float | None = None) -> None:
@@ -521,7 +532,6 @@ def raw_board(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., _RawBoa
     finally:
         for board in made:
             board.close()
-        shutil.rmtree(directory, ignore_errors=True)
 
 
 def _timed(seconds: float, action: Callable[[], object]) -> tuple[float, object]:
@@ -586,18 +596,48 @@ def test_outside_a_call_the_per_read_timeout_still_applies(raw_board) -> None:
     assert monotonic() - started < PER_READ + MARGIN
 
 
-@pytest.mark.parametrize("state", ["refused", "absent"])
-def test_a_board_that_is_down_stays_unreachable_whatever_time_is_left(raw_board, state: str) -> None:
-    socket_path = Paths().socket
+DOWN_SECONDS = 1.0
+
+
+class _LateAbsent(client.UnixConnection):
+    """The socket file is found missing only after the call deadline has passed."""
+
+    def connect(self) -> None:
+        sleep(DOWN_SECONDS + 0.3)
+        raise FileNotFoundError(errno.ENOENT, "absent")
+
+
+@pytest.mark.parametrize("state", ["refused", "absent", "absent_late"])
+def test_a_board_that_is_down_stays_unreachable_whatever_time_is_left(
+    short_state: Path, monkeypatch: pytest.MonkeyPatch, state: str,
+) -> None:
+    """A refused connect retries until the time left runs out, so it ends at the deadline; the
+    late-absent case does the same for a missing socket. Neither may become a deadline refusal."""
     if state == "refused":
         stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        stale.bind(str(socket_path))
+        stale.bind(str(Paths().socket))
         stale.close()  # The file stays; connecting is refused.
+    if state == "absent_late":
+        monkeypatch.setattr(client, "UnixConnection", _LateAbsent)
     adapter = StdioClient(Paths())
-    # The connect retry window (the 0.3 s per-read time) outlasts this budget, so it ends past the deadline.
-    _elapsed, result = _timed(PER_READ / 2, lambda: adapter.request(SESSION, "GET", "/whoami", {}))
+    elapsed, result = _timed(DOWN_SECONDS, lambda: adapter.request(SESSION, "GET", "/whoami", {}))
     assert isinstance(result, client.Unreachable), result
-    assert result.details == {f"socket_{state}": True}
+    assert result.details == {f"socket_{state.removesuffix('_late')}": True}
+    assert elapsed < DOWN_SECONDS + MARGIN
+
+
+def test_far_deadline_sets_the_time_left_on_the_socket_with_no_per_read_cap(raw_board) -> None:
+    """A fixed cap (the old 10 s read timeout) would show here at once, without waiting for it."""
+    raw_board("silent")
+    far = monotonic() + 60
+    connection = client.UnixConnection(Paths().socket, PER_READ, deadline=far)
+    try:
+        connection.connect()
+        connection.sock.sendall(b"GET /whoami HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        timeout = connection.sock.gettimeout()
+    finally:
+        connection.close()
+    assert timeout is not None and 50 < timeout <= 60, timeout
 
 
 def test_bounded_requests_only_inside_whole_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -625,8 +665,20 @@ def test_the_call_deadline_ends_with_its_block(fake_board: _FakeBoard) -> None:
     assert isinstance(deadlines[0], float) and deadlines[1] is None, deadlines
 
 
-def test_a_join_that_ran_out_of_time_names_the_join_recovery(fake_board: _FakeBoard,
-                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("path", "fields", "present", "absent"), [
+    # A new join or helper join: the same caller key names the created agent; without one, a repeat makes another.
+    ("/join", {"kind": "codex", "role": "builder"}, ("may have created an agent", "if you passed one", "join_reply_lost",
+                                                     "without that key creates another agent"), ("board_read", "session_lost")),
+    # A resume: the same key answers session_lost when it was applied; the old name is no longer usable.
+    ("/join", {"kind": "codex", "name": "builder", "resume": "a" * 12},
+     ("may have replaced", "if you passed one", "session_lost", "join fresh", "session_replaced"),
+     ("join_reply_lost", "creates another agent", "board_read")),
+    ("/tasks/T1/post", {"text": "x"}, ("A write may still have been applied", "board_read"), ("join_reply_lost", "session_lost")),
+])
+def test_a_request_that_ran_out_of_time_gets_the_text_for_its_kind(
+    fake_board: _FakeBoard, monkeypatch: pytest.MonkeyPatch, path: str, fields: dict[str, object],
+    present: tuple[str, ...], absent: tuple[str, ...],
+) -> None:
     def lost(self, method: str, path: str, **fields: object) -> dict[str, object]:
         sleep(max(0.0, fields["deadline"] - monotonic()))
         raise client.Unreachable()
@@ -634,10 +686,9 @@ def test_a_join_that_ran_out_of_time_names_the_join_recovery(fake_board: _FakeBo
     adapter = StdioClient(Paths())
     adapter.connection_id()
     monkeypatch.setattr(mcp_context.Client, "request", lost)
-    for path, expected in (("/join", "join_reply_lost"), ("/tasks/T1/post", "board_read")):
-        _elapsed, result = _timed(0.3, lambda path=path: adapter.request(None, "POST", path, {}))
-        assert _code(result) == ("busy", "deadline_exceeded"), result
-        line = fix_line(result, None)
-        assert line is not None and expected in line, line
-    join_line = fix_line(_timed(0.3, lambda: adapter.request(None, "POST", "/join", {}))[1], None)
-    assert "op_key" in join_line and "board_read" not in join_line, join_line
+    _elapsed, result = _timed(0.3, lambda: adapter.request(None, "POST", path, fields, op_key=adapter.connection_id() + ":deadline-key"))
+    assert _code(result) == ("busy", "deadline_exceeded"), result
+    line = fix_line(result, None)
+    assert line is not None, result
+    assert [text for text in present if text not in line] == [], line
+    assert [text for text in absent if text in line] == [], line
