@@ -71,7 +71,7 @@ def test_failed_ownership_finalize_keeps_a_dangling_symlink_and_reconciles(env, 
     assert link.is_symlink() and "agent-board" in json.loads(target.read_text())["mcpServers"]
     monkeypatch.undo()
     assert _rm(env)[0].action == "removed"
-    assert link.is_symlink() and json.loads(target.read_text()) == {}
+    assert link.is_symlink() and not target.exists()
     assert not record.exists()
 
 
@@ -120,7 +120,7 @@ def test_removal_record_failure_reports_the_real_change_and_reconciles(env, monk
     _fail_save_on(monkeypatch, 2)  # 1: mark removing, 2: drop the row
     changes = _rm(env)
     assert changes[0].action == "removed" and "ownership" in changes[0].note.lower()
-    assert json.loads((home / ".claude.json").read_text()) == {}
+    assert not (home / ".claude.json").exists()
     monkeypatch.undo()
     # the user adds an entry again with different surrounding bytes: the stale row must not claim it
     (home / ".claude.json").write_text(
