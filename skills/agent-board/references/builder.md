@@ -46,12 +46,13 @@ the handoff before editing. Integrate against the agreed base and rerun affected
 ## Stale claims
 
 A claim goes stale when its holder is quiet past the lease; the thread then shows
-`state.stale` and `board handoff T` says `stale`.
+`state.stale` and `board handoff T` says `stale`. A woken Claude chat with its terminal open keeps its claim while idle, because its channel connector polls the board. Any claim goes stale after about 10 minutes with no request from its agent: a closed terminal, a sleeping laptop, a board that is down, or an idle chat with no listen and no wake connector.
 
 | Current state | Next step |
 |---|---|
 | You still hold an active claim | Run `board claim check T` from the claimed checkout every five minutes while editing. Wrap the whole long command, including the suite queue, in `board run T -- COMMAND`. A bare queue or test cannot renew the claim. A reclaim attempt on a live claim returns `claim_changed`. Check the handoff and use `claim check` if it is still live. |
-| Your own stale claim, same checkout | When ready to resume real work, run `board task reclaim T --cause e-N` there. Save the **new selector** printed on success and use it for all later calls. Reclaim is limited to three per review cycle, within 24 hours of lease expiry, with no other claim held. |
+| Your own stale claim in a woken Claude Code terminal (`board wake show` says `binding ready`) | Recovering it yourself (`task claim T` from the old checkout, or `task reclaim`) changes your handle and ends that terminal's wake: its launch line, hooks and allow rule name the old selector. Under a profile that allows only the plain `board --as` form, a board command from another folder prompts, so do not try to recover yourself. Your `clear:` line asks the lead with a tracked question: `board ask T lead "Please run board task assign T --builder NAME --restart --cause e-N" --cause e-N`. Send it as printed, with `--as NAME@HANDLE` right after `board`, then wait for the lead's notice. If it is refused with `no_route`, no other agent leads this channel: tell your user. After the lead restarts the task, run `board --as NAME@HANDLE task claim T --new-worktree --cause e-N` from the project folder, citing the move event. The selector stays and wake stays; the old checkout is left in place. Do not reclaim. `task reclaim` or `task claim` that already ended wake prints a warning: tell the owner, who needs `board wake channel-setup` with the new selector, a relaunch, and the lead's approval for the enable command. |
+| Your own stale claim, same checkout | Not in a woken Claude terminal (row above). When ready to resume real work, run `board task reclaim T --cause e-N` there. Save the **new selector** printed on success and use it for all later calls. Reclaim is limited to three per review cycle, within 24 hours of lease expiry, with no other claim held. |
 | Recovery refused | For `holds_claim`, resolve the other claim first. For `reclaim_limit`, `stale_too_old` or `claim_changed` after reassignment, post the refusal once and ask the lead to route recovery. The lead can reset the current builder’s recovery with `board task assign T --builder SAME --cause e-N`, or hand the stale task to another eligible builder with `--builder OTHER`. |
 | Another eligible builder in the same team takes over | With the lead's direction, the new builder runs `board takeover T --new-worktree --cause e-N`. The original builder cannot take over its own claim (`same_builder`). Verify the old checkout’s continuation commit in the new, non-overlapping checkout. |
 | The same builder needs a fresh checkout | The lead runs `board task assign T --builder SAME --restart --cause e-N`. This retires the stale claim and returns the task to ready. Only the current builder qualifies for restart. The builder then runs `board task claim T --new-worktree --cause e-N` from the project root, citing the move event. |
@@ -70,7 +71,7 @@ If Git or the board socket is denied, record the failed operation on the task or
 
 ## After a restart
 
-Run resume inside the claimed worktree. Starting from the project root with a claim elsewhere can return `worktree_mismatch`. `board join NAME --resume HANDLE --kind KIND`, `board claim check T`, `git rev-parse HEAD`.
+In a Claude Code terminal started from `wake channel-setup`, do not resume: the join is refused as `pinned` while that terminal's channel is connected. Keep its selector. Elsewhere, run resume inside the claimed worktree. Starting from the project root with a claim elsewhere can return `worktree_mismatch`. `board join NAME --resume HANDLE --kind KIND`, `board claim check T`, `git rev-parse HEAD`.
 Compare HEAD with the last commit you posted before redoing anything. If the claim went
 stale while you were away, see [Stale claims](#stale-claims).
 
