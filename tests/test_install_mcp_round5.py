@@ -443,3 +443,25 @@ def test_whole_command_skip_still_prints_the_entry_to_add_by_hand(env, tmp_path)
     assert [c.action for c in changes] == ["skipped", "skipped"]
     assert '"command": "board"' in changes[0].text()
     assert "[mcp_servers.agent-board]" in changes[1].text()
+
+
+def test_refusing_a_directory_leaks_no_descriptor(env):
+    import os
+
+    home, _ = env
+    (home / ".claude.json").mkdir()
+    _add(env)
+    before = len(os.listdir("/dev/fd"))
+    for _ in range(100):
+        assert _add(env)[0].action == "skipped"
+    assert len(os.listdir("/dev/fd")) == before
+
+
+def test_a_device_is_refused_before_it_is_opened(monkeypatch):
+    opened = []
+    real = install_mcp.os.open
+    monkeypatch.setattr(install_mcp.os, "open", lambda *args, **kw: opened.append(args) or real(*args, **kw))
+    with pytest.raises(install_mcp._Unsafe, match="regular file"):
+        install_mcp._read_regular("/dev/null")
+    assert opened == []
+    assert install_mcp._read_regular("/nonexistent-agent-board-path") is None

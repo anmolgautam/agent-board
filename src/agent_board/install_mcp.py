@@ -129,9 +129,15 @@ class _Snapshot:
 def _read_regular(path: str) -> bytes | None:
     """Read a regular file through one non-blocking open; ``None`` when it does not exist.
 
-    The type is checked on the open descriptor, so a FIFO or device swapped in at any moment is never read
-    (a plain open or read of a FIFO can block forever while the installer lock is held).
+    The type is checked by ``stat`` before the open (a FIFO or device is never opened) and again on the open
+    descriptor, so one swapped in between is never read either (a read of a FIFO can block forever while the
+    installer lock is held). The descriptor is closed on every refusal.
     """
+    try:
+        kind = os.stat(path).st_mode
+    except FileNotFoundError:
+        return None
+    _check_kind(kind)
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -140,13 +146,21 @@ def _read_regular(path: str) -> bytes | None:
         if error.errno == errno.ENXIO:
             raise _Unsafe(_NOT_REGULAR) from error
         raise
+    try:
+        _check_kind(os.fstat(descriptor).st_mode)
+    except BaseException:
+        os.close(descriptor)
+        raise
     with os.fdopen(descriptor, "rb") as stream:
-        kind = os.fstat(stream.fileno()).st_mode
-        if stat.S_ISDIR(kind):
-            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR))
-        if not stat.S_ISREG(kind):
-            raise _Unsafe(_NOT_REGULAR)
         return stream.read()
+
+
+def _check_kind(kind: int) -> None:
+    """Refuse anything that is not a regular file; a directory keeps its own error."""
+    if stat.S_ISDIR(kind):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR))
+    if not stat.S_ISREG(kind):
+        raise _Unsafe(_NOT_REGULAR)
 
 
 def _snapshot(path: Path) -> _Snapshot:
