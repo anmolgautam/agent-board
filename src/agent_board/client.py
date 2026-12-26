@@ -72,8 +72,9 @@ def check_server_build(*, check_skills: bool = False) -> Iterator[None]:
 def whole_deadline(deadline: float) -> Iterator[None]:
     """End every request made inside the block on this thread by ``deadline`` (monotonic).
 
-    Unlike a request's own deadline, which bounds attempts and retry pauses, this also bounds
-    each socket send and receive, so a reply that drips slowly is cut off. The CLI never sets it.
+    Unlike a request's own deadline, which bounds attempts and retry pauses, this makes the time
+    left the only clock for each socket send and receive: the per-operation timeout does not
+    apply, and a reply that drips slowly is cut off. The CLI never sets it.
     """
     token = _whole_deadline.set(deadline)
     try:
@@ -171,20 +172,20 @@ def _decode_object(data: bytes) -> dict[str, object]:
 class _DeadlineSocket(socket.socket):
     """A Unix stream socket whose every blocking send and receive ends by one monotonic deadline.
 
-    Each call gets at most the per-operation timeout and never more than the time left, so a
-    reply that drips one byte at a time is cut off at the deadline. No thread watches it.
+    The time left is the only clock: the per-operation timeout does not apply, so a slow reply
+    inside the budget passes and a silent or dripping peer is cut off at the deadline. No thread
+    watches it.
     """
 
-    def __init__(self, deadline: float, per_operation: float | None) -> None:
+    def __init__(self, deadline: float) -> None:
         super().__init__(socket.AF_UNIX, socket.SOCK_STREAM)
         self._deadline = deadline
-        self._per_operation = per_operation
 
     def _bound(self) -> None:
         remaining = self._deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError()
-        self.settimeout(remaining if self._per_operation is None else min(self._per_operation, remaining))
+        self.settimeout(remaining)
 
     def recv_into(self, buffer: "WriteableBuffer", nbytes: int = 0, flags: int = 0, /) -> int:
         self._bound()
@@ -224,7 +225,7 @@ class UnixConnection(HTTPConnection):
         deadline = monotonic() + (2.0 if self.timeout is None else min(2.0, self.timeout))
         delay = 0.025
         while True:
-            peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if self.deadline is None else _DeadlineSocket(self.deadline, self.timeout)
+            peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if self.deadline is None else _DeadlineSocket(self.deadline)
             try:
                 peer.settimeout(max(0.0, deadline - monotonic()))
                 peer.connect(str(self.path))
