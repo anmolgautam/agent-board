@@ -162,6 +162,7 @@ def test_mcp_resume_is_refused_while_the_connector_lease_is_live(board, host_kin
     assert (payload["error"], payload["reason"]) == ("identity_conflict", "pinned")
     # Without a detected host the hint falls back to the join's own kind argument.
     assert "board --as NAME@HANDLE" in payload["fix"] and "about a minute" in payload["fix"]
+    assert "ends that terminal's wake" in payload["fix"] and "channel-setup" in payload["fix"]
     assert "Codex" not in payload["fix"]
     _assert_untouched(board, before, after)
     assert board.http.ok("GET", "/wake", as_agent=REVIEWER)["binding_state"] == "ready"
@@ -245,7 +246,35 @@ def test_cli_resume_is_refused_with_the_claude_hint(board, cli):
     assert result.stderr.startswith("identity_conflict: pinned.")
     assert "Claude terminal" in result.stderr and "about a minute" in result.stderr
     assert "board --as NAME@HANDLE" in result.stderr
+    # Closing the terminal to resume elsewhere has a cost, and the hint must say so.
+    assert "ends that terminal's wake" in result.stderr and "channel-setup" in result.stderr
+    assert "lead's approval" in result.stderr
     _assert_untouched(board, before)
+
+
+def test_cli_join_json_refusal_follows_json(board, cli):
+    _seed(board)
+    _connect(board)
+    handle = _session(board.http).handle
+
+    result = cli.call(REVIEWER, "--json", "join", REVIEWER, "--resume", handle, "--kind", "claude")
+
+    assert result.returncode == 2
+    refusal = json.loads(result.stderr)
+    assert (refusal["error"], refusal["reason"]) == ("identity_conflict", "pinned")
+    assert refusal["message"].startswith("identity_conflict: pinned.") and "ends that terminal's wake" in refusal["message"]
+    assert result.stdout == ""
+
+
+def test_cli_json_refusals_share_one_json_path(board, cli):
+    # Any refusal printed by the CLI error path follows --json, not only the pin.
+    other = cli.call(REVIEWER, "--json", "join", REVIEWER, "--resume", "notmyhandle", "--kind", "claude")
+    plain = cli.call(REVIEWER, "join", REVIEWER, "--resume", "notmyhandle", "--kind", "claude")
+
+    refusal = json.loads(other.stderr)
+    assert other.returncode == plain.returncode != 0
+    assert refusal["error"] == plain.stderr.split(":")[0].split()[0]
+    assert refusal["message"] == plain.stderr.strip()
 
 
 def _reviewer_task(http):

@@ -21,7 +21,7 @@ from urllib.parse import quote
 from .cli_parser import parser as _parser, validate as _validate
 from .client import Client, InvalidResponse, StorageError, check_server_build
 from .errors import (
-    AttachmentTypeRefused, BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, NotGitRoot, TooLarge, WorktreeMismatch,
+    AttachmentTypeRefused, BoardError, Busy, ClaimLost, IdentityConflict, InvalidInput, NoSession, NotGitRoot, TooLarge, WorktreeMismatch, error_reason,
 )
 from .paths import LocalFiles, Paths, SavedClaim
 from .server import serve
@@ -140,14 +140,19 @@ class _Output:
     def show(self, result: dict[str, object], text: str, *, stream: TextIO | None = None) -> None:
         self._print(json.dumps(result) if self.as_json else text, stream or sys.stdout)
 
+    def _refuse(self, error: BoardError, text: str) -> None:
+        # Every refusal leaves here, so --json covers all of them: the same line plus the approved code and reason.
+        reason = error_reason(error.code, error.details.get("reason"))
+        self._print(json.dumps({"error": error.code, "reason": reason, "message": text}) if self.as_json else text, sys.stderr)
+
     def error(self, error: BoardError, *, hint: str | None = None, args: argparse.Namespace | None = None) -> None:
         if hint is not None:
-            self._print(f"{error.code} {_line(hint)}", sys.stderr)
+            self._refuse(error, f"{error.code} {_line(hint)}")
             return
         if error.code == AttachmentTypeRefused.code:
             reason = error.details.get("reason")
             if isinstance(reason, str) and (attachment_hint := cli_attachments.PATH_REFUSAL_HINTS.get(reason)) is not None:
-                self._print(f"{error.code} {attachment_hint}", sys.stderr)
+                self._refuse(error, f"{error.code} {attachment_hint}")
                 return
         if error.code == "doc_conflict":
             from . import cli_docs
@@ -157,38 +162,33 @@ class _Output:
         checkout = error.details.get("checkout")
         cleanup = f" Inspect the checkout at {_line(checkout)} before manual cleanup." if isinstance(checkout, str) else ""
         if error.code == "identity_conflict" and error.details.get("reason") == "other_window":
-            self._print(
-                "identity_conflict: other_window. That selector belongs to another window. "
-                "Fix: select your own identity with board --as NAME@HANDLE.",
-                sys.stderr,
-            )
+            self._refuse(error, "identity_conflict: other_window. That selector belongs to another window. "
+                         "Fix: select your own identity with board --as NAME@HANDLE.")
             return
         if error.code == "identity_conflict" and error.details.get("reason") == "pinned":
-            self._print("identity_conflict: pinned. This agent's chat is being woken right now; keep using board --as NAME@HANDLE there. "
-                        "For a Claude terminal, close it and retry the join in about a minute. "
-                        "For a Codex chat, ask the channel lead to run board wake disable NAME, then retry the join.", sys.stderr)
+            self._refuse(error, "identity_conflict: pinned. This agent's chat is being woken right now; keep using board --as NAME@HANDLE there. "
+                         "For a Claude terminal, closing it to retry the join in about a minute ends that terminal's wake: "
+                         "getting it back needs a new channel-setup line, a relaunch and the lead's approval. "
+                         "For a Codex chat, ask the channel lead to run board wake disable NAME, then retry the join.")
             return
         if error.code == "pick_board":
             if args is not None and hasattr(args, "channel"):
                 fix = "pass --channel B"
             else:
                 fix = "board --as NAME@HANDLE <command>"
-            self._print(
-                f"pick_board: This window is bound to more than one board. Fix: {fix}.",
-                sys.stderr,
-            )
+            self._refuse(error, f"pick_board: This window is bound to more than one board. Fix: {fix}.")
             return
         if error.code != "branch_required" or (args is not None and hasattr(args, "branch")):
             if (line := cli_errors.fix_line(error, args)) is not None:
                 if reviewer := blocking_reviewer(error.code, error.details):
                     line += f" Reviewer: {reviewer}."
-                self._print(line + cleanup, sys.stderr)
+                self._refuse(error, line + cleanup)
                 return
         if error.code in {"no_window", "explicit_identity"}:
             hint = _HINTS[error.code]
             if error.details.get("reason") == "reclaim_requires_selector":
                 hint = "Select the prior window with board --as NAME@HANDLE task claim T."
-            self._print(f"{error.code}: {hint}", sys.stderr)
+            self._refuse(error, f"{error.code}: {hint}")
             return
         if error.code == "not_in_team":
             from .store_roles import public_refusal, public_refusal_text
@@ -196,7 +196,7 @@ class _Output:
             fields = public_refusal(error.details)
             if fields:
                 text = public_refusal_text(fields)
-                self._print(f"not_in_team: {text}", sys.stderr)
+                self._refuse(error, f"not_in_team: {text}")
                 return
         hint = cli_tasks.merge_error_hint(error, args) or _HINTS.get(error.code, "Check the board and try again.")
         if error.details.get("join_lost") is True:
@@ -217,7 +217,7 @@ class _Output:
             worktree = error.details.get("worktree")
             if isinstance(agent, str) and isinstance(worktree, str):
                 hint = f"{_line(agent)} took over at {_line(worktree)}."
-        self._print(f"{error.code} {_line(hint)}{cleanup}", sys.stderr)
+        self._refuse(error, f"{error.code} {_line(hint)}{cleanup}")
 
 
 def _line(text: object) -> str:

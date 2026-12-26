@@ -611,7 +611,8 @@ def _hint(exc: BoardError, kind: object = None) -> str | None:
         return _HINTS["join_reply_lost"]
     if exc.code == "identity_conflict" and exc.details.get("reason") == "pinned" and kind == "claude":
         return ("Wake is pinned: this agent's Claude terminal is being woken through its channel right now. "
-                "Keep using board --as NAME@HANDLE in that terminal, or close it and retry in about a minute.")
+                "Keep using board --as NAME@HANDLE in that terminal, or close it and retry in about a minute; "
+                "that ends that terminal's wake, and getting it back needs a new channel-setup line, a relaunch and the lead's approval.")
     if exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
         return "Wake is pinned. Resume from the original Codex chat or ask the channel lead to run board wake disable NAME."
     if exc.code == "identity_conflict" and exc.details.get("reason") is None:
