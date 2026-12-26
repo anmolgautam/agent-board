@@ -1,5 +1,6 @@
 """A reported permission prompt is remembered after its hold lapses, until the chat shows it left."""
 
+import ast
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -7,10 +8,13 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_board import api_wake, store_migrate, store_schema, store_wake_dispatch as dispatch
+import agent_board
+from agent_board import api_wake, store_migrate, store_schema, store_slots, store_wake, store_wake_dispatch as dispatch
+from agent_board import store_pickup_action
+from agent_board.store_records import stored_event_type
 from agent_board import store_wake_permission as permission
 from agent_board.clock import FakeClock
-from agent_board.errors import MigrationFailed
+from agent_board.errors import MigrationFailed, SchemaNew
 from agent_board.wake_channel_registry import LEASE_SECONDS, ChannelRegistry
 from _wake_recovery import _RECOVERY_THREAD, RecoveryBoard, wake_recovery as wake_recovery
 
@@ -121,6 +125,15 @@ def test_the_column_refuses_anything_but_a_non_negative_real_time(board):
     assert _reported(db) == 100.5
 
 
+def test_a_queued_row_with_nothing_to_send_keeps_the_reported_prompt(board: tuple[sqlite3.Connection, FakeClock]) -> None:
+    db, clock = board
+    with db:
+        db.execute("""INSERT INTO wake_dispatch(agent,generation,state,retry_at,permission_reported_at)
+                      VALUES (?,1,'queued',?,50.0)""", (_AGENT, clock.now()))
+        assert dispatch.begin(db, _KEY, clock.now()) is None
+        assert (_state(db), _reported(db)) == ("idle", 50.0)  # The binding is still live; only its end forgets.
+
+
 def test_a_stop_clear_forgets_the_prompt_after_the_lapse(board):
     db, clock = board
     with db:
@@ -139,9 +152,9 @@ def test_a_stop_clear_forgets_the_prompt_during_the_hold(board):
         assert _reported(db) is None
 
 
-def _write(db: sqlite3.Connection, clock: FakeClock, event: int, author: str | None) -> None:
-    db.execute("INSERT INTO events(id,thread_id,type,author,state,created_at,data) VALUES (?,1,'post',?,'',?,'{}')",
-               (event, author, clock.now()))
+def _write(db: sqlite3.Connection, clock: FakeClock, event: int, author: str | None, kind: str = "post") -> None:
+    db.execute("INSERT INTO events(id,thread_id,type,author,state,created_at,data) VALUES (?,1,?,?,'',?,'{}')",
+               (event, kind, author, clock.now()))
     dispatch.project_events(db, [event], clock.now(), lambda *_a, **_k: [])
 
 
@@ -156,6 +169,27 @@ def test_a_board_write_by_the_agent_forgets_the_prompt_after_the_lapse(board):
         _write(db, clock, 22, _AGENT)
         assert _reported(db) is None
         assert _state(db) == "queued"
+
+
+@pytest.mark.parametrize("kind", ["slot.take", "slot.release", "slot.expire", "claim.stale", "pickup.nudge", "future.kind"])
+def test_a_runner_or_system_event_by_the_agent_keeps_the_hold_and_the_prompt(board, kind):
+    db, clock = board
+    with db:
+        assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        _write(db, clock, 30, _AGENT, kind)
+        assert (_state(db), _reported(db)) == ("needs_permission", clock.now())
+        _lapse(db, clock)
+        _write(db, clock, 31, _AGENT, kind)
+        assert _reported(db) is not None
+
+
+@pytest.mark.parametrize("kind", ["post", "claim", "question.answer", "task.done", "review.request", "verdict"])
+def test_an_act_by_the_chat_releases_the_hold_and_forgets_the_prompt(board, kind):
+    db, clock = board
+    with db:
+        assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        _write(db, clock, 30, _AGENT, kind)
+        assert (_state(db), _reported(db)) == ("idle", None)
 
 
 def _channel_register(board: RecoveryBoard, channels: ChannelRegistry, instance: str):
@@ -206,6 +240,176 @@ def test_a_bound_pending_read_forgets_the_prompt_after_the_lapse(wake_recovery: 
     assert _board_reported(board) is None
 
 
+@pytest.mark.parametrize("lapsed", [False, True])
+def test_the_chats_own_pickup_releases_the_hold_and_forgets_the_prompt(wake_recovery: RecoveryBoard, lapsed: bool) -> None:
+    board = wake_recovery
+    board.read_initial(1)
+    question, = board.questions(1)
+    _board_report(board)
+    if lapsed:
+        board.tick(_HOLD)
+    assert _board_reported(board) is not None
+    store_pickup_action.pickup(board.store, board.window.name, question.id)
+    assert _board_reported(board) is None
+    assert board.delivery_state() != "needs_permission"
+
+
+# Every stored event kind that is not a chat's own act, with why. CHAT_EVENT_KINDS holds the rest.
+_NOT_CHAT_ACTS = {
+    "slot.take": "written under the agent's name by a background slot run",
+    "slot.release": "written under the agent's name by a background slot run",
+    "slot.expire": "system: a lapsed slot lease",
+    "claim.stale": "system: a quiet claim went stale",
+    "claim.lost": "system: a claim was replaced or ended",
+    "pickup.nudge": "system: a pickup reminder",
+}
+_WRITERS = ("_write_event", "_append")
+
+
+def _strings(node: ast.expr | None, names: dict[str, set[str]]) -> set[str] | None:
+    """Resolve a kind expression to its literal values, or None when it cannot be decided statically."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.IfExp):
+        body, orelse = _strings(node.body, names), _strings(node.orelse, names)
+        return None if body is None or orelse is None else body | orelse
+    if isinstance(node, ast.Name):
+        return names.get(node.id)
+    return None
+
+
+def _argument(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
+    if index < len(call.args):
+        return call.args[index]
+    return next((item.value for item in call.keywords if item.arg == keyword), None)
+
+
+def _bound_names(scope: ast.AST, names: dict[str, set[str]]) -> dict[str, set[str]]:
+    """Names in ``scope`` bound to string literals, including ``a, kind = (x, "k1") if c else (y, "k2")``."""
+    names = dict(names)
+    body = scope.body if isinstance(scope, (ast.Module, ast.FunctionDef)) else []
+    nodes = [node for statement in body for node in ast.walk(statement)
+             if not isinstance(scope, ast.Module) or not isinstance(statement, ast.FunctionDef)]
+    for node in nodes:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
+            continue
+        target, value = node.targets[0], node.value
+        literal = _strings(value, names)
+        if isinstance(target, ast.Name) and literal is not None:
+            names[target.id] = literal
+        elif isinstance(target, ast.Tuple) and isinstance(value, ast.IfExp):
+            for index, element in enumerate(target.elts):
+                parts = [branch.elts[index] for branch in (value.body, value.orelse)
+                         if isinstance(branch, ast.Tuple) and len(branch.elts) == len(target.elts)]
+                found = [_strings(part, names) for part in parts]
+                if isinstance(element, ast.Name) and len(found) == 2 and found[0] is not None and found[1] is not None:
+                    names[element.id] = found[0] | found[1]
+    return names
+
+
+def _module_kinds(tree: ast.Module) -> tuple[set[str], list[str]]:
+    module_names = _bound_names(tree, {})
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+    kinds: set[str] = set()
+    unresolved: list[str] = []
+    # Sites that pass a kind on: (function name, argument index, keyword). Wrappers are followed to their callers.
+    pending = [(writer, 1, "kind") for writer in _WRITERS]
+    seen = set(_WRITERS)
+    while pending:
+        name, index, keyword = pending.pop()
+        for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+            called = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", None)
+            if called != name:
+                continue
+            value = _argument(call, index, keyword)
+            wrapper = min((f for f in functions if f.lineno <= call.lineno <= (f.end_lineno or 0)),
+                          key=lambda f: (f.end_lineno or 0) - f.lineno, default=None)
+            params = [arg.arg for arg in wrapper.args.args] if wrapper else []
+            if wrapper is not None and isinstance(value, ast.Name) and value.id in params:
+                # A wrapper passes its own parameter on: read the kinds at its call sites instead.
+                if wrapper.name not in seen:
+                    seen.add(wrapper.name)
+                    pending.append((wrapper.name, params.index(value.id), value.id))
+                continue
+            found = _strings(value, _bound_names(wrapper, module_names) if wrapper else module_names)
+            if found is None:
+                unresolved.append(f"line {call.lineno}: {ast.unparse(value) if value else '?'}")
+            else:
+                kinds |= found
+    return kinds, unresolved
+
+
+def _written_kinds() -> set[str]:
+    kinds: set[str] = set()
+    unresolved: list[str] = []
+    for path in sorted(Path(agent_board.__file__).parent.rglob("*.py")):
+        found, missing = _module_kinds(ast.parse(path.read_text()))
+        kinds |= {stored_event_type(kind) for kind in found}
+        unresolved += [f"{path.name} {item}" for item in missing]
+    assert not unresolved, f"event kinds that cannot be read from the source: {unresolved}"
+    return kinds
+
+
+def test_the_kind_walk_follows_names_branches_and_wrappers() -> None:
+    source = """
+_GRANT = "k.const"
+def wrap(store, row, kind, actor):
+    store._write_event(row, kind, actor)
+def inner(store, number, kind):
+    return store._append(number, kind, None)
+def save(store, number, kind):
+    return inner(store, number, kind)
+def act(store, parking, x):
+    action, kind = ("park", "k.park") if parking else ("promote", "k.promote")
+    store._append(x, kind, None)
+    store._write_event(x, _GRANT, None)
+    store._write_event(x, "k.a" if x else "k.b", None)
+    wrap(store, x, "k.wrapped", None)
+    save(store, x, "k.saved")
+    store._write_event(x, compute(), None)
+"""
+    kinds, unresolved = _module_kinds(ast.parse(source))
+    assert kinds == {"k.const", "k.park", "k.promote", "k.a", "k.b", "k.wrapped", "k.saved"}
+    assert [item.split(": ", 1)[1] for item in unresolved] == ["compute()"]
+
+
+def test_every_written_event_kind_is_decided_for_the_permission_clear() -> None:
+    written, chat = _written_kinds(), set(dispatch.CHAT_EVENT_KINDS)
+    assert len(written) >= 30  # The walk itself found the writers.
+    assert not chat & set(_NOT_CHAT_ACTS)
+    assert written - chat - set(_NOT_CHAT_ACTS) == set(), "decide whether each new kind is a chat's own act"
+    assert chat - written == set(), "listed kinds that nothing writes"
+    assert set(_NOT_CHAT_ACTS) - written == set()
+
+
+def test_a_background_slot_run_keeps_the_hold_and_the_prompt(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    board.read_initial(1)
+    _board_report(board)
+    store_slots.take(board.store, board.window.name, "suite", wait=0)
+    store_slots.release(board.store, board.window.name, "suite")
+    assert board.delivery_state() == "needs_permission"
+    board.questions(1)
+    board.tick(_HOLD)
+    reported = _board_reported(board)
+    assert reported is not None
+    store_slots.take(board.store, board.window.name, "suite", wait=0)
+    store_slots.release(board.store, board.window.name, "suite")
+    assert _board_reported(board) == reported
+
+
+def test_an_ending_binding_forgets_the_reported_prompt(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    _board_lapse(board)
+    board.clock.advance(store_wake.BINDING_LEASE_SECONDS + 1)
+    board.questions(1)  # Any write ends the lapsed binding.
+    with board.store._read():
+        row = board.store._db.execute(
+            "SELECT state,permission_reported_at FROM wake_dispatch WHERE agent=? AND generation=1", (board.window.name,),
+        ).fetchone()
+    assert tuple(row) == ("expired", None)
+
+
 def test_a_new_generation_starts_without_the_reported_prompt(wake_recovery: RecoveryBoard) -> None:
     board = wake_recovery
     _board_lapse(board)
@@ -232,8 +436,24 @@ def _archive(db: sqlite3.Connection, path: Path) -> None:
             """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at)
                VALUES ('wake-other','claude_channel','14141414-1414-4414-8414-141414141414','off','b',100)""",
         )
+        db.execute("INSERT INTO agents(name,kind,channels) VALUES ('wake-third','claude','[\"general\"]')")
+        db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at)
+               VALUES ('wake-third','claude_channel','15151515-1515-4515-8515-151515151515','off','c',100)""",
+        )
         db.execute("""INSERT INTO wake_dispatch(agent,generation,newest_event_id,state,retry_at)
                       VALUES (?,1,3,'needs_permission',1900.0)""", (_AGENT,))
+        # An ended row, an early-clock hook hold, and a transport hold with no deadline.
+        db.executemany("INSERT INTO wake_dispatch(agent,generation,state,retry_at) VALUES (?,?,?,?)", [
+            ("wake-other", 1, "expired", None), ("wake-other", 2, "needs_permission", 1000.0),
+            ("wake-third", 1, "needs_permission", None),
+        ])
+        # Rows with a deadline in other states: only a hold may gain a reported time.
+        for agent, state in (("wake-queued", "queued"), ("wake-sent", "sent"), ("wake-deferred", "deferred")):
+            db.execute("INSERT INTO agents(name,kind,channels) VALUES (?,'claude','[\"general\"]')", (agent,))
+            db.execute("""INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at)
+                          VALUES (?,'claude_channel',?,'off',?,100)""", (agent, f"{agent}-binding", agent))
+            db.execute("INSERT INTO wake_dispatch(agent,generation,state,retry_at) VALUES (?,1,?,2500.0)", (agent, state))
         db.execute("""INSERT INTO wake_dispatch_attempts(agent,generation,event_id,at,state)
                       VALUES (?,1,3,99.0,'needs_permission')""", (_AGENT,))
     db.row_factory = None
@@ -261,9 +481,12 @@ def test_a_version_17_board_upgrades_with_rows_and_a_held_row_intact(tmp_path: P
         assert db.execute(_LAYOUT).fetchall() == fresh.execute(_LAYOUT).fetchall()
         after = _rows(db)
         for table, rows in before.items():
-            assert after[table] == ([(*row, None) for row in rows] if table == "wake_dispatch" else rows)
-        held = db.execute("SELECT state,retry_at,permission_reported_at FROM wake_dispatch").fetchall()
-        assert held == [("needs_permission", 1900.0, None)]
+            assert (after[table] if table != "wake_dispatch" else [row[:-1] for row in after[table]]) == rows
+        # A hook hold open at the upgrade keeps its prompt, dated from when the hold started.
+        facts = db.execute("SELECT agent,generation,permission_reported_at FROM wake_dispatch ORDER BY agent,generation")
+        assert facts.fetchall() == [(_AGENT, 1, 100.0), ("wake-deferred", 1, None), ("wake-other", 1, None),
+                                    ("wake-other", 2, 0.0), ("wake-queued", 1, None), ("wake-sent", 1, None),
+                                    ("wake-third", 1, None)]
         store_migrate.initialize(db, path, 102)  # A second run is a no-op.
         assert _rows(db) == after
         assert db.execute("PRAGMA user_version").fetchone() == (18,)
@@ -303,6 +526,35 @@ def test_a_skipped_column_fails_the_upgrade_and_leaves_version_17_retryable(tmp_
         store_migrate.initialize(db, path, 102)
         assert db.execute("PRAGMA user_version").fetchone() == (18,)
         assert _column(db) == [("permission_reported_at", "REAL", 0, None, 0)]
+
+
+def test_a_failed_backfill_leaves_version_17_retryable(tmp_path: Path) -> None:
+    path = tmp_path / "backfill.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        _archive(db, path)
+        rows, schema = _rows(db), db.execute(_LAYOUT).fetchall()
+        db.set_authorizer(lambda op, table, column, *_: sqlite3.SQLITE_IGNORE
+                          if (op, table, column) == (sqlite3.SQLITE_UPDATE, "wake_dispatch", "permission_reported_at")
+                          else sqlite3.SQLITE_OK)
+        with pytest.raises(MigrationFailed):
+            store_migrate.initialize(db, path, 101)
+    with closing(sqlite3.connect(path)) as db:
+        # The column and the backfill commit together or not at all.
+        assert db.execute("PRAGMA user_version").fetchone() == (17,)
+        assert (db.execute(_LAYOUT).fetchall(), _rows(db)) == (schema, rows)
+        store_migrate.initialize(db, path, 102)
+        assert db.execute("SELECT permission_reported_at FROM wake_dispatch WHERE agent=?", (_AGENT,)).fetchone() == (100.0,)
+
+
+def test_an_older_binary_refuses_a_version_18_board(tmp_path: Path) -> None:
+    path = tmp_path / "newer.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        store_migrate.initialize(db, path, 100)
+    with closing(sqlite3.connect(path)) as db, patch.object(store_migrate, "SCHEMA_VERSION", 17), \
+            patch.object(store_migrate, "SCHEMA", store_schema.SCHEMA_V17):
+        with pytest.raises(SchemaNew):
+            store_migrate.initialize(db, path, 101)
+        assert db.execute("PRAGMA user_version").fetchone() == (18,)
 
 
 def test_a_current_board_missing_the_column_is_refused(tmp_path: Path) -> None:

@@ -206,6 +206,16 @@ def _cancel(db: sqlite3.Connection, key: BindingKey, state: str) -> None:
     )
 
 
+def _end(db: sqlite3.Connection, key: BindingKey, state: str) -> None:
+    """Close the dispatch row of a binding that has ended as ``expired`` or ``revoked``."""
+    # An ended binding keeps no reported prompt: no clear can reach it any more.
+    db.execute(
+        """UPDATE wake_dispatch SET state=?,retry_at=NULL,lease_until=NULL,permission_reported_at=NULL
+           WHERE agent=? AND generation=?""",
+        (state, key.agent, key.generation),
+    )
+
+
 def begin(
     db: sqlite3.Connection, key: BindingKey, now: float, *, listener_live: bool = False, through: int | None = None,
 ) -> Dispatch | None:
@@ -216,7 +226,7 @@ def begin(
     target = _target(db, key)
     invalid = _invalid_state(target, key, now)
     if invalid is not None:
-        _cancel(db, key, invalid)
+        _end(db, key, invalid)
         return None
     if target is None:
         return None
@@ -343,7 +353,7 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     target = _target(db, key)
     invalid = _invalid_state(target, key, now)
     if invalid is not None:
-        _cancel(db, key, invalid)
+        _end(db, key, invalid)
         return True
     received = row["received_event_id"] or 0
     failures = row["attempt_count"]
@@ -393,13 +403,29 @@ _HOLDABLE = "('idle','queued','dispatching','sent','uncertain','deferred','faile
 _UNSEEN = "coalesce(newest_event_id,0)>max(coalesce(notified_event_id,0),coalesce(received_event_id,0))"
 _RELEASE = f"""UPDATE wake_dispatch SET state=CASE WHEN {_UNSEEN} THEN 'queued' ELSE 'idle' END,
                retry_at=CASE WHEN {_UNSEEN} THEN ? END,attempt_count=0 WHERE state='needs_permission' AND """
+# Stored event kinds a chat writes only by running a board command itself. A slot runner writes slot
+# events under the agent's name from the background, and the system writes stale, lost and nudge events;
+# none of those shows the chat left its prompt. A kind not listed here keeps the hold and the prompt,
+# which is the safe side: a missed clear only delays reminders until the bound or the next act. A test
+# reads every kind the source writes and fails until each new one is placed here or ruled out.
+CHAT_EVENT_KINDS = (
+    "post", "question.ask", "question.answer", "decision.ask", "decision.answer",
+    "task.create", "task.assign", "task.move", "task.cancel", "task.done", "task.own", "task.grant",
+    "task.parked", "task.promoted", "team.member", "lead.replaced", "team.replaced",
+    "pickup", "claim", "claim.reclaimed", "claim.taken_over",
+    "review.request", "review.pool", "review.accept", "verdict", "pr.opened",
+    "doc.create", "doc.update", "doc.restore", "doc.comment", "doc.resolve", "doc.review.request", "doc.review.verdict",
+)
+# The kinds are the fixed allow-list above, so building this statement takes no outside text.
+_CHAT_AUTHORS = (
+    "agent IN (SELECT author FROM events WHERE id IN (SELECT value FROM json_each(?)) AND author IS NOT NULL"
+    f" AND type IN ({','.join(repr(kind) for kind in CHAT_EVENT_KINDS)}))"
+)
 # A sign that the chat left its prompt forgets the reported prompt in any delivery state. The
 # hold's own lapse never does, so the owner still sees a prompt that was reported and never cleared.
 _FORGET = "UPDATE wake_dispatch SET permission_reported_at=NULL WHERE permission_reported_at IS NOT NULL AND "
 PROMPT_CLEAR_BY_KEY = _FORGET + "agent=? AND generation=?"
-PROMPT_CLEAR_BY_AUTHOR = _FORGET + (
-    "agent IN (SELECT author FROM events WHERE id IN (SELECT value FROM json_each(?)) AND author IS NOT NULL)"
-)
+PROMPT_CLEAR_BY_AUTHOR = _FORGET + _CHAT_AUTHORS
 
 
 def hold_for_permission(db: sqlite3.Connection, key: BindingKey, now: float) -> bool:
@@ -451,13 +477,11 @@ def release_expired_holds(db: sqlite3.Connection, now: float) -> None:
 
 
 def _release_writers(db: sqlite3.Connection, event_ids: Sequence[int], now: float) -> bool:
-    # A board write by the held agent shows its chat is acting again. Only a hook hold carries a
+    # A board command run by the held agent's chat shows it is acting again. Only a hook hold carries a
     # deadline; a hold the transport itself reported (no deadline) waits for the bound read instead.
     written = json.dumps(sorted(event_ids))
     released = db.execute(
-        _RELEASE + """retry_at IS NOT NULL
-              AND agent IN (SELECT author FROM events WHERE id IN (SELECT value FROM json_each(?)) AND author IS NOT NULL)
-            RETURNING agent,generation""",
+        _RELEASE + "retry_at IS NOT NULL AND " + _CHAT_AUTHORS + " RETURNING agent,generation",
         (now + COALESCE_SECONDS, written),
     ).fetchall()
     db.execute(PROMPT_CLEAR_BY_AUTHOR, (written,))
@@ -619,7 +643,7 @@ def expire_bindings(db: sqlite3.Connection, now: float) -> int:
     ended = db.execute(_EXPIRING_BINDINGS, (now, READY_CAPACITY)).fetchall()
     for row in ended:
         key = BindingKey(row["agent"], row["generation"])
-        _cancel(db, key, row["terminal_state"])
+        _end(db, key, row["terminal_state"])
         db.execute(
             """UPDATE wake_dispatch_attempts SET state='uncertain',at=?
                WHERE agent=? AND generation=? AND state='dispatching'""",

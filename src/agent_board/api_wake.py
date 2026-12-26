@@ -53,6 +53,37 @@ def _delivery_label(
     return label
 
 
+def _delivery_view(db: sqlite3.Connection, target: str, now: float) -> dict[str, object] | None:
+    """Read one agent's binding and delivery fields for ``wake show``; None when it was never bound.
+
+    Recovery statuses, the budget hold and the reported prompt describe a live binding only, so they
+    are read only while the dispatcher's own check says the generation is current.
+    """
+    status = db.execute(
+        """SELECT w.state,w.generation,w.expires_at,w.channel,w.method,d.newest_event_id,d.state AS delivery,d.sent_at,d.received_at,
+                  d.permission_reported_at
+           FROM wake_targets w LEFT JOIN wake_dispatch d USING(agent,generation)
+           WHERE w.agent=? AND (w.repo_id IS NOT NULL OR w.generation_floor>0)""", (target,),
+    ).fetchone()
+    if status is None:
+        return None
+    current = bool(status["generation"]) and store_wake_dispatch.binding(
+        db, store_wake_dispatch.BindingKey(target, status["generation"]), now) is not None
+    recovery_status = None
+    if current:
+        recovery_status = recovery.status(db, target, status["generation"], status["channel"], status["method"],
+                                          status["newest_event_id"] or 0, now)
+        if (recovery_status is None and status["delivery"] in ("queued", "deferred", "sent", "uncertain")
+                and budget.available_at(db, target, now) > now):
+            recovery_status = "budget held"
+    label = _delivery_label(status["delivery"], recovery_status, now, sent_at=status["sent_at"],
+                            received_at=status["received_at"],
+                            reported_at=status["permission_reported_at"] if current else None)
+    return {"binding_state": binding_status(status["state"], status["generation"], status["expires_at"], now),
+            "delivery_state": label, "sent_at": status["sent_at"], "received_at": status["received_at"],
+            "expires_at": status["expires_at"]}
+
+
 def _target(values: dict[str, object], actor: str) -> str:
     value = values.get("agent", actor)
     if not isinstance(value, str):
@@ -92,32 +123,7 @@ def dispatch(
                 view["wake"] = "unavailable"
             if view["wake"] == "pending":
                 view.update(approval_route(db))
-            status = db.execute(
-                """SELECT w.state,w.generation,w.expires_at,w.channel,w.method,d.newest_event_id,d.state AS delivery,d.sent_at,d.received_at,
-                          d.permission_reported_at
-                   FROM wake_targets w LEFT JOIN wake_dispatch d USING(agent,generation)
-                   WHERE w.agent=? AND (w.repo_id IS NOT NULL OR w.generation_floor>0)""", (target,),
-            ).fetchone()
-            recovery_status = (
-                recovery.status(
-                    db,
-                    target,
-                    status["generation"],
-                    status["channel"],
-                    status["method"],
-                    status["newest_event_id"] or 0,
-                    now,
-                )
-                if status is not None and status["generation"] and status["delivery"] not in ("revoked", "expired")
-                else None
-            )
-            if (
-                recovery_status is None
-                and status is not None
-                and status["delivery"] in ("queued", "deferred", "sent", "uncertain")
-                and budget.available_at(db, target, now) > now
-            ):
-                recovery_status = "budget held"
+            delivery = _delivery_view(db, target, now)
             pauses = db.execute(
                 """SELECT p.thread_id,p.agent_low,p.agent_high,p.paused_at FROM wake_dispatch_pauses p
                    JOIN tasks t ON t.id=p.thread_id
@@ -125,13 +131,7 @@ def dispatch(
                    WHERE p.paused_at IS NOT NULL AND ? IN (p.agent_low,p.agent_high)
                    ORDER BY p.paused_at,p.thread_id,p.agent_low,p.agent_high LIMIT 50""", (target, target),
             ).fetchall()
-        reply: dict[str, object] = dict(view)
-        if status is not None:
-            label = _delivery_label(status["delivery"], recovery_status, now, sent_at=status["sent_at"],
-                                    received_at=status["received_at"], reported_at=status["permission_reported_at"])
-            reply.update(binding_state=binding_status(status["state"], status["generation"], status["expires_at"], now),
-                         delivery_state=label, sent_at=status["sent_at"], received_at=status["received_at"],
-                         expires_at=status["expires_at"])
+        reply: dict[str, object] = {**view, **(delivery or {})}
         if pauses:
             reply["pauses"] = [{"task": f"T{p[0]}", "first": p[1], "second": p[2], "since": p[3]} for p in pauses]
         return reply, None

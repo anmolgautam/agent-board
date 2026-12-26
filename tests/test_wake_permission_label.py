@@ -2,7 +2,8 @@
 
 import pytest
 
-from agent_board import api_wake, store_wake_budget, store_wake_dispatch as dispatch
+from agent_board import api_wake, store_wake, store_wake_budget, store_wake_controls as controls
+from agent_board import store_wake_dispatch as dispatch
 from agent_board import store_wake_permission as permission
 from agent_board.wake_channel_registry import ChannelRegistry
 from _wake_recovery import _RECOVERY_THREAD, RecoveryBoard, WAKE_RECOVERY_POLICY as POLICY, wake_recovery as wake_recovery
@@ -11,14 +12,18 @@ _OPEN = " (permission prompt open)"
 _HOLD = dispatch.PERMISSION_HOLD_SECONDS
 
 
-def _label(board: RecoveryBoard) -> str | None:
-    """Read the exact delivery label the CLI, MCP and web clients receive."""
+def _view(board: RecoveryBoard) -> dict[str, object]:
+    """Read the exact wake view the CLI, MCP and web clients receive."""
     channels = ChannelRegistry(clock=board.clock.now)
     channels.register(board.window.name, board.window.handle, _RECOVERY_THREAD, _RECOVERY_THREAD, capacity=1)
     view, _ = api_wake.dispatch(
         board.store, board.window.name, board.window.handle, "GET", "/wake", {}, wake_available=True, channels=channels,
     )
-    state = view.get("delivery_state")
+    return view
+
+
+def _label(board: RecoveryBoard) -> str | None:
+    state = _view(board).get("delivery_state")
     assert state is None or isinstance(state, str)
     return state
 
@@ -164,6 +169,48 @@ def test_a_bound_read_after_the_lapse_drops_the_suffix(wake_recovery: RecoveryBo
     assert _label(board).endswith(_OPEN)
     board.pending_read()
     assert not _label(board).endswith(_OPEN)
+
+
+def _end(board: RecoveryBoard, how: str) -> None:
+    if how == "rotation":
+        with board.store._write():
+            # Fixture-only: an approved binding, which a replaced window stales.
+            board.store._db.execute("UPDATE wake_targets SET approved_by=? WHERE agent=?", (board.sender, board.window.name))
+        board.window = board.store.resume(board.window, "claude")
+    elif how == "lease lapse":
+        board.clock.advance(store_wake.BINDING_LEASE_SECONDS + 1)
+    else:
+        with board.store._write() as now:
+            controls.disable(board.store._db, board.window.name, board.window.name, now)
+
+
+@pytest.mark.parametrize("how,binding", [("rotation", "expired"), ("lease lapse", "expired"), ("revoke", "revoked")])
+def test_an_ended_binding_never_names_a_prompt_or_a_stall(wake_recovery: RecoveryBoard, how: str, binding: str) -> None:
+    board = wake_recovery
+    board.read_initial(1)
+    _report(board)
+    board.questions(1)
+    board.send_outcome = "failed"  # Settled failures leave a row that the binding's end does not close.
+    board.tick(_HOLD)
+    for _ in range(POLICY.stall_after // 60):
+        board.tick(60)
+    with board.store._read():
+        assert board.store._db.execute("SELECT state FROM wake_dispatch").fetchone()[0] == "failed"
+    assert _label(board) == "stalled" + _OPEN
+    _end(board, how)
+    for _ in range(3):
+        view = _view(board)
+        assert (view["binding_state"], view["delivery_state"]) == (binding, "failed")
+        board.clock.advance(POLICY.stall_after)
+    board.send_outcome = "sent"
+    with board.store._write():
+        # Fixture-only: the replacement window's own binding, as a fresh setup and approval would leave it.
+        board.store._db.execute("UPDATE wake_targets SET session_handle=? WHERE agent=?", (board.window.handle, board.window.name))
+    board.bind(2)
+    board.questions(1)
+    board.tick(dispatch.COALESCE_SECONDS)
+    label = _label(board)  # The next binding starts without the old prompt.
+    assert label is not None and not label.endswith(_OPEN)
 
 
 def test_a_lapsed_hold_moves_the_schedule_end_onto_the_stall_alarm(tmp_path) -> None:

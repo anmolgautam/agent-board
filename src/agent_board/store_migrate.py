@@ -547,6 +547,17 @@ def _verify_v18_schema(db: sqlite3.Connection) -> None:
 def _v17_to_v18(db: sqlite3.Connection, now: float) -> None:
     _statements(db, V18_COLUMNS)
     _verify_v18_schema(db)
+    # A hook hold open at the upgrade keeps its prompt. Its deadline is the last report plus the hold
+    # length, frozen here at the v18 value of 1800 seconds so this step never changes later.
+    db.execute(
+        """UPDATE wake_dispatch SET permission_reported_at=max(0.0,retry_at-1800.0)
+           WHERE state='needs_permission' AND retry_at IS NOT NULL"""
+    )
+    if db.execute(
+        """SELECT 1 FROM wake_dispatch WHERE state='needs_permission' AND retry_at IS NOT NULL
+           AND permission_reported_at IS NULL LIMIT 1"""
+    ).fetchone():
+        raise MigrationFailed(stage="v18_backfill")
 
 
 _STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11,
