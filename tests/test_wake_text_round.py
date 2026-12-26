@@ -136,6 +136,17 @@ def test_claude_enable_on_a_disconnected_binding_says_to_run_channel_setup_again
     assert calls == [("POST", "/wake/enable"), ("GET", "/wake")]
 
 
+@pytest.mark.parametrize("state", ["pending", "approved", "verified"])
+def test_enable_and_wake_show_name_the_same_step_for_a_disconnected_channel(board, cli_runner, state):
+    _seed(board, state=state)
+    shown = cli_runner.ok(REVIEWER, "wake", "show")
+    refused = cli_runner.call(REVIEWER, "wake", "enable", "--claude-channel", _BINDING)
+    step = "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board."
+    assert step in shown
+    assert refused.returncode == 3 and refused.stderr == f"invalid_transition {step}\n"
+    assert _BINDING not in shown + refused.stderr
+
+
 @pytest.mark.parametrize(("args", "wake", "reads"), [
     (["--claude-channel", BINDING], {"agent": "claude-reviewer", "parent_route": "on"}, 1),
     (["--claude-channel", BINDING], Busy(), 1),

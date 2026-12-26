@@ -19,6 +19,8 @@ CHANNEL_NOT_CONNECTED = (
 class _ChannelNotConnected(InvalidTransition):
     """A terminal-channel enable refused while parent routing is off: the binding's connector is not live."""
 
+    hint = CHANNEL_NOT_CONNECTED
+
 
 _UNAVAILABLE_WAKE = {
     "terminal_channel_required": "Start this agent in Claude Code in a terminal with the board channel to wake it.",
@@ -26,6 +28,12 @@ _UNAVAILABLE_WAKE = {
     "unsupported_tool": "This tool cannot be woken while idle yet.",
     "codex_unavailable": "Codex wake is off on this machine. See board wake show.",
 }
+
+
+class _ChannelDisconnected(_ChannelNotConnected):
+    """The saved binding still stands and only its connector dropped, so the step is the one wake show names."""
+
+    hint = _UNAVAILABLE_WAKE["channel_disconnected"]
 
 
 def _line(text: object) -> str:
@@ -195,11 +203,13 @@ def _enable(client: Client, field: str, binding: str) -> dict[str, object]:
         if field != "claude_channel":
             raise
         try:
-            route = client.request("GET", "/wake").get("parent_route")
+            wake = client.request("GET", "/wake")
         except BoardError:
             raise error from None
-        if route == "on":
+        if wake.get("parent_route") == "on":
             raise
+        if wake.get("unavailable_reason") == "channel_disconnected":
+            raise _ChannelDisconnected(**error.details) from error
         raise _ChannelNotConnected(**error.details) from error
 
 
@@ -217,7 +227,7 @@ def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
     if error.code == "not_found":
         return "If the board predates W2, ask the lead to restart it on the current version."
     if isinstance(error, _ChannelNotConnected):
-        return CHANNEL_NOT_CONNECTED
+        return error.hint
     if error.code == "invalid_transition":
         if args.action == "enable":
             return "Turn parent routing off first (board wake parent-route off)"
