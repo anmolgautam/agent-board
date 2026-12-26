@@ -139,7 +139,12 @@ def test_ambiguous_approve_points_to_actor_with_access(command):
 def test_full_uuid_is_never_printed_from_invalid_show_response(command, args):
     result = {"agent": AGENT, "wake": "verified", "thread": UUID, "handshake": None, "parent_route": None}
     status, output, _ = command(args, result)
-    assert (status, output.out, output.err) == (3, "", "invalid_response Check the board server.\n")
+    line = "invalid_response Check the board server."
+    assert (status, output.out) == (3, "")
+    if "--json" in args:
+        assert json.loads(output.err) == {"error": "invalid_response", "reason": None, "message": line}
+    else:
+        assert output.err == line + "\n"
     assert UUID not in output.err
 
 
@@ -167,7 +172,12 @@ def test_submission_values_are_redacted_in_json(command, args, token, reply):
 def test_approve_does_not_report_an_unapproved_binding_as_approved(command, args):
     result = {"agent": AGENT, "state": "pending", "handshake": None}
     status, output, _ = command(args, result)
-    assert (status, output.out, output.err) == (3, "", "invalid_response Check the board server.\n")
+    line = "invalid_response Check the board server."
+    assert (status, output.out) == (3, "")
+    if "--json" in args:
+        assert json.loads(output.err) == {"error": "invalid_response", "reason": None, "message": line}
+    else:
+        assert output.err == line + "\n"
 
 
 def test_unknown_pickup_kind_keeps_wait_entries_available(command):
