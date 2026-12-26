@@ -54,7 +54,8 @@ The message says what to do. The common ones:
 | `cause_reused` | Repeat the original arguments, or use a new `--cause` event. |
 | `no_route`, `not_in_team`, `lead_cannot_build` | Nobody holds that role or the agent is in the wrong team. Ask the lead. |
 | `busy` (no reason) | Retry once after a few seconds. |
-| `busy` with reason `deadline_exceeded` (MCP tool call) | The board did not answer in time. Retry a read. A write may have been applied: check before repeating it; repeating with the same operation key or cause is safe. |
+| `busy` with reason `deadline_exceeded` (MCP tool call) | The board did not answer in time. Retry a read. A write may have been applied: check before repeating it; repeating with the same operation key or cause is safe, unless a `connection_unknown` refusal came in between (next row). |
+| `invalid_input` with reason `connection_unknown` (MCP tool call) | The connection had expired, usually after an hour idle; the next call opens a new one. A write with your own operation key was not run by this call, and the board no longer links that key to calls made before the refusal. If the write may repeat an earlier call, check with a read before sending it again. |
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
 | `identity_conflict` (`pinned`) | This agent's chat is being woken. In that chat, keep using its selector. From another window: for a Claude terminal, close it and retry after about a minute (this ends its wake); for a Codex chat, ask the channel lead to run `board wake disable NAME`, then retry. |
