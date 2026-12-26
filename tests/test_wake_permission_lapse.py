@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_board import api_wake, store_migrate, store_schema, store_wake, store_wake_dispatch as dispatch
+from agent_board import api_wake, store_migrate, store_schema, store_slots, store_wake, store_wake_dispatch as dispatch
 from agent_board import store_wake_permission as permission
 from agent_board.clock import FakeClock
 from agent_board.errors import MigrationFailed
@@ -139,9 +139,9 @@ def test_a_stop_clear_forgets_the_prompt_during_the_hold(board):
         assert _reported(db) is None
 
 
-def _write(db: sqlite3.Connection, clock: FakeClock, event: int, author: str | None) -> None:
-    db.execute("INSERT INTO events(id,thread_id,type,author,state,created_at,data) VALUES (?,1,'post',?,'',?,'{}')",
-               (event, author, clock.now()))
+def _write(db: sqlite3.Connection, clock: FakeClock, event: int, author: str | None, kind: str = "post") -> None:
+    db.execute("INSERT INTO events(id,thread_id,type,author,state,created_at,data) VALUES (?,1,?,?,'',?,'{}')",
+               (event, kind, author, clock.now()))
     dispatch.project_events(db, [event], clock.now(), lambda *_a, **_k: [])
 
 
@@ -156,6 +156,27 @@ def test_a_board_write_by_the_agent_forgets_the_prompt_after_the_lapse(board):
         _write(db, clock, 22, _AGENT)
         assert _reported(db) is None
         assert _state(db) == "queued"
+
+
+@pytest.mark.parametrize("kind", ["slot.take", "slot.release", "slot.expire", "claim.stale", "pickup.nudge", "future.kind"])
+def test_a_runner_or_system_event_by_the_agent_keeps_the_hold_and_the_prompt(board, kind):
+    db, clock = board
+    with db:
+        assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        _write(db, clock, 30, _AGENT, kind)
+        assert (_state(db), _reported(db)) == ("needs_permission", clock.now())
+        _lapse(db, clock)
+        _write(db, clock, 31, _AGENT, kind)
+        assert _reported(db) is not None
+
+
+@pytest.mark.parametrize("kind", ["post", "claim", "question.answer", "task.done", "review.request", "verdict"])
+def test_an_act_by_the_chat_releases_the_hold_and_forgets_the_prompt(board, kind):
+    db, clock = board
+    with db:
+        assert permission.report(db, _AGENT, _HANDLE, _BINDING, clock.now())
+        _write(db, clock, 30, _AGENT, kind)
+        assert (_state(db), _reported(db)) == ("idle", None)
 
 
 def _channel_register(board: RecoveryBoard, channels: ChannelRegistry, instance: str):
@@ -204,6 +225,22 @@ def test_a_bound_pending_read_forgets_the_prompt_after_the_lapse(wake_recovery: 
     _board_lapse(board)
     board.pending_read()
     assert _board_reported(board) is None
+
+
+def test_a_background_slot_run_keeps_the_hold_and_the_prompt(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    board.read_initial(1)
+    _board_report(board)
+    store_slots.take(board.store, board.window.name, "suite", wait=0)
+    store_slots.release(board.store, board.window.name, "suite")
+    assert board.delivery_state() == "needs_permission"
+    board.questions(1)
+    board.tick(_HOLD)
+    reported = _board_reported(board)
+    assert reported is not None
+    store_slots.take(board.store, board.window.name, "suite", wait=0)
+    store_slots.release(board.store, board.window.name, "suite")
+    assert _board_reported(board) == reported
 
 
 def test_an_ending_binding_forgets_the_reported_prompt(wake_recovery: RecoveryBoard) -> None:
