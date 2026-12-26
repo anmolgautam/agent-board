@@ -10,11 +10,12 @@ import selectors
 import signal
 import stat
 from threading import Lock, Thread, current_thread, main_thread
+from time import monotonic
 from typing import BinaryIO, Never
 
 from . import mcp_tools
 from .errors import BoardError, IdentityConflict, error_reason
-from .mcp_context import CodexToolCall, ToolContext
+from .mcp_context import CodexToolCall, ToolContext, call_deadline, tool_call_seconds
 from .wake_claude import _MAX_FRAME_BYTES, _PROTOCOLS
 
 _MAX_OUTPUT_BYTES = 256 * 1024
@@ -34,6 +35,8 @@ class _Request:
     method: str
     params: object = field(repr=False)
     codex_call: CodexToolCall | IdentityConflict | None = field(default=None, repr=False)
+    # Accepted from stdin: a tool call's deadline counts its time in the queue.
+    received: float = field(default_factory=monotonic, repr=False)
 
 
 def _error(code: int, message: str, request_id: int | str | None = None, *, reason: str | None = None) -> dict[str, object]:
@@ -84,8 +87,9 @@ def _dispatch(request: _Request, context: ToolContext | None) -> dict[str, objec
     # Count the encoded ID and newline before the tool cuts a page.
     envelope_size = len(_encode({"id": request_id, "result": {}})) - len(b"{}")
     codex_call = _pin_request(request, context).codex_call
-    result = mcp_tools.call_tool(context, name, arguments, budget=_MAX_OUTPUT_BYTES - envelope_size,
-                                 codex_call=codex_call)
+    with call_deadline(request.received + tool_call_seconds(name)):
+        result = mcp_tools.call_tool(context, name, arguments, budget=_MAX_OUTPUT_BYTES - envelope_size,
+                                     codex_call=codex_call)
     return {"id": request_id, "result": result}
 
 
