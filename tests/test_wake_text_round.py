@@ -1,13 +1,14 @@
-"""Wake texts a woken Claude chat reads, and the connector on a replaced session."""
+"""Wake texts a woken Claude chat reads: stale-claim route, reclaim warning, enable hint, replaced session."""
 
 import json
+import sys
 from threading import Event, Thread
 
 import pytest
 
-from agent_board import wake_claude
+from agent_board import cli, wake_claude
 from agent_board.client import Client
-from agent_board.errors import Busy, SessionReplaced
+from agent_board.errors import Busy, InvalidTransition, SessionReplaced
 from agent_board.paths import Paths
 from conftest import REVIEWER
 from helpers_server import http_board  # noqa: F401
@@ -15,6 +16,108 @@ from test_cli import cli as cli_runner  # noqa: F401
 from test_wake_claude import BINDING, FAKE_SESSION, SELECTOR
 from agent_board.wake_channel_registry import LEASE_SECONDS, ChannelNotice
 from test_wake_join_claude import _BINDING, _INSTANCE, _reviewer_task, _seed, _session, board  # noqa: F401
+
+STALE = {"id": "e-7", "task_id": "T3", "subject": "T3", "type": "state.stale", "author": "system",
+         "data": {"claim_id": "c-3"}, "delivery": "action"}
+OLD_STALE_LINE = "e-7 clear: board task claim T3 from your worktree; if refused, post once and wait for the lead"
+LEAD_ROUTE_LINE = ('e-7 clear: board post T3 "..." --cause e-7 once to ask the lead to run board task assign T3 '
+                   "--builder claude-reviewer --restart, then wait for its notice; "
+                   "recovering the claim yourself ends this terminal's wake")
+READY_CLAUDE = {"agent": "claude-reviewer", "method": "claude_channel", "wake": "verified", "binding_state": "ready"}
+
+
+def _run(monkeypatch, capsys, args, replies):
+    """Run the CLI in process against canned replies; return status, output and the requests made."""
+    calls = []
+
+    def request(self, method, path, **fields):
+        calls.append((method, path))
+        reply = replies[(method, path)]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(Paths, "read_session", lambda *_: FAKE_SESSION)
+    monkeypatch.setattr(Client, "request", request)
+    monkeypatch.setattr(sys, "argv", ["board", "--as", SELECTOR, *args])
+    status = cli.main()
+    return status, capsys.readouterr(), calls
+
+
+# --- Stale duty on the pending page -----------------------------------------------------------------
+
+
+def test_pending_names_the_lead_route_for_a_chat_with_a_ready_claude_binding(monkeypatch, capsys):
+    replies = {("GET", "/pending"): {"entries": [STALE]}, ("GET", "/wake"): READY_CLAUDE}
+    status, output, calls = _run(monkeypatch, capsys, ["pending"], replies)
+    assert status == 0 and LEAD_ROUTE_LINE in output.out.splitlines()
+    assert calls == [("GET", "/pending"), ("GET", "/wake")]
+
+
+def test_pending_json_carries_the_same_lead_route(monkeypatch, capsys):
+    replies = {("GET", "/pending"): {"entries": [STALE]}, ("GET", "/wake"): READY_CLAUDE}
+    status, output, _ = _run(monkeypatch, capsys, ["--json", "pending"], replies)
+    assert status == 0
+    assert json.loads(output.out)["entries"][0]["clear"] == LEAD_ROUTE_LINE.removeprefix("e-7 clear: ")
+
+
+@pytest.mark.parametrize("wake", [
+    {"agent": "claude-reviewer", "wake": "verified", "binding_state": "ready"},  # a Codex or other binding
+    {**READY_CLAUDE, "binding_state": "expired"},
+    {**READY_CLAUDE, "binding_state": "awaiting_verification"},
+    {**READY_CLAUDE, "agent": "Not A Name; rm"},
+    {"agent": "claude-reviewer", "wake": None},
+    {key: value for key, value in READY_CLAUDE.items() if key != "agent"},
+    Busy(),
+])
+def test_pending_keeps_the_stale_line_for_every_other_caller(monkeypatch, capsys, wake):
+    replies = {("GET", "/pending"): {"entries": [STALE]}, ("GET", "/wake"): wake}
+    status, output, _ = _run(monkeypatch, capsys, ["pending"], replies)
+    assert status == 0 and OLD_STALE_LINE in output.out.splitlines()
+
+
+def test_pending_without_a_stale_duty_makes_no_extra_read(monkeypatch, capsys):
+    question = {**STALE, "type": "question.ask", "data": {"question_id": "Q-2"}}
+    status, output, calls = _run(monkeypatch, capsys, ["pending"], {("GET", "/pending"): {"entries": [question]}})
+    assert status == 0 and 'e-7 clear: board answer Q-2 "..."' in output.out.splitlines()
+    assert calls == [("GET", "/pending")]
+
+
+def test_other_renderers_keep_the_stale_line():
+    from agent_board import cli_wait
+
+    text, _ = cli_wait.render({"entries": [dict(STALE)]})
+    assert OLD_STALE_LINE in text.splitlines()
+
+
+# --- Enable hint ------------------------------------------------------------------------------------
+
+
+def test_claude_enable_on_a_disconnected_binding_says_to_run_channel_setup_again(monkeypatch, capsys):
+    replies = {("POST", "/wake/enable"): InvalidTransition(),
+               ("GET", "/wake"): {"agent": "claude-reviewer", "parent_route": "off", "wake": "stale"}}
+    status, output, calls = _run(monkeypatch, capsys, ["wake", "enable", "--claude-channel", BINDING], replies)
+    assert status == 3 and output.out == ""
+    assert output.err == (
+        "invalid_transition This selector's terminal channel is not connected for that binding. "
+        "Run board wake channel-setup with your current selector, launch Claude with the new line, "
+        "then run the enable command it prints.\n"
+    )
+    assert "parent-route" not in output.err and BINDING not in output.err
+    assert calls == [("POST", "/wake/enable"), ("GET", "/wake")]
+
+
+@pytest.mark.parametrize(("args", "wake", "reads"), [
+    (["--claude-channel", BINDING], {"agent": "claude-reviewer", "parent_route": "on"}, 1),
+    (["--claude-channel", BINDING], Busy(), 1),
+    (["--codex-thread", BINDING], None, 0),
+])
+def test_enable_keeps_the_parent_route_hint_only_when_it_may_apply(monkeypatch, capsys, args, wake, reads):
+    replies = {("POST", "/wake/enable"): InvalidTransition(), ("GET", "/wake"): wake}
+    status, output, calls = _run(monkeypatch, capsys, ["wake", "enable", *args], replies)
+    assert status == 3
+    assert output.err == "invalid_transition Turn parent routing off first (board wake parent-route off)\n"
+    assert len(calls) == 1 + reads
 
 
 # --- Connector on a replaced session ------------------------------------------------------------------
@@ -115,3 +218,49 @@ def test_connector_on_a_rotated_session_stops_and_its_lease_lapses(board, cli_ru
         assert not board.registry.holds(REVIEWER, old.handle)
     finally:
         stop.set()
+
+
+# --- Reclaim warning ----------------------------------------------------------------------------------
+
+
+def _stale_claim(board, cli_runner):
+    task = _reviewer_task(board.http)
+    cli_runner.data(REVIEWER, "task", "claim", task, "--worktree", ".")
+    board.http.clock.advance(601)
+    return task
+
+
+def test_reclaim_by_task_claim_warns_that_it_ended_this_terminals_wake(board, cli_runner):
+    task = _stale_claim(board, cli_runner)
+    _seed(board)
+    result = cli_runner.call(REVIEWER, "task", "claim", task)
+    assert result.returncode == 0, result.stderr
+    out = result.stdout.splitlines()
+    assert out[0].startswith(f"reclaimed {task} ") and out[1].startswith(f"board --as {REVIEWER}@")
+    assert (f"Warning: Wake has ended for this terminal. To restore it, run {out[1]} wake channel-setup, "
+            "launch Claude with the new line, and get the lead's approval for its enable command.") in result.stderr
+    assert _BINDING not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("state", [None, "off"])
+def test_reclaim_without_a_live_claude_binding_prints_no_wake_warning(board, cli_runner, state):
+    task = _stale_claim(board, cli_runner)
+    if state is not None:
+        _seed(board, state=state)
+    result = cli_runner.call(REVIEWER, "task", "claim", task)
+    assert result.returncode == 0, result.stderr
+    assert "wake" not in result.stderr
+
+
+# --- Sentinels ---------------------------------------------------------------------------------------
+
+
+def test_new_texts_carry_no_secret_binding_or_path():
+    from agent_board import cli_claim, cli_pickup
+
+    instructions = wake_claude._initialize({"protocolVersion": "2025-11-25"}, SELECTOR)["instructions"]
+    texts = (instructions, LEAD_ROUTE_LINE, cli_claim.wake_ended_warning(f"board --as {SELECTOR}"),
+             cli_pickup.CHANNEL_NOT_CONNECTED)
+    for value in texts:
+        assert FAKE_SESSION.secret not in value and BINDING not in value
+        assert "/" not in value.replace("e-N", ""), "no path of any user may appear"
