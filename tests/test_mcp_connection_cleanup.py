@@ -562,6 +562,15 @@ def test_a_write_with_a_key_made_in_this_call_resends_once_under_the_same_key(re
     assert (refusing.opens, refusing.sent) == (2, [key, key])
 
 
+def test_a_key_other_than_the_made_one_is_not_resent_while_a_mark_is_set(refusing: _RefusingBoard) -> None:
+    adapter = StdioClient(Paths())
+    made = _context(adapter).operation_key({})
+    other = made.partition(":")[0] + ":agent-key-1"
+    with pytest.raises(InvalidInput):
+        adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=other)
+    assert refusing.sent == [other]
+
+
 @pytest.mark.parametrize("first", ["same_key", "keyless"])
 def test_a_made_key_mark_never_outlives_the_next_request(refusing: _RefusingBoard, first: str) -> None:
     adapter = StdioClient(Paths())
