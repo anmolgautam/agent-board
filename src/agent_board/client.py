@@ -36,13 +36,15 @@ from .store_identity import Session
 from .store_signoff import blocking_reviewer
 
 if TYPE_CHECKING:
-    from _typeshed import ReadableBuffer, SupportsRead
+    from _typeshed import ReadableBuffer, SupportsRead, WriteableBuffer
 
     type _HttpBody = SupportsRead[bytes] | Iterable[ReadableBuffer] | ReadableBuffer
 
 _RETRY_DELAYS = (0.05, 0.1)
 _MAX_WAIT_RETRY_SECONDS = 5
 _check_build: ContextVar[bool | None] = ContextVar("check_build", default=None)
+# Set by whole_deadline: bounds each request on this thread down to every socket send and receive.
+_whole_deadline: ContextVar[float | None] = ContextVar("whole_deadline", default=None)
 _MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _TAKEOVER = re.compile(r"/tasks/T[1-9][0-9]*/takeover")
 _RECLAIM = re.compile(r"/tasks/[^/]+/reclaim")
@@ -64,6 +66,21 @@ def check_server_build(*, check_skills: bool = False) -> Iterator[None]:
         yield
     finally:
         _check_build.reset(token)
+
+
+@contextmanager
+def whole_deadline(deadline: float) -> Iterator[None]:
+    """End every request made inside the block on this thread by ``deadline`` (monotonic).
+
+    Unlike a request's own deadline, which bounds attempts and retry pauses, this makes the time
+    left the only clock for each socket send and receive: the per-operation timeout does not
+    apply, and a reply that drips slowly is cut off. The CLI never sets it.
+    """
+    token = _whole_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _whole_deadline.reset(token)
 
 
 def _compare_build(remote: str | None, *, successful: bool = True) -> None:
@@ -152,18 +169,63 @@ def _decode_object(data: bytes) -> dict[str, object]:
     return value
 
 
-class UnixConnection(HTTPConnection):
-    """Speak HTTP over the private board socket."""
+class _DeadlineSocket(socket.socket):
+    """A Unix stream socket whose every blocking send and receive ends by one monotonic deadline.
 
-    def __init__(self, path: Path, timeout: float) -> None:
+    The time left is the only clock: the per-operation timeout does not apply, so a slow reply
+    inside the budget passes and a silent or dripping peer is cut off at the deadline. No thread
+    watches it.
+    """
+
+    def __init__(self, deadline: float) -> None:
+        super().__init__(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._deadline = deadline
+
+    def _bound(self) -> None:
+        remaining = self._deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        self.settimeout(remaining)
+
+    def recv_into(self, buffer: "WriteableBuffer", nbytes: int = 0, flags: int = 0, /) -> int:
+        self._bound()
+        return super().recv_into(buffer, nbytes, flags)
+
+    def recv(self, bufsize: int, flags: int = 0, /) -> bytes:
+        self._bound()
+        return super().recv(bufsize, flags)
+
+    def sendall(self, data: "ReadableBuffer", flags: int = 0, /) -> None:
+        self._bound()
+        super().sendall(data, flags)
+
+    def send(self, data: "ReadableBuffer", flags: int = 0, /) -> int:
+        self._bound()
+        return super().send(data, flags)
+
+
+class _BoundedRequest(Request):
+    """A request whose socket operations all end by ``deadline`` (monotonic)."""
+
+    def __init__(self, url: str, data: bytes | tuple[bytes, ...] | None, headers: dict[str, str], *,
+                 method: str, deadline: float) -> None:
+        super().__init__(url, data, headers, method=method)
+        self.deadline = deadline
+
+
+class UnixConnection(HTTPConnection):
+    """Speak HTTP over the private board socket; an optional deadline bounds every socket operation."""
+
+    def __init__(self, path: Path, timeout: float, *, deadline: float | None = None) -> None:
         super().__init__("localhost", timeout=timeout)
         self.path = path
+        self.deadline = deadline
 
     def connect(self) -> None:
         deadline = monotonic() + (2.0 if self.timeout is None else min(2.0, self.timeout))
         delay = 0.025
         while True:
-            peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if self.deadline is None else _DeadlineSocket(self.deadline)
             try:
                 peer.settimeout(max(0.0, deadline - monotonic()))
                 peer.connect(str(self.path))
@@ -222,10 +284,11 @@ class _UnixHandler(HTTPHandler):
 
     def http_open(self, req: Request) -> HTTPResponse:
         connection_type = _AttachmentConnection if req.get_header("Content-type") == attachment_envelope.MEDIA_TYPE else UnixConnection
+        deadline = req.deadline if isinstance(req, _BoundedRequest) else None
 
         def connection(host: str, /, *, port: int | None = None, timeout: float = 10.0,
                        source_address: tuple[str, int] | None = None, blocksize: int = 8192) -> UnixConnection:
-            return connection_type(self.path, timeout)
+            return connection_type(self.path, timeout, deadline=deadline)
         return self.do_open(connection, req)
 
 
@@ -374,7 +437,11 @@ class Client:
         elif method == "POST":
             headers["Content-Type"] = "application/json"
             data = json.dumps(fields, ensure_ascii=False).encode("utf-8")
-        request = Request(url, data, headers, method=method)
+        if (whole := _whole_deadline.get()) is None:
+            request = Request(url, data, headers, method=method)
+        else:
+            deadline = whole if deadline is None else min(deadline, whole)
+            request = _BoundedRequest(url, data, headers, method=method, deadline=deadline)
         cause = fields.get("cause")
         reclaim = method == "POST" and _RECLAIM.fullmatch(path) is not None
         safe_to_replay = method == "GET" or (

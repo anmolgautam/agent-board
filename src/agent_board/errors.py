@@ -8,7 +8,7 @@ from typing import Any
 
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
     "invalid_input": ("invalid_cursor", "vague_name", "connection_unknown", "op_key_reused", "op_key_with_attachments"),
-    "busy": ("limit_reached",),
+    "busy": ("limit_reached", "deadline_exceeded"),
     "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned"),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
@@ -107,6 +107,23 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "No such event, or it is not visible to you.", "Check the event id in board read T or your inbox.",
         ),
         "unknown_task": ("No such task.", "Check the task id with board tasks."),
+    },
+    "busy": {
+        "deadline_exceeded": (
+            "The board did not answer this tool call in time.",
+            "Retry a read. A write may still have been applied: check with board_read before repeating it."
+            " Repeating with the same op_key or cause is safe.",
+        ),
+        "join_deadline_exceeded": (
+            "The board did not answer this join in time; it may have created an agent.",
+            "Join again with the same op_key if you passed one: join_reply_lost names the agent it created."
+            " A join without that key creates another agent and leaves the first idle.",
+        ),
+        "resume_deadline_exceeded": (
+            "The board did not answer this resume in time; it may have replaced the session.",
+            "Resume again with the same op_key if you passed one: session_lost means the resume was applied."
+            " Without that key a repeat may answer session_replaced. After either answer, join fresh.",
+        ),
     },
     "cause_reused": {
         "cause_payload_differs": (
