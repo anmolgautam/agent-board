@@ -25,6 +25,7 @@ _SERVER_ERROR = -32000
 _INTERNAL_ERROR = -32603
 _SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 _CLOSE_GRACE_SECONDS = 2
+_DRAIN_SECONDS = 5.0
 _READ_CHUNK_BYTES = 64 * 1024
 _SELECT_FD_LIMIT = 1024  # FD_SETSIZE on Linux and macOS
 
@@ -176,6 +177,22 @@ def _wakeable_input(stdin: BinaryIO) -> _WakeableInput | None:
         return None
 
 
+def _drain(requests: Queue[_Request | None], workers: list[Thread]) -> None:
+    """Let workers finish accepted calls until one shared deadline, then return regardless.
+
+    A call still running, or still queued, at the deadline gets no reply: the caller then stops
+    output and closes the connection.
+    """
+    end = monotonic() + _DRAIN_SECONDS
+    try:
+        for _worker in workers:
+            requests.put(None, timeout=max(0.0, end - monotonic()))
+    except Full:
+        return
+    for worker in workers:
+        worker.join(max(0.0, end - monotonic()))
+
+
 def serve_stdio(
     stdin: BinaryIO, stdout: BinaryIO, *, open_connection: Callable[[], ToolContext],
     close_connection: Callable[[ToolContext], None],
@@ -315,11 +332,8 @@ def serve_stdio(
                     requests.put_nowait(_pin_request(request, context))
                 except Full:
                     send(_error(_SERVER_ERROR, "busy", request_id))
-        # EOF drains accepted requests. A shutdown signal can interrupt the drain.
-        for _worker in workers:
-            requests.put(None)
-        for worker in workers:
-            worker.join()
+        # EOF drains accepted requests within one bound. A shutdown signal can interrupt the drain.
+        _drain(requests, workers)
     finally:
         stopping = True
         try:

@@ -249,3 +249,150 @@ def test_a_timed_out_open_leaves_no_proof_and_the_board_expiry_is_the_backstop(g
     assert adapter.request(None, "GET", "/whoami", {}) == {}
     adapter.close()
     assert gate.closed == [PROOF]
+
+
+# Process exit paths: a real ``board mcp`` child over a fake board client -----------------------
+
+
+_CHILD = """
+import os
+from pathlib import Path
+import sys
+from threading import Event
+
+from agent_board import cli, mcp_context
+
+trace = Path(sys.argv[1])
+mode = sys.argv[2]
+proof = "c-" + "1" * 12 + "." + "2" * 64
+pending = 0
+
+class FakeClient:
+    def __init__(self, path, session=None, *, connection=None):
+        self.connection = connection
+
+    def open_connection(self):
+        return proof
+
+    def request(self, method, path, *, deadline=None, **fields):
+        global pending
+        if path == "/join":
+            return {"name": "builder", "handle": "a" * 12, "secret": "b" * 64}
+        if path == "/whoami":
+            return {"name": "builder", "channels": ["demo"]}
+        if path == "/who":
+            return {"agents": []}
+        if path == "/pending":
+            pending += 1
+            if pending > 1 and mode != "idle":
+                os.write(sys.stderr.fileno(), b"worker waiting\\n")
+                Event().wait(30)
+            return {"entries": []}
+        if (method, path) == ("POST", "/connections/close"):
+            with trace.open("a") as log:
+                log.write("close\\n")
+            if mode == "hung_close":
+                Event().wait(30)
+            return {}
+        raise AssertionError(path)
+
+mcp_context.Client = FakeClient
+sys.argv = ["board", "mcp"]
+raise SystemExit(cli.main())
+"""
+
+
+def _line(stream, timeout: float = 10) -> bytes:
+    with selectors.DefaultSelector() as selector:
+        selector.register(stream, selectors.EVENT_READ)
+        assert selector.select(timeout=timeout), "timed out waiting for the child"
+    return stream.readline()
+
+
+def _child(tmp_path: Path, mode: str) -> tuple[subprocess.Popen[bytes], Path]:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    trace = tmp_path / "close-attempts"
+    env = {**os.environ, "PYTHONPATH": str(SRC), "BOARD_HOME": str(tmp_path), "BOARD_STATE": str(tmp_path / "state"),
+           "CLAUDECODE": "", "CURSOR_AGENT": "", "CODEX_THREAD_ID": "test-window"}
+    process = subprocess.Popen([sys.executable, "-c", _CHILD, str(trace), mode], cwd=tmp_path, env=env,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    return process, trace
+
+
+def _send(process: subprocess.Popen[bytes], request_id: int, method: str, params: dict[str, object]) -> None:
+    assert process.stdin is not None
+    process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}).encode() + b"\n")
+
+
+def _start(process: subprocess.Popen[bytes]) -> None:
+    assert process.stdout is not None
+    _send(process, 1, "initialize", {"protocolVersion": "2025-11-25"})
+    assert json.loads(_line(process.stdout))["id"] == 1
+    _send(process, 2, "tools/call", {"name": "board_join", "arguments": {
+        "mode": "new", "kind": "codex", "role": "builder", "channel": "demo"}})
+    assert json.loads(_line(process.stdout))["result"]["isError"] is False
+
+
+def _status(process: subprocess.Popen[bytes], request_id: int) -> None:
+    _send(process, request_id, "tools/call", {"name": "board_status", "arguments": {"as": "builder"}})
+
+
+@pytest.mark.parametrize("mode", ["idle", "running", "full_queue", "hung_close"])
+def test_eof_closes_once_within_the_drain_bound(tmp_path: Path, mode: str) -> None:
+    process, trace = _child(tmp_path, "idle" if mode == "idle" else "hung_close" if mode == "hung_close" else "running")
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    try:
+        _start(process)
+        if mode != "idle":
+            _status(process, 3)
+            assert _line(process.stderr) == b"worker waiting\n"
+        if mode == "full_queue":
+            for request_id in (4, 5, 6):
+                _status(process, request_id)
+            for _ in range(3):
+                assert _line(process.stderr) == b"worker waiting\n"
+            for request_id in range(7, 7 + 32):
+                _status(process, request_id)
+            _status(process, 99)
+            refused = json.loads(_line(process.stdout))
+            assert (refused["id"], refused["error"]["message"]) == (99, "busy"), "the queue is not full"
+        started = monotonic()
+        process.stdin.close()
+        bound = DRAIN + (CLOSE_GRACE if mode == "hung_close" else 0) + MARGIN
+        assert process.wait(timeout=bound) == 0
+        elapsed = monotonic() - started
+        rest = process.stdout.read()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+    assert trace.read_text().splitlines() == ["close"]
+    if mode == "idle":
+        assert elapsed < 1 + MARGIN
+    else:
+        assert elapsed >= DRAIN - 0.5, "the drain did not wait for the running call"
+        assert b'"id":3' not in rest, "a call still running at the drain bound got a reply"
+
+
+@pytest.mark.parametrize("signals", [1, 2])
+def test_a_signal_during_the_drain_closes_once_and_exits_at_once(tmp_path: Path, signals: int) -> None:
+    process, trace = _child(tmp_path, "running")
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    try:
+        _start(process)
+        _status(process, 3)
+        assert _line(process.stderr) == b"worker waiting\n"
+        process.stdin.close()
+        Event().wait(0.5)  # Inside the drain.
+        started = monotonic()
+        for _ in range(signals):
+            process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=CLOSE_GRACE + MARGIN) == 128 + signal.SIGTERM
+        elapsed = monotonic() - started
+        assert not process.stdout.read()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+    assert elapsed < CLOSE_GRACE + MARGIN
+    assert trace.read_text().splitlines() == ["close"]
