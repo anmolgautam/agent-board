@@ -3,6 +3,7 @@
 import ast
 from contextlib import closing
 from pathlib import Path
+import re
 import sqlite3
 from unittest.mock import patch
 
@@ -263,10 +264,15 @@ _NOT_CHAT_ACTS = {
     "claim.lost": "system: a claim was replaced or ended",
     "pickup.nudge": "system: a pickup reminder",
 }
-_WRITERS = ("_write_event", "_append")
+_WRITER = "_write_event"  # Store._write_event holds the package's only INSERT INTO events.
+_EVENT_INSERT = re.compile(r"\b(insert|replace)\b.*?\binto\s+events\b", re.IGNORECASE | re.DOTALL)
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef,
+           ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+_Bindings = dict[str, set[str] | None]
 
 
-def _strings(node: ast.expr | None, names: dict[str, set[str]]) -> set[str] | None:
+def _strings(node: ast.expr | None, names: _Bindings) -> set[str] | None:
     """Resolve a kind expression to its literal values, or None when it cannot be decided statically."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return {node.value}
@@ -278,80 +284,206 @@ def _strings(node: ast.expr | None, names: dict[str, set[str]]) -> set[str] | No
     return None
 
 
-def _argument(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
-    if index < len(call.args):
-        return call.args[index]
-    return next((item.value for item in call.keywords if item.arg == keyword), None)
+def _scope_nodes(scope: ast.AST) -> list[ast.AST]:
+    """Nodes of ``scope`` itself, without the bodies of nested functions, classes and comprehensions."""
+    found: list[ast.AST] = []
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        if not isinstance(node, _SCOPES):
+            stack.extend(ast.iter_child_nodes(node))
+    return found
 
 
-def _bound_names(scope: ast.AST, names: dict[str, set[str]]) -> dict[str, set[str]]:
-    """Names in ``scope`` bound to string literals, including ``a, kind = (x, "k1") if c else (y, "k2")``."""
-    names = dict(names)
-    body = scope.body if isinstance(scope, (ast.Module, ast.FunctionDef)) else []
-    nodes = [node for statement in body for node in ast.walk(statement)
-             if not isinstance(scope, ast.Module) or not isinstance(statement, ast.FunctionDef)]
+def _bindings(scope: ast.AST, outer: _Bindings) -> _Bindings:
+    """Every name bound in ``scope``: the union of its literal values, or None if any binding is not a literal.
+
+    A later binding adds to an earlier one instead of replacing it, because either may reach the writer.
+    """
+    names: _Bindings = {}
+    literal_targets: set[int] = set()
+
+    def bind(name: str, values: set[str] | None) -> None:
+        previous = names.get(name, set())
+        names[name] = None if values is None or previous is None else previous | values
+
+    nodes = sorted(_scope_nodes(scope), key=lambda node: (getattr(node, "lineno", 0), getattr(node, "col_offset", 0)))
     for node in nodes:
-        if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
-            continue
-        target, value = node.targets[0], node.value
-        literal = _strings(value, names)
-        if isinstance(target, ast.Name) and literal is not None:
-            names[target.id] = literal
-        elif isinstance(target, ast.Tuple) and isinstance(value, ast.IfExp):
-            for index, element in enumerate(target.elts):
-                parts = [branch.elts[index] for branch in (value.body, value.orelse)
-                         if isinstance(branch, ast.Tuple) and len(branch.elts) == len(target.elts)]
-                found = [_strings(part, names) for part in parts]
-                if isinstance(element, ast.Name) and len(found) == 2 and found[0] is not None and found[1] is not None:
-                    names[element.id] = found[0] | found[1]
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    bind(target.id, _strings(node.value, {**outer, **names}))
+                    literal_targets.add(id(target))
+                elif isinstance(target, ast.Tuple) and isinstance(node.value, ast.IfExp):
+                    branches = [branch for branch in (node.value.body, node.value.orelse)
+                                if isinstance(branch, ast.Tuple) and len(branch.elts) == len(target.elts)]
+                    for index, element in enumerate(target.elts):
+                        if isinstance(element, ast.Name) and len(branches) == 2:
+                            found = [_strings(branch.elts[index], {**outer, **names}) for branch in branches]
+                            bind(element.id, None if None in found else set().union(*found))  # type: ignore[arg-type]
+                            literal_targets.add(id(element))
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and id(node) not in literal_targets:
+            bind(node.id, None)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bind((alias.asname or alias.name).split(".")[0], None)
+        elif isinstance(node, _Function | ast.ClassDef | ast.ExceptHandler) and node.name:
+            bind(node.name, None)
     return names
 
 
-def _module_kinds(tree: ast.Module) -> tuple[set[str], list[str]]:
-    module_names = _bound_names(tree, {})
-    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+class _Module:
+    def __init__(self, name: str, source: str) -> None:
+        self.name, self.tree = name, ast.parse(source)
+        self.parents = {id(child): node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)}
+        self.names = _bindings(self.tree, {})
+        self.calls = [node for node in ast.walk(self.tree) if isinstance(node, ast.Call)]
+        self.imports: dict[tuple[str, str], set[str]] = {}
+        package = name.rsplit(".", 1)[0]
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.ImportFrom):
+                base = package.rsplit(".", node.level - 1)[0] if node.level > 1 else package
+                origin = (f"{base}.{node.module}" if node.module else base) if node.level else node.module
+                for alias in node.names:
+                    self.imports.setdefault((origin or "", alias.name), set()).add(alias.asname or alias.name)
+        self._local: dict[int, _Bindings] = {}
+
+    def local(self, function: _Function | None) -> _Bindings:
+        """Names bound inside ``function``, cached per function."""
+        if function is None:
+            return {}
+        if id(function) not in self._local:
+            self._local[id(function)] = _bindings(function, self.names)
+        return self._local[id(function)]
+
+    def function_of(self, node: ast.AST) -> _Function | None:
+        parent = self.parents.get(id(node))
+        while parent is not None and not isinstance(parent, _Function):
+            parent = self.parents.get(id(parent))
+        return parent
+
+    def imported_as(self, module: str, name: str) -> set[str]:
+        """Local names this module gives to ``module.name`` through ``from ... import``."""
+        return self.imports.get((module, name), set())
+
+
+class _Wrapper:
+    """A function that hands its ``kind`` parameter to the writer, directly or through another wrapper."""
+
+    def __init__(self, module: _Module, function: _Function, kind: str) -> None:
+        self.module, self.function, self.kind = module, function, kind
+        parent = module.parents.get(id(function))
+        static = any(isinstance(item, ast.Name) and item.id == "staticmethod" for item in function.decorator_list)
+        self.method = isinstance(parent, ast.ClassDef) and not static
+        positional = [arg.arg for arg in (*function.args.posonlyargs, *function.args.args)]
+        self.positional = positional[1:] if self.method else positional  # Callers never pass self or cls.
+        defaults = function.args.defaults
+        self.default: ast.expr | None = dict(zip(positional[len(positional) - len(defaults):], defaults, strict=True)).get(kind)
+        for arg, value in zip(function.args.kwonlyargs, function.args.kw_defaults, strict=True):
+            if arg.arg == kind:
+                self.default = value
+        self.top_level = parent is module.tree
+
+    def called_by(self, module: _Module, call: ast.Call) -> bool:
+        if isinstance(call.func, ast.Attribute):
+            return call.func.attr == self.function.name
+        if not isinstance(call.func, ast.Name) or self.method:
+            return False
+        if module is self.module:
+            return call.func.id == self.function.name
+        return self.top_level and call.func.id in module.imported_as(self.module.name, self.function.name)
+
+    def argument(self, call: ast.Call) -> ast.expr | bool:
+        """The kind expression at ``call``; False when the call does not pass one; True when it cannot be told."""
+        index = self.positional.index(self.kind) if self.kind in self.positional else None
+        if index is not None and any(isinstance(arg, ast.Starred) for arg in call.args[:index + 1]):
+            return True
+        if index is not None and index < len(call.args):
+            return call.args[index]
+        keyword = next((item.value for item in call.keywords if item.arg == self.kind), None)
+        if keyword is not None:
+            return keyword
+        if any(isinstance(arg, ast.Starred) for arg in call.args) or any(item.arg is None for item in call.keywords):
+            return True
+        return self.default if self.default is not None else False
+
+
+def _package_kinds(sources: dict[str, str], writer_module: str) -> tuple[set[str], list[str]]:
+    """Every literal kind that can reach ``Store._write_event``, and every place the walk cannot follow."""
+    modules = [_Module(name, source) for name, source in sorted(sources.items())]
+    home = next(module for module in modules if module.name == writer_module)
+    writer = next(node for node in ast.walk(home.tree) if isinstance(node, _Function) and node.name == _WRITER)
+    pending, wrappers = [_Wrapper(home, writer, "kind")], {id(writer)}
     kinds: set[str] = set()
-    unresolved: list[str] = []
-    # Sites that pass a kind on: (function name, argument index, keyword). Wrappers are followed to their callers.
-    pending = [(writer, 1, "kind") for writer in _WRITERS]
-    seen = set(_WRITERS)
+    problems: list[str] = []
+    done: list[_Wrapper] = []
     while pending:
-        name, index, keyword = pending.pop()
-        for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
-            called = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", None)
-            if called != name:
+        wrapper = pending.pop()
+        done.append(wrapper)
+        for module in modules:
+            for call in module.calls:
+                if not wrapper.called_by(module, call):
+                    continue
+                value = wrapper.argument(call)
+                if value is False:
+                    continue  # The call passes no kind, so it is some other function with the same name.
+                where = f"{module.name}:{call.lineno}"
+                function = module.function_of(call)
+                local = module.local(function)
+                params = _Wrapper(module, function, "").positional if function is not None else []
+                if isinstance(value, ast.Name) and value.id in params and value.id not in local:
+                    # This function passes its own parameter on: read the kinds at its call sites.
+                    if function is not None and id(function) not in wrappers:
+                        wrappers.add(id(function))
+                        pending.append(_Wrapper(module, function, value.id))
+                    continue
+                found = None if isinstance(value, bool) else _strings(value, {**module.names, **local})
+                if found is None:
+                    shown = "?" if isinstance(value, bool) else ast.unparse(value)
+                    problems.append(f"{where} passes kind {shown} to {wrapper.function.name}: use a literal kind, or a "
+                                    "name bound only to literals, or teach this walk the new form")
+                else:
+                    kinds |= found
+    called = {id(call.func) for module in modules for call in module.calls}
+    for module in modules:
+        for node in ast.walk(module.tree):
+            if not isinstance(node, ast.Attribute | ast.Name) or id(node) in called or not isinstance(node.ctx, ast.Load):
                 continue
-            value = _argument(call, index, keyword)
-            wrapper = min((f for f in functions if f.lineno <= call.lineno <= (f.end_lineno or 0)),
-                          key=lambda f: (f.end_lineno or 0) - f.lineno, default=None)
-            params = [arg.arg for arg in wrapper.args.args] if wrapper else []
-            if wrapper is not None and isinstance(value, ast.Name) and value.id in params:
-                # A wrapper passes its own parameter on: read the kinds at its call sites instead.
-                if wrapper.name not in seen:
-                    seen.add(wrapper.name)
-                    pending.append((wrapper.name, params.index(value.id), value.id))
-                continue
-            found = _strings(value, _bound_names(wrapper, module_names) if wrapper else module_names)
-            if found is None:
-                unresolved.append(f"line {call.lineno}: {ast.unparse(value) if value else '?'}")
-            else:
-                kinds |= found
-    return kinds, unresolved
+            name = node.attr if isinstance(node, ast.Attribute) else node.id
+            if any(name == item.function.name and (isinstance(node, ast.Attribute) or module is item.module
+                                                   or name in module.imported_as(item.module.name, name))
+                   for item in done):
+                problems.append(f"{module.name}:{node.lineno} uses {name} without calling it: call event writers "
+                                "directly so this walk can read the kind")
+        for node in ast.walk(module.tree):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, str) and _EVENT_INSERT.search(node.value)
+                    and not (module is home and module.function_of(node) is writer)):
+                problems.append(f"{module.name}:{node.lineno} has INSERT INTO events outside Store.{_WRITER}: "
+                                "write events through the writer so this walk sees the kind")
+    return kinds, problems
 
 
 def _written_kinds() -> set[str]:
-    kinds: set[str] = set()
-    unresolved: list[str] = []
-    for path in sorted(Path(agent_board.__file__).parent.rglob("*.py")):
-        found, missing = _module_kinds(ast.parse(path.read_text()))
-        kinds |= {stored_event_type(kind) for kind in found}
-        unresolved += [f"{path.name} {item}" for item in missing]
-    assert not unresolved, f"event kinds that cannot be read from the source: {unresolved}"
-    return kinds
+    root = Path(agent_board.__file__).parent
+    sources = {".".join(("agent_board", *path.relative_to(root).with_suffix("").parts)).removesuffix(".__init__"):
+               path.read_text() for path in sorted(root.rglob("*.py"))}
+    kinds, problems = _package_kinds(sources, "agent_board.store")
+    assert not problems, "the event-kind walk cannot follow:\n" + "\n".join(problems)
+    return {stored_event_type(kind) for kind in kinds}
 
 
-def test_the_kind_walk_follows_names_branches_and_wrappers() -> None:
-    source = """
+_TOY_STORE = """
+class Store:
+    def _write_event(self, thread, kind, author):
+        self.db.execute("INSERT INTO events(thread_id, type) VALUES (?, ?)", (thread, kind))
+    def _append(self, task, kind, author):
+        return self._write_event(task, kind, author)
+"""
+_TOY_CASES = {
+    "names, branches and wrappers": ({"pkg.act": """
 _GRANT = "k.const"
 def wrap(store, row, kind, actor):
     store._write_event(row, kind, actor)
@@ -367,10 +499,63 @@ def act(store, parking, x):
     wrap(store, x, "k.wrapped", None)
     save(store, x, "k.saved")
     store._write_event(x, compute(), None)
-"""
-    kinds, unresolved = _module_kinds(ast.parse(source))
-    assert kinds == {"k.const", "k.park", "k.promote", "k.a", "k.b", "k.wrapped", "k.saved"}
-    assert [item.split(": ", 1)[1] for item in unresolved] == ["compute()"]
+"""}, {"k.const", "k.park", "k.promote", "k.a", "k.b", "k.wrapped", "k.saved"},
+        ["pkg.act:16 passes kind compute() to _write_event: use a literal kind"]),
+    "wrapper called from another module": ({"pkg.emit": """
+def emit(store, row, kind):
+    store._append(row, kind, None)
+""", "pkg.act": """
+from pkg.emit import emit as send
+from . import emit as emit_module
+def act(store, row):
+    send(store, row, "k.cross")
+    emit_module.emit(store, row, "k.module")
+"""}, {"k.cross", "k.module"}, []),
+    "method wrapper": ({"pkg.act": """
+class Helper:
+    def emit(self, t, kind, a):
+        self.store._append(t, kind, a)
+    def act(self, t, a):
+        self.emit(t, "k.method", a)
+"""}, {"k.method"}, []),
+    "name bound more than once": ({"pkg.act": """
+def act(store, row, c):
+    kind = "k.first"
+    if c:
+        kind = "k.second"
+    store._append(row, kind, None)
+def loop(store, row, items):
+    kind = "k.loop"
+    for kind in items:
+        store._append(row, kind, None)
+"""}, {"k.first", "k.second"}, ["pkg.act:10 passes kind kind to _append: use a literal kind"]),
+    "writer alias": ({"pkg.act": """
+def act(store, row):
+    write = store._append
+    write(row, "k.alias", None)
+"""}, set(), ["pkg.act:3 uses _append without calling it"]),
+    "raw insert outside the writer": ({"pkg.other": """
+def sneak(db):
+    db.execute("INSERT INTO events(type) VALUES ('k.raw')")
+"""}, set(), ["pkg.other:3 has INSERT INTO events outside Store._write_event"]),
+    "unrelated method named like a writer": ({"pkg.buffer": """
+class Buffer:
+    def _append(self, item):
+        self.items.append(item)
+    def add(self, x):
+        self._append(x)
+"""}, set(), []),
+}
+
+
+@pytest.mark.parametrize("case", list(_TOY_CASES))
+def test_the_kind_walk_reads_every_way_a_kind_reaches_the_writer(case: str) -> None:
+    modules, expected, problems = _TOY_CASES[case]
+    kinds, found = _package_kinds({"pkg.store": _TOY_STORE, **modules}, "pkg.store")
+    assert kinds == expected
+    assert len(found) == len(problems), found
+    for problem, text in zip(found, problems, strict=True):
+        assert text in problem
 
 
 def test_every_written_event_kind_is_decided_for_the_permission_clear() -> None:
