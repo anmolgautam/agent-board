@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+from select import POLLIN, poll
 from shlex import join
 import sys
 from threading import Event, Lock, Thread
@@ -13,7 +14,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .client import Client, InvalidResponse
-from .errors import BoardError, IdentityConflict, InvalidInput, NotAllowed
+from .errors import BoardError, IdentityConflict, InvalidInput, NotAllowed, SessionReplaced
 from .paths import Paths
 from .store_identity import Session, window
 
@@ -25,6 +26,9 @@ _EVENT_ID = re.compile(r"e-[1-9][0-9]{0,18}")
 _CONFIRM = re.compile(r"w-[0-9a-f]{16}")
 _BINDING = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _MIN_RETRY = 1.0
+# How often a blocked stdin read checks whether the poll loop has stopped for good.
+_STOP_CHECK_MS = 250
+_READ_CHUNK = 64 * 1024
 _MAX_RETRY = 15.0
 _HOOK_TIMEOUT = 10
 # The hook gives up quickly so an unhealthy board never holds up the end of a turn.
@@ -132,7 +136,8 @@ def _poll(
         try:
             reply = client.request("POST", "/wake/channel/next", binding=binding, instance=instance)
             content = _doorbell(reply, selector)
-        except NotAllowed as error:
+        except (NotAllowed, SessionReplaced) as error:
+            # Neither heals by retrying: a replaced session never comes back, so the connector ends.
             if not stop.is_set():
                 report(error.code)
             stop.set()
@@ -153,6 +158,39 @@ def _poll(
         else:
             # Shutdown or an older bridge can end an idle poll before its full hold.
             stop.wait(max(0, _MIN_RETRY - (monotonic() - started)))
+
+
+class _Frames:
+    """Read newline-framed MCP input from a raw descriptor, ending early once ``stop`` is set.
+
+    It returns what ``BufferedReader.readline`` would with a limit one byte over the frame bound,
+    and an empty frame after a stop, so a connector whose poll loop ended exits on its own.
+    """
+
+    def __init__(self, fd: int, stop: Event) -> None:
+        self._fd, self._stop, self._buffer = fd, stop, bytearray()
+        self._ready = poll()
+        self._ready.register(fd, POLLIN)
+
+    def readline(self) -> bytes:
+        limit = _MAX_FRAME_BYTES + 1
+        while True:
+            end = self._buffer.find(b"\n", 0, limit)
+            if end >= 0 or len(self._buffer) >= limit:
+                size = end + 1 if end >= 0 else limit
+                frame = bytes(self._buffer[:size])
+                del self._buffer[:size]
+                return frame
+            if self._stop.is_set():
+                return b""
+            if not self._ready.poll(_STOP_CHECK_MS):
+                continue
+            chunk = os.read(self._fd, _READ_CHUNK)
+            if not chunk:
+                frame = bytes(self._buffer)
+                self._buffer.clear()
+                return frame
+            self._buffer += chunk
 
 
 def _error(code: int, message: str, request_id: object = None) -> dict[str, object]:
@@ -185,7 +223,7 @@ def serve(path: Path, session: Session, selector: str, binding: str) -> None:
     # while the single daemon worker is blocked on an in-flight poll or write.
     output = sys.stdout.fileno()
     diagnostics = sys.stderr.fileno()
-    source = sys.stdin.buffer
+    source = _Frames(sys.stdin.fileno(), stop)
 
     def write(message: dict[str, object]) -> None:
         data = memoryview(json.dumps({"jsonrpc": "2.0", **message}, separators=(",", ":")).encode() + b"\n")
@@ -209,7 +247,7 @@ def serve(path: Path, session: Session, selector: str, binding: str) -> None:
     worker_started = False
     try:
         while not stop.is_set():
-            frame = source.readline(_MAX_FRAME_BYTES + 1)
+            frame = source.readline()
             if not frame:
                 return
             if len(frame) > _MAX_FRAME_BYTES or not frame.endswith(b"\n"):
