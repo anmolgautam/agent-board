@@ -513,3 +513,21 @@ def test_the_resend_stays_inside_the_call_deadline(refusing: _RefusingBoard) -> 
         adapter.request(None, "GET", "/whoami", {})
     assert late.value.details["reason"] == "deadline_exceeded"
     assert refusing.sent == []
+
+
+# A full connection table: the code and reason are unchanged, and the text says what to do -------
+
+LIMIT_FIX = "Use an existing agent if joining, or wait for board capacity before trying again."
+
+
+def test_limit_reached_tells_the_agent_what_to_do() -> None:
+    assert fix_line(server_connection.limit_reached(), None) == LIMIT_FIX
+
+
+def test_a_full_connection_table_refuses_a_new_process_with_a_next_step(mcp_board: McpBoard,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server_connection, "MAX_LIVE", 0)
+    child = mcp_board.spawn()
+    refused = child.call("board_join", {"mode": "new", "kind": "codex", "role": "builder", "channel": "#ctx-fix"})
+    assert (refused.error, refused.reason, refused.payload["fix"]) == ("busy", "limit_reached", LIMIT_FIX)
+    assert mcp_board.live_connections() == 0
