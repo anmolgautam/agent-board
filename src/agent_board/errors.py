@@ -116,8 +116,13 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         ),
         "join_deadline_exceeded": (
             "The board did not answer this join in time; it may have created an agent.",
-            "Repeat the join with the same op_key: a join_reply_lost reply names the agent it created."
-            " A join with a new op_key creates another agent and leaves the first idle.",
+            "Join again with the same op_key if you passed one: join_reply_lost names the agent it created."
+            " A join without that key creates another agent and leaves the first idle.",
+        ),
+        "resume_deadline_exceeded": (
+            "The board did not answer this resume in time; it may have replaced the session.",
+            "Resume again with the same op_key if you passed one: session_lost means the resume was applied."
+            " Without that key a repeat may answer session_replaced. After either answer, join fresh.",
         ),
     },
     "cause_reused": {

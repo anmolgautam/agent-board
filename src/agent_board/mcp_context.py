@@ -61,9 +61,16 @@ def call_deadline(deadline: float) -> Iterator[None]:
         _CALL_DEADLINE.reset(token)
 
 
-def deadline_exceeded(path: str | None = None) -> Busy:
+def _deadline_why(path: str, fields: dict[str, object]) -> str:
+    """Pick the fixed text: a join may have created an agent, a resume may have replaced a session."""
+    if path != "/join":
+        return "deadline_exceeded"
+    return "resume_deadline_exceeded" if "resume" in fields else "join_deadline_exceeded"
+
+
+def deadline_exceeded(why: str = "deadline_exceeded") -> Busy:
     """The fixed refusal for a tool call that ran out of time; a write, or a join, may still have been applied."""
-    return Busy(reason="deadline_exceeded", why="join_deadline_exceeded" if path == "/join" else "deadline_exceeded")
+    return Busy(reason="deadline_exceeded", why=why)
 
 
 def _past(deadline: float | None) -> bool:
@@ -71,7 +78,7 @@ def _past(deadline: float | None) -> bool:
 
 
 @contextmanager
-def _within(deadline: float | None, path: str | None = None) -> Iterator[None]:
+def _within(deadline: float | None, why: str = "deadline_exceeded") -> Iterator[None]:
     """Report a timeout or retry exhaustion that ends past the call deadline as the deadline refusal.
 
     A board refusal with a reason, and a socket that is refused or absent (the board is down),
@@ -83,7 +90,7 @@ def _within(deadline: float | None, path: str | None = None) -> Iterator[None]:
         if error.details.get("reason") is not None or error.details.get("socket_refused") or error.details.get("socket_absent"):
             raise
         if _past(deadline):
-            raise deadline_exceeded(path) from None
+            raise deadline_exceeded(why) from None
         raise
 
 
@@ -102,15 +109,15 @@ class StdioClient:
             return self._lock.acquire()
         return not _past(deadline) and self._lock.acquire(timeout=max(0.0, deadline - monotonic()))
 
-    def _connection(self, *, expected_id: str | None = None, path: str | None = None) -> str:
+    def _connection(self, *, expected_id: str | None = None, why: str = "deadline_exceeded") -> str:
         deadline = _CALL_DEADLINE.get()
         if not self._acquire(deadline):
-            raise deadline_exceeded(path)
+            raise deadline_exceeded(why)
         try:
             if self._closed or (expected_id is not None and (self._proof is None or self._proof.partition(".")[0] != expected_id)):
                 raise InvalidInput(reason="connection_unknown")
             if self._proof is None:
-                with _within(deadline, path):
+                with _within(deadline, why):
                     self._proof = Client(self._paths.socket).open_connection()
             return self._proof
         finally:
@@ -130,10 +137,11 @@ class StdioClient:
             prefix, separator, _ = op_key.partition(":")
             if separator:
                 expected_id = prefix
-        proof = self._connection(expected_id=expected_id, path=path)
+        why = _deadline_why(path, fields)
+        proof = self._connection(expected_id=expected_id, why=why)
         client = Client(self._paths.socket, session, connection=proof)
         try:
-            with _within(call_end, path):
+            with _within(call_end, why):
                 return client.request(method, path, deadline=deadline, **fields)
         except InvalidInput as error:
             # Out of time for the lock: keep the proof; the next call's refusal clears it.
