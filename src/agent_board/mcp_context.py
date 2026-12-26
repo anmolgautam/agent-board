@@ -1,16 +1,19 @@
 """Connection-local identity and transport contract for board tools."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+import os
 import re
 import secrets
 from threading import RLock
 from time import monotonic
 from typing import Protocol
 
-from .client import Client, InvalidResponse
+from .client import Client, InvalidResponse, Unreachable, whole_deadline
 from .paths import Paths
-from .errors import IdentityConflict, InvalidInput
+from .errors import Busy, IdentityConflict, InvalidInput
 from .store_identity import Session, window
 
 OPERATION_KEY_PATTERN = re.compile(r"[A-Za-z0-9._-]{8,48}")
@@ -28,6 +31,56 @@ class BoardClient(Protocol):
 
 _MCP_JOIN_SECONDS = 30
 _MCP_CLOSE_SECONDS = 1
+_MCP_TOOL_SECONDS = 20.0
+_MCP_TOOL_SECONDS_MIN = 1.0
+_MCP_TOOL_SECONDS_MAX = 120.0
+_MCP_TOOL_SECONDS_ENV = "BOARD_MCP_TOOL_SECONDS"
+_SECONDS_TEXT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,6})?")
+# Monotonic end of the tool call the current worker thread runs; set and reset by call_deadline.
+_CALL_DEADLINE: ContextVar[float | None] = ContextVar("mcp_call_deadline", default=None)
+
+
+def tool_call_seconds(tool: str) -> float:
+    """Return one tool call's total budget: join's fixed bound, else the valid override or the default."""
+    if tool == "board_join":
+        return _MCP_JOIN_SECONDS
+    raw = os.environ.get(_MCP_TOOL_SECONDS_ENV, "")
+    if _SECONDS_TEXT.fullmatch(raw) and _MCP_TOOL_SECONDS_MIN <= float(raw) <= _MCP_TOOL_SECONDS_MAX:
+        return float(raw)
+    return _MCP_TOOL_SECONDS
+
+
+@contextmanager
+def call_deadline(deadline: float) -> Iterator[None]:
+    """Bound every board request made on this thread inside the block by one monotonic deadline."""
+    token = _CALL_DEADLINE.set(deadline)
+    try:
+        with whole_deadline(deadline):
+            yield
+    finally:
+        _CALL_DEADLINE.reset(token)
+
+
+def deadline_exceeded() -> Busy:
+    """The fixed refusal for a tool call that ran out of time; a write may still have been applied."""
+    return Busy(reason="deadline_exceeded", why="deadline_exceeded")
+
+
+def _past(deadline: float | None) -> bool:
+    return deadline is not None and monotonic() >= deadline
+
+
+@contextmanager
+def _within(deadline: float | None) -> Iterator[None]:
+    """Report a timeout or retry exhaustion that ends past the call deadline as the deadline refusal."""
+    try:
+        yield
+    except (Busy, Unreachable) as error:
+        if isinstance(error, Busy) and error.details.get("reason") is not None:
+            raise
+        if _past(deadline):
+            raise deadline_exceeded() from None
+        raise
 
 
 class StdioClient:
@@ -39,20 +92,36 @@ class StdioClient:
         self._closed = False
         self._lock = RLock()
 
+    def _acquire(self, deadline: float | None) -> bool:
+        """Take the connection lock, waiting no later than the call deadline when there is one."""
+        if deadline is None:
+            return self._lock.acquire()
+        return not _past(deadline) and self._lock.acquire(timeout=max(0.0, deadline - monotonic()))
+
     def _connection(self, *, expected_id: str | None = None) -> str:
-        with self._lock:
+        deadline = _CALL_DEADLINE.get()
+        if not self._acquire(deadline):
+            raise deadline_exceeded()
+        try:
             if self._closed or (expected_id is not None and (self._proof is None or self._proof.partition(".")[0] != expected_id)):
                 raise InvalidInput(reason="connection_unknown")
             if self._proof is None:
-                self._proof = Client(self._paths.socket).open_connection()
+                with _within(deadline):
+                    self._proof = Client(self._paths.socket).open_connection()
             return self._proof
+        finally:
+            self._lock.release()
 
     def connection_id(self) -> str:
         return self._connection().partition(".")[0]
 
     def request(self, session: Session | None, method: str, path: str, fields: dict[str, object],
                 *, op_key: str | None = None) -> dict[str, object]:
-        deadline = monotonic() + _MCP_JOIN_SECONDS if path == "/join" else None
+        call_end = _CALL_DEADLINE.get()
+        if _past(call_end):
+            raise deadline_exceeded()
+        # Inside a tool call its one deadline bounds every request; join's call budget is set per tool.
+        deadline = call_end if call_end is not None else monotonic() + _MCP_JOIN_SECONDS if path == "/join" else None
         expected_id = None
         if op_key is not None:
             fields = {**fields, "op_key": op_key}
@@ -62,13 +131,17 @@ class StdioClient:
         proof = self._connection(expected_id=expected_id)
         client = Client(self._paths.socket, session, connection=proof)
         try:
-            return client.request(method, path, deadline=deadline, **fields)
+            with _within(call_end):
+                return client.request(method, path, deadline=deadline, **fields)
         except InvalidInput as error:
-            if error.details.get("reason") == "connection_unknown":
-                with self._lock:
+            # Out of time for the lock: keep the proof; the next call's refusal clears it.
+            if error.details.get("reason") == "connection_unknown" and self._acquire(call_end):
+                try:
                     # A slow refusal must not clear a connection another worker already reopened.
                     if self._proof == proof:
                         self._proof = None
+                finally:
+                    self._lock.release()
             raise
 
     def load(self, name: str, handle: str) -> Session:
