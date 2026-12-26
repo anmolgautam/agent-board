@@ -57,15 +57,20 @@ def test_init_without_the_flag_writes_no_mcp_config(world):
 
 def test_init_dry_run_previews_and_writes_nothing(world):
     home, _ = world
+    (home / ".codex").mkdir()
     code, out = _init("--dry-run", mcp=["claude", "codex"])
     assert code == 0
     assert "would add" in out.text.lower() and '"command": "board"' in out.text
     assert [row["action"] for row in out.payload["mcp"]] == ["would add"] * 2
-    assert not (home / ".claude.json").exists() and not (home / ".codex").exists()
+    assert not (home / ".claude.json").exists() and not (home / ".codex/config.toml").exists()
+    _, grok = _init("--dry-run", mcp=["grok"])
+    assert [row["action"] for row in grok.payload["mcp"]] == ["skipped"]
+    assert not (home / ".cursor").exists()
 
 
 def test_init_then_uninstall_round_trip(world, capsys, monkeypatch):
     home, _ = world
+    (home / ".cursor").mkdir()
     code, out = _init(mcp=["claude", "grok"])
     assert code == 0 and [row["action"] for row in out.payload["mcp"]] == ["added"] * 2
     assert "agent-board" in json.loads((home / ".claude.json").read_text())["mcpServers"]
@@ -77,7 +82,7 @@ def test_init_then_uninstall_round_trip(world, capsys, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["board", "uninstall"])
     assert cli.main() == 0
     assert "Removed" in capsys.readouterr().out
-    assert json.loads((home / ".claude.json").read_text()) == {}
+    assert not (home / ".claude.json").exists() and not (home / ".cursor/mcp.json").exists()
     assert not install_mcp.record_path(Paths().home).exists()
 
 
@@ -99,6 +104,7 @@ def test_init_warns_about_a_shadowing_project_file(world):
 
 def test_init_mcp_flag_end_to_end_in_a_temp_home(world, capsys, monkeypatch):
     home, _ = world
+    (home / ".cursor").mkdir()
     monkeypatch.setattr(sys, "argv", ["board", "init", "--no-attach", "--mcp", "claude", "--dry-run"])
     assert cli.main() == 0
     out = capsys.readouterr().out

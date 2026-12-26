@@ -164,6 +164,7 @@ def test_output_uses_home_relative_paths(env):
 
 def test_permission_error_skips_one_app_and_continues(env):
     home, record = env
+    (home / ".cursor").mkdir()
     (home / ".claude.json").write_text("{}")
     (home / ".claude.json").chmod(0)
     try:

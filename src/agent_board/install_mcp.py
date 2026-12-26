@@ -14,6 +14,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass
+import errno
 import fcntl
 import hashlib
 import json
@@ -82,7 +83,7 @@ class McpChange:
         """Render the action, the note and the preview or approval step."""
         suffix = f". {self.note}" if self.note else ""
         lines = [f"MCP {self.app}: {self.action.capitalize()} {self.shown}{suffix}"]
-        if self.action == "would add" and self.preview:
+        if self.action in ("would add", "skipped") and self.preview:
             lines.append(self.preview)
         if self.action in ("added", "would add") and self.hint:
             lines.append(self.hint)
@@ -104,6 +105,7 @@ class _Unsafe(Exception):
         self.code = code
 
 
+_NOT_REGULAR = "The path is not a regular file, so it was left untouched."
 _MOVED = "config_moved"
 _UNSETTLED = "intent_unsettled"
 
@@ -124,12 +126,46 @@ class _Snapshot:
             raise _Unsafe("The file is not UTF-8, so it was left untouched.") from error
 
 
+def _read_regular(path: str) -> bytes | None:
+    """Read a regular file through one non-blocking open; ``None`` when it does not exist.
+
+    The type is checked by ``stat`` before the open (a FIFO or device is never opened) and again on the open
+    descriptor, so one swapped in between is never read either (a read of a FIFO can block forever while the
+    installer lock is held). The descriptor is closed on every refusal.
+    """
+    try:
+        kind = os.stat(path).st_mode
+    except FileNotFoundError:
+        return None
+    _check_kind(kind)
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ENXIO:
+            raise _Unsafe(_NOT_REGULAR) from error
+        raise
+    try:
+        _check_kind(os.fstat(descriptor).st_mode)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with os.fdopen(descriptor, "rb") as stream:
+        return stream.read()
+
+
+def _check_kind(kind: int) -> None:
+    """Refuse anything that is not a regular file; a directory keeps its own error."""
+    if stat.S_ISDIR(kind):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR))
+    if not stat.S_ISREG(kind):
+        raise _Unsafe(_NOT_REGULAR)
+
+
 def _snapshot(path: Path) -> _Snapshot:
     resolved = os.path.realpath(path)
-    try:
-        return _Snapshot(str(path), resolved, Path(resolved).read_bytes())
-    except FileNotFoundError:
-        return _Snapshot(str(path), resolved, None)
+    return _Snapshot(str(path), resolved, _read_regular(resolved))
 
 
 def _digest(raw: bytes | None) -> str:
@@ -155,16 +191,21 @@ def _write_checked(before: _Snapshot, data: bytes) -> None:
         os.chmod(name, mode)
         if os.path.realpath(before.path) != before.resolved:
             raise _Unsafe("The path now points to a different file than the board read, so nothing was changed.", _MOVED)
-        try:
-            current = target.read_bytes()
-        except FileNotFoundError:
-            current = None
-        if current != before.raw:
+        if _read_regular(before.resolved) != before.raw:
             raise _Unsafe("The file changed while the board was working, so it was left untouched.")
         os.replace(name, target)
     except BaseException:
         Path(name).unlink(missing_ok=True)
         raise
+
+
+def _delete_checked(before: _Snapshot) -> None:
+    """Delete the referent, unless the path or its bytes differ from ``before`` just before the unlink."""
+    if os.path.realpath(before.path) != before.resolved:
+        raise _Unsafe("The path now points to a different file than the board read, so nothing was changed.", _MOVED)
+    if _read_regular(before.resolved) != before.raw:
+        raise _Unsafe("The file changed while the board was working, so it was left untouched.")
+    Path(before.resolved).unlink()
 
 
 @contextmanager
@@ -324,10 +365,11 @@ def _canon(app: str, data: dict[str, object], *, drop: bool = False) -> dict[str
 def _load_record(record: Path) -> list[dict[str, object]]:
     """Read the ownership record; a record that exists but cannot be read fails closed."""
     try:
-        raw = record.read_bytes().decode("utf-8")
-    except FileNotFoundError:
-        return []
-    except (OSError, UnicodeDecodeError) as error:
+        data = _read_regular(str(record))
+        if data is None:
+            return []
+        raw = data.decode("utf-8")
+    except (OSError, _Unsafe, UnicodeDecodeError) as error:
         raise _Unsafe("The ownership record could not be read; nothing was changed.") from error
     try:
         entries = json.loads(raw)["entries"]
@@ -382,8 +424,18 @@ def _existing_note(app: str, existing: object, owned: dict[str, object] | None, 
         return "Already installed by the board."
     args = existing.get("args") if isinstance(existing, dict) else None
     if isinstance(args, list) and "wake" in args:
-        return "An entry with this name is the wake channel entry, not written by the board; it was left alone (the same name serves both once merged)."
+        return (
+            "An entry named agent-board is the wake channel entry, not written by the board; it was left alone. "
+            "It carries no board tools. Rename or remove it, then run init again to add the tool server."
+        )
     return "An entry named agent-board exists that was not written by the board; it was left alone."
+
+
+def _manual_entry(app: str) -> str:
+    """The entry a person can paste by hand into the app's config."""
+    if app == "codex":
+        return _TOML_BLOCK
+    return json.dumps({"mcpServers": {SERVER_NAME: _JSON_ENTRY[app]}}, indent=2)
 
 
 _INLINE_HELP = (
@@ -445,7 +497,7 @@ def _reconcile(ledger: _Ledger, *, dry_run: bool) -> None:
             continue
         try:
             current = _digest(_snapshot(Path(str(item.get("target")))).raw)
-        except OSError:
+        except (OSError, _Unsafe):
             updated.append(item)
             continue
         if current == (item.get("new_sha") if state == "pending" else item.get("old_sha")):
@@ -468,9 +520,16 @@ def _add(
     path = home / _USER_CONFIG[app]
 
     def change(action: _Action, note: str = "", preview: str = "", code: str = "") -> McpChange:
-        return McpChange(app, path, action, note, preview, _HINTS[app], home, code)
+        return McpChange(app, path, action, note, preview or (_manual_entry(app) if action == "skipped" else ""), _HINTS[app], home, code)
 
     try:
+        if path.parent != home and not path.parent.is_dir():
+            found = "is not a folder" if os.path.lexists(path.parent) else "is missing"
+            return change(
+                "skipped",
+                f"{app} does not look installed ({_tilde(path.parent, home)} {found}), so no config was created. "
+                "Run the app once, then run init again.",
+            )
         snap = _snapshot(path)
         data = _parse(app, snap.text)
         notes = _shadows(app, data, project)
@@ -533,7 +592,10 @@ def configure(
     except (_Unsafe, OSError) as error:
         note = str(error) if isinstance(error, _Unsafe) else "The board's ownership files could not be used; nothing was changed."
         code = error.code if isinstance(error, _Unsafe) else ""
-        return tuple(McpChange(app, home / _USER_CONFIG[app], "skipped", note, home=home, code=code) for app in unique)
+        return tuple(
+            McpChange(app, home / _USER_CONFIG[app], "skipped", note, _manual_entry(app), home=home, code=code)
+            for app in unique
+        )
 
 
 def _toml_without(text: str, block: str, expected: dict[str, object]) -> str:
@@ -572,6 +634,18 @@ def _drop(app: str, text: str, item: dict[str, object]) -> tuple[str | None, str
     return new, ""
 
 
+def _restored(app: str, new: str, item: dict[str, object]) -> bytes | None:
+    """The bytes to leave after removal: no file, or an empty one, when the board created it and nothing else is in it."""
+    nothing_left = new.strip(_WHITESPACE) == "" or (app != "codex" and new.strip(_WHITESPACE) == "{}")
+    if not nothing_left:
+        return new.encode()
+    if item.get("old_sha") == _digest(None):
+        return None
+    if item.get("old_sha") == _digest(b""):
+        return b""
+    return new.encode()
+
+
 def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledger: _Ledger) -> McpChange:
     """Remove one recorded entry, moving its row through ``removing`` so a failure can be reconciled.
 
@@ -601,16 +675,19 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
         new, reason = _drop(app, snap.text, item)
         if new is None:
             return forget(reason)
+        payload = _restored(app, new, item)
         if dry_run:
-            return change("would remove")
-        payload = new.encode()
+            return change("would remove", "The file will be deleted, because the board created it." if payload is None else "")
         removing = {**item, "state": "removing", "old_sha": _digest(snap.raw), "new_sha": _digest(payload)}
         try:
             ledger.commit(app, path, removing)
         except (_Unsafe, OSError) as error:
             return change("kept", _record_failure(error, "nothing was removed"))
         try:
-            _write_checked(snap, payload)
+            if payload is None:
+                _delete_checked(snap)
+            else:
+                _write_checked(snap, payload)
         except (_Unsafe, OSError) as error:
             _settle(ledger, app, path, item)
             raise error

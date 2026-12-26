@@ -23,8 +23,22 @@ def _run(env, apps=("claude", "codex", "grok"), **kw):
     return configure(apps, home=home, record=record, **kw)
 
 
-def test_creates_missing_config_files_for_each_app(env):
+def _folders(home, *names):
+    for name in names:
+        (home / name).mkdir()
+
+
+def test_apps_with_a_missing_config_folder_are_skipped_and_nothing_is_created(env):
+    home, record = env
+    changes = _run(env)
+    assert [c.action for c in changes] == ["added", "skipped", "skipped"]
+    assert not (home / ".codex").exists() and not (home / ".cursor").exists()
+    assert [c.app for c in changes if c.action == "skipped"] == ["codex", "grok"]
+
+
+def test_creates_missing_config_files_inside_existing_app_folders(env):
     home, _ = env
+    _folders(home, ".codex", ".cursor")
     changes = _run(env)
     assert [c.action for c in changes] == ["added"] * 3
     assert json.loads((home / ".claude.json").read_text())["mcpServers"]["agent-board"] == ENTRY
@@ -36,6 +50,7 @@ def test_creates_missing_config_files_for_each_app(env):
 
 def test_dry_run_writes_nothing_and_shows_the_entry(env):
     home, record = env
+    _folders(home, ".codex", ".cursor")
     changes = _run(env, dry_run=True)
     assert all(c.action == "would add" for c in changes)
     assert '"command": "board"' in changes[0].preview
@@ -119,13 +134,15 @@ def test_second_run_is_idempotent_and_owned_entry_is_kept(env):
 def test_remove_deletes_only_recorded_entries_and_keeps_the_rest(env):
     home, record = env
     (home / ".claude.json").write_text('{\n  "keep": 1,\n  "mcpServers": {\n    "other": {"command": "x"}\n  }\n}\n')
+    _folders(home, ".codex", ".cursor")
     _run(env)
     changes = remove(record=record)
     assert sorted(c.action for c in changes) == ["removed"] * 3
     claude = json.loads((home / ".claude.json").read_text())
     assert claude == {"keep": 1, "mcpServers": {"other": {"command": "x"}}}
-    assert "agent-board" not in json.loads((home / ".cursor/mcp.json").read_text()).get("mcpServers", {})
-    assert "agent-board" not in tomllib.loads((home / ".codex/config.toml").read_text()).get("mcp_servers", {})
+    assert not (home / ".cursor/mcp.json").exists()
+    assert not (home / ".codex/config.toml").exists()
+    assert (home / ".cursor").is_dir() and (home / ".codex").is_dir()
     assert not record.exists()
 
 
@@ -155,6 +172,7 @@ def test_remove_keeps_an_entry_the_user_changed_since(env):
 
 def test_remove_dry_run_and_missing_file(env):
     home, record = env
+    _folders(home, ".cursor")
     _run(env, ("claude", "grok"))
     before = (home / ".claude.json").read_bytes()
     assert {c.action for c in remove(record=record, dry_run=True)} == {"would remove"}
@@ -178,6 +196,7 @@ def test_unparseable_config_is_refused_untouched(env):
 
 def test_project_files_naming_agent_board_warn_about_shadowing(env, tmp_path):
     root = tmp_path / "repo"
+    _folders(env[0], ".codex", ".cursor")
     (root / ".cursor").mkdir(parents=True)
     (root / ".codex").mkdir()
     (root / ".mcp.json").write_text('{"mcpServers": {"agent-board": {"command": "z"}}}')
