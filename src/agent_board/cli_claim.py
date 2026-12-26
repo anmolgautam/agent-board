@@ -202,9 +202,11 @@ def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, hando
     public = {"name": actor, "handle": replacement.handle, "prefix": prefix}
     output.show({"action": "reclaimed", "claim": claimed, "session": public},
                 f"reclaimed {_claim_line(claimed)}\n{prefix}")
+    client = Client(paths.socket, replacement)
+    warn_wake_ended(output, client, prefix)
     rebind(output, paths, old, replacement)
     try:
-        _Session(Client(paths.socket, replacement), paths).save(claimed)
+        _Session(client, paths).save(claimed)
     except (BoardError, OSError) as error:
         code = error.code if isinstance(error, BoardError) else LocalFiles.code
         output.show({"error": code, "claim_saved": False},
@@ -212,6 +214,32 @@ def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, hando
                     f"Fix: Run {prefix} task claim {args.task} from the worktree.", stream=sys.stderr)
         return 3
     return 0
+
+
+def warn_wake_ended(output: _Output, client: Client, prefix: str) -> None:
+    """After a recovery changed the handle, warn on stderr when that ended this terminal's Claude wake."""
+    if _claude_wake_ended(client):
+        warning = wake_ended_warning(prefix)
+        output.show({"warning": warning, "code": "wake_ended"}, f"Warning: {warning}", stream=sys.stderr)
+
+
+def _claude_wake_ended(client: Client) -> bool:
+    """Read, with the new window, whether this agent's Claude channel binding is left on the old handle.
+
+    A handle change ends a Claude channel binding: one that was set up reads expired, one still
+    awaiting approval can never become ready. A binding turned off, or a failed read, prints nothing.
+    """
+    try:
+        wake = client.request("GET", "/wake")
+    except BoardError:
+        return False
+    return wake.get("method") == "claude_channel" and wake.get("binding_state") in ("expired", "awaiting_verification")
+
+
+def wake_ended_warning(prefix: str) -> str:
+    """Say that this terminal's wake has ended and how to restore it with the new selector."""
+    return (f"Wake has ended for this terminal. To restore it, run {prefix} wake channel-setup, "
+            "launch Claude with the new line, and get the lead's approval for its enable command.")
 
 
 def rebind(output: _Output, paths: Paths, old: str, new: Session) -> None:

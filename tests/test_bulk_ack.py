@@ -144,7 +144,7 @@ def test_own_stale_claim_is_not_cleared_by_ack(cli, http_board):
     result = cli.call(BUILDER, "ack", stale[0])
     assert result.returncode == 1
     assert result.stdout.strip() == (f"{stale[0]} not cleared: your claim on {task} is stale. "
-                                     f"Fix: board task claim {task} from your worktree")
+                                     "Fix: do its clear: step (board pending shows it)")
     assert stale[0] in [entry["id"] for entry in http_board.ok("GET", "/pending", as_agent=BUILDER)["entries"]]
 
 

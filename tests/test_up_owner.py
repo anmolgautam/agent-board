@@ -276,7 +276,12 @@ def test_agent_or_non_tty_up_refuses_before_start(
     monkeypatch.setattr(cli_lifecycle, "_ensure_listener", lambda *_: pytest.fail("unexpected startup"))
     status, out, err = run_cli(monkeypatch, *(["--json"] if as_json else []), "up", tty=marker is not None)
     assert status == 3
-    assert out == "" and err.startswith("owner_terminal_only")
+    line = "owner_terminal_only Ask the owner to run board open, board up, or board down from a real terminal app."
+    assert out == ""
+    if as_json:
+        assert json.loads(err) == {"error": "owner_terminal_only", "reason": None, "message": line}
+    else:
+        assert err == line + "\n"
     assert minted == [] and browser == []
     for text in (out, err, caplog.text):
         assert "code=" not in text and "SENTINEL" not in text

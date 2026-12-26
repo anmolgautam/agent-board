@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 
+from .cli_claim import warn_wake_ended
 from .client import Client, InvalidResponse, Unreachable
 from .errors import BoardError, ClaimChanged
 from .paths import LocalFiles
@@ -129,6 +130,7 @@ def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> Non
     prefix = f"board --as {selector}"
     public = {"name": actor, "handle": replacement.handle, "prefix": prefix}
     output.show({"claim": claim, "session": public}, f"{_claim_line(claim)}\n{prefix}")
+    warn_wake_ended(output, active.client, prefix)
 
 
 def findings_rounds(record: dict[str, object]) -> int | None:
