@@ -163,3 +163,89 @@ def test_two_processes_opening_at_once_delete_only_dead_rows(tmp_path: Path) -> 
     assert present.isdisjoint(dead)
     assert set(live) <= present and set(idle) <= present
     assert len(present) == len(live) + len(idle) + 2 * each
+
+
+# Client side: close never waits on an open in flight; a late open is released by its opener ----
+
+
+class _OpenGate:
+    """A fake board client whose open blocks until released and which records every close."""
+
+    def __init__(self) -> None:
+        self.opening = Event()
+        self.release = Event()
+        self.closed: list[str | None] = []
+        self.requests: list[str] = []
+        self.timeouts = 0
+
+    def client_type(self) -> type:
+        gate = self
+
+        class FakeClient:
+            def __init__(self, _path: Path, session: object = None, *, connection: str | None = None) -> None:
+                self.connection = connection
+
+            def open_connection(self) -> str:
+                gate.opening.set()
+                if not gate.release.wait(10):
+                    raise TimeoutError()
+                if gate.timeouts:
+                    gate.timeouts -= 1
+                    Event().wait(0.5)
+                    raise Unreachable()
+                return PROOF
+
+            def request(self, method: str, path: str, **_fields: object) -> dict[str, object]:
+                if (method, path) == ("POST", "/connections/close"):
+                    gate.closed.append(self.connection)
+                    return {"closed": True}
+                gate.requests.append(path)
+                return {}
+
+        return FakeClient
+
+
+@pytest.fixture
+def gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _OpenGate:
+    monkeypatch.setenv("BOARD_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BOARD_STATE", str(tmp_path / "state"))
+    opened = _OpenGate()
+    monkeypatch.setattr(mcp_context, "Client", opened.client_type())
+    return opened
+
+
+def test_close_during_an_open_returns_within_its_budget_and_the_opener_releases_the_row(gate: _OpenGate) -> None:
+    adapter = StdioClient(Paths())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        call = pool.submit(adapter.request, None, "GET", "/whoami", {})
+        assert gate.opening.wait(5)
+        started = monotonic()
+        closing_call = pool.submit(adapter.close)
+        try:
+            closing_call.result(timeout=1 + MARGIN)
+            close_seconds = monotonic() - started
+        finally:
+            gate.release.set()
+        with pytest.raises(InvalidInput) as refused:
+            call.result(timeout=10)
+    assert close_seconds < 1 + MARGIN
+    assert refused.value.details == {"reason": "connection_unknown"}
+    assert gate.closed == [PROOF], "the late open was not released exactly once"
+    assert gate.requests == [], "the refused call still reached the board"
+    with pytest.raises(InvalidInput):
+        adapter.connection_id()
+    assert gate.closed == [PROOF]
+
+
+def test_a_timed_out_open_leaves_no_proof_and_the_board_expiry_is_the_backstop(gate: _OpenGate) -> None:
+    # The client cannot learn an id whose reply never arrived, so it cannot close that row: the
+    # board deletes it an hour later (test_a_row_idle_over_an_hour_is_deleted_at_the_next_open).
+    gate.timeouts = 1  # The first open times out on the socket, as a lost reply does.
+    gate.release.set()
+    adapter = StdioClient(Paths())
+    with mcp_context.call_deadline(monotonic() + 0.3), pytest.raises(Busy) as late:
+        adapter.request(None, "GET", "/whoami", {})
+    assert late.value.details["reason"] == "deadline_exceeded"
+    assert adapter.request(None, "GET", "/whoami", {}) == {}
+    adapter.close()
+    assert gate.closed == [PROOF]

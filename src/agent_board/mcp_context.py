@@ -1,7 +1,7 @@
 """Connection-local identity and transport contract for board tools."""
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import os
@@ -13,7 +13,7 @@ from typing import Protocol
 
 from .client import Client, InvalidResponse, Unreachable, whole_deadline
 from .paths import Paths
-from .errors import Busy, IdentityConflict, InvalidInput
+from .errors import BoardError, Busy, IdentityConflict, InvalidInput
 from .store_identity import Session, window
 
 OPERATION_KEY_PATTERN = re.compile(r"[A-Za-z0-9._-]{8,48}")
@@ -118,7 +118,12 @@ class StdioClient:
                 raise InvalidInput(reason="connection_unknown")
             if self._proof is None:
                 with _within(deadline, why):
-                    self._proof = Client(self._paths.socket).open_connection()
+                    opened = Client(self._paths.socket).open_connection()
+                if self._closed:
+                    # Close began during the open and could not wait for it: release this one here.
+                    self._release(opened)
+                    raise InvalidInput(reason="connection_unknown")
+                self._proof = opened
             return self._proof
         finally:
             self._lock.release()
@@ -160,13 +165,30 @@ class StdioClient:
     def save(self, session: Session) -> None:
         self._paths.save_session(session)
 
+    def _release(self, proof: str) -> None:
+        # The call is refused either way; a row this misses is deleted by the board after an hour idle.
+        with suppress(BoardError, OSError):
+            Client(self._paths.socket, connection=proof).request(
+                "POST", "/connections/close", deadline=monotonic() + _MCP_CLOSE_SECONDS)
+
     def close(self) -> None:
-        """Stop opening connections and attempt to release the current slot once."""
-        with self._lock:
+        """Stop opening connections and attempt once to release the current slot, within one budget.
+
+        Marks the client closed first, so it never waits past the budget for an open in flight:
+        that opener sees the mark and releases its own connection. A failed close is not repeated.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        end = monotonic() + _MCP_CLOSE_SECONDS
+        if not self._lock.acquire(timeout=_MCP_CLOSE_SECONDS):
+            return
+        try:
             proof, self._proof = self._proof, None
-            self._closed = True
+        finally:
+            self._lock.release()
         if proof is not None:
-            Client(self._paths.socket, connection=proof).request("POST", "/connections/close", deadline=monotonic() + _MCP_CLOSE_SECONDS)
+            Client(self._paths.socket, connection=proof).request("POST", "/connections/close", deadline=end)
 
 
 @dataclass(frozen=True)
