@@ -100,7 +100,7 @@ def wait(client: Client, output: _Output, *, total: float, mode: str) -> int:
             output.show(result, _REPLACED_LINE)
             return EXIT_REPLACED
         if result.get("timeout") is not True:
-            text, _ = render(result, directed=mode == "directed")
+            text, _ = render(result, directed=mode == "directed", restart_for=_woken_claude_name(client, result))
             output.show(result, text)
             return 0
         # A server that ends a poll early must not cause a busy retry loop.
@@ -139,7 +139,7 @@ def whoami(session: _Session, output: _Output) -> int:
 
     agent = session.with_saved_claims()
     pending = session.client.request("GET", "/pending")
-    text, _ = render(pending)
+    text, _ = render(pending, restart_for=_woken_claude_name(session.client, pending))
     output.show({**agent, "pending": pending.get("entries")}, f"{_identity_line(agent)}\n{text or 'no pending actions'}")
     return 0
 

@@ -88,11 +88,27 @@ def test_pending_without_a_stale_duty_makes_no_extra_read(monkeypatch, capsys):
     assert calls == [("GET", "/pending")]
 
 
-def test_other_renderers_keep_the_stale_line():
-    from agent_board import cli_wait
+@pytest.mark.parametrize("command", [["wait"], ["wait", "--needs-me"], ["listen", "--directed"]])
+@pytest.mark.parametrize(("wake", "line"), [(READY_CLAUDE, LEAD_ROUTE_LINE), (Busy(), OLD_STALE_LINE)])
+def test_wait_and_listen_print_the_same_stale_step_as_pending(monkeypatch, capsys, command, wake, line):
+    replies = {("POST", "/wait"): {"entries": [dict(STALE)]}, ("GET", "/wake"): wake}
+    status, output, calls = _run(monkeypatch, capsys, [*command, "--timeout", "0"], replies)
+    assert status == 0 and line in output.out.splitlines()
+    assert calls == [("POST", "/wait"), ("GET", "/wake")]
 
-    text, _ = cli_wait.render({"entries": [dict(STALE)]})
-    assert OLD_STALE_LINE in text.splitlines()
+
+def test_wait_without_a_stale_duty_makes_no_extra_read(monkeypatch, capsys):
+    question = {**STALE, "type": "question.ask", "data": {"question_id": "Q-2"}}
+    status, _, calls = _run(monkeypatch, capsys, ["wait", "--timeout", "0"], {("POST", "/wait"): {"entries": [question]}})
+    assert status == 0 and calls == [("POST", "/wait")]
+
+
+def test_whoami_and_wait_print_the_lead_route_of_a_woken_chat_on_a_real_board(board, cli_runner):
+    _, duty = _woken_stale_chat(board, cli_runner)
+    line = f"{duty['id']} clear: {duty['clear']}"
+    assert " lead " in line
+    assert line in cli_runner.ok(REVIEWER, "whoami").splitlines()
+    assert line in cli_runner.ok(REVIEWER, "wait", "--needs-me", "--timeout", "0").splitlines()
 
 
 # --- Enable hint ------------------------------------------------------------------------------------
