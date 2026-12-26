@@ -85,6 +85,16 @@ def test_a_proof_idle_over_an_hour_is_refused_as_unknown(store) -> None:
     assert refused.value.details == {"reason": "connection_unknown"}
 
 
+def test_a_board_restart_keeps_a_live_proof(tmp_path: Path) -> None:
+    # Rows live in the database, so a call that spans a restart keeps its connection.
+    clock = FakeClock(1_000_000)
+    with closing(Store(tmp_path / "board.sqlite", clock=clock)) as before:
+        issued = server_connection.open_connection(before)
+    clock.advance(HOUR - 60)
+    with closing(Store(tmp_path / "board.sqlite", clock=clock)) as after:
+        assert server_connection.verify(after, f"{issued['id']}.{issued['secret']}") == issued["id"]
+
+
 def test_the_expiry_delete_uses_the_last_use_index(store) -> None:
     board, _clock = store
     plan = " ".join(str(row[-1]) for row in board._db.execute(
@@ -177,6 +187,7 @@ class _OpenGate:
         self.closed: list[str | None] = []
         self.requests: list[str] = []
         self.timeouts = 0
+        self.close_fails = False
 
     def client_type(self) -> type:
         gate = self
@@ -198,6 +209,8 @@ class _OpenGate:
             def request(self, method: str, path: str, **_fields: object) -> dict[str, object]:
                 if (method, path) == ("POST", "/connections/close"):
                     gate.closed.append(self.connection)
+                    if gate.close_fails:
+                        raise Unreachable()
                     return {"closed": True}
                 gate.requests.append(path)
                 return {}
@@ -214,7 +227,10 @@ def gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _OpenGate:
     return opened
 
 
-def test_close_during_an_open_returns_within_its_budget_and_the_opener_releases_the_row(gate: _OpenGate) -> None:
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_close_during_an_open_returns_within_its_budget_and_the_opener_releases_the_row(
+        gate: _OpenGate, close_fails: bool) -> None:
+    gate.close_fails = close_fails
     adapter = StdioClient(Paths())
     with ThreadPoolExecutor(max_workers=2) as pool:
         call = pool.submit(adapter.request, None, "GET", "/whoami", {})
@@ -224,6 +240,10 @@ def test_close_during_an_open_returns_within_its_budget_and_the_opener_releases_
         try:
             closing_call.result(timeout=1 + MARGIN)
             close_seconds = monotonic() - started
+            # Close happens once: a second one returns at once, without waiting for the open.
+            again = monotonic()
+            adapter.close()
+            assert monotonic() - again < 0.5
         finally:
             gate.release.set()
         with pytest.raises(InvalidInput) as refused:
@@ -337,7 +357,7 @@ def _status(process: subprocess.Popen[bytes], request_id: int) -> None:
     _send(process, request_id, "tools/call", {"name": "board_status", "arguments": {"as": "builder"}})
 
 
-@pytest.mark.parametrize("mode", ["idle", "running", "full_queue", "hung_close"])
+@pytest.mark.parametrize("mode", ["idle", "running", "all_busy", "full_queue", "hung_close"])
 def test_eof_closes_once_within_the_drain_bound(tmp_path: Path, mode: str) -> None:
     process, trace = _child(tmp_path, "idle" if mode == "idle" else "hung_close" if mode == "hung_close" else "running")
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
@@ -346,11 +366,13 @@ def test_eof_closes_once_within_the_drain_bound(tmp_path: Path, mode: str) -> No
         if mode != "idle":
             _status(process, 3)
             assert _line(process.stderr) == b"worker waiting\n"
-        if mode == "full_queue":
+        if mode in ("all_busy", "full_queue"):
+            # Every worker holds a call: the bound is shared, not one per worker.
             for request_id in (4, 5, 6):
                 _status(process, request_id)
             for _ in range(3):
                 assert _line(process.stderr) == b"worker waiting\n"
+        if mode == "full_queue":
             for request_id in range(7, 7 + 32):
                 _status(process, request_id)
             _status(process, 99)
