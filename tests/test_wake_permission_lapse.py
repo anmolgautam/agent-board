@@ -135,6 +135,36 @@ def test_a_queued_row_with_nothing_to_send_keeps_the_reported_prompt(board: tupl
         assert (_state(db), _reported(db)) == ("idle", 50.0)  # The binding is still live; only its end forgets.
 
 
+def _end_lease(db: sqlite3.Connection, clock: FakeClock) -> None:
+    with db:
+        db.execute("UPDATE wake_targets SET expires_at=? WHERE agent=?", (clock.now() - 1, _AGENT))
+
+
+def test_a_lapsed_lease_found_when_a_send_begins_forgets_the_prompt(board: tuple[sqlite3.Connection, FakeClock]) -> None:
+    db, clock = board
+    with db:
+        _lapse(db, clock)
+    clock.advance(dispatch.COALESCE_SECONDS)
+    _end_lease(db, clock)
+    with db:
+        assert dispatch.begin(db, _KEY, clock.now()) is None
+    assert (_state(db), _reported(db)) == ("expired", None)
+
+
+def test_a_lease_that_lapses_during_a_send_forgets_the_prompt(board: tuple[sqlite3.Connection, FakeClock]) -> None:
+    db, clock = board
+    with db:
+        _lapse(db, clock)
+    clock.advance(dispatch.COALESCE_SECONDS)
+    with db:
+        job = dispatch.begin(db, _KEY, clock.now())
+    assert job is not None and _reported(db) is not None
+    _end_lease(db, clock)
+    with db:
+        assert dispatch.finish(db, job, "sent", clock.now())
+    assert (_state(db), _reported(db)) == ("expired", None)
+
+
 def test_a_stop_clear_forgets_the_prompt_after_the_lapse(board):
     db, clock = board
     with db:
