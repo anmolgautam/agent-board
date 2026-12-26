@@ -21,7 +21,9 @@ from .store_records import Provenance, bind_provenance, reset_provenance
 
 CONNECTION_HEADER = "X-Board-Connection"
 IDLE_SECONDS = 30 * 60
-PRUNE_SECONDS = 7 * 24 * 3600
+# A row idle this long is dead: its proof is refused and the next open deletes it. This bounds a
+# row left by a killed client or an open whose reply was lost, which the client cannot close.
+PRUNE_SECONDS = 3600
 TOUCH_SECONDS = 60
 # Last use is persisted at most once a minute, so a connection expires 30 to 31 minutes after
 # its last request: never early, at most one touch interval late.
