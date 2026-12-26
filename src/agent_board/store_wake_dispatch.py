@@ -395,15 +395,16 @@ _HOLDABLE = "('idle','queued','dispatching','sent','uncertain','deferred','faile
 _UNSEEN = "coalesce(newest_event_id,0)>max(coalesce(notified_event_id,0),coalesce(received_event_id,0))"
 _RELEASE = f"""UPDATE wake_dispatch SET state=CASE WHEN {_UNSEEN} THEN 'queued' ELSE 'idle' END,
                retry_at=CASE WHEN {_UNSEEN} THEN ? END,attempt_count=0 WHERE state='needs_permission' AND """
-# Event kinds a chat writes only by running a board command itself. A slot runner writes slot events
-# under the agent's name from the background, and the system writes stale, lost and nudge events;
+# Stored event kinds a chat writes only by running a board command itself. A slot runner writes slot
+# events under the agent's name from the background, and the system writes stale, lost and nudge events;
 # none of those shows the chat left its prompt. A kind not listed here keeps the hold and the prompt,
-# which is the safe side: a missed clear only delays reminders until the bound or the next act.
+# which is the safe side: a missed clear only delays reminders until the bound or the next act. A test
+# reads every kind the source writes and fails until each new one is placed here or ruled out.
 CHAT_EVENT_KINDS = (
     "post", "question.ask", "question.answer", "decision.ask", "decision.answer",
     "task.create", "task.assign", "task.move", "task.cancel", "task.done", "task.own", "task.grant",
     "task.parked", "task.promoted", "team.member", "lead.replaced", "team.replaced",
-    "claim", "claim.released", "claim.reclaimed", "claim.taken_over", "takeover",
+    "pickup", "claim", "claim.reclaimed", "claim.taken_over",
     "review.request", "review.pool", "review.accept", "verdict", "pr.opened",
     "doc.create", "doc.update", "doc.restore", "doc.comment", "doc.resolve", "doc.review.request", "doc.review.verdict",
 )

@@ -1,5 +1,6 @@
 """A reported permission prompt is remembered after its hold lapses, until the chat shows it left."""
 
+import ast
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -7,7 +8,10 @@ from unittest.mock import patch
 
 import pytest
 
+import agent_board
 from agent_board import api_wake, store_migrate, store_schema, store_slots, store_wake, store_wake_dispatch as dispatch
+from agent_board import store_pickup_action
+from agent_board.store_records import stored_event_type
 from agent_board import store_wake_permission as permission
 from agent_board.clock import FakeClock
 from agent_board.errors import MigrationFailed, SchemaNew
@@ -225,6 +229,148 @@ def test_a_bound_pending_read_forgets_the_prompt_after_the_lapse(wake_recovery: 
     _board_lapse(board)
     board.pending_read()
     assert _board_reported(board) is None
+
+
+@pytest.mark.parametrize("lapsed", [False, True])
+def test_the_chats_own_pickup_releases_the_hold_and_forgets_the_prompt(wake_recovery: RecoveryBoard, lapsed: bool) -> None:
+    board = wake_recovery
+    board.read_initial(1)
+    question, = board.questions(1)
+    _board_report(board)
+    if lapsed:
+        board.tick(_HOLD)
+    assert _board_reported(board) is not None
+    store_pickup_action.pickup(board.store, board.window.name, question.id)
+    assert _board_reported(board) is None
+    assert board.delivery_state() != "needs_permission"
+
+
+# Every stored event kind that is not a chat's own act, with why. CHAT_EVENT_KINDS holds the rest.
+_NOT_CHAT_ACTS = {
+    "slot.take": "written under the agent's name by a background slot run",
+    "slot.release": "written under the agent's name by a background slot run",
+    "slot.expire": "system: a lapsed slot lease",
+    "claim.stale": "system: a quiet claim went stale",
+    "claim.lost": "system: a claim was replaced or ended",
+    "pickup.nudge": "system: a pickup reminder",
+}
+_WRITERS = ("_write_event", "_append")
+
+
+def _strings(node: ast.expr | None, names: dict[str, set[str]]) -> set[str] | None:
+    """Resolve a kind expression to its literal values, or None when it cannot be decided statically."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.IfExp):
+        body, orelse = _strings(node.body, names), _strings(node.orelse, names)
+        return None if body is None or orelse is None else body | orelse
+    if isinstance(node, ast.Name):
+        return names.get(node.id)
+    return None
+
+
+def _argument(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
+    if index < len(call.args):
+        return call.args[index]
+    return next((item.value for item in call.keywords if item.arg == keyword), None)
+
+
+def _bound_names(scope: ast.AST, names: dict[str, set[str]]) -> dict[str, set[str]]:
+    """Names in ``scope`` bound to string literals, including ``a, kind = (x, "k1") if c else (y, "k2")``."""
+    names = dict(names)
+    body = scope.body if isinstance(scope, (ast.Module, ast.FunctionDef)) else []
+    nodes = [node for statement in body for node in ast.walk(statement)
+             if not isinstance(scope, ast.Module) or not isinstance(statement, ast.FunctionDef)]
+    for node in nodes:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
+            continue
+        target, value = node.targets[0], node.value
+        literal = _strings(value, names)
+        if isinstance(target, ast.Name) and literal is not None:
+            names[target.id] = literal
+        elif isinstance(target, ast.Tuple) and isinstance(value, ast.IfExp):
+            for index, element in enumerate(target.elts):
+                parts = [branch.elts[index] for branch in (value.body, value.orelse)
+                         if isinstance(branch, ast.Tuple) and len(branch.elts) == len(target.elts)]
+                found = [_strings(part, names) for part in parts]
+                if isinstance(element, ast.Name) and len(found) == 2 and found[0] is not None and found[1] is not None:
+                    names[element.id] = found[0] | found[1]
+    return names
+
+
+def _module_kinds(tree: ast.Module) -> tuple[set[str], list[str]]:
+    module_names = _bound_names(tree, {})
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+    kinds: set[str] = set()
+    unresolved: list[str] = []
+    # Sites that pass a kind on: (function name, argument index, keyword). Wrappers are followed to their callers.
+    pending = [(writer, 1, "kind") for writer in _WRITERS]
+    seen = set(_WRITERS)
+    while pending:
+        name, index, keyword = pending.pop()
+        for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+            called = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", None)
+            if called != name:
+                continue
+            value = _argument(call, index, keyword)
+            wrapper = min((f for f in functions if f.lineno <= call.lineno <= (f.end_lineno or 0)),
+                          key=lambda f: (f.end_lineno or 0) - f.lineno, default=None)
+            params = [arg.arg for arg in wrapper.args.args] if wrapper else []
+            if wrapper is not None and isinstance(value, ast.Name) and value.id in params:
+                # A wrapper passes its own parameter on: read the kinds at its call sites instead.
+                if wrapper.name not in seen:
+                    seen.add(wrapper.name)
+                    pending.append((wrapper.name, params.index(value.id), value.id))
+                continue
+            found = _strings(value, _bound_names(wrapper, module_names) if wrapper else module_names)
+            if found is None:
+                unresolved.append(f"line {call.lineno}: {ast.unparse(value) if value else '?'}")
+            else:
+                kinds |= found
+    return kinds, unresolved
+
+
+def _written_kinds() -> set[str]:
+    kinds: set[str] = set()
+    unresolved: list[str] = []
+    for path in sorted(Path(agent_board.__file__).parent.rglob("*.py")):
+        found, missing = _module_kinds(ast.parse(path.read_text()))
+        kinds |= {stored_event_type(kind) for kind in found}
+        unresolved += [f"{path.name} {item}" for item in missing]
+    assert not unresolved, f"event kinds that cannot be read from the source: {unresolved}"
+    return kinds
+
+
+def test_the_kind_walk_follows_names_branches_and_wrappers() -> None:
+    source = """
+_GRANT = "k.const"
+def wrap(store, row, kind, actor):
+    store._write_event(row, kind, actor)
+def inner(store, number, kind):
+    return store._append(number, kind, None)
+def save(store, number, kind):
+    return inner(store, number, kind)
+def act(store, parking, x):
+    action, kind = ("park", "k.park") if parking else ("promote", "k.promote")
+    store._append(x, kind, None)
+    store._write_event(x, _GRANT, None)
+    store._write_event(x, "k.a" if x else "k.b", None)
+    wrap(store, x, "k.wrapped", None)
+    save(store, x, "k.saved")
+    store._write_event(x, compute(), None)
+"""
+    kinds, unresolved = _module_kinds(ast.parse(source))
+    assert kinds == {"k.const", "k.park", "k.promote", "k.a", "k.b", "k.wrapped", "k.saved"}
+    assert [item.split(": ", 1)[1] for item in unresolved] == ["compute()"]
+
+
+def test_every_written_event_kind_is_decided_for_the_permission_clear() -> None:
+    written, chat = _written_kinds(), set(dispatch.CHAT_EVENT_KINDS)
+    assert len(written) >= 30  # The walk itself found the writers.
+    assert not chat & set(_NOT_CHAT_ACTS)
+    assert written - chat - set(_NOT_CHAT_ACTS) == set(), "decide whether each new kind is a chat's own act"
+    assert chat - written == set(), "listed kinds that nothing writes"
+    assert set(_NOT_CHAT_ACTS) - written == set()
 
 
 def test_a_background_slot_run_keeps_the_hold_and_the_prompt(wake_recovery: RecoveryBoard) -> None:
