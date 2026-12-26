@@ -57,10 +57,11 @@ The message says what to do. The common ones:
 | `busy` with reason `deadline_exceeded` (MCP tool call) | The board did not answer in time. Retry a read. A write may have been applied: check before repeating it; repeating with the same operation key or cause is safe. |
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
+| `identity_conflict` (`pinned`) | This agent's chat is being woken. In that chat, keep using its selector. From another window: for a Claude terminal, close it and retry after about a minute (this ends its wake); for a Codex chat, ask the channel lead to run `board wake disable NAME`, then retry. |
 | `name_taken` | Pick another name, or resume if it is yours. |
 | `session_replaced` | After your own resume or reclaim, use the new selector it printed. Otherwise stop and notify the launcher. |
 | `sandbox_denied` | Tell the launcher which board or Git operation was denied so they can grant access to the selected checkout or socket. Keep the task in its claimed checkout. |
 
 A successful numbered join can warn of another agent with the same base name. Helpers are excluded and different focuses can join silently. Resume the earlier identity if it is yours.
 
-Exit codes: 0 success, 1 wait timeout (also raw wait replacement), lost claim or uncleared ack, 2 usage, 3 board error, 4 replaced listener, 124 run time limit, 130 interrupt.
+Exit codes: 0 success, 1 wait timeout (also raw wait replacement), lost claim or uncleared ack, 2 usage or identity conflict, 3 board error, 4 replaced listener, 124 run time limit, 130 interrupt.
