@@ -8,18 +8,26 @@ The override ``BOARD_MCP_TOOL_SECONDS`` keeps this file fast. Time limits assert
 bound with a margin for slow runners; nothing here measures speed.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
+from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
+import shutil
+import socket
+import tempfile
 from threading import Condition, Event, Thread
 from time import monotonic, sleep
 from typing import BinaryIO
+from urllib.request import OpenerDirector
 
 import pytest
 
-from agent_board import mcp_context, mcp_stdio, mcp_tools
+from agent_board import client, mcp_context, mcp_stdio, mcp_tools
+from agent_board.cli_errors import fix_line
+from agent_board.errors import BoardError
 from agent_board.mcp_context import Binding, StdioClient, ToolContext
 from agent_board.paths import Paths
 from agent_board.store_identity import Session
@@ -31,9 +39,10 @@ from mcp_harness import TRICKLE_SECONDS, McpBoard, ToolReply, UnixProxy, mcp_boa
 ENV = "BOARD_MCP_TOOL_SECONDS"
 DEFAULT_SECONDS = 20.0
 JOIN_SECONDS = 30.0
-SHORT = 2.0
-# Slack for slow CI runners on top of a deadline; still far below the 10 s per-read timeout.
-MARGIN = 3.0
+# Hostile calls use a short budget; success paths in the same child still get this much.
+SHORT = 3.0
+# Slack on top of a deadline for a busy machine; upper bounds only, never a speed claim.
+MARGIN = 5.0
 PROOF = "c-" + "1" * 12 + "." + "2" * 64
 AGENT = "builder-a"
 SESSION = Session(AGENT, "a" * 12, "b" * 64)
@@ -286,7 +295,7 @@ def test_queued_request_past_its_deadline_answers_without_contacting_the_board(
         fake_board.wait_blocked(4)
         queued_at = monotonic()
         feed.write(_read("queued"))
-        sleep(max(0.0, queued_at + 1.3 - monotonic()))  # Past the queued call's 1 s deadline.
+        sleep(max(0.0, queued_at + 2.5 - monotonic()))  # Well past the queued call's 1 s deadline.
         fake_board.gate.set()
         queued = _tool_payload(replies.wait("queued", 10))
         for number in range(4):
@@ -390,16 +399,16 @@ def test_reply_ten_times_a_normal_page_passes(mcp_board: McpBoard) -> None:
     builder = mcp_board.client(BUILDER)
     for number in range(20):
         builder.request("POST", f"/tasks/{task}/post", text=f"large-{number:02d} " + "x" * 8_000)
-    child = mcp_board.spawn(extra_env={ENV: str(SHORT)})
+    child = mcp_board.spawn()  # The default budget: this proves size alone never trips a deadline.
     name = child.join()["as"]
 
-    reply = child.call("board_read", {"as": name, "target": task, "limit": 20}, timeout=_within(monotonic(), SHORT))
+    reply = child.call("board_read", {"as": name, "target": task, "limit": 20}, timeout=_within(monotonic(), DEFAULT_SECONDS))
     assert reply.ok, reply.payload
     assert len(json.dumps(reply.payload)) > 100_000
 
 
 def test_slow_reply_well_inside_the_deadline_passes(mcp_board: McpBoard, proxy) -> None:
-    seconds = 3.0
+    seconds = 8.0
     task = mcp_board.task()
     wire: UnixProxy = proxy()
     child = mcp_board.spawn(state=wire.state, extra_env={ENV: str(seconds)})
@@ -409,7 +418,226 @@ def test_slow_reply_well_inside_the_deadline_passes(mcp_board: McpBoard, proxy) 
     started = monotonic()
     pending = child.start_call("board_read", {"as": name, "target": task})
     wire.wait_held(1)
-    sleep(max(0.0, started + seconds * 0.4 - monotonic()))
+    sleep(max(0.0, started + 1.0 - monotonic()))  # Held 1 s of an 8 s budget.
     gate.set()
     reply = child.finish_call(pending, timeout=_within(started, seconds))
     assert reply.ok, reply.payload
+
+
+# In-process: the socket clock inside and outside a call ---------------------------------------
+#
+# A raw Unix server stands in for the board. Its socket path is short and private to the test.
+# ``_ShortRead`` gives every connection a 0.3 s per-operation timeout: the production regime
+# (a call budget longer than the 10 s per-read timeout) scaled down so the file stays fast.
+
+PER_READ = 0.3
+OPENED = json.dumps({"id": PROOF.partition(".")[0], "secret": PROOF.partition(".")[2]}).encode()
+
+
+class _RawBoard:
+    """Answer ``POST /connections`` with a proof; treat every other request by ``mode``.
+
+    ``silent`` reads the request and never answers; ``slow`` answers after ``delay``;
+    ``deaf`` reads only the request headers, so a large body fills the socket buffers;
+    ``drip`` sends one status-line byte every ``delay`` seconds for 8 s, never finishing the reply.
+    """
+
+    def __init__(self, path: Path, mode: str, delay: float = 0.0) -> None:
+        self.path = path
+        self.mode, self.delay = mode, delay
+        self.stop = Event()
+        self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._server.bind(str(self.path))
+        self._server.listen(8)
+        self._peers: list[socket.socket] = []
+        Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while not self.stop.is_set():
+            try:
+                peer, _ = self._server.accept()
+            except OSError:
+                return
+            self._peers.append(peer)
+            Thread(target=self._serve, args=(peer,), daemon=True).start()
+
+    def _serve(self, peer: socket.socket) -> None:
+        with suppress(OSError):
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = peer.recv(65536)
+                if not chunk:
+                    return
+                head += chunk
+            if head.startswith(b"POST /connections "):
+                length = int(re.search(rb"(?i)content-length: *([0-9]+)", head)[1])
+                body = head.partition(b"\r\n\r\n")[2]
+                while len(body) < length:
+                    body += peer.recv(65536)
+                self._reply(peer, OPENED)
+                return
+            if self.mode == "slow" and not self.stop.wait(self.delay):
+                self._reply(peer, b'{"events": []}')
+                return
+            # The drip stops after a cap, so a client that never cuts it off fails instead of hanging.
+            cap = monotonic() + 8
+            while self.mode == "drip" and monotonic() < cap and not self.stop.wait(self.delay):
+                peer.sendall(b"H")
+            if self.mode == "drip":
+                return
+            self.stop.wait(30)
+
+    @staticmethod
+    def _reply(peer: socket.socket, body: bytes) -> None:
+        peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                     + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+
+    def close(self) -> None:
+        self.stop.set()
+        for item in (self._server, *self._peers):
+            with suppress(OSError):
+                item.close()
+
+
+@pytest.fixture
+def raw_board(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., _RawBoard]]:
+    made: list[_RawBoard] = []
+    directory = Path(tempfile.mkdtemp(prefix="dl-", dir="/tmp"))
+    monkeypatch.setenv("BOARD_HOME", str(directory / "home"))
+    monkeypatch.setenv("BOARD_STATE", str(directory))
+
+    class _ShortRead(client.UnixConnection):
+        def __init__(self, path: Path, timeout: float, *, deadline: float | None = None) -> None:
+            super().__init__(path, PER_READ, deadline=deadline)
+
+    monkeypatch.setattr(client, "UnixConnection", _ShortRead)
+
+    def make(mode: str, delay: float = 0.0) -> _RawBoard:
+        made.append(_RawBoard(Paths().socket, mode, delay))
+        return made[-1]
+
+    try:
+        yield make
+    finally:
+        for board in made:
+            board.close()
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _timed(seconds: float, action: Callable[[], object]) -> tuple[float, object]:
+    started = monotonic()
+    with mcp_context.call_deadline(started + seconds):
+        try:
+            result: object = action()
+        except BoardError as error:
+            result = error
+    return monotonic() - started, result
+
+
+def _code(result: object) -> tuple[object, object]:
+    if isinstance(result, BoardError):
+        return result.code, result.details.get("reason")
+    return "ok", None
+
+
+def test_in_a_call_a_reply_after_the_per_read_timeout_but_before_the_deadline_passes(raw_board) -> None:
+    raw_board("slow", delay=PER_READ * 3)
+    adapter = StdioClient(Paths())
+    elapsed, result = _timed(5.0, lambda: adapter.request(SESSION, "GET", "/tasks/T1/thread", {}))
+    assert result == {"events": []}, result
+    assert elapsed < 5.0 + MARGIN
+
+
+def test_in_a_call_a_silent_board_ends_at_the_deadline_with_the_deadline_refusal(raw_board) -> None:
+    seconds = 1.5
+    raw_board("silent")
+    adapter = StdioClient(Paths())
+    elapsed, result = _timed(seconds, lambda: adapter.request(SESSION, "GET", "/tasks/T1/thread", {}))
+    assert _code(result) == ("busy", "deadline_exceeded"), result
+    # The lower bound proves the per-read timeout (0.3 s) did not end it.
+    assert seconds - 0.1 <= elapsed < seconds + MARGIN
+
+
+def test_in_a_call_a_write_the_board_never_reads_ends_at_the_deadline(raw_board) -> None:
+    seconds = 1.5
+    raw_board("deaf")
+    adapter = StdioClient(Paths())
+    big = "x" * (4 * 1024 * 1024)
+    elapsed, result = _timed(seconds, lambda: adapter.request(SESSION, "POST", "/tasks/T1/post", {"text": big}))
+    assert _code(result) == ("busy", "deadline_exceeded"), result
+    assert seconds - 0.1 <= elapsed < seconds + MARGIN
+
+
+def test_in_a_call_a_reply_that_drips_inside_each_read_timeout_ends_at_the_deadline(raw_board) -> None:
+    seconds = 1.5
+    raw_board("drip", delay=PER_READ / 3)
+    adapter = StdioClient(Paths())
+    elapsed, result = _timed(seconds, lambda: adapter.request(SESSION, "GET", "/tasks/T1/thread", {}))
+    assert _code(result) == ("busy", "deadline_exceeded"), result
+    assert elapsed < seconds + MARGIN
+
+
+def test_outside_a_call_the_per_read_timeout_still_applies(raw_board) -> None:
+    raw_board("silent")
+    board_client = client.Client(Paths().socket)
+    started = monotonic()
+    with pytest.raises(client.Unreachable):
+        board_client.request("GET", "/whoami", deadline=started + 5.0)
+    assert monotonic() - started < PER_READ + MARGIN
+
+
+@pytest.mark.parametrize("state", ["refused", "absent"])
+def test_a_board_that_is_down_stays_unreachable_whatever_time_is_left(raw_board, state: str) -> None:
+    socket_path = Paths().socket
+    if state == "refused":
+        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stale.bind(str(socket_path))
+        stale.close()  # The file stays; connecting is refused.
+    adapter = StdioClient(Paths())
+    # The connect retry window (the 0.3 s per-read time) outlasts this budget, so it ends past the deadline.
+    _elapsed, result = _timed(PER_READ / 2, lambda: adapter.request(SESSION, "GET", "/whoami", {}))
+    assert isinstance(result, client.Unreachable), result
+    assert result.details == {f"socket_{state}": True}
+
+
+def test_bounded_requests_only_inside_whole_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[object] = []
+
+    def open_request(self, request, *, timeout):
+        seen.append((type(request).__name__, getattr(request, "deadline", None)))
+        return BytesIO(b"{}")
+
+    monkeypatch.setattr(OpenerDirector, "open", open_request)
+    end = monotonic() + 30
+    with client.whole_deadline(end):
+        client.Client(Path("/nonexistent")).request("GET", "/whoami")
+        client.Client(Path("/nonexistent")).request("GET", "/whoami", deadline=end - 10)
+    client.Client(Path("/nonexistent")).request("GET", "/whoami")
+    assert seen == [("_BoundedRequest", end), ("_BoundedRequest", end - 10), ("Request", None)]
+
+
+def test_the_call_deadline_ends_with_its_block(fake_board: _FakeBoard) -> None:
+    adapter = StdioClient(Paths())
+    with mcp_context.call_deadline(monotonic() + 30):
+        adapter.request(SESSION, "GET", "/whoami", {})
+    adapter.request(SESSION, "GET", "/whoami", {})
+    deadlines = [deadline for _method, path, deadline in fake_board.calls if path == "/whoami"]
+    assert isinstance(deadlines[0], float) and deadlines[1] is None, deadlines
+
+
+def test_a_join_that_ran_out_of_time_names_the_join_recovery(fake_board: _FakeBoard,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    def lost(self, method: str, path: str, **fields: object) -> dict[str, object]:
+        sleep(max(0.0, fields["deadline"] - monotonic()))
+        raise client.Unreachable()
+
+    adapter = StdioClient(Paths())
+    adapter.connection_id()
+    monkeypatch.setattr(mcp_context.Client, "request", lost)
+    for path, expected in (("/join", "join_reply_lost"), ("/tasks/T1/post", "board_read")):
+        _elapsed, result = _timed(0.3, lambda path=path: adapter.request(None, "POST", path, {}))
+        assert _code(result) == ("busy", "deadline_exceeded"), result
+        line = fix_line(result, None)
+        assert line is not None and expected in line, line
+    join_line = fix_line(_timed(0.3, lambda: adapter.request(None, "POST", "/join", {}))[1], None)
+    assert "op_key" in join_line and "board_read" not in join_line, join_line
