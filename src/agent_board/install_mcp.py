@@ -82,7 +82,7 @@ class McpChange:
         """Render the action, the note and the preview or approval step."""
         suffix = f". {self.note}" if self.note else ""
         lines = [f"MCP {self.app}: {self.action.capitalize()} {self.shown}{suffix}"]
-        if self.action == "would add" and self.preview:
+        if self.action in ("would add", "skipped") and self.preview:
             lines.append(self.preview)
         if self.action in ("added", "would add") and self.hint:
             lines.append(self.hint)
@@ -127,6 +127,13 @@ class _Snapshot:
 def _snapshot(path: Path) -> _Snapshot:
     resolved = os.path.realpath(path)
     try:
+        kind = os.stat(resolved).st_mode
+    except FileNotFoundError:
+        return _Snapshot(str(path), resolved, None)
+    if not stat.S_ISREG(kind) and not stat.S_ISDIR(kind):
+        # Opening a FIFO or device to look at it can block forever, so it is never opened.
+        raise _Unsafe("The path is not a regular file, so it was left untouched.")
+    try:
         return _Snapshot(str(path), resolved, Path(resolved).read_bytes())
     except FileNotFoundError:
         return _Snapshot(str(path), resolved, None)
@@ -165,6 +172,16 @@ def _write_checked(before: _Snapshot, data: bytes) -> None:
     except BaseException:
         Path(name).unlink(missing_ok=True)
         raise
+
+
+def _delete_checked(before: _Snapshot) -> None:
+    """Delete the referent, unless the path or its bytes differ from ``before`` just before the unlink."""
+    if os.path.realpath(before.path) != before.resolved:
+        raise _Unsafe("The path now points to a different file than the board read, so nothing was changed.", _MOVED)
+    target = Path(before.resolved)
+    if target.read_bytes() != before.raw:
+        raise _Unsafe("The file changed while the board was working, so it was left untouched.")
+    target.unlink()
 
 
 @contextmanager
@@ -382,8 +399,18 @@ def _existing_note(app: str, existing: object, owned: dict[str, object] | None, 
         return "Already installed by the board."
     args = existing.get("args") if isinstance(existing, dict) else None
     if isinstance(args, list) and "wake" in args:
-        return "An entry with this name is the wake channel entry, not written by the board; it was left alone (the same name serves both once merged)."
+        return (
+            "An entry named agent-board is the wake channel entry, not written by the board; it was left alone. "
+            "It carries no board tools. Rename or remove it, then run init again to add the tool server."
+        )
     return "An entry named agent-board exists that was not written by the board; it was left alone."
+
+
+def _manual_entry(app: str) -> str:
+    """The entry a person can paste by hand into the app's config."""
+    if app == "codex":
+        return _TOML_BLOCK
+    return json.dumps({"mcpServers": {SERVER_NAME: _JSON_ENTRY[app]}}, indent=2)
 
 
 _INLINE_HELP = (
@@ -468,9 +495,16 @@ def _add(
     path = home / _USER_CONFIG[app]
 
     def change(action: _Action, note: str = "", preview: str = "", code: str = "") -> McpChange:
-        return McpChange(app, path, action, note, preview, _HINTS[app], home, code)
+        return McpChange(app, path, action, note, preview or (_manual_entry(app) if action == "skipped" else ""), _HINTS[app], home, code)
 
     try:
+        if path.parent != home and not path.parent.is_dir() and not path.is_symlink():
+            missing = _tilde(path.parent, home)
+            return change(
+                "skipped",
+                f"{app} does not look installed ({missing} is missing), so no config was created. "
+                "Run the app once, then run init again.",
+            )
         snap = _snapshot(path)
         data = _parse(app, snap.text)
         notes = _shadows(app, data, project)
@@ -533,7 +567,10 @@ def configure(
     except (_Unsafe, OSError) as error:
         note = str(error) if isinstance(error, _Unsafe) else "The board's ownership files could not be used; nothing was changed."
         code = error.code if isinstance(error, _Unsafe) else ""
-        return tuple(McpChange(app, home / _USER_CONFIG[app], "skipped", note, home=home, code=code) for app in unique)
+        return tuple(
+            McpChange(app, home / _USER_CONFIG[app], "skipped", note, _manual_entry(app), home=home, code=code)
+            for app in unique
+        )
 
 
 def _toml_without(text: str, block: str, expected: dict[str, object]) -> str:
@@ -572,6 +609,17 @@ def _drop(app: str, text: str, item: dict[str, object]) -> tuple[str | None, str
     return new, ""
 
 
+def _restored(app: str, new: str, item: dict[str, object]) -> bytes | None:
+    """The bytes to leave after removal: no file, or an empty one, when the board created it and nothing else is in it."""
+    if _canon(app, _parse(app, new)):
+        return new.encode()
+    if item.get("old_sha") == _digest(None):
+        return None
+    if item.get("old_sha") == _digest(b""):
+        return b""
+    return new.encode()
+
+
 def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledger: _Ledger) -> McpChange:
     """Remove one recorded entry, moving its row through ``removing`` so a failure can be reconciled.
 
@@ -603,14 +651,17 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
             return forget(reason)
         if dry_run:
             return change("would remove")
-        payload = new.encode()
+        payload = _restored(app, new, item)
         removing = {**item, "state": "removing", "old_sha": _digest(snap.raw), "new_sha": _digest(payload)}
         try:
             ledger.commit(app, path, removing)
         except (_Unsafe, OSError) as error:
             return change("kept", _record_failure(error, "nothing was removed"))
         try:
-            _write_checked(snap, payload)
+            if payload is None:
+                _delete_checked(snap)
+            else:
+                _write_checked(snap, payload)
         except (_Unsafe, OSError) as error:
             _settle(ledger, app, path, item)
             raise error
