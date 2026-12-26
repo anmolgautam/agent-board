@@ -302,7 +302,7 @@ def test_own_stale_claim_is_not_cleared(acker):
     status, output, calls = acker(["ack", "e-112", "e-110"], pending=["e-112"])
     assert status == 1
     assert output.out.splitlines() == [
-        "e-112 not cleared: your claim on T6 is stale. Fix: board task claim T6 from your worktree",
+        "e-112 not cleared: your claim on T6 is stale. Fix: do its clear: step (board pending shows it)",
         "e-110 acked",
     ]
     assert ("GET", "/pending", {}) in calls
