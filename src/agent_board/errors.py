@@ -114,6 +114,11 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Retry a read. A write may still have been applied: check with board_read before repeating it."
             " Repeating with the same op_key or cause is safe.",
         ),
+        "join_deadline_exceeded": (
+            "The board did not answer this join in time; it may have created an agent.",
+            "Repeat the join with the same op_key: a join_reply_lost reply names the agent it created."
+            " A join with a new op_key creates another agent and leaves the first idle.",
+        ),
     },
     "cause_reused": {
         "cause_payload_differs": (
