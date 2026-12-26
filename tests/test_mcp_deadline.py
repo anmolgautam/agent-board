@@ -245,11 +245,10 @@ def test_h2_hung_first_open_bounds_every_caller_and_the_next_open_is_fresh(mcp_b
     wire: UnixProxy = proxy()
     child = mcp_board.spawn(state=wire.state, extra_env={ENV: str(SHORT)})
     name = child.join()["as"]
-    # The board forgets this process's connection: the next call is refused and the one after reopens.
+    # The board forgets this process's connection: the next read is refused and reopens once,
+    # into an open that hangs.
     with closing(mcp_board.db()) as db, db:
         db.execute("DELETE FROM connections")
-    refused = child.call("board_read", {"as": name, "target": task})
-    assert (refused.error, refused.reason) == ("invalid_input", "connection_unknown"), refused.payload
 
     gate = wire.hold("POST", "/connections")
     first_started = monotonic()

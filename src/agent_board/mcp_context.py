@@ -1,7 +1,7 @@
 """Connection-local identity and transport contract for board tools."""
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import os
@@ -13,7 +13,7 @@ from typing import Protocol
 
 from .client import Client, InvalidResponse, Unreachable, whole_deadline
 from .paths import Paths
-from .errors import Busy, IdentityConflict, InvalidInput
+from .errors import BoardError, Busy, IdentityConflict, InvalidInput
 from .store_identity import Session, window
 
 OPERATION_KEY_PATTERN = re.compile(r"[A-Za-z0-9._-]{8,48}")
@@ -38,6 +38,9 @@ _MCP_TOOL_SECONDS_ENV = "BOARD_MCP_TOOL_SECONDS"
 _SECONDS_TEXT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,6})?")
 # Monotonic end of the tool call the current worker thread runs; set and reset by call_deadline.
 _CALL_DEADLINE: ContextVar[float | None] = ContextVar("mcp_call_deadline", default=None)
+# The operation key operation_key just made for this thread's next request, which takes and clears
+# it; None after it took the agent's own key. Only such a key may be resent on a new connection.
+_MADE_KEY: ContextVar[str | None] = ContextVar("mcp_made_key", default=None)
 
 
 def tool_call_seconds(tool: str) -> float:
@@ -118,7 +121,12 @@ class StdioClient:
                 raise InvalidInput(reason="connection_unknown")
             if self._proof is None:
                 with _within(deadline, why):
-                    self._proof = Client(self._paths.socket).open_connection()
+                    opened = Client(self._paths.socket).open_connection()
+                if self._closed:
+                    # Close began during the open and could not wait for it: release this one here.
+                    self._release(opened)
+                    raise InvalidInput(reason="connection_unknown")
+                self._proof = opened
             return self._proof
         finally:
             self._lock.release()
@@ -128,6 +136,26 @@ class StdioClient:
 
     def request(self, session: Session | None, method: str, path: str, fields: dict[str, object],
                 *, op_key: str | None = None) -> dict[str, object]:
+        """Send one board request; resend it once on a fresh connection when that cannot repeat a write.
+
+        The board checks the connection proof before it runs an attempt, so ``connection_unknown``
+        means the refused attempt did not run. An earlier transport attempt may have landed and lost
+        its reply, so a write is resent under the same key, which the board recognises. Only a
+        request without a key, or with the key made for it, is resent, within the same call deadline.
+        A key the agent supplied may repeat an older call, so that refusal is returned.
+        """
+        made = _MADE_KEY.get()
+        _MADE_KEY.set(None)
+        try:
+            return self._send(session, method, path, fields, op_key)
+        except InvalidInput as error:
+            if error.details.get("reason") != "connection_unknown" or (op_key is not None and op_key != made):
+                raise
+        return self._send(session, method, path, fields, op_key, resend=True)
+
+    def _send(self, session: Session | None, method: str, path: str, fields: dict[str, object],
+              op_key: str | None, *, resend: bool = False) -> dict[str, object]:
+        """Send once; ``resend`` alone lets a key made under the old connection use the new one."""
         call_end = _CALL_DEADLINE.get()
         # Inside a tool call its one deadline bounds every request; join's call budget is set per tool.
         deadline = call_end if call_end is not None else monotonic() + _MCP_JOIN_SECONDS if path == "/join" else None
@@ -135,7 +163,7 @@ class StdioClient:
         if op_key is not None:
             fields = {**fields, "op_key": op_key}
             prefix, separator, _ = op_key.partition(":")
-            if separator:
+            if separator and not resend:
                 expected_id = prefix
         why = _deadline_why(path, fields)
         proof = self._connection(expected_id=expected_id, why=why)
@@ -160,13 +188,30 @@ class StdioClient:
     def save(self, session: Session) -> None:
         self._paths.save_session(session)
 
+    def _release(self, proof: str) -> None:
+        # The call is refused either way; a row this misses is deleted by the board after an hour idle.
+        with suppress(BoardError, OSError):
+            Client(self._paths.socket, connection=proof).request(
+                "POST", "/connections/close", deadline=monotonic() + _MCP_CLOSE_SECONDS)
+
     def close(self) -> None:
-        """Stop opening connections and attempt to release the current slot once."""
-        with self._lock:
+        """Stop opening connections and attempt once to release the current slot, within one budget.
+
+        Marks the client closed first, so it never waits past the budget for an open in flight:
+        that opener sees the mark and releases its own connection. A failed close is not repeated.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        end = monotonic() + _MCP_CLOSE_SECONDS
+        if not self._lock.acquire(timeout=_MCP_CLOSE_SECONDS):
+            return
+        try:
             proof, self._proof = self._proof, None
-            self._closed = True
+        finally:
+            self._lock.release()
         if proof is not None:
-            Client(self._paths.socket, connection=proof).request("POST", "/connections/close", deadline=monotonic() + _MCP_CLOSE_SECONDS)
+            Client(self._paths.socket, connection=proof).request("POST", "/connections/close", deadline=end)
 
 
 @dataclass(frozen=True)
@@ -243,7 +288,9 @@ class ToolContext:
         else:
             key = secrets.token_hex(16)
         prefix = self.connection_id() if callable(self.connection_id) else self.connection_id
-        return f"{prefix}:{key}"
+        namespaced = f"{prefix}:{key}"
+        _MADE_KEY.set(None if "op_key" in args else namespaced)
+        return namespaced
 
     def resolve(self, name: object) -> Binding:
         """Resolve an explicit public alias without consulting local session files."""
