@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **MCP server.** `board mcp` serves the board to tools over stdio, with 16 tools for joining, reading, pickup, answers, posts, questions and wake. It uses the same board as the CLI.
+- **MCP setup.** `board init --mcp claude|codex|grok` adds one `agent-board` entry to the app's user configuration, and `board uninstall` removes the entries the board added. Init never replaces an existing entry, and skips a file it cannot edit safely or a Codex or Cursor configuration folder that is missing.
+- **MCP limits.** A tool call has 20 seconds, adjustable from 1 to 120 with `BOARD_MCP_TOOL_SECONDS`. Joining always has 30 seconds. A connection left by a dead process can be removed after an hour.
+- **JSON refusals.** With `--json`, a command refusal on stderr is now an object with `error`, `reason` and `message`. Scripts that matched the old text must read the `message` field. Usage errors still print text. Three older refusals keep their own shape.
+- **Claude wake and stale claims.** A Claude chat with ready terminal wake that has a stale claim is told to ask the lead for a restart instead of reclaiming. A recovery that ends the terminal's wake prints a warning. The channel instructions say a denied permission prompt refuses that action in any form.
 - **Pending wake pages.** Bound chats can revisit unresolved duties behind their forward receipt. Continue with the exact next_after token supplied by the server. A fresh drain resumes from saved positions, including after restart. A matching legacy e-N cursor in a bound chat reads one forward-only page and returns a null continuation. Omit the cursor to start a new drain.
 
 - **Codex queue delivery.** Each distinct range of unresolved Board work gets one possible queue submission per binding. A confirmed native receipt shows “Awaiting pickup”. An ambiguous result shows “Delivery unconfirmed” and consumes the submission allowance. At ten minutes, the coordinator gets one notice if the submitted range still contains an unresolved duty without a recorded pickup since the send. A pending read leaves that duty open. The one-hour stall alarm still applies. A manual return to the bound chat can pick up the original duty.

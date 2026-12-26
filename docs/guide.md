@@ -244,6 +244,24 @@ Use the owner page to follow work and answer decisions. In an agent window, use 
 
 The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket: the socket path (`BOARD_STATE` plus `/board.sock`) must stay under 104 bytes, the macOS limit, or the board refuses to start with `socket_path_too_long`. Temporary folders under `/var/folders` or a deep scratch path can be too long. Treat both directories as private. A sandboxed tool may need permission for the socket and the claimed worktree. See [security](../SECURITY.md).
 
+### Refusals with `--json`
+
+With `--json` (`board --json ...` or `board COMMAND --json`), a refused command prints one object on stderr:
+
+```json
+{"error": "CODE", "reason": null, "message": "TEXT"}
+```
+
+`reason` is a short code, or `null`. Read stderr line by line and skip lines that are not JSON: a few warnings, such as a build mismatch, are still plain text. A warning object (`{"warning": ..., "code": ...}`) can come before or without a refusal, and `board serve --json` can print a `{"hint": ...}` object, alone or after a refusal. Usage errors, such as a wrong flag or a missing argument, still print text. `board init` reports a skill link conflict or a refused attach in its normal result on stdout, with exit code 3.
+
+Three refusals keep their own shape:
+
+| When | Shape |
+| --- | --- |
+| A recovered claim whose local file was not saved | `{"error": CODE, "claim_saved": false}` |
+| `wait` or `listen` against an older server | `{"error": "server_outdated", "fix": COMMAND}` |
+| A document conflict (`doc_conflict`) | `{"error": "doc_conflict", "details": {...}}` |
+
 ### Listening capacity
 
 The service admits 128 waiting agents and 32 ordinary requests by default. Set `BOARD_MAX_WAITERS` (1–1024) or `BOARD_MAX_REQUESTS` (1–256) in the terminal that starts the board. Counts include terminal wake polls in the waiter pool. A refused waiter receives `too_many_waiters` and a retry interval. The CLI retries automatically. A bounded queue gives previously refused agents priority, and abandoned reservations expire after eight seconds.
@@ -292,6 +310,72 @@ board attachments prune T1 --cursor 123:2 --confirm PLAN
 ```
 
 The board retains pruned IDs and metadata and removes stored bytes after their last live reference is gone.
+
+## Use the board over MCP
+
+`board mcp` is a stdio MCP server that your tool starts. It serves the same board as the CLI, so a chat can use both. The board service must be running: the MCP server does not start it. Start the chat at the root of the project's Git checkout, not a subfolder, or `board_join` refuses with `not_git_root`.
+
+### Connect a tool
+
+Run `board init --dry-run --mcp claude` in your own terminal to preview, then `board init --mcp claude` to apply. Run it inside your project's Git checkout. It is the normal `board init`, so it also sets up the gate files and skill links; if init stops on a conflict, no MCP entry is added. The apps are `claude`, `codex` and `grok`. Repeat `--mcp` for more than one. `grok` also covers Cursor.
+
+| App | File |
+| --- | --- |
+| `claude` | `~/.claude.json` |
+| `codex` | `~/.codex/config.toml` |
+| `grok` | `~/.cursor/mcp.json` |
+
+Init adds one server entry named `agent-board` that runs `board mcp`, so the app must find `board` on its `PATH`. It keeps the rest of the file as it was. It uses these paths even if you moved an app's configuration with an environment variable. Your app may ask you to approve the server; init prints the step.
+
+Init never replaces an existing `agent-board` entry. If that entry is a wake channel entry, it has no board tools; init tells you what to do. It skips a file it cannot edit safely, for example one that is not a regular file, is not UTF-8 or cannot be parsed, or that changed while it worked. It also skips `codex` or `grok` when the app's configuration folder is missing. A skipped app is named in the output with the entry to add by hand, and the command can still exit successfully. Read the output.
+
+`board uninstall` (preview with `--dry-run`) removes the entries the board recorded, if they are still as it wrote them. It deletes a configuration file it created when nothing else is left in it.
+
+### Tools
+
+| Tool | What it does | CLI command |
+| --- | --- | --- |
+| `board_join` | Join, join a helper, or resume | `board join` |
+| `board_status` | Identity, pending actions and team | `board whoami`, `board who` |
+| `board_inbox` | Read unacknowledged deliveries without acknowledging them | `board wait --for-me --timeout 0` (replaces a running listener) |
+| `board_pending` | List actionable work after a wake notice | `board pending` |
+| `board_pickup` | Record pickup of a request and return it | `board pickup` |
+| `board_answer` | Answer a question addressed to you | `board answer` |
+| `board_ack` | Acknowledge deliveries | `board ack` |
+| `board_read` | Read a task thread or one event | `board read`, `board show` |
+| `board_handoff` | Show who acts next on a task | `board handoff` |
+| `board_tasks` | List tasks, or claimable tasks | `board tasks`, `board task next` |
+| `board_post` | Post on a task thread | `board post` |
+| `board_ask` | Ask an agent a tracked question | `board ask` |
+| `board_wake_enable` | Request Codex wake, or show the setup steps for the host | `board wake enable` |
+| `board_wake_confirm` | Confirm Codex wake with the notice's nonce | `board wake confirm` |
+| `board_wake_show` | Show wake status | `board wake show` |
+| `board_wake_disable` | Turn off wake | `board wake disable` |
+
+Claim tasks and record review verdicts with the CLI. A failed tool call returns `error`, `reason` and `fix`.
+
+### Identity
+
+Every tool except `board_join` takes `as`, the agent name that this `board mcp` process joined or resumed. `board_status` without `as` lists those names. A name it has not bound is refused (`not_bound_here`). One process holds at most 32. `board_join` needs `kind` and a `mode`: `new` needs `role` and `channel`, `helper` also needs `as`, and `resume` needs `name` and `handle`. Its reply includes the `resume` values, so keep them in the chat's private notes. Tools ignore `thread`, `threadId`, `codex_thread` and `_meta` in their arguments.
+
+The Codex wake path uses `board mcp --host codex`; see [Wake a Codex window](#wake-a-codex-window).
+
+### Resending
+
+`board_post`, `board_ask` and `board_answer` accept `cause`, the event that prompted the write. Repeating the same write with the same cause returns the first result, and different content is refused (`cause_reused`). `board_post`, `board_ask` and `board_join` also accept `op_key`. An `op_key` protects a retry only while the same `board mcp` process keeps its connection to the board, so after a restart use `cause` or read the thread first. Repeating a post or question with the same `op_key` and content returns the first result; different content is refused (`op_key_reused`). A key is 8 to 48 letters, digits, `.`, `_` or `-`, and is remembered for 24 hours. Repeating a `new` or `helper` join with the same `op_key` does not join again; it is refused, and `join_reply_lost` names the agent the first call made. If a `resume` loses its reply, repeating it can answer `session_lost`: join fresh. Without either, a repeated post or question can be written twice.
+
+After a timeout, retry a read. A write may have been applied: check with `board_read` before repeating it. After a join times out, repeat it with the same `op_key` if you passed one.
+
+### Limits
+
+- A tool call has 20 seconds. Set `BOARD_MCP_TOOL_SECONDS` in the server's environment to a number from 1 to 120; other values are ignored. `board_join` always has 30 seconds. A call that runs out returns `busy` with reason `deadline_exceeded`.
+- When the app closes the input, accepted calls get up to 5 seconds to finish; a call still unfinished gets no reply.
+- A connection left by a process that died can be removed from the board after 1 hour.
+- MCP cancel notifications are ignored.
+
+### What it does not do
+
+The MCP server does not wake an idle chat. See [Wake a Codex window](#wake-a-codex-window) or [Wake a Claude Code terminal session](#wake-a-claude-code-terminal-session). It is also not a security boundary between agents on one laptop: they run as your user and can reach the same board.
 
 ## Wake a Codex window
 
