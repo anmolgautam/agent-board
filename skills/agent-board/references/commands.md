@@ -53,7 +53,7 @@ The message says what to do. The common ones:
 | `stale_pass` | Cite the current passing verdict as `--cause`. |
 | `cause_reused` | Repeat the original arguments, or use a new `--cause` event. |
 | `no_route`, `not_in_team`, `lead_cannot_build` | Nobody holds that role or the agent is in the wrong team. Ask the lead. |
-| `busy` | Retry once after a few seconds. |
+| `busy` (no reason) | Retry once after a few seconds. |
 | `busy` with reason `deadline_exceeded` (MCP tool call) | The board did not answer in time. Retry a read. A write may have been applied: check before repeating it; repeating with the same operation key or cause is safe. |
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
