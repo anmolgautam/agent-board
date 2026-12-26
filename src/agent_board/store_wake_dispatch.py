@@ -200,6 +200,14 @@ def discard_resolved(db: sqlite3.Connection, key: BindingKey) -> None:
 
 
 def _cancel(db: sqlite3.Connection, key: BindingKey, state: str) -> None:
+    db.execute(
+        "UPDATE wake_dispatch SET state=?,retry_at=NULL,lease_until=NULL WHERE agent=? AND generation=?",
+        (state, key.agent, key.generation),
+    )
+
+
+def _end(db: sqlite3.Connection, key: BindingKey, state: str) -> None:
+    """Close the dispatch row of a binding that has ended as ``expired`` or ``revoked``."""
     # An ended binding keeps no reported prompt: no clear can reach it any more.
     db.execute(
         """UPDATE wake_dispatch SET state=?,retry_at=NULL,lease_until=NULL,permission_reported_at=NULL
@@ -218,7 +226,7 @@ def begin(
     target = _target(db, key)
     invalid = _invalid_state(target, key, now)
     if invalid is not None:
-        _cancel(db, key, invalid)
+        _end(db, key, invalid)
         return None
     if target is None:
         return None
@@ -345,7 +353,7 @@ def _finish(db: sqlite3.Connection, attempt_id: int, key: BindingKey, event_id: 
     target = _target(db, key)
     invalid = _invalid_state(target, key, now)
     if invalid is not None:
-        _cancel(db, key, invalid)
+        _end(db, key, invalid)
         return True
     received = row["received_event_id"] or 0
     failures = row["attempt_count"]
@@ -635,7 +643,7 @@ def expire_bindings(db: sqlite3.Connection, now: float) -> int:
     ended = db.execute(_EXPIRING_BINDINGS, (now, READY_CAPACITY)).fetchall()
     for row in ended:
         key = BindingKey(row["agent"], row["generation"])
-        _cancel(db, key, row["terminal_state"])
+        _end(db, key, row["terminal_state"])
         db.execute(
             """UPDATE wake_dispatch_attempts SET state='uncertain',at=?
                WHERE agent=? AND generation=? AND state='dispatching'""",

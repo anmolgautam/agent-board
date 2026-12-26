@@ -125,6 +125,15 @@ def test_the_column_refuses_anything_but_a_non_negative_real_time(board):
     assert _reported(db) == 100.5
 
 
+def test_a_queued_row_with_nothing_to_send_keeps_the_reported_prompt(board: tuple[sqlite3.Connection, FakeClock]) -> None:
+    db, clock = board
+    with db:
+        db.execute("""INSERT INTO wake_dispatch(agent,generation,state,retry_at,permission_reported_at)
+                      VALUES (?,1,'queued',?,50.0)""", (_AGENT, clock.now()))
+        assert dispatch.begin(db, _KEY, clock.now()) is None
+        assert (_state(db), _reported(db)) == ("idle", 50.0)  # The binding is still live; only its end forgets.
+
+
 def test_a_stop_clear_forgets_the_prompt_after_the_lapse(board):
     db, clock = board
     with db:
