@@ -153,8 +153,8 @@ def _woken_claude_name(client: Client, page: dict[str, object]) -> str | None:
     """
     entries = page.get("entries")
     if not isinstance(entries, list) or not any(
-            isinstance(entry, dict) and entry.get("delivery") == "action" and entry.get("type") in _STALE
-            for entry in entries):
+            isinstance(entry, dict) and entry.get("delivery") == "action"
+            and isinstance(kind := entry.get("type"), str) and kind in _STALE for entry in entries):
         return None
     try:
         wake = client.request("GET", "/wake")

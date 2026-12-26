@@ -97,6 +97,14 @@ def test_wait_and_listen_print_the_same_stale_step_as_pending(monkeypatch, capsy
     assert calls == [("POST", "/wait"), ("GET", "/wake")]
 
 
+@pytest.mark.parametrize("kind", [["state.stale"], {"state.stale": 1}, 7, None])
+def test_a_malformed_event_type_is_an_invalid_reply_not_a_crash(monkeypatch, capsys, kind):
+    replies = {("GET", "/pending"): {"entries": [{**STALE, "type": kind}]}}
+    status, output, calls = _run(monkeypatch, capsys, ["pending"], replies)
+    assert status != 0 and output.out == "" and output.err.startswith("invalid_response")
+    assert calls == [("GET", "/pending")]
+
+
 def test_wait_without_a_stale_duty_makes_no_extra_read(monkeypatch, capsys):
     question = {**STALE, "type": "question.ask", "data": {"question_id": "Q-2"}}
     status, _, calls = _run(monkeypatch, capsys, ["wait", "--timeout", "0"], {("POST", "/wait"): {"entries": [question]}})
