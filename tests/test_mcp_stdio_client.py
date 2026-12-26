@@ -184,15 +184,18 @@ def test_pending_write_cannot_use_an_operation_key_from_an_old_connection(http_b
     with closing(sqlite3.connect(http_board.database)) as db, db:
         db.execute("DELETE FROM connections WHERE id = ?", (adapter.connection_id(),))
 
-    # Another request observes the refusal after the write has chosen its key; a keyless read
-    # then reopens once and goes through, so a replacement exists in both cases.
-    adapter.request(session, "GET", "/whoami", {})
+    # Another request observes the refusal after the write has chosen its key. A keyless read
+    # then reopens; a write with the agent's key is never resent, so nothing replaces the connection.
     if opened_replacement:
         adapter.request(session, "GET", "/whoami", {})
+    else:
+        other = context.operation_key({"op_key": "other-key"})
+        with pytest.raises(InvalidInput):
+            adapter.request(session, "POST", f"/tasks/{task}/post", {"text": "other write"}, op_key=other)
 
     with pytest.raises(InvalidInput) as pending:
         adapter.request(session, "POST", f"/tasks/{task}/post", {"text": "stale key write"}, op_key=key)
     assert pending.value.details["reason"] == "connection_unknown"
     with closing(sqlite3.connect(http_board.database)) as db:
-        assert db.execute("SELECT count(*) FROM connections").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM connections").fetchone()[0] == int(opened_replacement)
     adapter.close()
