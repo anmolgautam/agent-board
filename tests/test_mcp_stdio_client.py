@@ -162,14 +162,15 @@ def test_late_refusal_cannot_invalidate_the_new_connection(monkeypatch: pytest.M
         delayed = worker.submit(adapter.request, None, "GET", "/slow", {})
         try:
             assert delayed_started.wait(5)
-            with pytest.raises(InvalidInput, match="invalid_input"):
-                adapter.request(None, "GET", "/fast", {})
+            # A keyless read refused this way reopens once and goes through.
+            assert adapter.request(None, "GET", "/fast", {}) == {"ok": True}
             assert adapter.request(None, "GET", "/current", {}) == {"ok": True}
         finally:
             release_delayed.set()
-        with pytest.raises(InvalidInput, match="invalid_input"):
-            delayed.result(timeout=5)
+        # The late refusal keeps the replacement: its resend uses it, and nothing opens a third.
+        assert delayed.result(timeout=5) == {"ok": True}
         assert adapter.request(None, "GET", "/current", {}) == {"ok": True}
+        assert adapter.connection_id() == replacement.partition(".")[0]
 
 
 @pytest.mark.parametrize("opened_replacement", [False, True])
@@ -183,10 +184,9 @@ def test_pending_write_cannot_use_an_operation_key_from_an_old_connection(http_b
     with closing(sqlite3.connect(http_board.database)) as db, db:
         db.execute("DELETE FROM connections WHERE id = ?", (adapter.connection_id(),))
 
-    # Another request observes the refusal after the write has chosen its key.
-    with pytest.raises(InvalidInput) as refused:
-        adapter.request(session, "GET", "/whoami", {})
-    assert refused.value.details["reason"] == "connection_unknown"
+    # Another request observes the refusal after the write has chosen its key; a keyless read
+    # then reopens once and goes through, so a replacement exists in both cases.
+    adapter.request(session, "GET", "/whoami", {})
     if opened_replacement:
         adapter.request(session, "GET", "/whoami", {})
 
@@ -194,5 +194,5 @@ def test_pending_write_cannot_use_an_operation_key_from_an_old_connection(http_b
         adapter.request(session, "POST", f"/tasks/{task}/post", {"text": "stale key write"}, op_key=key)
     assert pending.value.details["reason"] == "connection_unknown"
     with closing(sqlite3.connect(http_board.database)) as db:
-        assert db.execute("SELECT count(*) FROM connections").fetchone()[0] == int(opened_replacement)
+        assert db.execute("SELECT count(*) FROM connections").fetchone()[0] == 1
     adapter.close()

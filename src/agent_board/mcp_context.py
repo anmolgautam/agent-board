@@ -38,6 +38,9 @@ _MCP_TOOL_SECONDS_ENV = "BOARD_MCP_TOOL_SECONDS"
 _SECONDS_TEXT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,6})?")
 # Monotonic end of the tool call the current worker thread runs; set and reset by call_deadline.
 _CALL_DEADLINE: ContextVar[float | None] = ContextVar("mcp_call_deadline", default=None)
+# The operation key this thread's latest operation_key call made itself; None after it took the
+# agent's own key. Only such a key may be replaced: no earlier call can have sent it.
+_MADE_KEY: ContextVar[str | None] = ContextVar("mcp_made_key", default=None)
 
 
 def tool_call_seconds(tool: str) -> float:
@@ -133,6 +136,24 @@ class StdioClient:
 
     def request(self, session: Session | None, method: str, path: str, fields: dict[str, object],
                 *, op_key: str | None = None) -> dict[str, object]:
+        """Send one board request; resend it once on a fresh connection when that cannot repeat a write.
+
+        The board checks the connection proof before it runs a request, so a ``connection_unknown``
+        refusal means nothing ran. A request without a key, or with a key this call made, is sent
+        once more on a fresh connection, within the same call deadline. A key the agent supplied may
+        repeat an earlier call that timed out under the old connection, so that refusal is returned.
+        """
+        try:
+            return self._send(session, method, path, fields, op_key)
+        except InvalidInput as error:
+            made = op_key is not None and op_key == _MADE_KEY.get()
+            if error.details.get("reason") != "connection_unknown" or (op_key is not None and not made):
+                raise
+        fresh = None if op_key is None else f"{self.connection_id()}:{secrets.token_hex(16)}"
+        return self._send(session, method, path, fields, fresh)
+
+    def _send(self, session: Session | None, method: str, path: str, fields: dict[str, object],
+              op_key: str | None) -> dict[str, object]:
         call_end = _CALL_DEADLINE.get()
         # Inside a tool call its one deadline bounds every request; join's call budget is set per tool.
         deadline = call_end if call_end is not None else monotonic() + _MCP_JOIN_SECONDS if path == "/join" else None
@@ -265,7 +286,9 @@ class ToolContext:
         else:
             key = secrets.token_hex(16)
         prefix = self.connection_id() if callable(self.connection_id) else self.connection_id
-        return f"{prefix}:{key}"
+        namespaced = f"{prefix}:{key}"
+        _MADE_KEY.set(None if "op_key" in args else namespaced)
+        return namespaced
 
     def resolve(self, name: object) -> Binding:
         """Resolve an explicit public alias without consulting local session files."""

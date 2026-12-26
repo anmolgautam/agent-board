@@ -396,3 +396,120 @@ def test_a_signal_during_the_drain_closes_once_and_exits_at_once(tmp_path: Path,
             process.wait(timeout=10)
     assert elapsed < CLOSE_GRACE + MARGIN
     assert trace.read_text().splitlines() == ["close"]
+
+
+# What the agent sees after its connection was idle for longer than the expiry ------------------
+
+STALE_FIX = "The next board call can use a fresh connection. Use board_read to check the task before resending a write."
+
+
+def _slept(mcp_board: McpBoard) -> tuple[object, str, str, str]:
+    """A joined child that posted once, then a board clock moved past the one-hour expiry."""
+    task = mcp_board.task()
+    child = mcp_board.spawn()
+    name = str(child.join()["as"])
+    assert child.call("board_post", {"as": name, "task": task, "text": "before-sleep: one"}).ok
+    old, = (row["connection"] for row in mcp_board.posts(prefix="before-sleep:"))
+    mcp_board.http.clock.advance(HOUR + 120)
+    return child, name, task, old
+
+
+def test_after_a_sleep_reads_and_unkeyed_writes_reconnect_without_an_error(mcp_board: McpBoard) -> None:
+    child, name, task, old = _slept(mcp_board)
+    read = child.call("board_read", {"as": name, "target": task})
+    assert read.ok, read.payload
+    posted = child.call("board_post", {"as": name, "task": task, "text": "after-sleep: unkeyed"})
+    assert posted.ok, posted.payload
+    row, = mcp_board.posts(prefix="after-sleep:")
+    # Same agent and session, new connection: the reopen does not touch identity.
+    assert (row["author"], row["via"]) == (name, "mcp") and row["connection"] not in {None, old}
+    assert child.call("board_status", {"as": name}).ok
+    assert mcp_board.live_connections() == 1, "the expired row was not deleted by the reopen"
+
+
+def test_after_a_sleep_a_write_with_its_own_key_is_refused_then_goes_through(mcp_board: McpBoard) -> None:
+    child, name, task, _old = _slept(mcp_board)
+    args = {"as": name, "task": task, "text": "after-sleep: keyed", "op_key": "after-sleep-1"}
+    refused = child.call("board_post", args)
+    assert (refused.error, refused.reason, refused.payload["fix"]) == ("invalid_input", "connection_unknown", STALE_FIX)
+    assert mcp_board.posts(prefix="after-sleep:") == [], "the refused write ran"
+    again = child.call("board_post", args)
+    assert again.ok, again.payload
+    assert len(mcp_board.posts(prefix="after-sleep:")) == 1
+
+
+class _RefusingBoard:
+    """A fake board that refuses every proof as unknown, counting opens and sends."""
+
+    def __init__(self) -> None:
+        self.opens = 0
+        self.sent: list[object] = []
+
+    def client_type(self) -> type:
+        board = self
+
+        class FakeClient:
+            def __init__(self, _path: Path, session: object = None, *, connection: str | None = None) -> None:
+                self.connection = connection
+
+            def open_connection(self) -> str:
+                board.opens += 1
+                return f"c-{board.opens:012x}." + "2" * 64
+
+            def request(self, _method: str, _path: str, **fields: object) -> dict[str, object]:
+                board.sent.append(fields.get("op_key"))
+                raise InvalidInput(reason="connection_unknown")
+
+        return FakeClient
+
+
+@pytest.fixture
+def refusing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _RefusingBoard:
+    monkeypatch.setenv("BOARD_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BOARD_STATE", str(tmp_path / "state"))
+    board = _RefusingBoard()
+    monkeypatch.setattr(mcp_context, "Client", board.client_type())
+    return board
+
+
+def _context(adapter: StdioClient) -> mcp_context.ToolContext:
+    return mcp_context.ToolContext(adapter, "", "", "", None, connection_id=adapter.connection_id)
+
+
+def test_a_keyless_request_reopens_once_and_a_second_refusal_is_returned(refusing: _RefusingBoard) -> None:
+    adapter = StdioClient(Paths())
+    with mcp_context.call_deadline(monotonic() + 5), pytest.raises(InvalidInput) as refused:
+        adapter.request(None, "GET", "/whoami", {})
+    assert refused.value.details == {"reason": "connection_unknown"}
+    assert (refusing.opens, refusing.sent) == (2, [None, None])
+
+
+def test_a_write_with_a_key_made_in_this_call_resends_once_under_a_fresh_key(refusing: _RefusingBoard) -> None:
+    adapter = StdioClient(Paths())
+    key = _context(adapter).operation_key({})
+    with mcp_context.call_deadline(monotonic() + 5), pytest.raises(InvalidInput):
+        adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=key)
+    first, second = refusing.sent
+    assert first == key and isinstance(second, str)
+    assert second.partition(":")[0] == "c-000000000002" and second.partition(":")[2] != key.partition(":")[2]
+
+
+def test_a_write_with_the_agents_own_key_is_never_resent(refusing: _RefusingBoard) -> None:
+    adapter = StdioClient(Paths())
+    context = _context(adapter)
+    made = context.operation_key({})
+    # Even the same text, supplied by the agent, may repeat an earlier call: it is never resent.
+    key = context.operation_key({"op_key": made.partition(":")[2]})
+    assert key == made
+    with mcp_context.call_deadline(monotonic() + 5), pytest.raises(InvalidInput):
+        adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=key)
+    assert refusing.sent == [key]
+
+
+def test_the_resend_stays_inside_the_call_deadline(refusing: _RefusingBoard) -> None:
+    adapter = StdioClient(Paths())
+    adapter.connection_id()
+    with mcp_context.call_deadline(monotonic() - 1), pytest.raises(Busy) as late:
+        adapter.request(None, "GET", "/whoami", {})
+    assert late.value.details["reason"] == "deadline_exceeded"
+    assert refusing.sent == []
