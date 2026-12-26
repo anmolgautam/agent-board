@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+import os
 import re
 import shlex
 import sys
@@ -222,6 +223,37 @@ def test_connector_exits_cleanly_on_a_replaced_session_with_stdin_still_open(tmp
                 assert polls == ["/wake/channel/next"]
         finally:
             server.shutdown()
+
+
+def test_the_stdin_reader_returns_a_partial_last_line_at_eof():
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, b'{"id":1}\n{"id":2}')
+        os.close(writer)
+        frames = wake_claude._Frames(reader, Event())
+        assert [frames.readline() for _ in range(3)] == [b'{"id":1}\n', b'{"id":2}', b""]
+    finally:
+        os.close(reader)
+
+
+def test_the_stdin_reader_sleeps_between_stop_checks_instead_of_spinning():
+    reader, writer = os.pipe()
+    stop, waits = Event(), []
+
+    class Ready:
+        def poll(self, timeout):
+            waits.append(timeout)
+            stop.set()
+            return []
+
+    try:
+        frames = wake_claude._Frames(reader, stop)
+        frames._ready = Ready()
+        assert frames.readline() == b"" and len(waits) == 1
+        assert 50 <= waits[0] <= 1000, "a zero wait would spin a core; a long one would delay the exit"
+    finally:
+        os.close(reader)
+        os.close(writer)
 
 
 def wake_claude_process():
