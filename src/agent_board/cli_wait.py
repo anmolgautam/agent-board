@@ -260,8 +260,10 @@ def clear_line(event: dict[str, object], *, restart_for: str | None = None) -> s
         case "post":
             return f'reply with board post {task} "..." --cause {event_id}, or {fallback}'
         case kind if kind in _STALE and restart_for is not None:
-            return (f'board post {task} "..." --cause {event_id} once to ask the lead to run board task assign {task} '
-                    f"--builder {restart_for} --restart --cause {event_id}, then wait for its notice; "
+            # A question to the lead is a pickup duty; a post would ring nobody. It is complete as printed.
+            return (f'board ask {task} lead "Please run board task assign {task} --builder {restart_for} --restart '
+                    f'--cause {event_id}" --cause {event_id}, then wait for the lead\'s notice; '
+                    "if refused with no_route, no other agent leads this channel, so tell your user; "
                     "recovering the claim yourself ends this terminal's wake")
         case kind if kind in _STALE:
             return f"board task claim {task} from your worktree; if refused, post once and wait for the lead"

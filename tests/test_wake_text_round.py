@@ -25,9 +25,9 @@ from test_wake_join_claude import _BINDING, _INSTANCE, _connect, _reviewer_task,
 STALE = {"id": "e-7", "task_id": "T3", "subject": "T3", "type": "state.stale", "author": "system",
          "data": {"claim_id": "c-3"}, "delivery": "action"}
 OLD_STALE_LINE = "e-7 clear: board task claim T3 from your worktree; if refused, post once and wait for the lead"
-LEAD_ROUTE_LINE = ('e-7 clear: board post T3 "..." --cause e-7 once to ask the lead to run board task assign T3 '
-                   "--builder claude-reviewer --restart --cause e-7, then wait for its notice; "
-                   "recovering the claim yourself ends this terminal's wake")
+LEAD_ROUTE_LINE = ('e-7 clear: board ask T3 lead "Please run board task assign T3 --builder claude-reviewer --restart '
+                   '--cause e-7" --cause e-7, then wait for the lead\'s notice; if refused with no_route, no other agent '
+                   "leads this channel, so tell your user; recovering the claim yourself ends this terminal's wake")
 READY_CLAUDE = {"agent": "claude-reviewer", "method": "claude_channel", "wake": "verified", "binding_state": "ready"}
 
 
@@ -278,22 +278,45 @@ def _stale_step(cli_runner, task):
     return next(entry for entry in page["entries"] if entry["type"] in ("state.stale", "claim.stale"))
 
 
-def test_the_printed_lead_command_runs_and_the_chat_claims_again_on_the_same_selector(board, cli_runner):
-    task, duty = _woken_stale_chat(board, cli_runner)
-    selector = _session(board.http).handle
-    command = re.search(rf"board (task assign {task} .*?--restart(?: --cause e-\d+)?)", duty["clear"])
+def _printed_ask(duty):
+    """The whole ask command of a stale line, as a shell would split it."""
+    command = re.match(r'board (ask \S+ lead "[^"]+" --cause e-\d+), then ', duty["clear"])
     assert command is not None, duty["clear"]
+    return shlex.split(command[1])
 
-    cli_runner.ok(COORDINATOR, *shlex.split(command[1]))
+
+def test_the_printed_ask_gives_the_lead_a_pickup_duty_whose_command_restarts_the_chat(board, cli_runner):
+    task, duty = _woken_stale_chat(board, cli_runner)
+    handle = _session(board.http).handle
+    ask = _printed_ask(duty)
+    asked = cli_runner.data(REVIEWER, *ask)
+    assert cli_runner.data(REVIEWER, *ask)["id"] == asked["id"], "a second wake must not ask twice"
+
+    duties = [entry for entry in cli_runner.data(COORDINATOR, "pending")["entries"] if entry["type"] == "question.ask"]
+    assert [entry["id"] for entry in duties] == [asked["id"]] and duties[0]["delivery"] == "action"
+    assert cli_runner.call(COORDINATOR, "pickup", asked["id"]).returncode == 0
+    command = duties[0]["data"]["question"].removeprefix("Please run board ")
+    cli_runner.ok(COORDINATOR, *shlex.split(command))
 
     page = cli_runner.data(REVIEWER, "pending")
+    assert not [entry for entry in page["entries"] if entry["type"] in ("state.stale", "claim.stale")]
     moved = next(entry for entry in page["entries"] if entry["type"] == "task.move")
     claim = re.match(r"board (task claim \S+ --new-worktree --cause e-\d+)", moved["clear"])
     assert claim is not None, moved["clear"]
     claimed = cli_runner.data(REVIEWER, *shlex.split(claim[1]), cwd=board.http.repo)
     assert (claimed["agent"], claimed["task_id"]) == (REVIEWER, task)
-    assert _session(board.http).handle == selector
-    assert board.registry.connected(REVIEWER, selector, _BINDING)
+    assert _session(board.http).handle == handle
+    assert board.registry.connected(REVIEWER, handle, _BINDING)
+
+
+@pytest.mark.parametrize("lead", [None, REVIEWER])
+def test_the_printed_ask_answers_no_route_without_another_lead(board, cli_runner, lead):
+    _, duty = _woken_stale_chat(board, cli_runner)
+    with closing(Store(board.http.database, clock=board.http.clock)) as store, store._write():
+        store._db.execute("UPDATE channels SET lead=? WHERE channel=?", (lead, CHANNEL))
+    result = cli_runner.call(REVIEWER, *_printed_ask(duty))
+    assert result.returncode != 0 and result.stderr.startswith("no_route")
+    assert "if refused with no_route, no other agent leads this channel, so tell your user" in duty["clear"]
 
 
 # --- Sentinels ---------------------------------------------------------------------------------------
