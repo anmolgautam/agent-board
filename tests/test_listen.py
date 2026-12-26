@@ -35,11 +35,13 @@ def board_wait(monkeypatch, capsys):
     handle = {"value": "abc"}
     monkeypatch.setattr(cli.Paths, "read_session", lambda *args: Session("worker", handle["value"], "unused"))
 
-    def run(args, replies, *, early_timeout=False, arrive_after=None):
+    def run(args, replies, *, early_timeout=False, arrive_after=None, wake=None):
         calls = []
         responses = iter(replies)
 
         def request(client, method, path, *, deadline=None, **fields):
+            if (method, path) == ("GET", "/wake"):
+                return wake or {}
             assert (method, path) == ("POST", "/wait")
             calls.append(fields)
             reply = next(responses)
@@ -155,6 +157,18 @@ def test_each_action_kind_has_its_clear_line(board_wait, event, clear):
     status, output, _, _ = board_wait(["wait"], [{"entries": [event]}])
     assert status == 0
     assert output.out.splitlines()[1] == f"e-7 clear: {clear}"
+
+
+def test_a_stale_claim_names_the_lead_route_for_a_ready_claude_channel(board_wait):
+    stale = _action("e-7", "state.stale", {"claim_id": "c-3"})
+    wake = {"agent": "worker", "method": "claude_channel", "wake": "verified", "binding_state": "ready"}
+    status, output, _, _ = board_wait(["wait"], [{"entries": [stale]}], wake=wake)
+    assert status == 0
+    assert output.out.splitlines()[1] == (
+        'e-7 clear: board ask T3 lead "Please run board task assign T3 --builder worker --restart --cause e-7" '
+        "--cause e-7, then wait for the lead's notice; if refused with no_route, no other agent leads this channel, "
+        "so tell your user; recovering the claim yourself ends this terminal's wake"
+    )
 
 
 @pytest.mark.parametrize("event", [
