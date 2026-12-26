@@ -158,7 +158,7 @@ class _Doorbells:
             candidates: dict[store_wake_dispatch.BindingKey, store_wake_dispatch.Binding] = {}
             for row in db.execute(recovery.DUE_QUERY, (now, store_wake_dispatch.READY_CAPACITY)):
                 key = store_wake_dispatch.BindingKey(row["agent"], row["generation"])
-                if key not in ready and key not in candidates:
+                if key not in ready:
                     target = store_wake_dispatch.binding(db, key, now)
                     if target is not None:
                         candidates[key] = target
