@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_board import api_wake, store_migrate, store_schema, store_wake_dispatch as dispatch
+from agent_board import api_wake, store_migrate, store_schema, store_wake, store_wake_dispatch as dispatch
 from agent_board import store_wake_permission as permission
 from agent_board.clock import FakeClock
 from agent_board.errors import MigrationFailed
@@ -204,6 +204,18 @@ def test_a_bound_pending_read_forgets_the_prompt_after_the_lapse(wake_recovery: 
     _board_lapse(board)
     board.pending_read()
     assert _board_reported(board) is None
+
+
+def test_an_ending_binding_forgets_the_reported_prompt(wake_recovery: RecoveryBoard) -> None:
+    board = wake_recovery
+    _board_lapse(board)
+    board.clock.advance(store_wake.BINDING_LEASE_SECONDS + 1)
+    board.questions(1)  # Any write ends the lapsed binding.
+    with board.store._read():
+        row = board.store._db.execute(
+            "SELECT state,permission_reported_at FROM wake_dispatch WHERE agent=? AND generation=1", (board.window.name,),
+        ).fetchone()
+    assert tuple(row) == ("expired", None)
 
 
 def test_a_new_generation_starts_without_the_reported_prompt(wake_recovery: RecoveryBoard) -> None:

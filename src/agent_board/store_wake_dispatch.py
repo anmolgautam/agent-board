@@ -200,8 +200,10 @@ def discard_resolved(db: sqlite3.Connection, key: BindingKey) -> None:
 
 
 def _cancel(db: sqlite3.Connection, key: BindingKey, state: str) -> None:
+    # An ended binding keeps no reported prompt: no clear can reach it any more.
     db.execute(
-        "UPDATE wake_dispatch SET state=?,retry_at=NULL,lease_until=NULL WHERE agent=? AND generation=?",
+        """UPDATE wake_dispatch SET state=?,retry_at=NULL,lease_until=NULL,permission_reported_at=NULL
+           WHERE agent=? AND generation=?""",
         (state, key.agent, key.generation),
     )
 
