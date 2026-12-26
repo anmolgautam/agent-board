@@ -9,7 +9,7 @@ Every child process and thread here has a hard time limit; wall-clock bounds are
 with generous margins, and lower bounds appear only where they prove a wait happened.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
@@ -29,12 +29,12 @@ from agent_board import mcp_context, server_connection
 from agent_board.cli_errors import fix_line
 from agent_board.clock import FakeClock
 from agent_board.client import Unreachable
-from agent_board.errors import Busy, InvalidInput
+from agent_board.errors import BoardError, Busy, IdentityConflict, InvalidInput
 from agent_board.mcp_context import StdioClient
 from agent_board.paths import Paths
 from agent_board.store import Store
 from helpers_server import http_board  # noqa: F401 -- fixture used by mcp_board
-from mcp_harness import McpBoard, mcp_board  # noqa: F401 -- fixture
+from mcp_harness import McpBoard, UnixProxy, mcp_board, proxy  # noqa: F401 -- fixtures
 
 HOUR = 3600
 DRAIN = 5.0
@@ -229,7 +229,7 @@ def gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _OpenGate:
 
 @pytest.mark.parametrize("close_fails", [False, True])
 def test_close_during_an_open_returns_within_its_budget_and_the_opener_releases_the_row(
-        gate: _OpenGate, close_fails: bool) -> None:
+        gate: _OpenGate, close_fails: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     gate.close_fails = close_fails
     adapter = StdioClient(Paths())
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -240,10 +240,11 @@ def test_close_during_an_open_returns_within_its_budget_and_the_opener_releases_
         try:
             closing_call.result(timeout=1 + MARGIN)
             close_seconds = monotonic() - started
-            # Close happens once: a second one returns at once, without waiting for the open.
+            # Close happens once: a second one never waits for the open, whatever its budget.
+            monkeypatch.setattr(mcp_context, "_MCP_CLOSE_SECONDS", 2 * MARGIN)
             again = monotonic()
             adapter.close()
-            assert monotonic() - again < 0.5
+            assert monotonic() - again < MARGIN
         finally:
             gate.release.set()
         with pytest.raises(InvalidInput) as refused:
@@ -460,12 +461,58 @@ def test_after_a_sleep_a_write_with_its_own_key_is_refused_then_goes_through(mcp
     assert len(mcp_board.posts(prefix="after-sleep:")) == 1
 
 
+def _expire(mcp_board: McpBoard) -> Callable[[], None]:
+    return lambda: mcp_board.http.clock.advance(HOUR + 120)
+
+
+def test_a_post_that_landed_before_its_row_died_is_not_written_twice(mcp_board: McpBoard, proxy) -> None:
+    # Attempt 1 lands and its reply is lost; the row dies; the transport retry is refused; the resend replays.
+    task = mcp_board.task()
+    wire: UnixProxy = proxy()
+    child = mcp_board.spawn(state=wire.state)
+    name = child.join()["as"]
+    wire.drop("POST", f"/tasks/{task}/post", then=_expire(mcp_board))
+    posted = child.call("board_post", {"as": name, "task": task, "text": "lost-reply: once"})
+    assert posted.ok, posted.payload
+    assert len(wire.dropped) == 1
+    assert sum(line.startswith(f"POST /tasks/{task}/post") for line in wire.seen) == 3
+    assert len(mcp_board.posts(prefix="lost-reply:")) == 1
+
+
+def test_a_join_that_landed_before_its_row_died_makes_one_agent(mcp_board: McpBoard, proxy) -> None:
+    wire: UnixProxy = proxy()
+    child = mcp_board.spawn(state=wire.state)
+    with closing(mcp_board.db()) as db:
+        before = {row[0] for row in db.execute("SELECT name FROM agents")}
+    wire.drop("POST", "/join", then=_expire(mcp_board))
+    joined = child.call("board_join", {"mode": "new", "kind": "codex", "role": "reviewer", "channel": "#ctx-fix"})
+    assert sum(line.startswith("POST /join") for line in wire.seen) == 3
+    with closing(mcp_board.db()) as db:
+        created = {row[0] for row in db.execute("SELECT name FROM agents")} - before
+    assert len(created) == 1, created
+    assert (joined.error, joined.reason) == ("identity_conflict", "join_reply_lost"), joined.payload
+    assert created.pop() in str(joined.payload["fix"])
+
+
+def test_parallel_unkeyed_posts_after_the_row_died_each_land_once(mcp_board: McpBoard) -> None:
+    child, name, task, _old = _slept(mcp_board)
+    texts = {f"parallel: {index}" for index in range(12)}
+    calls = [child.start_call("board_post", {"as": name, "task": task, "text": text}) for text in sorted(texts)]
+    for call in calls:
+        reply = child.finish_call(call, timeout=30)
+        assert reply.ok, reply.payload
+    rows = mcp_board.posts(prefix="parallel:")
+    assert len(rows) == 12 and {row["text"] for row in rows} == texts
+    assert len({row["connection"] for row in rows}) == 1 and mcp_board.live_connections() == 1
+
+
 class _RefusingBoard:
     """A fake board that refuses every proof as unknown, counting opens and sends."""
 
     def __init__(self) -> None:
         self.opens = 0
         self.sent: list[object] = []
+        self.refusal: BoardError = InvalidInput(reason="connection_unknown")
 
     def client_type(self) -> type:
         board = self
@@ -480,7 +527,7 @@ class _RefusingBoard:
 
             def request(self, _method: str, _path: str, **fields: object) -> dict[str, object]:
                 board.sent.append(fields.get("op_key"))
-                raise InvalidInput(reason="connection_unknown")
+                raise board.refusal
 
         return FakeClient
 
@@ -506,14 +553,43 @@ def test_a_keyless_request_reopens_once_and_a_second_refusal_is_returned(refusin
     assert (refusing.opens, refusing.sent) == (2, [None, None])
 
 
-def test_a_write_with_a_key_made_in_this_call_resends_once_under_a_fresh_key(refusing: _RefusingBoard) -> None:
+def test_a_write_with_a_key_made_in_this_call_resends_once_under_the_same_key(refusing: _RefusingBoard) -> None:
     adapter = StdioClient(Paths())
     key = _context(adapter).operation_key({})
     with mcp_context.call_deadline(monotonic() + 5), pytest.raises(InvalidInput):
         adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=key)
-    first, second = refusing.sent
-    assert first == key and isinstance(second, str)
-    assert second.partition(":")[0] == "c-000000000002" and second.partition(":")[2] != key.partition(":")[2]
+    # The same key on a new connection: the board can still recognise an attempt that landed.
+    assert (refusing.opens, refusing.sent) == (2, [key, key])
+
+
+@pytest.mark.parametrize("first", ["same_key", "keyless"])
+def test_a_made_key_mark_never_outlives_the_next_request(refusing: _RefusingBoard, first: str) -> None:
+    adapter = StdioClient(Paths())
+    key = _context(adapter).operation_key({})
+    refusing.refusal = InvalidInput()  # The first request ends without touching the connection.
+    with pytest.raises(InvalidInput):
+        adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=key if first == "same_key" else None)
+    refusing.sent.clear()
+    refusing.refusal = InvalidInput(reason="connection_unknown")
+    # A later request on this thread with the same key was not given a key made for it: never resent.
+    with pytest.raises(InvalidInput):
+        adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=key)
+    assert refusing.sent == [key]
+
+
+@pytest.mark.parametrize("made", [False, True])
+@pytest.mark.parametrize("refusal", [
+    InvalidInput(), InvalidInput(reason="op_key_reused"), InvalidInput(reason="invalid_cursor"),
+    IdentityConflict(reason="connection_unknown"), Busy(reason="limit_reached"),
+], ids=["no_reason", "op_key_reused", "invalid_cursor", "other_code", "busy"])
+def test_only_the_exact_code_and_reason_is_resent(refusing: _RefusingBoard, refusal: BoardError, made: bool) -> None:
+    refusing.refusal = refusal
+    adapter = StdioClient(Paths())
+    key = _context(adapter).operation_key({}) if made else None
+    with pytest.raises(type(refusal)) as refused:
+        adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=key)
+    assert refused.value is refusal
+    assert (refusing.opens, refusing.sent) == (1, [key])
 
 
 def test_a_write_with_the_agents_own_key_is_never_resent(refusing: _RefusingBoard) -> None:

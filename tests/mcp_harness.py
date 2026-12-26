@@ -485,6 +485,7 @@ class _Rule:
     remaining: int
     gate: Event = field(default_factory=Event)
     body: bytes = b""
+    then: Callable[[], object] | None = None
 
 
 class UnixProxy:
@@ -515,9 +516,10 @@ class UnixProxy:
         self._accepter = Thread(target=self._accept, daemon=True, name="mcp-proxy-accept")
         self._accepter.start()
 
-    def drop(self, method: str, path_prefix: str, *, times: int = 1) -> None:
+    def drop(self, method: str, path_prefix: str, *, times: int = 1, then: Callable[[], object] | None = None) -> None:
+        """Lose the reply after the board has answered; ``then`` runs before the child sees the loss."""
         with self._lock:
-            self._rules.append(_Rule(f"{method} {path_prefix}".encode(), "drop", times))
+            self._rules.append(_Rule(f"{method} {path_prefix}".encode(), "drop", times, then=then))
 
     def hold(self, method: str, path_prefix: str, *, times: int = 1_000) -> Event:
         rule = _Rule(f"{method} {path_prefix}".encode(), "hold", times)
@@ -599,6 +601,8 @@ class UnixProxy:
             if rule is not None and rule.action == "drop":
                 with self._lock:
                     self.dropped.append(line.decode("latin-1"))
+                if rule.then is not None:
+                    rule.then()
                 return
             if rule is not None and rule.action == "replace":
                 with self._lock:
