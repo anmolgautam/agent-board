@@ -10,7 +10,7 @@ import pytest
 from agent_board import api_wake, store_migrate, store_schema, store_slots, store_wake, store_wake_dispatch as dispatch
 from agent_board import store_wake_permission as permission
 from agent_board.clock import FakeClock
-from agent_board.errors import MigrationFailed
+from agent_board.errors import MigrationFailed, SchemaNew
 from agent_board.wake_channel_registry import LEASE_SECONDS, ChannelRegistry
 from _wake_recovery import _RECOVERY_THREAD, RecoveryBoard, wake_recovery as wake_recovery
 
@@ -281,8 +281,18 @@ def _archive(db: sqlite3.Connection, path: Path) -> None:
             """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at)
                VALUES ('wake-other','claude_channel','14141414-1414-4414-8414-141414141414','off','b',100)""",
         )
+        db.execute("INSERT INTO agents(name,kind,channels) VALUES ('wake-third','claude','[\"general\"]')")
+        db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at)
+               VALUES ('wake-third','claude_channel','15151515-1515-4515-8515-151515151515','off','c',100)""",
+        )
         db.execute("""INSERT INTO wake_dispatch(agent,generation,newest_event_id,state,retry_at)
                       VALUES (?,1,3,'needs_permission',1900.0)""", (_AGENT,))
+        # An ended row, an early-clock hook hold, and a transport hold with no deadline.
+        db.executemany("INSERT INTO wake_dispatch(agent,generation,state,retry_at) VALUES (?,?,?,?)", [
+            ("wake-other", 1, "expired", None), ("wake-other", 2, "needs_permission", 1000.0),
+            ("wake-third", 1, "needs_permission", None),
+        ])
         db.execute("""INSERT INTO wake_dispatch_attempts(agent,generation,event_id,at,state)
                       VALUES (?,1,3,99.0,'needs_permission')""", (_AGENT,))
     db.row_factory = None
@@ -310,9 +320,11 @@ def test_a_version_17_board_upgrades_with_rows_and_a_held_row_intact(tmp_path: P
         assert db.execute(_LAYOUT).fetchall() == fresh.execute(_LAYOUT).fetchall()
         after = _rows(db)
         for table, rows in before.items():
-            assert after[table] == ([(*row, None) for row in rows] if table == "wake_dispatch" else rows)
-        held = db.execute("SELECT state,retry_at,permission_reported_at FROM wake_dispatch").fetchall()
-        assert held == [("needs_permission", 1900.0, None)]
+            assert (after[table] if table != "wake_dispatch" else [row[:-1] for row in after[table]]) == rows
+        # A hook hold open at the upgrade keeps its prompt, dated from when the hold started.
+        facts = db.execute("SELECT agent,generation,permission_reported_at FROM wake_dispatch ORDER BY agent,generation")
+        assert facts.fetchall() == [(_AGENT, 1, 100.0), ("wake-other", 1, None), ("wake-other", 2, 0.0),
+                                    ("wake-third", 1, None)]
         store_migrate.initialize(db, path, 102)  # A second run is a no-op.
         assert _rows(db) == after
         assert db.execute("PRAGMA user_version").fetchone() == (18,)
@@ -352,6 +364,35 @@ def test_a_skipped_column_fails_the_upgrade_and_leaves_version_17_retryable(tmp_
         store_migrate.initialize(db, path, 102)
         assert db.execute("PRAGMA user_version").fetchone() == (18,)
         assert _column(db) == [("permission_reported_at", "REAL", 0, None, 0)]
+
+
+def test_a_failed_backfill_leaves_version_17_retryable(tmp_path: Path) -> None:
+    path = tmp_path / "backfill.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        _archive(db, path)
+        rows, schema = _rows(db), db.execute(_LAYOUT).fetchall()
+        db.set_authorizer(lambda op, table, column, *_: sqlite3.SQLITE_IGNORE
+                          if (op, table, column) == (sqlite3.SQLITE_UPDATE, "wake_dispatch", "permission_reported_at")
+                          else sqlite3.SQLITE_OK)
+        with pytest.raises(MigrationFailed):
+            store_migrate.initialize(db, path, 101)
+    with closing(sqlite3.connect(path)) as db:
+        # The column and the backfill commit together or not at all.
+        assert db.execute("PRAGMA user_version").fetchone() == (17,)
+        assert (db.execute(_LAYOUT).fetchall(), _rows(db)) == (schema, rows)
+        store_migrate.initialize(db, path, 102)
+        assert db.execute("SELECT permission_reported_at FROM wake_dispatch WHERE agent=?", (_AGENT,)).fetchone() == (100.0,)
+
+
+def test_an_older_binary_refuses_a_version_18_board(tmp_path: Path) -> None:
+    path = tmp_path / "newer.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        store_migrate.initialize(db, path, 100)
+    with closing(sqlite3.connect(path)) as db, patch.object(store_migrate, "SCHEMA_VERSION", 17), \
+            patch.object(store_migrate, "SCHEMA", store_schema.SCHEMA_V17):
+        with pytest.raises(SchemaNew):
+            store_migrate.initialize(db, path, 101)
+        assert db.execute("PRAGMA user_version").fetchone() == (18,)
 
 
 def test_a_current_board_missing_the_column_is_refused(tmp_path: Path) -> None:
