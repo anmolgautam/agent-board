@@ -1,9 +1,12 @@
 """Recovery through the normal builder CLI on a disposable board."""
+import json
+
 import pytest
 
-from conftest import BUILDER
+from conftest import BUILDER, REVIEWER
 from helpers_server import http_board  # noqa: F401
 from test_cli import cli  # noqa: F401
+from test_wake_join_claude import _reviewer_task, _seed, board  # noqa: F401
 
 
 def test_reclaim_cli_keeps_dirty_work_and_returns_usable_selector(cli, http_board):
@@ -20,6 +23,34 @@ def test_reclaim_cli_keeps_dirty_work_and_returns_usable_selector(cli, http_boar
     live = cli.data(None, "--as", selector, "claim", "check", task)
     assert live["id"] == result["claim"]["id"]
     assert draft.read_text() == "work in progress"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_task_reclaim_warns_that_it_ended_this_terminals_wake(board, cli, as_json):  # noqa: F811
+    task = _reviewer_task(board.http)
+    cli.data(REVIEWER, "task", "claim", task, "--worktree", ".")
+    board.http.clock.advance(601)
+    _seed(board)
+    result = cli.call(REVIEWER, *(["--json"] if as_json else []), "task", "reclaim", task)
+    assert result.returncode == 0, result.stderr
+    prefix = json.loads(result.stdout)["session"]["prefix"] if as_json else result.stdout.splitlines()[1]
+    text = (f"Wake has ended for this terminal. To restore it, run {prefix} wake channel-setup, "
+            "launch Claude with the new line, and get the lead's approval for its enable command.")
+    if as_json:
+        assert json.loads(result.stderr) == {"warning": text, "code": "wake_ended"}
+    else:
+        assert result.stderr == f"Warning: {text}\n"
+
+
+@pytest.mark.parametrize("state", [None, "off"])
+def test_task_reclaim_without_a_live_claude_binding_prints_no_warning(board, cli, state):  # noqa: F811
+    task = _reviewer_task(board.http)
+    cli.data(REVIEWER, "task", "claim", task, "--worktree", ".")
+    board.http.clock.advance(601)
+    if state is not None:
+        _seed(board, state=state)
+    result = cli.call(REVIEWER, "task", "reclaim", task)
+    assert (result.returncode, result.stderr) == (0, "")
 
 
 def test_reclaim_cli_refuses_live_claim_without_replacing_it(cli, http_board):

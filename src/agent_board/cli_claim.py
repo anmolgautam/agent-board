@@ -203,9 +203,7 @@ def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, hando
     output.show({"action": "reclaimed", "claim": claimed, "session": public},
                 f"reclaimed {_claim_line(claimed)}\n{prefix}")
     client = Client(paths.socket, replacement)
-    if _claude_wake_ended(client):
-        warning = wake_ended_warning(prefix)
-        output.show({"warning": warning, "code": "wake_ended"}, f"Warning: {warning}", stream=sys.stderr)
+    warn_wake_ended(output, client, prefix)
     rebind(output, paths, old, replacement)
     try:
         _Session(client, paths).save(claimed)
@@ -216,6 +214,13 @@ def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, hando
                     f"Fix: Run {prefix} task claim {args.task} from the worktree.", stream=sys.stderr)
         return 3
     return 0
+
+
+def warn_wake_ended(output: _Output, client: Client, prefix: str) -> None:
+    """After a recovery changed the handle, warn on stderr when that ended this terminal's Claude wake."""
+    if _claude_wake_ended(client):
+        warning = wake_ended_warning(prefix)
+        output.show({"warning": warning, "code": "wake_ended"}, f"Warning: {warning}", stream=sys.stderr)
 
 
 def _claude_wake_ended(client: Client) -> bool:
