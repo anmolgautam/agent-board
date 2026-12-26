@@ -14,6 +14,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass
+import errno
 import fcntl
 import hashlib
 import json
@@ -104,6 +105,7 @@ class _Unsafe(Exception):
         self.code = code
 
 
+_NOT_REGULAR = "The path is not a regular file, so it was left untouched."
 _MOVED = "config_moved"
 _UNSETTLED = "intent_unsettled"
 
@@ -124,19 +126,32 @@ class _Snapshot:
             raise _Unsafe("The file is not UTF-8, so it was left untouched.") from error
 
 
+def _read_regular(path: str) -> bytes | None:
+    """Read a regular file through one non-blocking open; ``None`` when it does not exist.
+
+    The type is checked on the open descriptor, so a FIFO or device swapped in at any moment is never read
+    (a plain open or read of a FIFO can block forever while the installer lock is held).
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ENXIO:
+            raise _Unsafe(_NOT_REGULAR) from error
+        raise
+    with os.fdopen(descriptor, "rb") as stream:
+        kind = os.fstat(stream.fileno()).st_mode
+        if stat.S_ISDIR(kind):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR))
+        if not stat.S_ISREG(kind):
+            raise _Unsafe(_NOT_REGULAR)
+        return stream.read()
+
+
 def _snapshot(path: Path) -> _Snapshot:
     resolved = os.path.realpath(path)
-    try:
-        kind = os.stat(resolved).st_mode
-    except FileNotFoundError:
-        return _Snapshot(str(path), resolved, None)
-    if not stat.S_ISREG(kind) and not stat.S_ISDIR(kind):
-        # Opening a FIFO or device to look at it can block forever, so it is never opened.
-        raise _Unsafe("The path is not a regular file, so it was left untouched.")
-    try:
-        return _Snapshot(str(path), resolved, Path(resolved).read_bytes())
-    except FileNotFoundError:
-        return _Snapshot(str(path), resolved, None)
+    return _Snapshot(str(path), resolved, _read_regular(resolved))
 
 
 def _digest(raw: bytes | None) -> str:
@@ -162,11 +177,7 @@ def _write_checked(before: _Snapshot, data: bytes) -> None:
         os.chmod(name, mode)
         if os.path.realpath(before.path) != before.resolved:
             raise _Unsafe("The path now points to a different file than the board read, so nothing was changed.", _MOVED)
-        try:
-            current = target.read_bytes()
-        except FileNotFoundError:
-            current = None
-        if current != before.raw:
+        if _read_regular(before.resolved) != before.raw:
             raise _Unsafe("The file changed while the board was working, so it was left untouched.")
         os.replace(name, target)
     except BaseException:
@@ -178,10 +189,9 @@ def _delete_checked(before: _Snapshot) -> None:
     """Delete the referent, unless the path or its bytes differ from ``before`` just before the unlink."""
     if os.path.realpath(before.path) != before.resolved:
         raise _Unsafe("The path now points to a different file than the board read, so nothing was changed.", _MOVED)
-    target = Path(before.resolved)
-    if target.read_bytes() != before.raw:
+    if _read_regular(before.resolved) != before.raw:
         raise _Unsafe("The file changed while the board was working, so it was left untouched.")
-    target.unlink()
+    Path(before.resolved).unlink()
 
 
 @contextmanager
@@ -341,10 +351,11 @@ def _canon(app: str, data: dict[str, object], *, drop: bool = False) -> dict[str
 def _load_record(record: Path) -> list[dict[str, object]]:
     """Read the ownership record; a record that exists but cannot be read fails closed."""
     try:
-        raw = record.read_bytes().decode("utf-8")
-    except FileNotFoundError:
-        return []
-    except (OSError, UnicodeDecodeError) as error:
+        data = _read_regular(str(record))
+        if data is None:
+            return []
+        raw = data.decode("utf-8")
+    except (OSError, _Unsafe, UnicodeDecodeError) as error:
         raise _Unsafe("The ownership record could not be read; nothing was changed.") from error
     try:
         entries = json.loads(raw)["entries"]
@@ -472,7 +483,7 @@ def _reconcile(ledger: _Ledger, *, dry_run: bool) -> None:
             continue
         try:
             current = _digest(_snapshot(Path(str(item.get("target")))).raw)
-        except OSError:
+        except (OSError, _Unsafe):
             updated.append(item)
             continue
         if current == (item.get("new_sha") if state == "pending" else item.get("old_sha")):
@@ -498,11 +509,11 @@ def _add(
         return McpChange(app, path, action, note, preview or (_manual_entry(app) if action == "skipped" else ""), _HINTS[app], home, code)
 
     try:
-        if path.parent != home and not path.parent.is_dir() and not path.is_symlink():
-            missing = _tilde(path.parent, home)
+        if path.parent != home and not path.parent.is_dir():
+            found = "is not a folder" if os.path.lexists(path.parent) else "is missing"
             return change(
                 "skipped",
-                f"{app} does not look installed ({missing} is missing), so no config was created. "
+                f"{app} does not look installed ({_tilde(path.parent, home)} {found}), so no config was created. "
                 "Run the app once, then run init again.",
             )
         snap = _snapshot(path)
@@ -611,7 +622,8 @@ def _drop(app: str, text: str, item: dict[str, object]) -> tuple[str | None, str
 
 def _restored(app: str, new: str, item: dict[str, object]) -> bytes | None:
     """The bytes to leave after removal: no file, or an empty one, when the board created it and nothing else is in it."""
-    if _canon(app, _parse(app, new)):
+    nothing_left = new.strip(_WHITESPACE) == "" or (app != "codex" and new.strip(_WHITESPACE) == "{}")
+    if not nothing_left:
         return new.encode()
     if item.get("old_sha") == _digest(None):
         return None
@@ -649,9 +661,9 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
         new, reason = _drop(app, snap.text, item)
         if new is None:
             return forget(reason)
-        if dry_run:
-            return change("would remove")
         payload = _restored(app, new, item)
+        if dry_run:
+            return change("would remove", "The file will be deleted, because the board created it." if payload is None else "")
         removing = {**item, "state": "removing", "old_sha": _digest(snap.raw), "new_sha": _digest(payload)}
         try:
             ledger.commit(app, path, removing)

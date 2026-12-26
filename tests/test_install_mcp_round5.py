@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from agent_board import install_mcp
 from agent_board.install_mcp import configure, remove
 
 
@@ -133,15 +134,18 @@ def _within(seconds, function, *args, **kwargs):
 
 
 def _release_fifo(path, thread):
+    """Unblock a thread stuck on a FIFO and say whether it was stuck."""
     import os
 
-    if thread.is_alive():
+    stuck = thread.is_alive()
+    if stuck:
         try:
             descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
             os.close(descriptor)
         except OSError:
             pass
         thread.join(2)
+    return stuck
 
 
 def test_fifo_config_is_skipped_without_blocking(env):
@@ -152,8 +156,8 @@ def test_fifo_config_is_skipped_without_blocking(env):
     config = home / ".claude.json"
     os.mkfifo(config)
     thread, box = _within(5, _add, env)
-    _release_fifo(config, thread)
-    assert "value" in box, "the installer blocked on the FIFO"
+    stuck = _release_fifo(config, thread)
+    assert not stuck and "value" in box, "the installer blocked on the FIFO"
     change = box["value"][0]
     assert change.action == "skipped"
     assert "regular file" in change.note
@@ -171,8 +175,8 @@ def test_fifo_in_place_of_installed_config_is_kept_without_blocking(env):
     config.unlink()
     os.mkfifo(config)
     thread, box = _within(5, _rm, env)
-    _release_fifo(config, thread)
-    assert "value" in box, "remove blocked on the FIFO"
+    stuck = _release_fifo(config, thread)
+    assert not stuck and "value" in box, "remove blocked on the FIFO"
     assert box["value"][0].action == "kept"
     assert record.read_bytes() == before
 
@@ -242,3 +246,200 @@ def test_skip_prints_the_entry_to_add_by_hand(env):
     assert claude.action == codex.action == "skipped"
     assert '"command": "board"' in claude.text()
     assert "[mcp_servers.agent-board]" in codex.text()
+
+
+def _rows(record):
+    return json.loads(record.read_text())["entries"]
+
+
+def _after_save(monkeypatch, number, effect):
+    """Run ``effect`` right after the ``number``-th ownership save."""
+    real = install_mcp._save_record
+    calls = []
+
+    def save(path, entries):
+        real(path, entries)
+        calls.append(1)
+        if len(calls) == number:
+            effect()
+
+    monkeypatch.setattr(install_mcp, "_save_record", save)
+
+
+# --- what uninstall may delete -------------------------------------------------------------------
+
+
+def _codex_env(env):
+    home, _ = env
+    (home / ".codex").mkdir()
+    return home / ".codex/config.toml"
+
+
+@pytest.mark.parametrize("left", ["# model = 'o3'\n", "# a note\n", "model = 'o3'\n"])
+def test_uninstall_keeps_a_created_toml_file_with_anything_but_whitespace_left(env, left):
+    config = _codex_env(env)
+    assert _add(env, ("codex",))[0].action == "added"
+    config.write_text(left + config.read_text())
+    assert _rm(env)[0].action == "removed"
+    assert config.read_text() == left
+
+
+def test_uninstall_keeps_a_created_toml_file_with_a_byte_order_mark(env):
+    config = _codex_env(env)
+    assert _add(env, ("codex",))[0].action == "added"
+    config.write_text("\ufeff" + config.read_text())
+    assert _rm(env)[0].action == "kept"
+    assert config.read_text().startswith("\ufeff")
+
+
+@pytest.mark.parametrize("left", ["", "\n", "\n\n  \t\n"])
+def test_uninstall_deletes_a_created_toml_file_with_only_whitespace_left(env, left):
+    config = _codex_env(env)
+    assert _add(env, ("codex",))[0].action == "added"
+    text = config.read_text()
+    config.write_text(text + left)
+    assert _rm(env)[0].action == "removed"
+    assert not config.exists()
+
+
+def test_uninstall_deletes_a_created_json_file_left_empty_or_as_an_empty_object(env):
+    home, _ = env
+    config = home / ".claude.json"
+    assert _add(env)[0].action == "added"
+    assert _rm(env)[0].action == "removed"
+    assert not config.exists()
+
+
+def test_uninstall_keeps_a_created_json_file_with_a_byte_order_mark(env):
+    home, _ = env
+    config = home / ".claude.json"
+    assert _add(env)[0].action == "added"
+    config.write_text("﻿" + config.read_text())
+    assert _rm(env)[0].action == "kept"
+    assert config.read_text().startswith("﻿")
+
+
+# --- the delete-time guard -----------------------------------------------------------------------
+
+
+def test_delete_is_refused_when_the_bytes_change_just_before(env, monkeypatch):
+    home, record = env
+    config = home / ".claude.json"
+    assert _add(env)[0].action == "added"
+    _after_save(monkeypatch, 1, lambda: config.write_text('{"app": "just wrote this"}'))
+    change = _rm(env)[0]
+    assert change.action == "kept"
+    assert "changed" in change.note
+    assert config.read_text() == '{"app": "just wrote this"}'
+    assert _rows(record)[0]["state"] == "installed"
+
+
+def test_delete_is_refused_when_the_path_now_resolves_elsewhere(env, monkeypatch):
+    home, record = env
+    first, second = home / "a.json", home / "b.json"
+    second.write_text("{}")
+    link = home / ".claude.json"
+    link.symlink_to(first)
+    assert _add(env)[0].action == "added"
+    first_bytes = first.read_bytes()
+
+    def repoint():
+        link.unlink()
+        link.symlink_to(second)
+
+    _after_save(monkeypatch, 1, repoint)
+    change = _rm(env)[0]
+    assert change.action == "kept"
+    assert change.code == "config_moved"
+    assert first.read_bytes() == first_bytes and second.read_text() == "{}"
+    assert _rows(record)[0]["state"] == "installed"
+
+
+# --- special files: the class, not the instance -------------------------------------------------
+
+
+def test_record_that_is_a_fifo_does_not_hang_add_or_remove(env):
+    import os
+
+    home, record = env
+    record.parent.mkdir(parents=True)
+    os.mkfifo(record)
+    for call in (_add, _rm):
+        thread, box = _within(5, call, env)
+        stuck = _release_fifo(record, thread)
+        assert not stuck and "value" in box, f"{call.__name__} blocked on the record FIFO"
+        assert box["value"][0].action in {"skipped", "kept"}
+    assert not (home / ".claude.json").exists()
+
+
+def test_config_swapped_for_a_fifo_before_the_write_does_not_block(env, monkeypatch):
+    import os
+
+    home, record = env
+    config = home / ".claude.json"
+    config.write_text("{}")
+    real = install_mcp.os.fsync
+
+    def swap(descriptor):
+        real(descriptor)
+        config.unlink()
+        os.mkfifo(config)
+
+    monkeypatch.setattr(install_mcp.os, "fsync", swap)
+    thread, box = _within(5, _add, env)
+    stuck = _release_fifo(config, thread)
+    assert not stuck and "value" in box, "the write re-check blocked on a FIFO"
+    assert box["value"][0].action == "skipped"
+    assert "regular file" in box["value"][0].note
+
+
+def test_pending_row_pointing_at_a_fifo_skips_only_that_app(env):
+    import os
+
+    home, record = env
+    (home / ".cursor").mkdir()
+    fifo = home / ".cursor/mcp.json"
+    os.mkfifo(fifo)
+    record.parent.mkdir(parents=True)
+    row = {"app": "grok", "path": str(fifo), "target": str(fifo), "state": "pending", "old_sha": "x", "new_sha": "y"}
+    record.write_text(json.dumps({"version": 1, "entries": [row]}))
+    thread, box = _within(5, _add, env, ("claude", "grok"))
+    stuck = _release_fifo(fifo, thread)
+    assert not stuck and "value" in box, "reconcile blocked on the FIFO"
+    claude, grok = box["value"]
+    assert claude.action == "added"
+    assert grok.action == "skipped"
+
+
+# --- truthful output ----------------------------------------------------------------------------
+
+
+def test_dry_run_removal_says_the_file_will_be_deleted(env):
+    home, _ = env
+    assert _add(env)[0].action == "added"
+    change = _rm(env, dry_run=True)[0]
+    assert change.action == "would remove"
+    assert "deleted" in change.note
+    (home / ".claude.json").write_text('{"theme": 1, "mcpServers": ' + json.dumps(json.loads((home / ".claude.json").read_text())["mcpServers"]) + "}")
+    assert "deleted" not in _rm(env, dry_run=True)[0].note
+
+
+def test_skip_note_says_what_it_found_in_place_of_the_folder(env):
+    home, _ = env
+    assert "is missing" in _add(env, ("codex",))[0].note
+    (home / ".codex").write_text("a file")
+    assert "is not a folder" in _add(env, ("codex",))[0].note
+    (home / ".codex").unlink()
+    (home / ".codex").symlink_to(home / "nowhere")
+    assert "is not a folder" in _add(env, ("codex",))[0].note
+    assert not (home / "nowhere").exists()
+
+
+def test_whole_command_skip_still_prints_the_entry_to_add_by_hand(env, tmp_path):
+    home, _ = env
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file where the state folder should be")
+    changes = configure(("claude", "codex"), home=home, record=blocker / "mcp-entries.json")
+    assert [c.action for c in changes] == ["skipped", "skipped"]
+    assert '"command": "board"' in changes[0].text()
+    assert "[mcp_servers.agent-board]" in changes[1].text()

@@ -63,6 +63,9 @@ def test_init_dry_run_previews_and_writes_nothing(world):
     assert "would add" in out.text.lower() and '"command": "board"' in out.text
     assert [row["action"] for row in out.payload["mcp"]] == ["would add"] * 2
     assert not (home / ".claude.json").exists() and not (home / ".codex/config.toml").exists()
+    _, grok = _init("--dry-run", mcp=["grok"])
+    assert [row["action"] for row in grok.payload["mcp"]] == ["skipped"]
+    assert not (home / ".cursor").exists()
 
 
 def test_init_then_uninstall_round_trip(world, capsys, monkeypatch):
