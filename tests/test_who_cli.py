@@ -89,7 +89,11 @@ def test_who_rejects_malformed_reply_with_typed_error(invoke, response, capsys, 
     assert invoke("who", *json_flag)[0] == 3
     outcome = capsys.readouterr()
     assert outcome.out == ""
-    assert outcome.err.startswith("invalid_response ")
+    line = "invalid_response Check the board server."
+    if json_flag:
+        assert json.loads(outcome.err) == {"error": "invalid_response", "reason": None, "message": line}
+    else:
+        assert outcome.err == line + "\n"
 
 
 def test_who_keeps_server_refusal(invoke, capsys):
