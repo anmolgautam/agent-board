@@ -1,0 +1,62 @@
+== action_results 0
+== agents 3
+["claude-reviewer", "claude", "[\"#trace\"]", null, null, null]
+["codex-builder-1", "claude", "[\"#trace\"]", null, null, null]
+["first-lead", "claude", "[\"#trace\"]", null, null, null]
+== attachment_board_usage 0
+== attachments 0
+== board_control 1
+[1, "#trace"]
+== channels 1
+["#trace", "first-lead", 1, "<root>/checkout/.git", "<root>/checkout", "work", "<repo-id #trace>"]
+== claims 0
+== connections 0
+== decisions 0
+== directed_backfill 0
+== doc_comments 0
+== doc_versions 0
+== docs 0
+== event_boards 1
+[1, "#trace"]
+== events 1
+[1, 2, "task.create", "first-lead", "ready", 100.0, null, "{\"text\": \"Read me\", \"owned_files\": [], \"builder\": \"codex-builder-1\", \"reviewer\": null, \"team\": \"claude\", \"group\": null, \"brief_path\": null}", "unknown", null]
+== inbox 1
+["codex-builder-1", 1, null, 0, 0]
+== op_keys 0
+== parent_copies 0
+== pickup_nudges 0
+== pickups 1
+[1, 1, 2, "assignment", 0, "T2", "codex-builder-1", 100.0, null, 0.0, 0, 220.0, 220.0, null, null, null]
+== questions 0
+== sessions 3
+["claude-reviewer", "2ea1e7cf41e0", "c6d51fce2b468bedf0f97bb85561b5842aac50cca4b63ded377b39dff3c3528c", null, null, 100.0]
+["codex-builder-1", "f4cc21813d7e", "38d46925d511dd78d8d73c0142dbf47ba21de128a28d4503de9af9caebabbb20", null, null, 100.0]
+["first-lead", "b20ad332f277", "227f576dbe6c3f470c4c36c6a7989dc20a05b5efd108931d935ca5eeee241047", null, null, 100.0]
+== slot_requests 0
+== slot_tickets 0
+== sqlite_sequence 2
+["events", 1]
+["threads", 2]
+== tasks 1
+[2, "#trace", "codex-builder-1", null, null, "[]", "ready", null, null, null, null, "claude", null, null]
+== team_members 3
+["#trace", "claude-reviewer", "claude"]
+["#trace", "codex-builder-1", "claude"]
+["#trace", "first-lead", "claude"]
+== teams 1
+["#trace", "claude", "first-lead", 1]
+== threads 2
+[1, "#trace", "room", "leads"]
+[2, "#trace", "task", null]
+== verdicts 0
+== wake_attempts 0
+== wake_budget_charges 0
+== wake_dispatch 0
+== wake_dispatch_attempts 0
+== wake_dispatch_pauses 0
+== wake_grants 0
+== wake_older_pass 0
+== wake_read_drains 0
+== wake_reminder_sends 0
+== wake_reminders 0
+== wake_targets 0

@@ -1,0 +1,126 @@
+== action_results 2
+["claude-reviewer", 6, "verdict", 7]
+["ctx-lead", 7, "task.done", 8]
+== agents 6
+["claude-reviewer", "claude", "[\"#trace\"]", null, null, null]
+["codex-builder-1", "codex", "[\"#trace\"]", null, null, null]
+["codex-builder-2", "codex", "[\"#trace\"]", null, null, null]
+["ctx-lead", "claude", "[\"#trace\"]", null, null, null]
+["observer", "claude", "[\"#trace\"]", null, null, null]
+["owner", "owner", "[\"#trace\"]", null, "9dcfeb053c1f71bac229a331555842cfdf8832b0df9cbc202dd77131265c85e8", null]
+== attachment_board_usage 0
+== attachments 0
+== board_control 0
+== channels 1
+["#trace", "ctx-lead", 1, null, null, null, null]
+== claims 2
+[1, 2, "codex-builder-1", "<root>/checkout", null, 0]
+[2, 3, "codex-builder-1", "<root>/checkout", null, 1]
+== connections 0
+== decisions 0
+== directed_backfill 0
+== doc_comments 0
+== doc_versions 0
+== docs 0
+== event_boards 13
+[1, "#trace"]
+[10, "#trace"]
+[11, "#trace"]
+[12, "#trace"]
+[13, "#trace"]
+[2, "#trace"]
+[3, "#trace"]
+[4, "#trace"]
+[5, "#trace"]
+[6, "#trace"]
+[7, "#trace"]
+[8, "#trace"]
+[9, "#trace"]
+== events 13
+[1, 2, "task.create", "ctx-lead", "ready", 100.0, null, "{\"text\": \"Clear old tool results\", \"owned_files\": [\"context/clear.py\"], \"builder\": \"codex-builder-1\", \"reviewer\": \"claude-reviewer\", \"team\": \"claude\", \"group\": null, \"brief_path\": null}", "unknown", null]
+[10, 3, "claim", "codex-builder-1", "building", 100.0, null, "{\"claim_id\": \"c-2\", \"agent\": \"codex-builder-1\", \"worktree\": \"<root>/checkout\", \"lease_until\": 700}", "unknown", null]
+[11, 3, "claim.lost", null, "done", 100.0, null, "{\"claim_id\": \"c-2\", \"agent\": \"codex-builder-1\"}", "system", null]
+[12, 3, "task.done", "ctx-lead", "done", 100.0, null, "{\"text\": \"closed without merge\", \"merged_commit\": null, \"reason\": \"Not needed\", \"close_basis\": \"closed_unmerged\"}", "unknown", null]
+[13, 2, "post", "codex-builder-1", "done", 105.0, null, "{\"text\": \"Once\", \"mentions\": []}", "unknown", null]
+[2, 2, "claim", "codex-builder-1", "building", 100.0, null, "{\"claim_id\": \"c-1\", \"agent\": \"codex-builder-1\", \"worktree\": \"<root>/checkout\", \"lease_until\": 700}", "unknown", null]
+[3, 2, "question.ask", "codex-builder-1", "building", 100.0, null, "{\"question_id\": \"Q-1\", \"target\": \"ctx-lead\", \"question\": \"Per tool or overall?\"}", "unknown", null]
+[4, 2, "question.answer", "ctx-lead", "building", 100.0, 3, "{\"question_id\": \"Q-1\", \"answer\": \"Overall\"}", "unknown", null]
+[5, 2, "post", "codex-builder-1", "building", 100.0, null, "{\"text\": \"@claude-reviewer ready soon\", \"mentions\": [\"claude-reviewer\"]}", "unknown", null]
+[6, 2, "review.request", "codex-builder-1", "in_review", 100.0, null, "{\"commit\": \"abcdef0000000000000000000000000000000000\"}", "unknown", null]
+[7, 2, "verdict", "claude-reviewer", "passed_review", 100.0, 6, "{\"commit\": \"abcdef0000000000000000000000000000000000\", \"result\": \"pass\", \"text\": \"Looks right\", \"reviewer_kind\": \"claude\", \"reviewer_tool\": null, \"builder\": \"codex-builder-1\", \"builder_kind\": \"codex\", \"builder_tool\": null, \"reviewer_set_by\": \"ctx-lead\", \"shared_parent\": false, \"basis\": \"different_tool\", \"connection_evidence\": \"unknown\"}", "unknown", null]
+[8, 2, "task.done", "ctx-lead", "done", 100.0, 7, "{\"text\": \"merged\", \"merged_commit\": \"abcdef0000000000000000000000000000000000\", \"close_basis\": \"lead_recorded\"}", "unknown", null]
+[9, 3, "task.create", "ctx-lead", "ready", 100.0, null, "{\"text\": \"Second change\", \"owned_files\": [\"context/second.py\"], \"builder\": \"codex-builder-1\", \"reviewer\": \"claude-reviewer\", \"team\": \"claude\", \"group\": null, \"brief_path\": null}", "unknown", null]
+== inbox 23
+["claude-reviewer", 1, null, 0, 0]
+["claude-reviewer", 10, null, 0, 0]
+["claude-reviewer", 12, null, 0, 0]
+["claude-reviewer", 13, null, 0, 0]
+["claude-reviewer", 2, null, 0, 0]
+["claude-reviewer", 5, null, 0, 1]
+["claude-reviewer", 6, null, 0, 0]
+["claude-reviewer", 8, null, 0, 0]
+["claude-reviewer", 9, null, 0, 0]
+["codex-builder-1", 1, 105.0, 0, 0]
+["codex-builder-1", 11, 105.0, 0, 1]
+["codex-builder-1", 12, 105.0, 0, 0]
+["codex-builder-1", 4, 105.0, 0, 1]
+["codex-builder-1", 7, 105.0, 0, 0]
+["codex-builder-1", 8, 105.0, 0, 0]
+["codex-builder-1", 9, 105.0, 0, 0]
+["ctx-lead", 10, null, 0, 0]
+["ctx-lead", 13, null, 0, 0]
+["ctx-lead", 2, null, 0, 0]
+["ctx-lead", 3, null, 0, 0]
+["ctx-lead", 5, null, 0, 0]
+["ctx-lead", 6, null, 0, 0]
+["ctx-lead", 7, null, 0, 0]
+== op_keys 1
+["codex-builder-1", "post", "retry-1", "d88f6d8372f4d54ecfa210948ad8f8fccf83984881e298b673c8f1a941e2aa33", 13, "{\"id\":\"e-13\"}", 105.0]
+== parent_copies 0
+== pickup_nudges 0
+== pickups 4
+[1, 1, 2, "assignment", 0, "T2", "codex-builder-1", 100.0, null, 0.0, 0, null, null, 2, 100.0, "picked"]
+[2, 3, 2, "question", 0, "Q-1", "ctx-lead", 100.0, null, 0.0, 0, null, null, 4, 100.0, "picked"]
+[3, 6, 2, "review", 0, "abcdef0000000000000000000000000000000000", "claude-reviewer", 100.0, null, 0.0, 0, null, null, 7, 100.0, "picked"]
+[4, 9, 3, "assignment", 0, "T3", "codex-builder-1", 100.0, null, 0.0, 0, null, null, 10, 100.0, "picked"]
+== questions 1
+[1, 2, "codex-builder-1", "ctx-lead", "Per tool or overall?", 3, 4, "agent", "ctx-lead"]
+== sessions 5
+["claude-reviewer", "113de27a949b", "ed324852ee2f4d6975e3019784ca13a20c92002c1e098930d67ceefdbe68f2f1", null, null, 100.0]
+["codex-builder-1", "c2e8d602ecfb", "42ad6739c6a9eaa5572181fdcd9c314470dea00819f59d263624a45503b52c92", null, null, 105.0]
+["codex-builder-2", "08eb9b053cea", "b8ce10dbe1e6c008a168b39d5ee41aa24435b2cd3581e230b021d7913e1a320c", null, null, 100.0]
+["ctx-lead", "5c2ed91ec112", "9d5441c1f542db474309c07a47749a877b531f64f2940253c4d290f4b14a591d", null, null, 100.0]
+["observer", "e4d8cbbf543e", "148ddaeecca884e2909618a62e4e408e478b903111ec0f6c4e0ab19c4a649f66", null, null, 100.0]
+== slot_requests 0
+== slot_tickets 0
+== sqlite_sequence 2
+["events", 13]
+["threads", 3]
+== tasks 2
+[2, "#trace", "codex-builder-1", "claude-reviewer", "<root>/checkout", "[\"context/clear.py\"]", "done", null, "abcdef0000000000000000000000000000000000", "abcdef0000000000000000000000000000000000", 6, "claude", null, null]
+[3, "#trace", "codex-builder-1", "claude-reviewer", "<root>/checkout", "[\"context/second.py\"]", "done", null, null, null, null, "claude", null, null]
+== team_members 5
+["#trace", "claude-reviewer", "claude"]
+["#trace", "codex-builder-1", "claude"]
+["#trace", "codex-builder-2", "claude"]
+["#trace", "ctx-lead", "claude"]
+["#trace", "observer", "claude"]
+== teams 1
+["#trace", "claude", "ctx-lead", 1]
+== threads 3
+[1, "#trace", "room", "leads"]
+[2, "#trace", "task", null]
+[3, "#trace", "task", null]
+== verdicts 1
+[6, 7, "abcdef0000000000000000000000000000000000", "pass", "[]"]
+== wake_attempts 0
+== wake_budget_charges 0
+== wake_dispatch 0
+== wake_dispatch_attempts 0
+== wake_dispatch_pauses 0
+== wake_grants 0
+== wake_older_pass 0
+== wake_read_drains 0
+== wake_reminder_sends 0
+== wake_reminders 0
+== wake_targets 0
