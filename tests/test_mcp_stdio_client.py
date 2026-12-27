@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from io import BytesIO
 import json
+from pathlib import Path
 import sqlite3
 from threading import Event
 from urllib.error import HTTPError
@@ -107,30 +108,57 @@ def test_mcp_refusal_hints_are_actionable_without_an_actor(error: BoardError, ac
     assert "discard-me" not in hint
 
 
-def test_stale_connection_refuses_write_then_reopens_for_bound_read(http_board: BoardHTTP) -> None:
+def _payload(reply: dict[str, object]) -> dict[str, object]:
+    content = reply["content"]
+    assert isinstance(content, list)
+    decoded: dict[str, object] = json.loads(content[0]["text"])
+    return decoded
+
+
+def _drop_connections(database: Path) -> None:
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("DELETE FROM connections")
+
+
+def _post_count(database: Path, text: str) -> int:
+    with closing(sqlite3.connect(database)) as db:
+        return int(db.execute(
+            "SELECT count(*) FROM events WHERE type='post' AND json_extract(data,'$.text') = ?", (text,),
+        ).fetchone()[0])
+
+
+def test_stale_connection_resends_a_keyed_write_once_and_replays_it(http_board: BoardHTTP) -> None:
     task = http_board.create()["task_id"]
     paths = Paths()
     adapter = StdioClient(paths)
     session = paths.read_session(http_board.tokens[BUILDER].partition(".")[0])
     ctx = ToolContext(adapter, "", "", "", None, connection_id=adapter.connection_id)
     ctx.bindings[session.name] = Binding(session, "codex", "builder", (CHANNEL,), None)
+    text = "keyed test write"
+    args = {"as": session.name, "task": task, "text": text, "op_key": "stale-key"}
+
     previous = adapter.connection_id()
-    with closing(sqlite3.connect(http_board.database)) as db, db:
-        db.execute("DELETE FROM connections WHERE id = ?", (previous,))
+    _drop_connections(http_board.database)
+    first = call_tool(ctx, "board_post", args)
+    assert not first["isError"], first
+    reopened = adapter.connection_id()
+    assert reopened != previous
 
-    text = "refused test write"
-    refused = call_tool(ctx, "board_post", {"as": session.name, "task": task, "text": text, "op_key": "stale-key"})
-    assert refused["isError"]
-    error = json.loads(refused["content"][0]["text"])
-    assert error["reason"] == "connection_unknown"
-    assert "board_read" in error["fix"]
-    with closing(sqlite3.connect(http_board.database)) as db:
-        assert db.execute("SELECT count(*) FROM connections").fetchone()[0] == 0
+    _drop_connections(http_board.database)
+    repeat = call_tool(ctx, "board_post", args)
+    assert not repeat["isError"], repeat
+    assert adapter.connection_id() != reopened
+    assert _payload(repeat)["data"] == _payload(first)["data"]
+    changed = call_tool(ctx, "board_post", {**args, "text": "changed test write"})
+    assert changed["isError"]
+    assert _payload(changed)["reason"] == "op_key_reused"
+    assert _post_count(http_board.database, text) == 1
+    assert _post_count(http_board.database, "changed test write") == 0
 
+    _drop_connections(http_board.database)
     recovered = call_tool(ctx, "board_read", {"as": session.name, "target": task})
     assert not recovered["isError"]
-    assert text not in recovered["content"][0]["text"]
-    assert adapter.connection_id() != previous
+    assert text in json.dumps(_payload(recovered))
     adapter.close()
 
 
@@ -174,28 +202,33 @@ def test_late_refusal_cannot_invalidate_the_new_connection(monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize("opened_replacement", [False, True])
-def test_pending_write_cannot_use_an_operation_key_from_an_old_connection(http_board: BoardHTTP, opened_replacement: bool) -> None:
+def test_pending_write_keeps_its_operation_key_across_a_reconnect(http_board: BoardHTTP, opened_replacement: bool) -> None:
     task = http_board.create()["task_id"]
     paths = Paths()
     adapter = StdioClient(paths)
     session = paths.read_session(http_board.tokens[BUILDER].partition(".")[0])
     context = ToolContext(adapter, "", "", "", None, connection_id=adapter.connection_id)
     key = context.operation_key({"op_key": "pending-key"})
-    with closing(sqlite3.connect(http_board.database)) as db, db:
-        db.execute("DELETE FROM connections WHERE id = ?", (adapter.connection_id(),))
+    previous = adapter.connection_id()
+    _drop_connections(http_board.database)
+    path = f"/tasks/{task}/post"
 
-    # Another request observes the refusal after the write has chosen its key. A keyless read
-    # then reopens; a write with the agent's key is never resent, so nothing replaces the connection.
+    # Another request observes the refusal after the write has chosen its key: a keyless read,
+    # or another keyed write. Either one reopens, and the pending write still goes through.
     if opened_replacement:
         adapter.request(session, "GET", "/whoami", {})
     else:
         other = context.operation_key({"op_key": "other-key"})
-        with pytest.raises(InvalidInput):
-            adapter.request(session, "POST", f"/tasks/{task}/post", {"text": "other write"}, op_key=other)
+        adapter.request(session, "POST", path, {"text": "other write"}, op_key=other)
 
-    with pytest.raises(InvalidInput) as pending:
-        adapter.request(session, "POST", f"/tasks/{task}/post", {"text": "stale key write"}, op_key=key)
-    assert pending.value.details["reason"] == "connection_unknown"
+    pending = adapter.request(session, "POST", path, {"text": "pending key write"}, op_key=key)
+    assert adapter.request(session, "POST", path, {"text": "pending key write"}, op_key=key) == pending
+    with pytest.raises(InvalidInput) as changed:
+        adapter.request(session, "POST", path, {"text": "changed write"}, op_key=key)
+    assert changed.value.details["reason"] == "op_key_reused"
+    assert _post_count(http_board.database, "pending key write") == 1
+    assert _post_count(http_board.database, "other write") == int(not opened_replacement)
+    assert adapter.connection_id() != previous
     with closing(sqlite3.connect(http_board.database)) as db:
-        assert db.execute("SELECT count(*) FROM connections").fetchone()[0] == int(opened_replacement)
+        assert db.execute("SELECT count(*) FROM connections").fetchone()[0] == 1
     adapter.close()

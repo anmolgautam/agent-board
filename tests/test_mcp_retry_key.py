@@ -137,6 +137,14 @@ def test_lost_resume_after_expiry_does_not_rotate_twice(mcp_board: McpBoard, pro
     assert _sessions(mcp_board, name) == sessions
 
 
+def test_two_server_processes_do_not_share_an_operation_key_namespace(mcp_board: McpBoard) -> None:
+    before = _agents(mcp_board)
+    first = mcp_board.spawn().join(op_key=KEY)
+    second = mcp_board.spawn().join(op_key=KEY)
+    assert first["as"] != second["as"]
+    assert _agents(mcp_board) - before == {first["as"], second["as"]}
+
+
 @pytest.mark.parametrize("expiry", ["clock", "delete"])
 def test_keyed_changed_payload_refused_and_same_key_other_actor_allowed(mcp_board: McpBoard, expiry: str) -> None:
     task = mcp_board.task()
