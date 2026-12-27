@@ -38,9 +38,6 @@ _MCP_TOOL_SECONDS_ENV = "BOARD_MCP_TOOL_SECONDS"
 _SECONDS_TEXT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,6})?")
 # Monotonic end of the tool call the current worker thread runs; set and reset by call_deadline.
 _CALL_DEADLINE: ContextVar[float | None] = ContextVar("mcp_call_deadline", default=None)
-# The operation key operation_key just made for this thread's next request, which takes and clears
-# it; None after it took the agent's own key. Only such a key may be resent on a new connection.
-_MADE_KEY: ContextVar[str | None] = ContextVar("mcp_made_key", default=None)
 
 
 def tool_call_seconds(tool: str) -> float:
@@ -112,12 +109,12 @@ class StdioClient:
             return self._lock.acquire()
         return not _past(deadline) and self._lock.acquire(timeout=max(0.0, deadline - monotonic()))
 
-    def _connection(self, *, expected_id: str | None = None, why: str = "deadline_exceeded") -> str:
+    def _connection(self, *, why: str = "deadline_exceeded") -> str:
         deadline = _CALL_DEADLINE.get()
         if not self._acquire(deadline):
             raise deadline_exceeded(why)
         try:
-            if self._closed or (expected_id is not None and (self._proof is None or self._proof.partition(".")[0] != expected_id)):
+            if self._closed:
                 raise InvalidInput(reason="connection_unknown")
             if self._proof is None:
                 with _within(deadline, why):
@@ -136,37 +133,29 @@ class StdioClient:
 
     def request(self, session: Session | None, method: str, path: str, fields: dict[str, object],
                 *, op_key: str | None = None) -> dict[str, object]:
-        """Send one board request; resend it once on a fresh connection when that cannot repeat a write.
+        """Send a board request; resend it once on a fresh connection within the call deadline.
 
         The board checks the connection proof before it runs an attempt, so ``connection_unknown``
         means the refused attempt did not run. An earlier transport attempt may have landed and lost
-        its reply, so a write is resent under the same key, which the board recognises. Only a
-        request without a key, or with the key made for it, is resent, within the same call deadline.
-        A key the agent supplied may repeat an older call, so that refusal is returned.
+        its reply. The operation key (generated or supplied) survives the reconnect, allowing the
+        board to recognise a repeat of that write.
         """
-        made = _MADE_KEY.get()
-        _MADE_KEY.set(None)
         try:
             return self._send(session, method, path, fields, op_key)
         except InvalidInput as error:
-            if error.details.get("reason") != "connection_unknown" or (op_key is not None and op_key != made):
+            if error.details.get("reason") != "connection_unknown":
                 raise
-        return self._send(session, method, path, fields, op_key, resend=True)
+        return self._send(session, method, path, fields, op_key)
 
     def _send(self, session: Session | None, method: str, path: str, fields: dict[str, object],
-              op_key: str | None, *, resend: bool = False) -> dict[str, object]:
-        """Send once; ``resend`` alone lets a key made under the old connection use the new one."""
+              op_key: str | None) -> dict[str, object]:
         call_end = _CALL_DEADLINE.get()
         # Inside a tool call its one deadline bounds every request; join's call budget is set per tool.
         deadline = call_end if call_end is not None else monotonic() + _MCP_JOIN_SECONDS if path == "/join" else None
-        expected_id = None
         if op_key is not None:
             fields = {**fields, "op_key": op_key}
-            prefix, separator, _ = op_key.partition(":")
-            if separator and not resend:
-                expected_id = prefix
         why = _deadline_why(path, fields)
-        proof = self._connection(expected_id=expected_id, why=why)
+        proof = self._connection(why=why)
         client = Client(self._paths.socket, session, connection=proof)
         try:
             with _within(call_end, why):
@@ -250,10 +239,16 @@ class ToolContext:
 
     map_lock: RLock = field(default_factory=RLock, init=False)
     _pinned_codex_thread: str | None = field(default=None, init=False, repr=False)
+    _operation_namespace: str = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if isinstance(self.connection_id, str) and not re.fullmatch(r"c-[0-9a-f]{12}", self.connection_id):
-            raise InvalidInput()
+        # A stdio process keeps one context. Its HTTP connection proof can change independently.
+        if isinstance(self.connection_id, str):
+            if not re.fullmatch(r"c-[0-9a-f]{12}", self.connection_id):
+                raise InvalidInput()
+            self._operation_namespace = self.connection_id
+        else:
+            self._operation_namespace = "c-" + secrets.token_hex(6)
 
     def pin_codex_call(self, metadata: object) -> CodexToolCall:
         """Pin the first agreeing host thread without using tool arguments or Board state."""
@@ -287,10 +282,7 @@ class ToolContext:
             key = supplied
         else:
             key = secrets.token_hex(16)
-        prefix = self.connection_id() if callable(self.connection_id) else self.connection_id
-        namespaced = f"{prefix}:{key}"
-        _MADE_KEY.set(None if "op_key" in args else namespaced)
-        return namespaced
+        return f"{self._operation_namespace}:{key}"
 
     def resolve(self, name: object) -> Binding:
         """Resolve an explicit public alias without consulting local session files."""
