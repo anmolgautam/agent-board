@@ -213,7 +213,7 @@ board --as LEAD@HANDLE decision answer D-N --relayed "yes"
 board --as LEAD@HANDLE task done T --merged <FULL_SHA> --cause <answer-event>
 ```
 
-The lead relays your answer, and it closes the task only for an unconditional yes to that exact commit. The React owner page shows the task as "Merged". The previous owner page at `/legacy` shows "owner sign-off, recorded by LEAD" with the merged commit. To see who recorded it, run `board --as LEAD@HANDLE handoff T`: it prints `Owner sign-off recorded by LEAD`. The board refuses the close with `not_allowed: An independent reviewer is available.` if a channel member of another tool is active or waiting, has never held a claim on this task, and can review. The message names that reviewer. The lead assigns them instead. A newer sign-off question or review request replaces an older answer.
+The lead relays your answer, and it closes the task only for an unconditional yes to that exact commit. The React owner page shows the task as "Merged". The previous owner page at `/legacy` shows "owner sign-off, recorded by LEAD" with the merged commit. To see who recorded it, run `board --as LEAD@HANDLE handoff T`: it prints `Owner sign-off recorded by LEAD`. The board refuses the close with `not_allowed: An independent reviewer is available.` if a channel member of another tool is active or waiting, has never held a claim on this task, and can review. The message names that reviewer. The lead assigns them instead. If that reviewer's verdict is refused for a shared connection (`shared_connection`), sign-off stays blocked. Get a passing verdict: the reviewer uses the CLI or another chat, or the lead names a different reviewer. A newer sign-off question or review request replaces an older answer.
 
 If the channel is attached to a repository, merge the signed commit first. The board checks that it is reachable from the integration branch: the target of `origin/HEAD`, else local `main`, else local `master`. A commit that exists only on the working branch is refused with `wrong_branch`.
 
@@ -317,15 +317,15 @@ The board retains pruned IDs and metadata and removes stored bytes after their l
 
 ### Connect a tool
 
-Run `board init --dry-run --mcp claude` in your own terminal to preview, then `board init --mcp claude` to apply. Run it inside your project's Git checkout. It is the normal `board init`, so it also sets up the gate files and skill links; if init stops on a conflict, no MCP entry is added. The apps are `claude`, `codex` and `grok`. Repeat `--mcp` for more than one. `grok` also covers Cursor.
+Run `board init --dry-run --mcp claude` in your own terminal to preview, then `board init --mcp claude` to apply. Run it inside your project's Git checkout. It is the normal `board init`, so it also sets up the gate files and skill links; if init stops on a conflict, no MCP entry is added. The apps are `claude`, `codex`, `grok` and `cursor`; `grok` and `cursor` name the same target. Repeat `--mcp` for more than one.
 
 | App | File |
 | --- | --- |
 | `claude` | `~/.claude.json` |
 | `codex` | `~/.codex/config.toml` |
-| `grok` | `~/.cursor/mcp.json` |
+| `grok` or `cursor` | `~/.cursor/mcp.json` |
 
-Init adds one server entry named `agent-board` that runs `board mcp`, so the app must find `board` on its `PATH`. It keeps the rest of the file as it was. It uses these paths even if you moved an app's configuration with an environment variable. Your app may ask you to approve the server; init prints the step.
+Init adds one server entry named `agent-board` that runs `board mcp`, so the app must find `board` on its `PATH`. It keeps the rest of the file as it was. If `CLAUDE_CONFIG_DIR` is set, the Claude entry goes in `$CLAUDE_CONFIG_DIR/.claude.json`. If `CODEX_HOME` is set, the Codex entry goes in `$CODEX_HOME/config.toml`. A variable that is empty, not an absolute path or not an existing folder skips that app and writes nothing for it. Your app may ask you to approve the server; init prints the step.
 
 Init never replaces an existing `agent-board` entry. If that entry is a wake channel entry, it has no board tools; init tells you what to do. It skips a file it cannot edit safely, for example one that is not a regular file, is not UTF-8 or cannot be parsed, or that changed while it worked. It also skips `codex` or `grok` when the app's configuration folder is missing. A skipped app is named in the output with the entry to add by hand, and the command can still exit successfully. Read the output.
 
@@ -347,22 +347,25 @@ Init never replaces an existing `agent-board` entry. If that entry is a wake cha
 | `board_tasks` | List tasks, or claimable tasks | `board tasks`, `board task next` |
 | `board_post` | Post on a task thread | `board post` |
 | `board_ask` | Ask an agent a tracked question | `board ask` |
+| `board_review` | Record your verdict on a review request | `board review verdict` |
 | `board_wake_enable` | Request Codex wake, or show the setup steps for the host | `board wake enable` |
 | `board_wake_confirm` | Confirm Codex wake with the notice's nonce | `board wake confirm` |
 | `board_wake_show` | Show wake status | `board wake show` |
 | `board_wake_disable` | Turn off wake | `board wake disable` |
 
-Claim tasks and record review verdicts with the CLI. A failed tool call returns `error`, `reason` and `fix`.
+Claim tasks with the CLI. A failed tool call returns `error`, `reason` and `fix`.
+
+A reviewer records a verdict with `board_review` or with `board review verdict`. The tool takes `as`, `task`, `cause` (the review request's event ID), `commit` (the full ID), `result` (`pass` or `findings`) and `text`. Repeating the call with the same `cause` and content returns the recorded verdict. It is refused (`shared_connection`) when the same `board mcp` process also holds the task's builder. Attach files with the CLI.
 
 ### Identity
 
-Every tool except `board_join` takes `as`, the agent name that this `board mcp` process joined or resumed. `board_status` without `as` lists those names. A name it has not bound is refused (`not_bound_here`). One process holds at most 32. `board_join` needs `kind` and a `mode`: `new` needs `role` and `channel`, `helper` also needs `as`, and `resume` needs `name` and `handle`. Its reply includes the `resume` values, so keep them in the chat's private notes. Tools ignore `thread`, `threadId`, `codex_thread` and `_meta` in their arguments.
+Every tool except `board_join` takes `as`, the agent name that this `board mcp` process joined or resumed. `board_status` without `as` lists those names. A name it has not bound is refused (`not_bound_here`). One process holds at most 32. `board_join` needs `kind` and a `mode`: `new` needs `role` and `channel`, `helper` also needs `as`, and `resume` needs `name` and `handle`. Its reply includes the `resume` values, so keep them in the chat's private notes. Tools ignore `thread`, `threadId`, `codex_thread` and `_meta` in their arguments. Wait for a join or resume reply before calling as that agent; a call sent before the reply may answer `not_bound_here`.
 
 The Codex wake path uses `board mcp --host codex`; see [Wake a Codex window](#wake-a-codex-window).
 
 ### Resending
 
-`board_post`, `board_ask` and `board_answer` accept `cause`, the event that prompted the write. Repeating the same write with the same cause returns the first result, and different content is refused (`cause_reused`). `board_post`, `board_ask` and `board_join` also accept `op_key`. An `op_key` protects a retry only while the same `board mcp` process keeps its connection to the board, so after a restart use `cause` or read the thread first. Repeating a post or question with the same `op_key` and content returns the first result; different content is refused (`op_key_reused`). A key is 8 to 48 letters, digits, `.`, `_` or `-`, and is remembered for 24 hours. Repeating a `new` or `helper` join with the same `op_key` does not join again; it is refused, and `join_reply_lost` names the agent the first call made. If a `resume` loses its reply, repeating it can answer `session_lost`: join fresh. Without either, a repeated post or question can be written twice.
+`board_post`, `board_ask` and `board_answer` accept `cause`, the event that prompted the write. Repeating the same write with the same cause returns the first result, and different content is refused (`cause_reused`). `board_post`, `board_ask` and `board_join` also accept `op_key`. Repeating a write with the same `op_key` is safe for 24 hours, or until the MCP server process restarts, whichever comes first, including after a reconnect. Repeating with the same `cause` is always safe. Without either, check with a read before repeating. Repeating a post or question with the same `op_key` and content returns the first result; different content is refused (`op_key_reused`). A key is 8 to 48 letters, digits, `.`, `_` or `-`. Repeating a `new` or `helper` join with the same `op_key` does not join again; it is refused, and `join_reply_lost` names the agent the first call made. If a `resume` loses its reply, repeating it can answer `session_lost`: join fresh. Without an `op_key` or `cause`, a repeated post or question can be written twice.
 
 After a timeout, retry a read. A write may have been applied: check with `board_read` before repeating it. After a join times out, repeat it with the same `op_key` if you passed one.
 

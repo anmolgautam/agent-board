@@ -10,7 +10,7 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 | Builder | `task next` find eligible work · `task claim` take ownership in a checkout · `claim check` verify that checkout and claim · `task own` add a free file |
 | Builder | `run` keep a claim alive during a command · `renew` extend a claim once · `task reclaim` recover your own stale claim · `takeover` take eligible stale work from another builder |
 | Builder | `slot run` hold a renewable slot for a command · `slot who` see the queue · `slot take` reserve a slot manually · `slot release` release it (forced release is owner-only) · `review request` submit the full commit SHA |
-| Reviewer | `review verdict` return pass or findings for the current request |
+| Reviewer | `review verdict` return pass or findings for the current request (over MCP: `board_review`) |
 | Coordinator | `listen` block until mail or timeout · `wait` inspect pending actions, raw mail, or follow new deliveries · `team take` take the team's coordinator role |
 | Coordinator | `task create` publish a brief (`--backlog` files it for later without an assignment) · `task assign` route a ready task or select a reviewer |
 | Lead | `lead take` take the channel lead role (`coordinator take` is its compatibility spelling) · `team create` register a team |
@@ -48,7 +48,7 @@ The message says what to do. The common ones:
 | `stale_verdict` / `stale_pickup` | A newer request exists. Read the thread; use its commit and event. |
 | `already_claimed`, `worktree_in_use` | Check the handoff. If a failed claim left your own generated checkout, confirm no other claim holds it, then retry with the correct cause and `--worktree DIR`. Leave another holder’s checkout alone. |
 | `no_reviewer` | Ask the lead to assign one. |
-| `files_overlap`, `not_allowed` | For a refused reviewer, check vendor independence and ask the lead for an eligible reviewer. The `reviewer_kind` reason means both agents use the same tool. For a one-tool task, see the lead card’s owner sign-off procedure. Otherwise ask the lead about route or ownership. |
+| `files_overlap`, `not_allowed` | For a refused reviewer, check vendor independence and ask the lead for an eligible reviewer. The `reviewer_kind` reason means both agents use the same tool. `builder_helper`: a builder of the task started the reviewer, or the parent chain is too long to check. `shared_connection`: the review came from a connection a builder also used on this task; post from the reviewer’s own session or ask the lead for another reviewer. For a one-tool task, see the lead card’s owner sign-off procedure. Otherwise ask the lead about route or ownership. |
 | `claim_changed` | Read the handoff. After a stale reassignment, follow the builder card’s recovery table. |
 | `stale_pass` | Cite the current passing verdict as `--cause`. |
 | `cause_reused` | Repeat the original arguments, or use a new `--cause` event. |

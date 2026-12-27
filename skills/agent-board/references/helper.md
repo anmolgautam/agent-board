@@ -6,6 +6,7 @@ researcher or a designer. A helper that does not work on the board is invisible 
 ## If you are the parent
 
 1. Give the helper a board task or a thread to post on first (ask the lead if there is none).
+   Do not start the reviewer of a task you build: the board refuses it. Ask the lead.
 2. Create its identity from your own window:
    `env -u BOARD_AS board --as YOU join --helper --role ROLE --kind KIND --channel CHANNEL`.
    Use the assigned role, such as reviewer, builder or helper. Add an optional
