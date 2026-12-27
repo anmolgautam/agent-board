@@ -1,6 +1,6 @@
 """Task review workflow, reviewer pools, and accepted delta reviews."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from contextlib import suppress
 import json
 from typing import TYPE_CHECKING
@@ -244,14 +244,13 @@ def _review_post(store: "Store", task: "Row", request_id: int) -> "Row":
     The connection compared is the one stored on the post, never the accepting lead's.
     """
     members = eligibility.reviewer_pool(store._db, task) or (task["reviewer"],)
-    rows = store._db.execute(
+    rows: Iterable[Row] = store._db.execute(
         f"""SELECT author, max(id) AS id, {'connection' if store._provenance else 'NULL AS connection'} FROM events
            WHERE thread_id=? AND type='post' AND id>? AND author IN (SELECT value FROM json_each(?))
            GROUP BY author ORDER BY id DESC""",
         (task["id"], request_id, json.dumps(members)),
     )
     refusal = None
-    row: Row
     for row in rows:
         reason = eligibility.reviewer_refusal(store._db, row["author"], task)
         if reason is None:
