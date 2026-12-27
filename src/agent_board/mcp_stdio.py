@@ -39,6 +39,10 @@ class _Request:
     # Accepted from stdin: a tool call's deadline counts its time in the queue.
     received: float = field(default_factory=monotonic, repr=False)
 
+    @property
+    def is_join(self) -> bool:
+        return self.method == "tools/call" and isinstance(self.params, dict) and self.params.get("name") == "board_join"
+
 
 def _error(code: int, message: str, request_id: int | str | None = None, *, reason: str | None = None) -> dict[str, object]:
     error: dict[str, object] = {"code": code, "message": message}
@@ -177,20 +181,36 @@ def _wakeable_input(stdin: BinaryIO) -> _WakeableInput | None:
         return None
 
 
-def _drain(requests: Queue[_Request | None], workers: list[Thread]) -> None:
-    """Let workers finish accepted calls until one shared deadline, then return regardless.
+@dataclass
+class _WorkerQueue:
+    requests: Queue[_Request | None] = field(default_factory=lambda: Queue(maxsize=_QUEUE_SIZE))
+    workers: list[Thread] = field(default_factory=list)
+
+    def start(self, count: int, prefix: str, context: ToolContext,
+              work: Callable[[ToolContext, Queue[_Request | None]], None]) -> None:
+        for index in range(count):
+            worker = Thread(target=work, args=(context, self.requests), name=f"{prefix}-{index}", daemon=True)
+            worker.start()
+            self.workers.append(worker)
+
+
+def _drain(*queues: _WorkerQueue) -> None:
+    """Let workers from both queues finish accepted calls until one shared deadline.
 
     A call still running, or still queued, at the deadline gets no reply: the caller then stops
     output and closes the connection.
     """
     end = monotonic() + _DRAIN_SECONDS
-    try:
-        for _worker in workers:
-            requests.put(None, timeout=max(0.0, end - monotonic()))
-    except Full:
-        return
-    for worker in workers:
-        worker.join(max(0.0, end - monotonic()))
+    for pool in queues:
+        try:
+            for _worker in pool.workers:
+                pool.requests.put(None, timeout=max(0.0, end - monotonic()))
+        except Full:
+            # A saturated queue must not prevent a different idle pool from being stopped.
+            continue
+    for pool in queues:
+        for worker in pool.workers:
+            worker.join(max(0.0, end - monotonic()))
 
 
 def serve_stdio(
@@ -202,8 +222,7 @@ def serve_stdio(
     output_fd = None
     with suppress(OSError):
         output_fd = stdout.fileno()
-    requests: Queue[_Request | None] = Queue(maxsize=_QUEUE_SIZE)
-    workers: list[Thread] = []
+    tools, joins = _WorkerQueue(), _WorkerQueue()
     context: ToolContext | None = None
     stopping = False
     starting_workers = False
@@ -258,7 +277,7 @@ def serve_stdio(
             # exception text nor a traceback belongs on the protocol or in its logs.
             send(_error(_INTERNAL_ERROR, "internal", request.id))
 
-    def work(active_context: ToolContext) -> None:
+    def work(active_context: ToolContext, requests: Queue[_Request | None]) -> None:
         while not stopping:
             request = requests.get()
             if request is None or stopping:
@@ -317,10 +336,8 @@ def serve_stdio(
                     "serverInfo": {"name": "agent-board", "version": "1.0"},
                 }})
                 starting_workers = True
-                for index in range(_WORKER_COUNT):
-                    worker = Thread(target=work, args=(context,), name=f"board-mcp-{index}", daemon=True)
-                    worker.start()
-                    workers.append(worker)
+                tools.start(_WORKER_COUNT, "board-mcp", context, work)
+                joins.start(1, "board-mcp-join", context, work)
                 starting_workers = False
                 if deferred_signal is not None:
                     interrupt(deferred_signal, None)
@@ -329,11 +346,12 @@ def serve_stdio(
             else:
                 try:
                     # Bind in frame order, before workers can run tools out of order.
-                    requests.put_nowait(_pin_request(request, context))
+                    pool = joins if request.is_join else tools
+                    pool.requests.put_nowait(_pin_request(request, context))
                 except Full:
                     send(_error(_SERVER_ERROR, "busy", request_id))
         # EOF drains accepted requests within one bound. A shutdown signal can interrupt the drain.
-        _drain(requests, workers)
+        _drain(tools, joins)
     finally:
         stopping = True
         try:
