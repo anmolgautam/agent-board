@@ -1,7 +1,7 @@
 """SQLite storage for the Agent Board pilot."""
 
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 import json
 from pathlib import Path
 import sqlite3
@@ -28,11 +28,12 @@ from .store_identity import Agent as Agent, IdentityStore, Session
 from .store_records import (
     Claim as Claim, Decision as Decision, Event as Event, EventValue as EventValue,
     Handoff as Handoff, MoveSnapshot, Question as Question, Startup, TaskOverview, TaskSummary as TaskSummary,
-    current_provenance, note_event, note_session, op_key_begin, op_key_commit, read_events, stored_event_type,
+    current_provenance, note_event, note_session, read_events, stored_event_type,
 )
 from .store_migrate import initialize
 from .store_presence import PresenceActivity
 from .store_slots import SlotLimits
+from .store_tx import LOCAL_SCOPE, Scope, Tx, open_transaction
 from . import store_sidebar
 from .store_sidebar import PendingItem
 from .states import closed_states_json, is_closed, lease_runs, transition
@@ -110,36 +111,18 @@ class Store(IdentityStore):
         with self._lock:
             self._wake_projection = duties, signal
 
+    def transaction(self, scope: Scope, *, write: bool) -> AbstractContextManager[Tx]:
+        """Open one transaction in a workspace; a write commits on success and then runs its hooks."""
+        return open_transaction(self, scope, write=write)
+
     @contextmanager
     def _write(self) -> Iterator[float]:
-        wake_signal = None
-        with _translate_busy(), self._lock:
-            try:
-                with self._db:
-                    self._db.execute("BEGIN IMMEDIATE")
-                    now = self._clock.now()
-                    op_key = op_key_begin(self._db, now, self.authenticate)
-                    yield now
-                    if self._written:
-                        store_pickup.reconcile(self._db, self._written, now)
-                    if op_key is not None:
-                        op_key_commit(self._db, op_key, now)
-                    if self._wake_schema:
-                        expired = store_wake_dispatch.expire_bindings(self._db, now)
-                        if self._wake_projection is not None:
-                            duties, signal = self._wake_projection
-                            events = [written[0] for written in self._written]
-                            if store_wake_dispatch.project_events(self._db, events, now, duties) or expired:
-                                wake_signal = signal
-                ended = tuple(self._ended_claims)
-            finally:
-                self._ended_claims.clear()
-                self._written.clear()
-        if wake_signal is not None:
-            wake_signal()
-        if self._on_claim_end is not None:
-            for claim in ended:
-                self._on_claim_end(claim)
+        with self.transaction(LOCAL_SCOPE, write=True) as tx:
+            yield tx.now
+
+    def _reconcile_pickups(self, written: Sequence[store_pickup.Written], now: float) -> None:
+        """Settle pickups from a write's own events, as the first step after its work."""
+        store_pickup.reconcile(self._db, written, now)
 
     @staticmethod
     def _is_host(actor: str) -> bool:
@@ -418,9 +401,8 @@ class Store(IdentityStore):
 
     @contextmanager
     def _read(self) -> Iterator[float]:
-        with _translate_busy(), self._lock, self._db:
-            self._db.execute("BEGIN")
-            yield self._clock.now()
+        with self.transaction(LOCAL_SCOPE, write=False) as tx:
+            yield tx.now
 
     def list_tasks(
         self, actor: str, channel: str, *, limit: int = MAX_PAGE_SIZE, snapshot: bool = False,
