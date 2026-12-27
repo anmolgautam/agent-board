@@ -12,7 +12,7 @@ import sys
 from typing import Any, NoReturn, cast
 
 from .install import execute_cli
-from .install_mcp import APPS as MCP_APPS
+from .install_mcp import CHOICES as MCP_APPS
 from .release import TOOLS
 from .store_common import MAX_PAGE_SIZE
 

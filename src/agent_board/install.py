@@ -608,7 +608,9 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
         if blocked:
             code = 3
         elif apps := getattr(args, "mcp", None):
-            mcp = install_mcp.configure(apps, home=Path.home(), record=record, project=_project_root(), dry_run=args.dry_run)
+            mcp = install_mcp.configure(
+                apps, home=Path.home(), record=record, project=_project_root(), dry_run=args.dry_run, env=os.environ,
+            )
     elif args.command == "uninstall":
         mcp = install_mcp.remove(record=record, home=Path.home(), dry_run=args.dry_run)
         text = uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)

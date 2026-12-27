@@ -5,6 +5,9 @@ added when no ``agent-board`` key exists, and only entries listed in the ownersh
 record are removed. Every proposed file is parsed and compared with the original
 before it is written, and a file that changed in the meantime is never replaced.
 
+``CLAUDE_CONFIG_DIR`` and ``CODEX_HOME`` move the file those tools read, so a set
+variable chooses the target, and one that names no existing folder refuses that app.
+
 Known limits: ownership is judged by the file's bytes alone, so a byte-for-byte backup restored over a
 file the board edited looks like the board's own write. The last path and byte checks sit just before
 the rename, but no portable call makes them atomic with it, so a change in that instant is not seen.
@@ -30,6 +33,8 @@ from typing import Literal
 from .errors import InvalidInput
 
 APPS = ("claude", "codex", "grok")
+_ALIASES = {"cursor": "grok"}
+CHOICES = (*APPS, *_ALIASES)
 SERVER_NAME = "agent-board"
 _COMMAND = "board"
 _ARGS = ["mcp"]
@@ -41,6 +46,8 @@ _TOML_ENTRY = {"command": _COMMAND, "args": _ARGS}
 _TOML_BLOCK = f'[mcp_servers.{SERVER_NAME}]\ncommand = "{_COMMAND}"\nargs = ["mcp"]\n'
 _INLINE_SERVERS = re.compile(r"(?m)^[ \t]*mcp_servers[ \t]*=")
 _USER_CONFIG = {"claude": ".claude.json", "codex": ".codex/config.toml", "grok": ".cursor/mcp.json"}
+# The variable that moves a tool's config folder, and the file's name inside it. Cursor documents none.
+_CONFIG_DIRS = {"claude": ("CLAUDE_CONFIG_DIR", ".claude.json"), "codex": ("CODEX_HOME", "config.toml")}
 _PROJECT_CONFIG = {"claude": ".mcp.json", "codex": ".codex/config.toml", "grok": ".cursor/mcp.json"}
 _HINTS = {
     "claude": "Claude Code asks you to approve the agent-board server on first use; to skip per-call prompts allow mcp__agent-board in its permissions.",
@@ -514,14 +521,35 @@ def _record_failure(error: Exception, done: str) -> str:
     return f"Could not use the ownership record ({error.strerror or 'I/O error'}); {done}."  # type: ignore[attr-defined]
 
 
+def _user_config(app: str, home: Path, env: Mapping[str, str]) -> tuple[Path, str]:
+    """The user config file for ``app``, and why it must not be written (empty when it may be)."""
+    variable, name = _CONFIG_DIRS.get(app, ("", ""))
+    value = env.get(variable)
+    if value is None:
+        return home / _USER_CONFIG[app], ""
+    if not value:
+        problem = "is set but empty"
+    elif not os.path.isabs(value):
+        problem = "is not an absolute path"
+    elif not os.path.isdir(value):
+        problem = "is not an existing folder"
+    else:
+        return Path(value) / name, ""
+    return Path(value) / name, (
+        f"{variable} {problem}, so nothing was written. Point it at an existing folder or unset it, then run init again."
+    )
+
+
 def _add(
-    app: str, home: Path, project: Path | None, dry_run: bool, ledger: _Ledger,
+    app: str, home: Path, target: tuple[Path, str], project: Path | None, dry_run: bool, ledger: _Ledger,
 ) -> McpChange:
-    path = home / _USER_CONFIG[app]
+    path, refusal = target
 
     def change(action: _Action, note: str = "", preview: str = "", code: str = "") -> McpChange:
         return McpChange(app, path, action, note, preview or (_manual_entry(app) if action == "skipped" else ""), _HINTS[app], home, code)
 
+    if refusal:
+        return change("skipped", refusal)
     try:
         if path.parent != home and not path.parent.is_dir():
             found = "is not a folder" if os.path.lexists(path.parent) else "is missing"
@@ -578,23 +606,28 @@ def _guard(record: Path, dry_run: bool) -> AbstractContextManager[object]:
 
 def configure(
     apps: Sequence[str], *, home: Path, record: Path, project: Path | None = None, dry_run: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[McpChange, ...]:
-    """Add the entry to each chosen app's user config, never replacing an existing one."""
+    """Add the entry to each chosen app's user config, never replacing an existing one.
+
+    ``env`` supplies the config-folder variables; without it every file is under ``home``.
+    """
     for app in apps:
-        if app not in APPS:
+        if app not in CHOICES:
             raise InvalidInput(f"unknown app {app!r}")
-    unique = tuple(dict.fromkeys(apps))
+    unique = tuple(dict.fromkeys(_ALIASES.get(app, app) for app in apps))
+    targets = {app: _user_config(app, home, env or {}) for app in unique}
     try:
         with _guard(record, dry_run):
             ledger = _Ledger(record, _load_record(record))
             _reconcile(ledger, dry_run=dry_run)
-            return tuple(_add(app, home, project, dry_run, ledger) for app in unique)
+            return tuple(_add(app, home, targets[app], project, dry_run, ledger) for app in unique)
     except (_Unsafe, OSError) as error:
         note = str(error) if isinstance(error, _Unsafe) else "The board's ownership files could not be used; nothing was changed."
         code = error.code if isinstance(error, _Unsafe) else ""
         return tuple(
-            McpChange(app, home / _USER_CONFIG[app], "skipped", note, _manual_entry(app), home=home, code=code)
-            for app in unique
+            McpChange(app, path, "skipped", refusal or note, _manual_entry(app), home=home, code=code)
+            for app, (path, refusal) in targets.items()
         )
 
 

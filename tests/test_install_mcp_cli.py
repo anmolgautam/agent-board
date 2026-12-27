@@ -36,6 +36,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("BOARD_HOME", str(tmp_path / "board-home"))
     monkeypatch.setenv("BOARD_STATE", str(tmp_path / "board-state"))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # These would move the target outside the temporary home.
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.chdir(repo)
     return home, repo
 
