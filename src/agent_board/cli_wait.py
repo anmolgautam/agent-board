@@ -10,8 +10,11 @@ actions a page or timeout left out (`backlog`). The client keeps no record of it
 from __future__ import annotations
 
 from argparse import Namespace
+from collections.abc import Iterator
+from contextlib import contextmanager
 import os
 import re
+import signal
 import sys
 from time import monotonic, sleep
 from typing import TYPE_CHECKING
@@ -281,6 +284,23 @@ def _event_id(event: dict[str, object]) -> str:
     return event_id
 
 
+@contextmanager
+def _prompt_interrupt() -> Iterator[None]:
+    """Keep Ctrl-C prompt while the main thread sits in a long blocking read.
+
+    Python runs a signal handler between bytecodes. A SIGINT that lands just before the read
+    starts is only noted, and its handler waits for the read to return, up to a whole long poll.
+    A once-a-second timer breaks into the read so the noted handler runs.
+    """
+    previous = signal.signal(signal.SIGALRM, lambda *_: None)
+    signal.setitimer(signal.ITIMER_REAL, 1, 1)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def execute(args: Namespace, paths: Paths, output: _Output) -> int:
     """Stream deliveries one flushed line at a time; exit 4 when another wait replaces this one."""
     from .cli import _event
@@ -294,10 +314,11 @@ def execute(args: Namespace, paths: Paths, output: _Output) -> int:
     output.hide(session.secret)
     client = Client(paths.socket, session)
     events = client.wait_stream(after=args.after, page_size=args.page_size or 16, timeout=args.timeout, retry_delay=args.retry_delay or 1)
-    for event in events:
-        if event == _REPLACED:
-            # Same exit as a plain wait, so two follow loops for one identity do not trade places forever.
-            output.show(event, _REPLACED_LINE)
-            return EXIT_REPLACED
-        output.show(event, f"{_event(event, short=True)} [cursor {event['cursor']}]")
+    with _prompt_interrupt():
+        for event in events:
+            if event == _REPLACED:
+                # Same exit as a plain wait, so two follow loops for one identity do not trade places forever.
+                output.show(event, _REPLACED_LINE)
+                return EXIT_REPLACED
+            output.show(event, f"{_event(event, short=True)} [cursor {event['cursor']}]")
     return 0
