@@ -1,6 +1,7 @@
 """Join enrollment has independent worker capacity and shares the EOF drain bound."""
 
 from collections import Counter
+from collections.abc import Callable
 import json
 from time import monotonic, sleep
 
@@ -99,6 +100,26 @@ def test_joins_saturating_their_own_queue_still_use_one_budget(mcp_board: McpBoa
     finally:
         gate.set()
     _one_reply_each(child, [active, *pending])
+
+
+def test_eof_drains_joins_in_flight_with_one_reply_each(mcp_board: McpBoard, proxy: Callable[[], UnixProxy]) -> None:
+    wire = proxy()
+    child = mcp_board.spawn(state=wire.state)
+    gate = wire.hold("POST", "/join")
+    try:
+        joins = [child.start_call("board_join", {**JOIN}) for _ in range(3)]
+        wire.wait_held(1, timeout=10)
+        child.request("ping", timeout=5)  # All three joins were accepted; one is running.
+        assert child.proc.stdin is not None
+        child.proc.stdin.close()
+        sleep(1.0)  # Release inside the 5 s drain, after the server has read end of input.
+        assert not any(child.has_reply(call) for call in joins)
+    finally:
+        gate.set()
+    assert child.close(timeout=15) == 0
+    names = {child.finish_call(call, timeout=1).data["as"] for call in joins}
+    assert len(names) == 3
+    _one_reply_each(child, joins)
 
 
 def _fill_both_queues(child: McpProcess, wire: UnixProxy, name: str, task: str) -> tuple[list[int], list[int]]:

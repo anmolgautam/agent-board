@@ -194,9 +194,10 @@ if mode == "worker_signal":
         signal.pthread_kill(workers[0].ident, signal.SIGTERM)
     threading.Thread(target=signal_a_worker, daemon=True).start()
 if mode == "start_signal":
+    signal_at = sys.argv[3]
     start_thread = threading.Thread.start
     def start_and_record(thread):
-        if thread.name == "board-mcp-1":
+        if thread.name == signal_at:
             signal.raise_signal(signal.SIGTERM)
         start_thread(thread)
         if thread.name.startswith("board-mcp-") and thread.name != "board-mcp-close":
@@ -299,14 +300,15 @@ def test_mcp_signal_left_pending_while_waiting_for_input_still_ends_the_server(t
         os.close(trigger_write)
 
 
-def test_mcp_signal_while_workers_start_ends_the_server_after_they_start(tmp_path):
+@pytest.mark.parametrize("signal_at", ["board-mcp-1", "board-mcp-join-0"])
+def test_mcp_signal_while_workers_start_ends_the_server_after_they_start(tmp_path, signal_at):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     started = tmp_path / "started"
     source = Path(__file__).resolve().parents[1] / "src"
     env = {**os.environ, "PYTHONPATH": str(source), "BOARD_HOME": str(tmp_path), "BOARD_STATE": str(tmp_path / "state"),
            "CLAUDECODE": "", "CURSOR_AGENT": "", "CODEX_THREAD_ID": "test-window"}
     with subprocess.Popen(
-        [sys.executable, "-c", _SIGNAL_CLIENT, str(started), "start_signal"], cwd=tmp_path, env=env,
+        [sys.executable, "-c", _SIGNAL_CLIENT, str(started), "start_signal", signal_at], cwd=tmp_path, env=env,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
     ) as process:
         assert process.stdin is not None and process.stdout is not None and process.stderr is not None
@@ -320,4 +322,4 @@ def test_mcp_signal_while_workers_start_ends_the_server_after_they_start(tmp_pat
             if process.poll() is None:
                 process.kill()
     # The signal waits until no worker start is in flight, so it never lands inside threading internals.
-    assert started.read_text().splitlines() == [f"board-mcp-{index}" for index in range(4)]
+    assert started.read_text().splitlines() == [*(f"board-mcp-{index}" for index in range(4)), "board-mcp-join-0"]
