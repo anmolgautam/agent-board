@@ -54,10 +54,11 @@ def test_same_model_is_one_predicate_for_create_assign_and_claim(board, monkeypa
     assert claim.task_id == other
 
 
-def test_same_model_compares_agent_kinds(board):
-    db = board.store._db
-    assert store_eligibility.same_model(db, BUILDER, REPLACEMENT)
-    assert not store_eligibility.same_model(db, BUILDER, REVIEWER)
+def test_same_model_compares_agent_kinds(review):
+    board, task, _ = review
+    db, row = board.store._db, board.store._task(int(task[1:]))
+    assert store_eligibility.reviewer_refusal(db, CODEX_DESK, row) == "reviewer_kind"
+    assert store_eligibility.reviewer_refusal(db, REVIEWER, row) is None
 
 
 # Setting a pool.
@@ -325,6 +326,9 @@ def test_lead_accepts_a_delta_a_pool_member_reviewed_in_a_post(review):
     assert accepted["data"] == {
         "commit": COMMIT, "reason": "One-line delta, reviewed in the thread", "result": "pass",
         "review_post": post.id, "reviewer": DESK,
+        "reviewer_kind": "claude", "reviewer_tool": None, "builder": BUILDER, "builder_kind": "codex",
+        "builder_tool": None, "reviewer_set_by": COORDINATOR, "shared_parent": False, "basis": "different_tool",
+        "connection_evidence": "unknown",
     }
     assert BUILDER in accepted["recipients"]
     assert [event.type for event in board.store.read_thread(BUILDER, task, limit=50)].count("verdict") == 0

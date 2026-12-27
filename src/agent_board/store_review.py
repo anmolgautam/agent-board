@@ -1,16 +1,17 @@
 """Task review workflow, reviewer pools, and accepted delta reviews."""
 
 from collections.abc import Sequence
+from contextlib import suppress
 import json
 from typing import TYPE_CHECKING
 from unicodedata import category
 
 from . import store_attachments, store_commit, store_eligibility as eligibility
-from .errors import ClaimChanged, InvalidInput, InvalidTransition, NoReviewer, NotAllowed, NotFound, NotInTeam, StaleVerdict, TooLarge
+from .errors import CauseReused, ClaimChanged, InvalidInput, InvalidTransition, NoReviewer, NotAllowed, NotFound, NotInTeam, StaleVerdict, TooLarge
 from .states import is_closed, transition
 from .store_common import _check_sequence, _check_text, _id_number
 from .store_identity import canonical_name
-from .store_records import Event, EventValue, same_commit
+from .store_records import Event, EventValue, current_provenance, same_commit
 from .store_roles import membership
 
 if TYPE_CHECKING:
@@ -106,8 +107,10 @@ def verdict(
         _check_text(text)
         task = store._set_state(task, transition(task["state"], result))
         store._set_lease(task, now, seconds=FINDINGS_GRACE_SECONDS if result == "findings" else LEASE_SECONDS)
+        # The record is added here, after the replay comparison, so a retry never has to supply it.
+        record = _pair_record(store, task, actor, current_provenance(actor).connection)
         event = store._append(
-            task, "verdict", actor, now, payload,
+            task, "verdict", actor, now, {**payload, **record},
             cause=request_id, text=(text,),
         )
         store._db.execute(
@@ -121,25 +124,74 @@ def verdict(
 def _verdict_basis(
     store: "Store", task: "Row", actor: str, commit: str, cause: str | None, payload: dict[str, EventValue],
 ) -> int | Event:
-    eligibility.require_reviewer(store._db, actor, task)
-    if cause is None:
-        raise StaleVerdict()
-    try:
-        request_id = _id_number(cause, "e-")
-    except InvalidInput as error:
-        raise StaleVerdict() from error
-    saved = store._saved_result(actor, "verdict", request_id)
+    request_id = None
+    if cause is not None:
+        with suppress(InvalidInput):  # A malformed cause is refused as stale below, after the reviewer checks.
+            request_id = _id_number(cause, "e-")
+    saved = store._saved_result(actor, "verdict", request_id) if request_id is not None else None
     if saved is not None and saved.task_id == f"T{task['id']}" and same_commit(saved.data.get("commit"), commit):
-        store._check_replay(saved, payload)
+        try:
+            store._check_replay(saved, payload)
+        except CauseReused as error:
+            raise CauseReused(why="verdict_recorded") from error
         return saved
+    eligibility.require_reviewer(store._db, actor, task)
+    if request_id is None:
+        raise StaleVerdict()
     if task["state"] == "cancelled":
         raise InvalidTransition("Review is closed for this task")
     if task["state"] != "in_review" or task["review_request_id"] != request_id:
-        raise StaleVerdict()
+        raise _stale(store, task, request_id)
     store_commit.normalize_commit(commit)
     if not same_commit(task["review_commit"], commit):
         raise StaleVerdict()
+    if eligibility.shared_connection(store._db, task, current_provenance(actor).connection):
+        raise eligibility.refused("shared_connection")
     return request_id
+
+
+def _stale(store: "Store", task: "Row", request_id: int) -> StaleVerdict:
+    """Say that a request was answered or replaced only when the cause is such a request on this task."""
+    settled = store._db.execute(
+        """SELECT 1 FROM events e WHERE e.id=:request AND e.thread_id=:task AND e.type='review.request'
+           AND (e.id IS NOT :current OR EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id))""",
+        {"request": request_id, "task": task["id"], "current": task["review_request_id"]},
+    ).fetchone()
+    return StaleVerdict(why="request_settled") if settled else StaleVerdict()
+
+
+def _reviewer_set_by(store: "Store", task: "Row", reviewer: str) -> str | None:
+    """Return who last changed the task's reviewer, or who set the pool for any other pool member."""
+    if reviewer != task["reviewer"]:
+        row = store._db.execute(
+            "SELECT author FROM events WHERE thread_id=? AND type='review.pool' ORDER BY id DESC LIMIT 1", (task["id"],),
+        ).fetchone()
+    else:
+        # Assignments repeat the reviewer when only the builder changes; those are not a change.
+        row = store._db.execute(
+            """SELECT author FROM (
+                   SELECT id, author, json_extract(data,'$.reviewer') AS named,
+                          lag(json_extract(data,'$.reviewer')) OVER (ORDER BY id) AS previous
+                   FROM events WHERE thread_id=? AND type IN ('task.create','task.assign','task.move','review.pool')
+               ) WHERE named IS NOT previous ORDER BY id DESC LIMIT 1""", (task["id"],),
+        ).fetchone()
+    return None if row is None else str(row["author"])
+
+
+def _pair_record(store: "Store", task: "Row", reviewer: str, connection: str | None) -> dict[str, EventValue]:
+    """Describe the reviewer and builder from the board's own rows, never from the request.
+
+    Call it only after the connection check passed: a known connection is then one no builder shared.
+    """
+    reviewing, building = store._agent(reviewer), store._agent(task["builder"])
+    return {
+        "reviewer_kind": reviewing.kind, "reviewer_tool": reviewing.tool_name,
+        "builder": building.name, "builder_kind": building.kind, "builder_tool": building.tool_name,
+        "reviewer_set_by": _reviewer_set_by(store, task, reviewing.name),
+        "shared_parent": reviewing.joined_by is not None and reviewing.joined_by == building.joined_by,
+        "basis": "different_tool",
+        "connection_evidence": "unknown" if connection is None else "none_shared",
+    }
 
 
 def set_pool(store: "Store", actor: str, task_id: str, names: Sequence[str]) -> Event:
@@ -153,9 +205,9 @@ def set_pool(store: "Store", actor: str, task_id: str, names: Sequence[str]) -> 
             if membership(store._db, task["channel"], store._agent(name).name) is None:
                 raise NotInTeam()
         primary = members[0]
-        refusal = eligibility.reviewer_refusal(store._db, primary, task) if task["builder"] is not None else None
+        refusal = eligibility.reviewer_refusal(store._db, primary, task)
         if refusal is not None:
-            raise NotAllowed("The first reviewer cannot review this builder's work", reason=refusal)
+            raise eligibility.refused(refusal)
         store._db.execute("UPDATE tasks SET reviewer=? WHERE id=?", (primary, task["id"]))
         if task["review_request_id"] is not None and (
             task["state"] == "in_review" or (task["state"] == "blocked_owner" and task["resume_state"] == "in_review")
@@ -186,16 +238,34 @@ def _reason(text: str) -> str:
     return reason
 
 
-def _review_post(store: "Store", task: "Row", request_id: int) -> "Row | None":
-    """Find the newest post after the request by a member who may review this task."""
+def _review_post(store: "Store", task: "Row", request_id: int) -> "Row":
+    """Find the newest post after the request by a member who may review this task.
+
+    The connection compared is the one stored on the post, never the accepting lead's.
+    """
     members = eligibility.reviewer_pool(store._db, task) or (task["reviewer"],)
     rows = store._db.execute(
-        """SELECT author, max(id) AS id FROM events
+        f"""SELECT author, max(id) AS id, {'connection' if store._provenance else 'NULL AS connection'} FROM events
            WHERE thread_id=? AND type='post' AND id>? AND author IN (SELECT value FROM json_each(?))
            GROUP BY author ORDER BY id DESC""",
         (task["id"], request_id, json.dumps(members)),
     )
-    return next((row for row in rows if eligibility.reviewer_refusal(store._db, row["author"], task) is None), None)
+    refusal = None
+    row: Row
+    for row in rows:
+        reason = eligibility.reviewer_refusal(store._db, row["author"], task)
+        if reason is None:
+            if not eligibility.shared_connection(store._db, task, row["connection"]):
+                return row
+            reason = "shared_connection"
+        if refusal is None and reason in {"builder_helper", "shared_connection"}:
+            refusal = reason
+    # The lead reads these, so the text differs from the one a refused reviewer gets.
+    if refusal == "shared_connection":
+        raise NotAllowed("Identity cannot perform this action", reason=refusal, why="review_post_shared")
+    if refusal == "builder_helper":
+        raise NotAllowed("Identity cannot perform this action", reason=refusal, why="review_post_helper")
+    raise NotFound("No review post from an eligible reviewer after the current request")
 
 
 def accept(store: "Store", actor: str, task_id: str, commit: str, reason: str) -> Event:
@@ -207,7 +277,7 @@ def accept(store: "Store", actor: str, task_id: str, commit: str, reason: str) -
     commit = commit.lower()
     payload: dict[str, EventValue] = {"commit": commit, "reason": _reason(reason)}
 
-    def check(task: "Row") -> tuple[int, str, str] | Event:
+    def check(task: "Row") -> tuple[int, str, str, str | None] | Event:
         eligibility.review_authority(store._db, actor, task)
         request_id = task["review_request_id"]
         saved = store._saved_result(actor, "review.accept", request_id) if request_id is not None else None
@@ -222,9 +292,7 @@ def accept(store: "Store", actor: str, task_id: str, commit: str, reason: str) -
         if not same_commit(task["review_commit"], commit):
             raise StaleVerdict()
         post = _review_post(store, task, request_id)
-        if post is None:
-            raise NotFound("No review post from an eligible reviewer after the current request")
-        return int(request_id), f"e-{post['id']}", str(post["author"])
+        return int(request_id), f"e-{post['id']}", str(post["author"]), post["connection"]
 
     prepared = store_commit.prepare_task_commit(store, actor, task_id, commit, check)
     with store._thread_write(actor, task_id) as (task, now):
@@ -234,10 +302,11 @@ def accept(store: "Store", actor: str, task_id: str, commit: str, reason: str) -
         if prepared is None or prepared.basis != basis:
             raise StaleVerdict()
         prepared.require_binding(store._db, task["channel"])
-        request_id, review_post, reviewer = basis
+        request_id, review_post, reviewer, connection = basis
         task = store._set_state(task, transition(task["state"], "pass"))
         store._set_lease(task, now)
-        payload.update(result="pass", review_post=review_post, reviewer=reviewer)
+        payload.update(result="pass", review_post=review_post, reviewer=reviewer,
+                       **_pair_record(store, task, reviewer, connection))
         event = store._append(task, "review.accept", actor, now, payload, cause=request_id)
         store._db.execute(
             "INSERT INTO verdicts(request_id, event_id, commit_sha, result) VALUES (?, ?, ?, 'pass')",

@@ -119,7 +119,7 @@ def reclaim(
         _limits(db, task, acquisition["id"], from_claim, now)
         _check_other_claim(db, task["id"], actor, now)
         try:
-            store_eligibility.check(db, actor, task["channel"], task["team"], task["reviewer"])
+            store_eligibility.check(db, actor, task["channel"], task["team"], task["reviewer"], claiming=task["id"])
         except NotInTeam:
             raise store_roles.membership_refusal(db, task, actor, "builder") from None
         store_eligibility.check_files(

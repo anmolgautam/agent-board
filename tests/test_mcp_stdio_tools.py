@@ -22,6 +22,7 @@ def test_descriptors_publish_each_tool_and_its_required_inputs():
         "board_tasks": ({"as"}, {"channel", "all", "unrouted", "before", "next"}),
         "board_post": ({"as", "task", "text"}, {"cause", "op_key"}),
         "board_ask": ({"as", "task", "target", "text"}, {"cause", "op_key"}),
+        "board_review": ({"as", "task", "cause", "commit", "result", "text"}, set()),
     }
     descriptors = mcp_tools.tool_descriptors()
     assert len(descriptors) == len(expected)

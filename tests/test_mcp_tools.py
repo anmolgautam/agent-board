@@ -480,7 +480,7 @@ def _request(event, kind, data, task="T1", subject="T1"):
      "The question text is in board_text for e-5. Answer it with board_answer question Q-3, then board_ack e-5."),
     (_request("e-6", "review.request", {"commit": _SHA}),
      "This review request has no text of its own. Review the commit in data.receipt.data.commit. "
-     f"{_TASK_READ}, then board_ack e-6."),
+     f"{_TASK_READ}, record your verdict with board_review task T1 cause e-6, then board_ack e-6."),
     (_request("e-7", "task.create", {"text": "Build the thing", "owned_files": [], "builder": "codex-builder",
                                      "reviewer": None, "team": "codex", "group": None, "brief_path": None}),
      "The brief is in board_text for e-7. " + _CLAIM.format(event="e-7")),

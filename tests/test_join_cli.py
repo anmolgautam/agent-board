@@ -65,25 +65,26 @@ def test_session_modes_and_resume_hint(http_board, tmp_path):
 
 
 def test_joined_agents_complete_review_over_socket(http_board, tmp_path):
-    builder = join("join", "--kind", "codex", cwd=http_board.repo)
-    reviewer = join("--as", builder, "join", "--helper", "claude-reviewer", "--kind", "claude",
-                    "--channel", "general", cwd=http_board.repo)
+    # A parent may review its helper's work; a helper may not review its parent's.
+    reviewer = join("join", "--kind", "claude", cwd=http_board.repo)
+    builder = join("--as", reviewer, "join", "--helper", "codex-builder", "--kind", "codex",
+                   "--channel", "general", cwd=http_board.repo)
 
     def run(actor, *args):
         reply = invoke("--json", *args, cwd=tmp_path, identity=actor)
         assert reply.returncode == 0, reply.stderr
         return json.loads(reply.stdout)
 
-    name, handle = reviewer.split("@")
-    who = run(reviewer, "whoami")
+    name, handle = builder.split("@")
+    who = run(builder, "whoami")
     assert (who["name"], who["kind"], who["handle"], who["channels"], who["joined_by"], who["saved_claims"]) == (
-        name, "claude", handle, ["general"], builder.split("@")[0], {},
+        name, "codex", handle, ["general"], reviewer.split("@")[0], {},
     )
     brief = tmp_path / "brief"
     brief.write_text("Build it")
     run(reviewer, "coordinator", "take", "general")
     task = run(reviewer, "task", "create", "general", "--brief", str(brief),
-               "--team", "codex", "--builder", builder.split("@")[0], "--reviewer", name)["task_id"]
+               "--team", "claude", "--builder", name, "--reviewer", reviewer.split("@")[0])["task_id"]
     claim = run(builder, "task", "claim", task, "--worktree", str(http_board.repo))
     assert run(builder, "whoami")["saved_claims"][task]["claim_id"] == claim["id"]
     post = run(builder, "post", task, "ready")

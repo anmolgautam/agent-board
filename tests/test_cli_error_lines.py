@@ -85,6 +85,31 @@ def test_approved_reason_gets_actionable_cli_line(monkeypatch, tmp_path, capsys,
     assert capsys.readouterr().err == f"not_allowed: {message}\n"
 
 
+_HELD = ("The named reviewer builds this task or held its claim earlier, so it cannot review it. "
+         "Fix: Name a different reviewer.")
+_REPLACED = "The replacement is the current builder. Fix: Assign a different builder"
+
+
+@pytest.mark.parametrize("command, why, message", [
+    (("task", "assign", "T17", "--reviewer", "former-builder"), "same_builder", _HELD),
+    (("task", "assign", "T17", "--reviewer", "current-desk,former-builder"), "same_builder", _HELD),
+    (("review", "verdict", "T17", "--commit", "a" * 40, "--cause", "e-1", "pass", "ok"), "same_builder", _HELD),
+    (("takeover", "T17", "--from", "c-42", "--worktree", "/private/worktree"), None, _REPLACED),
+])
+def test_same_builder_says_whether_the_agent_was_to_review_or_to_build(
+    monkeypatch, tmp_path, capsys, command, why, message,
+):
+    """The board names a reviewer's refusal with its own text key; only a takeover sends the bare reason."""
+    _command(monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, "argv", ["board", *command])
+    _reject(monkeypatch, error="not_allowed", reason="same_builder", **({} if why is None else {"why": why}))
+    monkeypatch.setattr(
+        cli, "_execute", lambda _args, paths, _output: Client(paths.socket).request("POST", "/tasks/T17/any"),
+    )
+    assert cli.main() == 3
+    assert capsys.readouterr().err == f"not_allowed: {message}\n"
+
+
 @pytest.mark.parametrize("task, claim, shown", [
     ("T17", "c-42", "T17 --from c-42"),
     ("T17\nprivate-path", "secret", "T --from c-N"),

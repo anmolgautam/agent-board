@@ -10,7 +10,7 @@ from .agent_kinds import CHOICES, KINDS, canonical_kind
 from .cli_errors import fix_line
 from .client import InvalidResponse
 from .errors import (
-    BoardError, Busy, IdentityConflict, InvalidInput, NoSession, NotGitRoot, SessionLost, TooLarge, UnsafeHostMode,
+    BoardError, Busy, IdentityConflict, InvalidInput, NoSession, NotAllowed, NotGitRoot, SessionLost, TooLarge, UnsafeHostMode,
     error_reason, recovery_fields,
 )
 from .mcp_context import OPERATION_KEY_PATTERN, Binding, CodexToolCall, ToolContext, session_from, text
@@ -33,6 +33,9 @@ _AGENT = re.compile(r"[a-z0-9-]{1,32}")
 _EVENT = re.compile(r"e-[1-9][0-9]{0,18}")
 _QUESTION = re.compile(r"Q-[1-9][0-9]{0,18}")
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
+# Stricter than the board's own 7 to 64: a verdict names the exact commit that was read.
+_FULL_COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
+_RESULTS = ("pass", "findings")
 _HOST_ARGUMENTS = frozenset({"thread", "threadId", "codex_thread", "_meta"})
 _WAKE_SETUP_WRITES = frozenset({"board_wake_enable", "board_wake_confirm"})
 _WAKE_PAGE_SIZE = 50
@@ -67,12 +70,17 @@ _PICKUP_NEXT: dict[str, tuple[str | None, str]] = {
     "decision.answer": ("answer", "The answer recorded on the decision is in board_text for {event}. Read the "
                                   "task with board_handoff {task}, carry out the decision, then board_ack {event}."),
     "review.request": (None, "This review request has no text of its own. Review the commit in "
-                             f"data.receipt.data.commit. {_TASK_READ}, then board_ack {{event}}."),
+                             f"data.receipt.data.commit. {_TASK_READ}, record your verdict with board_review "
+                             "task {task} cause {event}, then board_ack {event}."),
     "task.assign": (None, f"This assignment has no text of its own. {_TASK_READ}. {_CLAIM}"),
     "doc.review.request": (None, "This document review request has no text of its own. Follow your board skill "
                                  "for document reviews, then board_ack {event}."),
 }
 _PICKUP_NEXT["task.move"] = _PICKUP_NEXT["task.promoted"] = _PICKUP_NEXT["task.assign"]
+_REVIEW_NEXT = (
+    "Your verdict on this request is recorded. A repeated call returns the same verdict, even after a newer request. "
+    "Read the current request and verdict with board_handoff {task}."
+)
 _WAKE_SETUP = {
     "claude": "In the intended Claude Code terminal, start with board wake channel-setup and obtain approval.",
 }
@@ -140,6 +148,13 @@ _TOOLS = {
     "board_ask": _Tool(
         "Ask a named board agent a tracked question on the task.", ("as", "task", "target", "text"), ("cause", "op_key"),
     ),
+    "board_review": _Tool(
+        "Record your verdict on a review request addressed to this agent. "
+        "Use the request's event ID for cause and the full ID of the commit you reviewed. "
+        "Repeating the call with the same cause returns the recorded verdict. "
+        "Refused when the task's builder is bound in this process.",
+        ("as", "task", "cause", "commit", "result", "text"),
+    ),
 }
 _INPUTS = {name: frozenset((*tool.required, *tool.optional)) for name, tool in _TOOLS.items()}
 _JOIN_MODES = {
@@ -162,6 +177,7 @@ _PROPERTIES: dict[str, dict[str, object]] = {
     "all": {"type": "boolean", "description": "Include completed tasks."},
     "unrouted": {"type": "boolean", "description": "List tasks with no team. Supply channel."},
     "next": {"type": "boolean"},
+    "result": {"type": "string", "enum": list(_RESULTS)},
     "op_key": {"type": "string", "pattern": f"^{OPERATION_KEY_PATTERN.pattern}$"},
 }
 
@@ -170,6 +186,8 @@ def _schema(tool: _Tool) -> _Row:
     properties = {key: _PROPERTIES.get(key, {"type": "string", "minLength": 1}) for key in (*tool.required, *tool.optional)}
     if tool is _TOOLS["board_pending"]:
         properties["after"] = {"type": "string", "pattern": f"^{_WAKE_CURSOR.pattern}$"}
+    if tool is _TOOLS["board_review"]:
+        properties["commit"] = {"type": "string", "pattern": f"^{_FULL_COMMIT.pattern}$"}
     if tool.default_limit is not None:
         properties["limit"] = properties["limit"] | {"default": tool.default_limit}
     return {
@@ -395,10 +413,45 @@ def _action_id(value: object, pattern: re.Pattern[str]) -> str:
     return identifier
 
 
+def _refuse_shared_review(ctx: ToolContext, reviewer: Binding, task: str, cause: str) -> None:
+    """Refuse a new verdict while this process also holds the task's builder.
+
+    Any other cause is left to the board, which replays a recorded verdict or refuses it as stale.
+    """
+    handoff = ctx.client.request(reviewer.session, "GET", f"/tasks/{task}/handoff", {})
+    try:
+        builder, request, verdict = (handoff[key] for key in ("builder", "review_request_id", "current_verdict"))
+    except KeyError:
+        raise InvalidResponse() from None
+    if any(not isinstance(value, str | None) for value in (builder, request)) or not isinstance(verdict, dict | None):
+        raise InvalidResponse()
+    if verdict is not None and (verdict.get("author"), verdict.get("cause")) == (reviewer.session.name, cause):
+        return
+    with ctx.map_lock:
+        held = builder in ctx.bindings
+    if held and request == cause:
+        raise NotAllowed(reason="shared_connection", why="shared_connection")
+
+
+def _review(ctx: ToolContext, binding: Binding, args: _Row, board_text: list[_Row]) -> _Row:
+    """Send a verdict on one review request; its cause is the only replay key."""
+    task, cause = _id(args.get("task"), _TASK), _action_id(args.get("cause"), _EVENT)
+    commit, result = args.get("commit"), args.get("result")
+    if not isinstance(commit, str) or not _FULL_COMMIT.fullmatch(commit):
+        raise InvalidInput(why="commit_full_id_required")
+    if result not in _RESULTS:
+        raise InvalidInput(why="bad_verdict")
+    fields = {"commit": commit, "result": result, "text": text(args, "text"), "cause": cause}
+    _refuse_shared_review(ctx, binding, task, cause)
+    return _event(ctx.client.request(binding.session, "POST", f"/tasks/{task}/review/verdict", fields), board_text)
+
+
 def _work(
     ctx: ToolContext, binding: Binding, tool: str, args: _Row, board_text: list[_Row],
 ) -> _Row:
     session = binding.session
+    if tool == "board_review":
+        return _review(ctx, binding, args, board_text)
     if tool == "board_pickup":
         event = _action_id(args.get("event"), _EVENT)
         fields: dict[str, object] = {"commit": _id(args["commit"], REVIEW_COMMIT_SHA)} if "commit" in args else {}
@@ -449,7 +502,7 @@ def _dispatch(
     if tool in _WAKE_SETUP_WRITES and codex_call is not None and codex_call.unsafe_mode:
         raise UnsafeHostMode()
     session = b.session
-    if tool in ("board_pickup", "board_answer", "board_ack"):
+    if tool in ("board_pickup", "board_answer", "board_ack", "board_review"):
         return _work(ctx, b, tool, args, board_text), b, None
     if tool == "board_wake_enable":
         if b.kind == "codex":
@@ -541,9 +594,12 @@ def _dispatch(
 
 
 def _next_step(tool: str, data: _Row, board_text: list[_Row]) -> str | None:
-    """Name the follow-up for a pending page or pickup from validated IDs and fixed text only."""
+    """Name the follow-up for a pending page, pickup or verdict from validated IDs and fixed text only."""
     if tool == "board_pending":
         return _PENDING_NEXT if data.get("entries") else None
+    if tool == "board_review":
+        reviewed = data.get("task_id")
+        return _REVIEW_NEXT.format(task=reviewed) if isinstance(reviewed, str) and _TASK.fullmatch(reviewed) else None
     if tool != "board_pickup":
         return None
     request = data["request"]

@@ -7,7 +7,7 @@ import sqlite3
 from typing import cast
 from unicodedata import category, normalize
 
-from .errors import FilesOverlap, InvalidInput, LeadCannotBuild, NotAllowed, NotInTeam, TooLarge
+from .errors import FilesOverlap, InvalidInput, LeadCannotBuild, NotAllowed, NotInTeam, TooLarge, error_why
 from .path_policy import forbidden_path_part
 from .states import closed_states_json
 from .store_common import _check_text
@@ -15,6 +15,8 @@ from .store_roles import lead
 
 # A realistic pool holds two or three review desks.
 MAX_REVIEWER_POOL = 32
+# Helpers of helpers are followed this many parents up; a longer chain counts as related.
+MAX_PARENT_STEPS = 8
 
 # Both the scheduler and each write evaluate this rule against the proposed binding.
 _JOINS = """
@@ -40,22 +42,46 @@ def _same_model(db: sqlite3.Connection, left: str, right: str) -> str:
     return same
 
 
+def started_by_builder(agent: str, builder: str, task: str | None = None) -> str:
+    """Return the SQL predicate for an agent that a builder started, directly or through its helpers.
+
+    The arguments are SQL expressions. ``task`` also counts every agent that ever held its claim.
+    A parent chain past ``MAX_PARENT_STEPS`` cannot be decided, so it counts as started by a builder.
+    """
+    holder = f"parents.name={builder}"
+    if task is not None:
+        holder += f" OR EXISTS (SELECT 1 FROM claims held WHERE held.agent=parents.name AND held.task_id={task})"
+    return f"""EXISTS (
+        WITH RECURSIVE parents(name, step) AS (
+            SELECT joined_by, 1 FROM agents WHERE name={agent} AND joined_by IS NOT NULL
+            UNION ALL
+            SELECT child.joined_by, parents.step + 1 FROM parents JOIN agents child ON child.name=parents.name
+            WHERE child.joined_by IS NOT NULL AND parents.step <= {MAX_PARENT_STEPS}
+        ) SELECT 1 FROM parents WHERE parents.step > {MAX_PARENT_STEPS} OR {holder})"""
+
+
+def _held_claim(agent: str, task: str) -> str:
+    """Return the SQL predicate for an agent that ever held the task's claim; the arguments are SQL expressions."""
+    return f"EXISTS (SELECT 1 FROM claims own WHERE own.agent={agent} AND own.task_id={task})"
+
+
 def _refusal(db: sqlite3.Connection) -> str:
     return f"""CASE
     WHEN m.team IS NULL OR t.team IS NULL OR m.team!=t.team THEN 'not_in_team'
     WHEN ch.lead=:actor THEN 'lead_cannot_build'
     WHEN {_same_model(db, "reviewer_agent", "builder_agent")} THEN 'not_allowed'
     WHEN :first AND t.builder IS NOT NULL AND t.builder!=:actor THEN 'not_allowed'
+    WHEN {_held_claim("t.reviewer", "t.id")} THEN 'same_builder'
+    WHEN {started_by_builder("t.reviewer", ":actor", "t.id")} THEN 'builder_helper'
     END"""
 
 
-def same_model(db: sqlite3.Connection, first: str, second: str) -> bool:
-    """Report whether two registered agents count as the same model for review."""
-    row = db.execute(
-        f"SELECT {_same_model(db, 'a', 'b')} FROM agents a JOIN agents b ON b.name=:second WHERE a.name=:first",
-        {"first": first, "second": second},
-    ).fetchone()
-    return bool(row is not None and row[0])
+def refused(reason: str) -> NotAllowed:
+    """Build the refusal for a named eligibility reason, with its fixed text key when it has one."""
+    error = NotAllowed("Identity cannot perform this action", reason=reason)
+    if (why := error_why(NotAllowed.code, reason)) is not None:
+        error.details["why"] = why
+    return error
 
 
 def check(
@@ -67,10 +93,18 @@ def check(
     *,
     named: str | None = None,
     first: bool = False,
+    claiming: int | None = None,
+    assigning: int | None = None,
 ) -> None:
+    """Refuse a builder this task may not have.
+
+    ``claiming`` or ``assigning`` names the existing task, whose earlier holders then count when the
+    reviewer is checked. ``claiming`` words the refusal for the builder about to hold it, and
+    ``assigning`` for the lead who routes it. A new task has no earlier holders and needs neither.
+    """
     row = db.execute(
         f"""
-        SELECT {_refusal(db)} FROM (SELECT :channel channel,:team team,:reviewer reviewer,:named builder) t
+        SELECT {_refusal(db)} FROM (SELECT :task id,:channel channel,:team team,:reviewer reviewer,:named builder) t
         {_JOINS}
     """,
         {
@@ -80,12 +114,19 @@ def check(
             "reviewer": reviewer,
             "named": named,
             "first": first,
+            "task": assigning if claiming is None else claiming,
         },
     ).fetchone()
     if row is None or row[0] == "not_in_team":
         raise NotInTeam()
     if row[0] == "lead_cannot_build":
         raise LeadCannotBuild()
+    if row[0] in ("same_builder", "builder_helper"):
+        if claiming is None:
+            raise refused(row[0])
+        if row[0] == "same_builder":
+            raise NotAllowed("Identity cannot perform this action", reason=row[0], why="reviewer_held_claim")
+        raise NotAllowed("Identity cannot perform this action", reason=row[0], why="reviewer_is_helper")
     if row[0] is not None:
         raise NotAllowed()
 
@@ -122,23 +163,66 @@ def reviewer_pool(db: sqlite3.Connection, task: sqlite3.Row) -> tuple[str, ...]:
     return () if replaced else members
 
 
-def reviewer_refusal(db: sqlite3.Connection, actor: str, task: sqlite3.Row) -> str | None:
-    """Name why this agent may not review the task's work, or return None when it may."""
+def reviewer_refusal(
+    db: sqlite3.Connection, actor: str, task: sqlite3.Row, *, builder: str | None = None,
+) -> str | None:
+    """Name why this agent may not review the task's work, or return None when it may.
+
+    ``builder`` names a proposed builder to judge in place of the task's current one.
+    """
     row = db.execute(
         f"""
         SELECT CASE
-            WHEN t.builder=:actor OR EXISTS (SELECT 1 FROM claims WHERE agent=:actor AND task_id=t.id)
+            WHEN builder_agent.name=:actor OR {_held_claim(":actor", "t.id")}
                 THEN 'same_builder'
             WHEN {_same_model(db, "reviewer_agent", "builder_agent")} THEN 'reviewer_kind'
+            WHEN {started_by_builder(":actor", "builder_agent.name", "t.id")} THEN 'builder_helper'
         END FROM tasks t JOIN agents reviewer_agent ON reviewer_agent.name=:actor
-        LEFT JOIN agents builder_agent ON builder_agent.name=t.builder
+        LEFT JOIN agents builder_agent ON builder_agent.name=coalesce(:builder, t.builder)
         WHERE t.id=:task
     """,
-        {"actor": actor, "task": task["id"]},
+        {"actor": actor, "task": task["id"], "builder": builder},
     ).fetchone()
     if row is None:
         return "not_allowed"
     return cast(str | None, row[0])
+
+
+def check_reviewer(db: sqlite3.Connection, reviewer: str, task: sqlite3.Row, builder: str) -> None:
+    """Refuse to assign a reviewer who could not give a verdict on this builder's work."""
+    reason = reviewer_refusal(db, reviewer, task, builder=builder)
+    if reason is not None:
+        raise refused(reason)
+
+
+def check_past_builders(db: sqlite3.Connection, reviewer: str, task: sqlite3.Row) -> None:
+    """Refuse to name a reviewer who held this task's claim or whom a holder started.
+
+    Needs no current builder, so it also covers a task that waits for its next one.
+    """
+    reason = db.execute(
+        f"""SELECT CASE WHEN {_held_claim(":reviewer", ":task")} THEN 'same_builder'
+            WHEN {started_by_builder(":reviewer", "NULL", ":task")} THEN 'builder_helper' END""",
+        {"reviewer": reviewer, "task": task["id"]},
+    ).fetchone()[0]
+    if reason is not None:
+        raise refused(reason)
+
+
+# One pass over the task's own events; each event on the connection is one keyed claim lookup.
+SHARED_CONNECTION_SQL = """
+    SELECT 1 FROM events e JOIN tasks t ON t.id=e.thread_id
+    WHERE e.thread_id=:task AND e.connection=:connection AND (e.author=t.builder
+        OR EXISTS (SELECT 1 FROM claims held WHERE held.agent=e.author AND held.task_id=t.id))
+    LIMIT 1
+"""
+
+
+def shared_connection(db: sqlite3.Connection, task: sqlite3.Row, connection: str | None) -> bool:
+    """Report whether a builder of this task wrote on it from the connection that carried a review."""
+    return connection is not None and db.execute(
+        SHARED_CONNECTION_SQL, {"task": task["id"], "connection": connection},
+    ).fetchone() is not None
 
 
 def require_reviewer(db: sqlite3.Connection, actor: str, task: sqlite3.Row) -> None:
@@ -147,7 +231,7 @@ def require_reviewer(db: sqlite3.Connection, actor: str, task: sqlite3.Row) -> N
         raise NotAllowed("Identity cannot perform this action")
     reason = reviewer_refusal(db, actor, task)
     if reason is not None:
-        raise NotAllowed("Identity cannot perform this action", reason=reason)
+        raise refused(reason)
 
 
 def ready(db: sqlite3.Connection, actor: str, channel: str | None, limit: int) -> Iterator[sqlite3.Row]:

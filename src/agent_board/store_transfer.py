@@ -144,7 +144,8 @@ def takeover(
             raise NotAllowed("Takeover requires a different builder and worktree", reason=reason)
         with explain_not_allowed("reviewer_kind"):
             try:
-                store_eligibility.check(store._db, actor, task["channel"], task["team"], task["reviewer"])
+                store_eligibility.check(store._db, actor, task["channel"], task["team"], task["reviewer"],
+                                        claiming=task["id"])
             except NotInTeam:
                 raise store_roles.membership_refusal(store._db, task, actor, "builder") from None
         store_eligibility.check_files(store._db, task["channel"], json.loads(task["owned_files"]),

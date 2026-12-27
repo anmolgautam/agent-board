@@ -11,10 +11,10 @@ from helpers_server import CHANNEL, http_board  # noqa: F401
 HOUR = 3600
 
 
-def _helper(board, name="idle-helper", kind="codex"):
+def _helper(board, name="idle-helper", kind="codex", *, started_by=BUILDER):
     session = board.store.join(name, kind, channels=[CHANNEL], team="claude")
     with board.store._write():
-        board.store._db.execute("UPDATE agents SET joined_by=? WHERE name=?", (BUILDER, name))
+        board.store._db.execute("UPDATE agents SET joined_by=? WHERE name=?", (started_by, name))
     return session
 
 
@@ -260,7 +260,8 @@ def _archive_refused(board, name):
 def test_named_reviewer_stays_protected_while_the_review_waits_on_the_owner(board):
     from agent_board import store_review
 
-    _helper(board, "rev", kind="claude")
+    # A builder's own helper may not review its work, so the lead started this one.
+    _helper(board, "rev", kind="claude", started_by=COORDINATOR)
     task, claim = board.start()
     store_review.set_pool(board.store, COORDINATOR, task, ["rev"])
     board.store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)
@@ -277,8 +278,9 @@ def test_named_reviewer_stays_protected_while_the_review_waits_on_the_owner(boar
 def test_current_pool_members_stay_protected_until_the_pool_replaces_them(board):
     from agent_board import store_review
 
-    for name in ("rev", "alt", "next"):
-        _helper(board, name, kind="claude")
+    # The first member must be allowed to review. A later one is protected whether it may or not.
+    for name, parent in (("rev", COORDINATOR), ("alt", BUILDER), ("next", COORDINATOR)):
+        _helper(board, name, kind="claude", started_by=parent)
     task, claim = board.start()
     store_review.set_pool(board.store, COORDINATOR, task, ["rev", "alt"])
     board.store.review_request(BUILDER, task, claim.id, "abcdef0" + "0" * 33)

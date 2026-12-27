@@ -51,6 +51,7 @@ def _independent_reviewer(
             JOIN agents reviewer ON reviewer.name=m.agent JOIN agents builder ON builder.name=:builder
             WHERE m.channel=:channel AND NOT ({store_eligibility._same_model(db, 'builder', 'reviewer')})
             AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.task_id=:task AND c.agent=m.agent)
+            AND NOT {store_eligibility.started_by_builder("m.agent", ":builder", ":task")}
             AND NOT {store_archive.archived_sql("m.agent")} ORDER BY m.agent""",
         {"builder": task["builder"], "channel": task["channel"], "task": task["id"],
          **store_archive.archived_params(now, policy.helper_archive_after_seconds)},

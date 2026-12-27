@@ -685,7 +685,7 @@ class Store(IdentityStore):
                 raise AlreadyClaimed()
             try:
                 store_eligibility.check(self._db, actor, task["channel"], task["team"], task["reviewer"],
-                                        named=task["builder"], first=True)
+                                        named=task["builder"], first=True, claiming=task["id"])
             except NotInTeam:
                 raise store_roles.membership_refusal(self._db, task, actor, "builder") from None
             store_eligibility.check_files(self._db, task["channel"], json.loads(task["owned_files"]),
