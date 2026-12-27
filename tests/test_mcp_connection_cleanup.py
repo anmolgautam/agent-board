@@ -423,9 +423,6 @@ def test_a_signal_during_the_drain_closes_once_and_exits_at_once(tmp_path: Path,
 
 # What the agent sees after its connection was idle for longer than the expiry ------------------
 
-STALE_FIX = "The next board call can use a fresh connection. Use board_read to check the task before resending a write."
-
-
 def _slept(mcp_board: McpBoard) -> tuple[object, str, str, str]:
     """A joined child that posted once, then a board clock moved past the one-hour expiry."""
     task = mcp_board.task()
@@ -450,14 +447,13 @@ def test_after_a_sleep_reads_and_unkeyed_writes_reconnect_without_an_error(mcp_b
     assert mcp_board.live_connections() == 1, "the expired row was not deleted by the reopen"
 
 
-def test_after_a_sleep_a_write_with_its_own_key_is_refused_then_goes_through(mcp_board: McpBoard) -> None:
+def test_after_a_sleep_a_write_with_its_own_key_reconnects_and_replays(mcp_board: McpBoard) -> None:
     child, name, task, _old = _slept(mcp_board)
     args = {"as": name, "task": task, "text": "after-sleep: keyed", "op_key": "after-sleep-1"}
-    refused = child.call("board_post", args)
-    assert (refused.error, refused.reason, refused.payload["fix"]) == ("invalid_input", "connection_unknown", STALE_FIX)
-    assert mcp_board.posts(prefix="after-sleep:") == [], "the refused write ran"
+    first = child.call("board_post", args)
+    assert first.ok, first.payload
     again = child.call("board_post", args)
-    assert again.ok, again.payload
+    assert again.ok and again.data["id"] == first.data["id"], again.payload
     assert len(mcp_board.posts(prefix="after-sleep:")) == 1
 
 
@@ -562,17 +558,17 @@ def test_a_write_with_a_key_made_in_this_call_resends_once_under_the_same_key(re
     assert (refusing.opens, refusing.sent) == (2, [key, key])
 
 
-def test_a_key_other_than_the_made_one_is_not_resent_while_a_mark_is_set(refusing: _RefusingBoard) -> None:
+def test_a_key_other_than_a_previously_generated_one_is_resent(refusing: _RefusingBoard) -> None:
     adapter = StdioClient(Paths())
     made = _context(adapter).operation_key({})
     other = made.partition(":")[0] + ":agent-key-1"
     with pytest.raises(InvalidInput):
         adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=other)
-    assert refusing.sent == [other]
+    assert (refusing.opens, refusing.sent) == (2, [other, other])
 
 
 @pytest.mark.parametrize("first", ["same_key", "keyless"])
-def test_a_made_key_mark_never_outlives_the_next_request(refusing: _RefusingBoard, first: str) -> None:
+def test_a_key_reused_after_an_unrelated_refusal_is_resent_once(refusing: _RefusingBoard, first: str) -> None:
     adapter = StdioClient(Paths())
     key = _context(adapter).operation_key({})
     refusing.refusal = InvalidInput()  # The first request ends without touching the connection.
@@ -580,10 +576,10 @@ def test_a_made_key_mark_never_outlives_the_next_request(refusing: _RefusingBoar
         adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=key if first == "same_key" else None)
     refusing.sent.clear()
     refusing.refusal = InvalidInput(reason="connection_unknown")
-    # A later request on this thread with the same key was not given a key made for it: never resent.
+    # A later request may retry the same key. The board will check its original operation.
     with pytest.raises(InvalidInput):
         adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=key)
-    assert refusing.sent == [key]
+    assert (refusing.opens, refusing.sent) == (2, [key, key])
 
 
 @pytest.mark.parametrize("made", [False, True])
@@ -601,16 +597,16 @@ def test_only_the_exact_code_and_reason_is_resent(refusing: _RefusingBoard, refu
     assert (refusing.opens, refusing.sent) == (1, [key])
 
 
-def test_a_write_with_the_agents_own_key_is_never_resent(refusing: _RefusingBoard) -> None:
+def test_a_write_with_the_agents_own_key_is_resent_once(refusing: _RefusingBoard) -> None:
     adapter = StdioClient(Paths())
     context = _context(adapter)
     made = context.operation_key({})
-    # Even the same text, supplied by the agent, may repeat an earlier call: it is never resent.
+    # An agent-supplied key may repeat an earlier call and retains its original namespace.
     key = context.operation_key({"op_key": made.partition(":")[2]})
     assert key == made
     with mcp_context.call_deadline(monotonic() + 5), pytest.raises(InvalidInput):
         adapter.request(None, "POST", "/tasks/T1/post", {"text": "x"}, op_key=key)
-    assert refusing.sent == [key]
+    assert (refusing.opens, refusing.sent) == (2, [key, key])
 
 
 def test_the_resend_stays_inside_the_call_deadline(refusing: _RefusingBoard) -> None:
