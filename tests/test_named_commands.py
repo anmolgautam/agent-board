@@ -40,7 +40,6 @@ PROSE = {
 # The last two sit in files another change owns; they are wrong and wait for it.
 EXCEPTIONS = {
     ("store_roles.py", "board task assign {} --{}"): "the flag is --builder or --reviewer, chosen when it is printed",
-    ("cli_pickup.py", "board wake enable"): "wrong: it needs --codex-thread or --claude-channel",
     ("cli_wait.py", "board task create ... --builder {}"): "wrong: it needs CHANNEL, --brief and --team",
 }
 
