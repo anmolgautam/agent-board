@@ -52,7 +52,7 @@ export function laneSections(groups: readonly LaneGroup[]): LaneSection[] {
 export type RowKind = "ask" | "stuck" | "glyph" | "talk" | "merged";
 
 /** A row's muted line: who acts and how, its task number where nothing else names it, and its age. */
-export type RowFacts = { kind: RowKind; meta: string; id: string | null; age: string };
+export type RowFacts = { kind: RowKind; meta: string; id: string | null; age: string; commit?: string };
 
 function motion(task: TaskSummary): string {
   switch (task.state) {
@@ -66,9 +66,6 @@ function motion(task: TaskSummary): string {
       return "";
   }
 }
-
-/** Characters of a merged SHA in a row. */
-const SHORT_SHA = 7;
 
 /**
  * `owner_next` is the only source for "Asks you" and the owner colour, in any group: a row the read files under
@@ -91,7 +88,7 @@ export function rowFacts(key: LaneGroupKey, task: TaskSummary, ctx: { now: Date 
     case "ready":
       return { kind: "glyph", meta: "", id: task.id, age: when };
     case "merged_today":
-      return { kind: "merged", meta: "", id: task.merged_commit ? task.merged_commit.slice(0, SHORT_SHA) : task.id, age: when };
+      return { kind: "merged", meta: "", id: task.merged_commit ? null : task.id, age: when, commit: task.merged_commit ?? undefined };
   }
 }
 

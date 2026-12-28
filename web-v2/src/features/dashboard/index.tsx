@@ -1,4 +1,5 @@
 import { TaskLink } from "../../components/ui/task-link";
+import { markdownLabel } from "../../components/markdown";
 import { BoardText } from "../../components/ui/board-text";
 import { useEffect, useRef, type ReactElement, type ReactNode } from "react";
 import { lastUpdated, RefreshFailed } from "../../components/last-updated";
@@ -133,7 +134,7 @@ function NeedsYouLists({ needs, taskHref, tasksHref }: { needs: NeedsYou } & Pic
           {decisions.items.map((item) => (
             <li key={item.decision_id}>
               <span className="dashboard-id"><TaskLink id={item.task.id} href={taskHref?.(item.task.id)} /></span>
-              <span><BoardText text={item.question} /></span>
+              <span><BoardText text={markdownLabel(item.question)} /></span>
             </li>
           ))}
         </ul>

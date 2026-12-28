@@ -34,6 +34,7 @@ from . import (
 )
 from .store_identity import Session, canonical_name, window
 from .store_signoff import blocking_reviewer
+from .web_startup import PortInUse
 from .window import detect_window
 
 _MAX_THREAD_PAGES = 20
@@ -103,7 +104,6 @@ _HINTS = {
     "no_team": "Run board who --channel CHANNEL to find an existing team.",
     "not_allowed": "Check your board identity and role.",
     "not_found": "Check the task, event, or agent identifier.",
-    "port_in_use": "Choose another port with board serve --port N.",
     "sandbox_denied": "Your sandbox blocks the board's socket or state folder; ask the owner to allow it (see docs/guide.md)",
     "stale_verdict": "Read the thread and review the current request.",
     "slot_reap_failed": "Job cleanup could not be confirmed. The slot is retained until lease expiry.",
@@ -116,10 +116,6 @@ _HINTS = {
     "unreachable": "Check that the board is running in this state directory.",
     "worktree_mismatch": "Run this command inside the claim's worktree.",
 }
-
-
-class _PortInUse(BoardError):
-    code = "port_in_use"
 
 
 class _Output:
@@ -522,7 +518,7 @@ def _serve(paths: Paths, port: int, selected: str | None, output: _Output) -> No
         serve(paths.db, port=port, on_ready=on_ready)
     except OSError as error:
         if error.errno == EADDRINUSE:
-            raise _PortInUse() from None
+            raise PortInUse(port=port) from None
         raise
 
 

@@ -3,7 +3,7 @@
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.message import Message
 import hmac
 from http.cookies import SimpleCookie
@@ -22,6 +22,7 @@ from ..server_capacity import MAX_OWNER_ATTACHMENT_DOWNLOADS
 from ..server_presence import snapshot_activity
 from ..store_presence import PresenceActivity
 from ..store_threads import AllBoards, BoardScope
+from .commit_lookup import CommitLinks
 from .errors import ApiError
 from .live_feed import LiveFeed
 from .pagination import CursorCodec
@@ -104,6 +105,7 @@ class ApiContext:
     _service: "BoardService | None" = None
     attachments: AttachmentReads | None = None
     _current_scope: Callable[[], BoardScope] | None = None
+    commit_links: CommitLinks = field(default_factory=CommitLinks)
 
     def validate(self) -> None:
         """Recheck the admitted cookie and visibility against in-memory owner state."""
@@ -153,6 +155,7 @@ class ApiState:
         self._principal_key = secrets.token_bytes(32)
         self._cursors = CursorCodec(secrets.token_bytes(32), self._generation)
         self._bootstrap = BootstrapCache()
+        self._commit_links = CommitLinks()
 
     def _visibility(self) -> BoardScope:
         return AllBoards()
@@ -188,6 +191,7 @@ class ApiState:
             self._service,
             self.attachments,
             lambda: self._scope(headers),
+            self._commit_links,
         )
 
     async def authorize(self, request: Request) -> ApiContext:

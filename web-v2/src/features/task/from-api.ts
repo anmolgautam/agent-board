@@ -1,9 +1,11 @@
+import { markdownLabel } from "../../components/markdown";
 import type { LandingStatus, PublicEvent, ReviewOutcome, ReviewTrail, ReviewTrailLanding, ReviewTrailRound, TaskDetail } from "./api-types";
 import type { BoardEvent, TaskSummary } from "./types";
 
 const STATUS_LABEL: Record<string, string> = {
   "claim.lost": "claim lost",
   "claim.reclaimed": "claim reclaimed",
+  "claim.released": "claim given back",
   "coordinator.replaced": "coordinator replaced",
   "lead.replaced": "lead replaced",
   "pickup": "pickup",
@@ -13,6 +15,8 @@ const STATUS_LABEL: Record<string, string> = {
   "state.stale": "went stale",
   "takeover": "takeover",
   "task.grant": "path granted",
+  "task.move": "handed over",
+  "task.own": "file added",
   "task.parked": "moved to Backlog",
   "task.promoted": "moved to Ready",
   "team.member": "team change",
@@ -107,6 +111,9 @@ function record(value: unknown): Record<string, unknown> | null {
 function text(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
+
+/** A findings excerpt as readable words. One of full length was cut on the board, perhaps inside a mark. */
+export const excerptLabel = (excerpt: string): string => markdownLabel(excerpt, { cut: [...excerpt].length >= MAX_EXCERPT });
 
 /** At most 240 code points, so a clipped excerpt never ends in half an emoji. */
 function clip(excerpt: string | null): string | null {

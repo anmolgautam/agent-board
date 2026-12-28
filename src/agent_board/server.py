@@ -36,6 +36,7 @@ from .presence import SeenObservation, WaitEpisode, WaitTicket
 from .server_capacity import BoundedThreads as _BoundedThreads, ConnectionSlot
 from .store import Claim, Store
 from .store_identity import Session
+from .web_startup import DEFAULT_PORT
 from .web_workers import LegacyWorkers
 
 if TYPE_CHECKING:
@@ -884,7 +885,7 @@ def _make_runtime(store: Store, paths: Paths, notify_waiters: Callable[[], None]
 
 
 def create_server(
-    db_path: str | Path, host: str = "127.0.0.1", port: int = 7400, *,
+    db_path: str | Path, host: str = "127.0.0.1", port: int = DEFAULT_PORT, *,
     owner_token: str | None = None, clock: Clock | None = None, allow_non_loopback_for_tests: bool = False,
 ) -> BoardService:
     """Open a listener for a database with an already provisioned owner identity."""
@@ -936,7 +937,7 @@ def create_server(
 
 
 def serve(
-    db_path: str | Path, host: str = "127.0.0.1", port: int = 7400, *,
+    db_path: str | Path, host: str = "127.0.0.1", port: int = DEFAULT_PORT, *,
     owner_token: str | None = None, clock: Clock | None = None, allow_non_loopback_for_tests: bool = False,
     detached: bool = False, on_ready: Callable[[], None] | None = None,
 ) -> None:

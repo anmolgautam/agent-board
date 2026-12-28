@@ -55,10 +55,11 @@
 .at-scope input:focus-visible + .at-scope-label { outline: var(--ring); outline-offset: -1px; }
 .at-scopes .at-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-.at-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin-top: 12px; }
+/* The filters use the inner edges of the tabs above: the marked shapes start at one place, and so do the words. */
+.at-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-top: 12px; padding-inline: 3px; }
 .at-chip {
   display: inline-flex; align-items: center; gap: 6px; flex: none;
-  min-height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-row);
+  min-height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-row);
   background: transparent; color: var(--t2);
   font: inherit; font-weight: 500; white-space: nowrap; cursor: pointer;
 }
@@ -74,13 +75,16 @@
 
 .at-row {
   display: grid;
-  grid-template-columns: 16px 44px minmax(0, 1fr) 128px 76px 72px 48px;
+  grid-template-columns: 16px 44px minmax(0, 1fr) 128px 76px 144px 48px;
   column-gap: 12px; align-items: center;
   height: 40px; padding: 0 8px;
   border-bottom: 1px solid var(--hair);
   color: var(--t1); text-decoration: none;
 }
-a.at-row:hover { background: var(--s3); border-radius: var(--radius-row); }
+/* The task link and the commit lie in one cell: two targets side by side, neither inside the other. */
+.at-item { display: grid; }
+.at-item > * { grid-area: 1 / 1; min-width: 0; }
+.at-item:hover > a.at-row { background: var(--s3); border-radius: var(--radius-row); }
 a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-radius: var(--radius-row); }
 
 .at-head { height: 32px; color: var(--t3); font-size: var(--fs-12); font-weight: 500; }
@@ -91,20 +95,25 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 .at-id { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); }
 .at-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.at-state { min-width: 0; overflow: hidden; white-space: nowrap; color: var(--t2); }
+.at-state { display: flex; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--t2); }
 .at-word { display: inline-flex; align-items: center; gap: 6px; }
 .at-word[data-tone="owner"] { color: var(--owner); font-weight: 500; }
 .at-word[data-tone="stuck"] { color: var(--stuck); font-weight: 500; }
 
-.at-people { min-width: 0; overflow: hidden; }
+.at-people { position: relative; min-width: 0; }
+.at-people .name-tip { top: calc(100% + 6px); left: 0; }
+.at-stack:hover + .name-tip, .at-row:focus-visible .name-tip { display: block; }
 .at-stack { display: flex; gap: 3px; }
 .at-stack .at-av {
-  width: 20px; height: 20px; border-radius: var(--radius-row);
+  width: auto; min-width: 20px; height: 20px; padding-inline: 2px; border-radius: var(--radius-row);
   font: 600 var(--fs-12)/1 var(--font-sans); letter-spacing: -0.04em;
   box-shadow: none;
 }
 
-.at-sha { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t2); }
+.at-commit { min-width: 0; }
+/* Over the empty commit cell: the row's padding, the age and one gap from the right. Only the id itself takes a click. */
+.at-commit-over { display: flex; place-self: center end; width: 144px; margin: 0 68px 1px 0; color: var(--t2); pointer-events: none; }
+.at-commit-over :is(a, .commit-copy) { pointer-events: auto; }
 .at-age { justify-self: end; font: 400 var(--fs-12)/16px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); white-space: nowrap; }
 
 /* Finished rows step back: done reads quieter, cancelled is struck through. */
@@ -156,23 +165,35 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 .at-bar-age { width: 24px; justify-self: end; }
 
 /* ---------- Phone and narrow content (the tab bar shows at 1023 px and below) ---------- */
+/* A narrow desktop puts the word under the id, so that the title keeps its room. */
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .at-row { grid-template-columns: 16px 44px minmax(0, 1fr) 128px 76px 76px 48px; }
+  .at-commit-over { width: 76px; }
+  .at-commit-over .commit-id { flex-direction: column; align-items: flex-start; gap: 3px; }
+}
 @media (max-width: 1023px) {
   .at-page { padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
   .at-tools { display: grid; grid-template-columns: minmax(0, 1fr); }
   .at-tools > .at-search { order: 0; width: 100%; }
   .at-scopes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .at-scope-label { min-height: 32px; padding-inline: 4px; }
-  .at-chips { gap: 2px 0; margin-top: 10px; }
-  .at-chip { padding-inline: 4px; }
+  /* Two rows of three under each other, or three rows of two on a small phone. The touch area of a filter reaches half way to the next one. */
+  .at-chips { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; column-gap: 4px; row-gap: 8px; }
+  .at-chip { position: relative; min-height: 36px; padding-inline: 6px; }
+  .at-chip::after { position: absolute; inset: -4px; content: ""; }
   .at-table { margin-top: 16px; }
 
   .at-row { grid-template-columns: 16px minmax(0, 1fr) auto 40px; height: auto; min-height: 52px; padding: 8px; }
-  .at-row > .at-id, .at-row > .at-people, .at-row > .at-sha { display: none; }
+  .at-row > .at-id, .at-row > .at-people, .at-row > .at-commit, .at-commit-over { display: none; }
 
   /* The head keeps only the sort control. */
   .at-head { display: flex; justify-content: flex-end; min-height: 36px; height: 36px; padding: 0 8px; }
   .at-head > span { display: none; }
   .at-skel > :nth-child(2), .at-skel > :nth-child(5), .at-skel > :nth-child(6) { display: none; }
+}
+
+@media (max-width: 389px) {
+  .at-chips { grid-template-columns: repeat(2, auto); column-gap: 16px; }
 }
 
 @media (hover: none) {

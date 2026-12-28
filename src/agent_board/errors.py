@@ -22,6 +22,19 @@ _ERROR_REASONS: dict[str, tuple[str, ...]] = {
 }
 
 
+# A lead of the board's first channel cannot be replaced while its session lives, so no handover is named.
+_LEAD_ACTIVE = (
+    "The earlier lead still counts as active, so a new chat cannot take its place.",
+    "Continue that chat. If it is gone, open a new chat in the same tool and make it the same agent with"
+    " board join NAME --resume HANDLE --kind KIND (NAME@HANDLE is in the earlier chat's private notes),"
+    " or ask the owner for a new channel.",
+)
+# Live wake ties the lead to its chat: the board refuses a resume from any other chat (pinned).
+_LEAD_WAKE = (
+    "The earlier lead still counts as active and the board can wake its chat, so a new chat cannot take its place or resume it.",
+    "Continue that chat. If it is gone, ask the owner for a new channel.",
+)
+
 # Approved "why" keys per error code: (what was wrong, how to fix it). Fixed text only, so a
 # reason can never carry a secret, a token, private text or another owner's data.
 _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
@@ -117,11 +130,14 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "has_reviewed_commit": ("A reviewed commit is waiting.",
                                 "Merge it and run board task merged T --merge-sha SHA, or board task cancel T --reason R."),
     },
+    "lead_taken": {"lead_active": _LEAD_ACTIVE, "lead_wake": _LEAD_WAKE},
     "claim_changed": {
         "source_unreadable": ("The stale checkout has no readable commit.",
                               "Ask its builder to commit there, or board task cancel T --reason R."),
     },
     "not_allowed": {
+        "lead_active": _LEAD_ACTIVE,
+        "lead_wake": _LEAD_WAKE,
         "signoff_not_owner": ("The cause is not a linked owner answer.", "Use the answer event from the relayed owner decision."),
         "builder_helper": (
             "A builder of this task started this reviewer, or the reviewer's parent chain is too long to check.",

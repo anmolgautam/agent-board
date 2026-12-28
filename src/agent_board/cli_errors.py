@@ -4,7 +4,7 @@ from argparse import Namespace
 import re
 
 from .errors import BoardError, error_reason, why_line
-from .web_startup import WebRuntimeStartFailed
+from .web_startup import PortInUse, WebRuntimeStartFailed
 
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
 _CLAIM = re.compile(r"c-[1-9][0-9]{0,18}")
@@ -108,10 +108,20 @@ def _lost_selector_line(error: BoardError, args: Namespace) -> str | None:
     return None
 
 
+def _at_owner_terminal() -> bool:
+    # cli_lifecycle imports this module at load time.
+    from . import cli_lifecycle
+
+    return cli_lifecycle.owner_terminal()
+
+
 def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     """Format a supported code and reason using only fixed text and validated IDs."""
     if isinstance(error, WebRuntimeStartFailed):
         return f"{error.code}: {error.reason.code}"
+    if isinstance(error, PortInUse):
+        return (f"port_in_use: Another program uses port {error.details['port']}. Fix: Run board serve --port N with a free port "
+                "in its own terminal and keep it open. Then run board open in a second terminal.")
     if error.code == "invalid_input" and (startup := capacity_details(error.details)) is not None:
         return _capacity_line(startup)
     if error.code == "invalid_input" and error.details.get("reason") == "vague_name":
@@ -139,6 +149,9 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         task = _validated_id(error.details.get("task_id"), _TASK, "")
         if task:
             return f"files_overlap: The path overlaps one owned by {task}."
+    if error.code == "files_overlap" and (task := _validated_id(error.details.get("task_id"), _TASK, "")):
+        return (f"files_overlap: Unfinished task {task} owns a file of this task. Fix: Finish {task} first, or ask the lead to close it"
+                " with board task cancel T --reason R.")
     if error.code == "no_team" and args is not None and args.command == "join":
         return "no_team: Ask a channel member to run board who --channel CHANNEL, then retry with an existing --team TEAM."
     if args is not None and args.command == "task" and args.action == "move":
@@ -158,9 +171,15 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     if error.details.get("reclaim_lost") is True:
         return (f"{error.code}: Recovery may have succeeded. Fix: Stop editing. Run board join NAME --resume, "
                 "then board task claim T from the worktree.")
+    if error.code == "unreachable" and isinstance(log := error.details.get("log"), str):
+        shown = "".join(char if char.isprintable() else " " for char in log)
+        return f"unreachable: The board did not start. Fix: Read the last lines of {shown}."
     if error.code != "not_allowed":
+        stopped = error.details.get("socket_refused") is True or error.details.get("socket_absent") is True
+        if error.code == "unreachable" and stopped and args is not None and _at_owner_terminal():
+            return "unreachable: The board is not running. Fix: Run board up."
         if error.code == "unreachable" and error.details.get("socket_refused") is True:
-            return "unreachable: The board socket refused the connection. Check that the board is running and try again."
+            return "unreachable: The board is not running. Fix: ask the owner to run board up."
         if error.code == "unreachable" and error.details.get("socket_absent") is not True:
             return None
         line = _FIX_LINES.get(error.code)

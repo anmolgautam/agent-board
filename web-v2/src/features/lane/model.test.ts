@@ -81,8 +81,8 @@ describe("rowFacts", () => {
     expect(rowFacts("merged_today", task("T250", "x", "done", 52), ctx)).toMatchObject({ kind: "merged", meta: "", id: "T250", age: "52m" });
   });
 
-  it("a merged row shows its merged SHA, cut to seven characters, when the board recorded one", () => {
-    expect(rowFacts("merged_today", LANE[5]!.preview[0]!, ctx)).toMatchObject({ kind: "merged", meta: "", id: "9b31e06", age: "52m" });
+  it("a merged row names its merged commit instead of its number, when the board recorded one", () => {
+    expect(rowFacts("merged_today", LANE[5]!.preview[0]!, ctx)).toMatchObject({ kind: "merged", meta: "", id: null, age: "52m", commit: "9b31e06d4c2a17f0b8e3a5c6d7e8f9a0b1c2d3e4" });
   });
 });
 

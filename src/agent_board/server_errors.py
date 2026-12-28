@@ -74,7 +74,7 @@ def refusal(error: BoardError, path: str) -> tuple[HTTPStatus, dict[str, object]
             details["reviewer"] = reviewer
     if isinstance(error, ClaimLost):
         details.update({key: error.details[key] for key in ("agent", "worktree") if key in error.details})
-    if isinstance(error, FilesOverlap) and path.endswith(("/own", "/grant")):
+    if isinstance(error, FilesOverlap):  # The other task is always in the caller's own channel.
         task_id = error.details.get("task_id")
         if isinstance(task_id, str) and re.fullmatch(r"T[1-9][0-9]{0,18}", task_id):
             details["task_id"] = task_id

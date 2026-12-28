@@ -15,6 +15,7 @@ from .install import execute_cli
 from .install_mcp import CHOICES as MCP_APPS
 from .release import TOOLS
 from .store_common import MAX_PAGE_SIZE
+from .web_startup import DEFAULT_PORT
 
 
 _HIDDEN = argparse.SUPPRESS
@@ -418,7 +419,7 @@ def parser() -> argparse.ArgumentParser:
     attach.add_argument("--channel")
     _command(commands, "down", "stop the board as a channel lead")
     serve = _command(commands, "serve", "initialize and serve the board")
-    serve.add_argument("--port", type=int, default=7400)
+    serve.add_argument("--port", type=int, default=DEFAULT_PORT)
     join = _command(commands, "join", "join the board or resume a window")
     join.add_argument("name", nargs="?")
     join.add_argument("--kind", choices=CHOICES,

@@ -10,15 +10,32 @@ const REFERENCE = /&(#(?:[xX][\da-fA-F]+|\d+)|amp|lt|gt|quot|apos|nbsp);/g;
 const BARE_WEB_URL = /(?<![\w@])https?:\/\/[^\s<>"'`]+/gi;
 const TRAILING_PUNCTUATION = /[.,:;!?]+$/;
 
+// Two stars open bold before a word: not inside a name, and not in a file pattern (a slash, dot or star beside them).
+const OPENS_BOLD = /^\*\*(?![\s*/.])/;
+const INSIDE_A_NAME = /[\w/\\]$/;
+const NAME_GOES_ON = /^(?:[\w/]|\.\w)/;
+
 class SubsetTokenizer extends Tokenizer {
   private nesting = 0;
 
-  constructor(private readonly emphasis = false) {
-    super();
-  }
-
-  override emStrong(src: string, maskedSrc: string, prevChar?: string): Tokens.Em | Tokens.Strong | undefined {
-    return this.emphasis ? super.emStrong(src, maskedSrc, prevChar) : undefined;
+  /**
+   * Bold with two stars, and nothing else: agents write file patterns and names (`src/*.py`, `some_name_here`)
+   * without code marks, so single stars and underscores stay text and no pattern loses a character.
+   */
+  override emStrong(src: string, maskedSrc: string, prevChar = ""): Tokens.Strong | undefined {
+    if (!OPENS_BOLD.test(src) || INSIDE_A_NAME.test(prevChar)) return undefined;
+    // The mask hides code, links and escaped marks, and ends where the source ends.
+    const masked = maskedSrc.slice(-src.length);
+    for (let at = masked.indexOf("**", 3); at !== -1; at = masked.indexOf("**", at + 2)) {
+      const before = src.charAt(at - 1);
+      if (/[^\s/]/.test(before) && !NAME_GOES_ON.test(src.slice(at + 2, at + 4))) {
+        const text = src.slice(2, at);
+        return { type: "strong", raw: src.slice(0, at + 2), text, tokens: this.lexer.inlineTokens(text) };
+      }
+      // Another passage opens first: this one was never closed.
+      if (!INSIDE_A_NAME.test(before) && OPENS_BOLD.test(src.slice(at))) return undefined;
+    }
+    return undefined;
   }
 
   override blockquote(source: string): Tokens.Blockquote | undefined {
@@ -122,6 +139,9 @@ function inline(tokens: Token[], { bareLinks = true, mentions = false } = {}): R
       case "codespan":
         node = <code>{token.text}</code>;
         break;
+      case "strong":
+        node = <strong>{inline(token.tokens, { bareLinks, mentions })}</strong>;
+        break;
       case "link":
         node = <SafeLink href={token.href}>{inline(token.tokens, { bareLinks: false })}</SafeLink>;
         break;
@@ -138,6 +158,7 @@ function inline(tokens: Token[], { bareLinks = true, mentions = false } = {}): R
  */
 function closing(tokens: Token[], mentions: boolean): ReactNode {
   const last = tokens.at(-1) as MarkedToken | undefined;
+  if (last?.type === "strong") return <>{inline(tokens.slice(0, -1), { mentions })}<strong>{closing(last.tokens, mentions)}</strong></>;
   if (last?.type !== "text") return inline(tokens, { mentions });
   const raw = last.raw.trimEnd();
   const stops = /\.+$/.exec(raw)?.[0] ?? "";
@@ -184,7 +205,7 @@ function renderMarkdown(text: string, mentions: boolean): ReactNode {
   const source = text.replace(/^\uFEFF/, "");
   let tokens: Token[];
   try {
-    tokens = Lexer.lex(source, { gfm: false, tokenizer: new SubsetTokenizer() });
+    tokens = lexed(source);
   } catch {
     return literal(source);
   }
@@ -195,7 +216,31 @@ function snippetSource(text: string): string {
   if (text.length <= SNIPPET_BYTES / 3) return text;
   const prefix = text.slice(0, SNIPPET_BYTES);
   const { read } = new TextEncoder().encodeInto(prefix, new Uint8Array(SNIPPET_BYTES));
-  return prefix.slice(0, read);
+  return read === text.length ? text : closeCut(prefix.slice(0, read));
+}
+
+const lexed = (source: string): Token[] => Lexer.lex(source, { gfm: false, tokenizer: new SubsetTokenizer() });
+
+/** The closing marks at the very end of the source: "**" after bold, "`" after code, "`**" after code in bold. */
+function endMarks(tokens: Token[]): string {
+  const last = tokens.at(-1) as MarkedToken | undefined;
+  if (last === undefined) return "";
+  if (last.type === "codespan") return "`";
+  if (last.type === "list") return endMarks(last.items.at(-1)?.tokens ?? []);
+  const inner = "tokens" in last && Array.isArray(last.tokens) ? endMarks(last.tokens) : "";
+  return last.type === "strong" ? `${inner}**` : inner;
+}
+
+/** Text that was cut may end inside a mark: close the open bold or code, keep a link's words, drop half a mark. */
+function closeCut(cut: string): string {
+  const source = cut.replace(/\[([^\]\n]*)(?:\](?:\([^)\n]*)?)?$/, "$1").replace(/\s*\*+$/, "");
+  const block = source.slice(source.lastIndexOf("\n\n") + 1);
+  if (!block.includes("**") && !block.includes("`")) return source;
+  try {
+    return source + (["`**", "**", "`"].find((close) => endMarks(lexed(block + close)) === close) ?? "");
+  } catch {
+    return source;
+  }
 }
 
 function tokenProse(tokens: Token[]): string {
@@ -213,12 +258,15 @@ function tokenProse(tokens: Token[]): string {
   }).join("");
 }
 
-/** Extracts readable text for a short label without rendering HTML or exposing Markdown link targets. */
-export function markdownLabel(text: string): string {
-  const source = snippetSource(text.replace(/^\uFEFF/, ""));
+/**
+ * Extracts readable text for a short label without rendering HTML or exposing Markdown link targets. `cut` says the
+ * text already lost its end, so a mark left open there is closed instead of shown.
+ */
+export function markdownLabel(text: string, { cut = false }: { cut?: boolean } = {}): string {
+  const whole = snippetSource(text.replace(/^\uFEFF/, ""));
+  const source = cut ? closeCut(whole) : whole;
   try {
-    const tokens = Lexer.lex(source, { gfm: false, tokenizer: new SubsetTokenizer(true) });
-    return tokenProse(tokens).replace(/\s+/g, " ").trim();
+    return tokenProse(lexed(source)).replace(/\s+/g, " ").trim();
   } catch {
     return source.replace(/\s+/g, " ").trim();
   }

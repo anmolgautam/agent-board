@@ -1,4 +1,5 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
+import { CommitId } from "../../../components/ui/commit-id";
 import { BEAT_LABEL } from "../beats";
 import { Var } from "./css-var";
 import { dayClock, sinceBrief } from "./format";
@@ -96,7 +97,7 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
             <span className="task-mono task-replay-wordtime">{clock}</span>
           </div>
           <div className="task-replay-line">
-            {step.line.map((part, index) => (part.mono === true ? <span key={index} className="task-mono">{part.text}</span> : part.text))}
+            {step.line.map((part, index) => (part.sha === undefined ? part.text : <CommitId key={index} sha={part.sha} />))}
           </div>
         </div>
         <div className="task-replay-when">

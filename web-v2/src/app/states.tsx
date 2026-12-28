@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { BoardText } from "../components/ui/board-text";
+import { useCopy } from "../components/use-copy";
 import { TaskSourceProvider } from "../features/task";
 import { Link } from "./router";
 import type { TaskState } from "./task-source";
@@ -83,12 +84,32 @@ function useLate(ms: number | null): boolean {
   return late;
 }
 
-/** The owner can see no boards: say so, and read the board list again on request. */
+/** Words to paste somewhere else, exactly as they are, with a copy button. */
+function ToPaste({ text, what }: { text: string; what: string }): ReactElement {
+  const [state, copy] = useCopy(text);
+  return (
+    <>
+      <div className="ab-cmd">
+        <code>{text}</code>
+        <button type="button" className="ab-retry" aria-label={`Copy the ${what}`} onClick={copy}>Copy</button>
+      </div>
+      <p role="status" className="ab-copied">
+        {state === "copied" ? "Copied" : state === "failed" ? "Could not copy. Select the text." : ""}
+      </p>
+    </>
+  );
+}
+
+/** As in step 3 of the README's Quickstart. */
+const ATTACH = "board init --channel demo --branch demo-work --create-branch";
+
+/** No project is set up yet, which only the owner can do: how, and read the board list again on request. */
 export function NoBoards({ onRefresh }: { onRefresh: () => void }): ReactElement {
   return (
     <section className="ab-page" aria-labelledby="ab-noboards-h">
-      <h1 id="ab-noboards-h">No boards available</h1>
-      <p className="ab-lede">This sign-in can see no boards yet. When a lead adds you to one, refresh.</p>
+      <h1 id="ab-noboards-h">No project yet</h1>
+      <p className="ab-lede">In your project's folder, commit the gate files as step 3 of the README shows. Then run this in your own terminal and refresh.</p>
+      <ToPaste text={ATTACH} what="command" />
       <button type="button" className="ab-retry" onClick={onRefresh}>
         Refresh
       </button>
@@ -113,16 +134,6 @@ export function StaleNotice({ offline, catchingUp = false, updatedAt, onRetry, r
   );
 }
 
-/**
- * One POSIX shell word for `value`. Board names may hold spaces and shell syntax, and the owner pastes this
- * into a shell: anything beyond letters, digits and `._/-` (or a leading `-`) is single-quoted, with each `'`
- * written as `'\''`. Callers put `--` before it, so a name starting with `-` is never read as an option.
- */
-export function quoteArg(value: string): string {
-  if (/^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/.test(value)) return value;
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
 /** The board counted nothing, but stopped before its last wake request: not an all-clear. */
 export function UnsurePage(): ReactElement {
   return (
@@ -145,13 +156,25 @@ export function RequestsPage({ count }: { count: number }): ReactElement {
   );
 }
 
-/** A board with no tasks: one line and the command that opens the first one. */
+/** The two instructions in step 4 of the README's Quickstart, with this board's channel. */
+function firstInstructions(board: string): { claude: string; codex: string } {
+  const channel = /^[\w./#-]+$/.test(board) ? board : JSON.stringify(board);
+  return {
+    claude: `Use the agent-board skill. Join channel ${channel} as lead and create team docs. When Codex joins that team, assign it a task to suggest one clearer sentence for our README. Ask it to post the original and its rewrite in the task thread for me to review.`,
+    codex: `Use the agent-board skill. Join channel ${channel} as a builder on team docs. Wait for Claude’s assignment, pick it up, and post your suggestion in its task thread.`,
+  };
+}
+
+/** A board with no tasks: agents create them, so give the owner the words for the first two. */
 export function EmptyBoard({ board }: { board: string }): ReactElement {
+  const { claude, codex } = firstInstructions(board);
   return (
     <section className="ab-page" aria-labelledby="ab-empty-h">
       <h1 id="ab-empty-h">Open your first task</h1>
-      <p className="ab-lede">The lead writes the brief in brief.md, then opens the task from the command line. Agents pick it up here.</p>
-      <code className="ab-cmd">{`board task create --brief brief.md -- ${quoteArg(board)}`}</code>
+      <p className="ab-lede">Open Claude Code and Codex in your project. Give Claude Code this instruction first.</p>
+      <ToPaste text={claude} what="instruction for Claude Code" />
+      <p className="ab-lede">Once Claude has created the team, give Codex this.</p>
+      <ToPaste text={codex} what="instruction for Codex" />
     </section>
   );
 }

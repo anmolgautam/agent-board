@@ -1,3 +1,4 @@
+import { CommitId } from "../../../components/ui/commit-id";
 import type { ReactElement } from "react";
 import type { Step } from "./model";
 
@@ -6,7 +7,7 @@ import type { Step } from "./model";
  * counts between reviews and no check results.
  */
 export function ReplayRail({ step, totalRounds }: { step: Step; totalRounds: number }): ReactElement {
-  const dim = (value: string | null, fallback: string) => (value === null ? { text: fallback, dim: true } : { text: value, dim: false });
+  const dim = (value: string | null, fallback: string) => (value === null ? { text: fallback, dim: true } : { text: <CommitId sha={value} />, dim: false });
   const rows = [
     ["Head", dim(step.head, "none")],
     ["Review rounds", { text: String(step.round), dim: false }],

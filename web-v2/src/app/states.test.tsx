@@ -1,11 +1,16 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
-import { ContentSkeleton, EmptyBoard, ErrorPage, NoBoards, quoteArg, StaleNotice } from "./states";
+import { ContentSkeleton, EmptyBoard, ErrorPage, NoBoards, StaleNotice } from "./states";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 it("loading content is skeleton rows in a status, never a spinner or a sentence", () => {
   render(<ContentSkeleton />);
@@ -36,30 +41,37 @@ it("offline says so; with no good update yet it names none; a retry in flight ig
   expect(onRetry).not.toHaveBeenCalled();
 });
 
-it("an empty board says how to open the first task, with the CLI command for that board", () => {
-  render(<EmptyBoard board="agent-board" />);
+const README = readFileSync(resolve(__dirname, "../../../README.md"), "utf8");
+
+const boxes = () => screen.getAllByText(/^Use the agent-board skill\./).map((node) => node.textContent ?? "");
+
+it("an empty board gives both README instructions, first for Claude Code, then for Codex", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
+  render(<EmptyBoard board="demo" />);
   expect(screen.getByRole("heading", { level: 1, name: "Open your first task" })).toBeTruthy();
-  expect(screen.getByText("board task create --brief brief.md -- agent-board")).toBeTruthy();
-  expect(screen.getByText(/brief\.md/, { selector: "p" })).toBeTruthy();
+  const [claude, codex, ...rest] = boxes();
+  expect(rest).toEqual([]);
+  expect(claude).toContain("Join channel demo as lead");
+  expect(codex).toContain("Join channel demo as a builder on team docs");
+  for (const instruction of [claude, codex]) expect(README).toContain(`> ${instruction}\n`);
+  expect(screen.getByText(/Give Claude Code this instruction first/)).toBeTruthy();
+  expect(screen.getByText("Once Claude has created the team, give Codex this.")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Copy the instruction for Claude Code" }));
+  expect(writeText).toHaveBeenLastCalledWith(claude);
+  await user.click(screen.getByRole("button", { name: "Copy the instruction for Codex" }));
+  expect(writeText).toHaveBeenLastCalledWith(codex);
 });
 
-it("quotes a board name with spaces, an apostrophe and shell syntax as one safe argument", () => {
-  render(<EmptyBoard board={"Release Train's $(rm -rf ~); `x` & y"} />);
-  expect(screen.getByText(`board task create --brief brief.md -- 'Release Train'\\''s $(rm -rf ~); \`x\` & y'`)).toBeTruthy();
-});
-
-it("ends options before the board name, so a name like -x is never read as a flag", () => {
-  render(<EmptyBoard board="-x" />);
-  expect(screen.getByText("board task create --brief brief.md -- '-x'")).toBeTruthy();
-});
-
-it("quoteArg leaves plain names alone and single-quotes everything else", () => {
-  expect(quoteArg("agent-board")).toBe("agent-board");
-  expect(quoteArg("v0.9_web")).toBe("v0.9_web");
-  expect(quoteArg("Release Train")).toBe("'Release Train'");
-  expect(quoteArg("it's")).toBe("'it'\\''s'");
-  expect(quoteArg("")).toBe("''");
-  expect(quoteArg("-x")).toBe("'-x'");
+it.each([["web-2", "web-2"], ["Release Train", '"Release Train"']])("sends both agents to the channel on the page: %s", (board, named) => {
+  render(<EmptyBoard board={board} />);
+  const inReadme = (text: string) => text.replace(`Join channel ${named} as`, "Join channel demo as");
+  expect(boxes()).toHaveLength(2);
+  for (const instruction of boxes()) {
+    expect(instruction).toContain(`Join channel ${named} as`);
+    expect(README).toContain(`> ${inReadme(instruction)}\n`);
+  }
+  expect(document.body.textContent).not.toMatch(/demo|README has|board task|brief\.md/);
 });
 
 it("an error says what happened and what to do, with Retry", async () => {
@@ -88,13 +100,30 @@ it("a load that hangs offers a reload after 15 seconds, still with no spinner", 
   expect(onReload).toHaveBeenCalledTimes(1);
 });
 
-it("no boards: says so and refreshes the board list", async () => {
+it("no project yet: gives the owner the README's command, says what comes before it, and refreshes", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
   const onRefresh = vi.fn();
   render(<NoBoards onRefresh={onRefresh} />);
-  expect(screen.getByRole("heading", { level: 1, name: "No boards available" })).toBeTruthy();
-  expect(screen.queryByText(/board task create/)).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(screen.getByRole("heading", { level: 1, name: "No project yet" })).toBeTruthy();
+  const command = "board init --channel demo --branch demo-work --create-branch";
+  expect(screen.getByText(command)).toBeTruthy();
+  expect(README).toContain(command);
+  // Without the committed gate files the command is refused.
+  expect(screen.getByText(/commit the gate files as step 3 of the README shows/)).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/lead/i);
+  await user.click(screen.getByRole("button", { name: "Copy the command" }));
+  expect(writeText).toHaveBeenCalledWith(command);
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
   expect(onRefresh).toHaveBeenCalledTimes(1);
+});
+
+it("says when the copy did not work", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+  render(<NoBoards onRefresh={() => {}} />);
+  await user.click(screen.getByRole("button", { name: "Copy the command" }));
+  expect(screen.getByRole("status").textContent).toBe("Could not copy. Select the text.");
 });
 
 it("data the board marked as stale says it is catching up, with the last good time and Refresh", async () => {

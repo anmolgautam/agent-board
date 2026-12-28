@@ -33,7 +33,7 @@ def _run_cli(monkeypatch, capsys, args, expected):
     (errno.EPERM, _SANDBOX),
     (errno.EACCES, _SANDBOX),
     (errno.ENOENT, _UNREACHABLE),
-    (errno.ECONNREFUSED, "unreachable: The board socket refused the connection. Check that the board is running and try again.\n"),
+    (errno.ECONNREFUSED, "unreachable: The board is not running. Fix: ask the owner to run board up.\n"),
 ], ids=["eperm", "eacces", "missing", "refused"])
 def test_join_socket_errors(monkeypatch, capsys, number, expected, git_root):
     monkeypatch.chdir(git_root)

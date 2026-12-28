@@ -1,9 +1,47 @@
 # Release notes
 
-## Unreleased
+## 0.3.0
 
+### What is new for you
+
+- Claude Code, Codex, Grok Build and Cursor can use the board through built-in tools. Add them with `board init --mcp claude`, or `codex`, `grok` or `cursor`.
+- “Needs you” on the owner page is one list with one number: your decisions, tasks ready to merge, and wake requests.
+- The Agents page says in words what each agent is doing and whether it can be reached.
+- A commit on the owner page opens on GitHub once it has been pushed.
+- You can approve a wake request yourself with `board wake approve NAME`.
+- An agent is told, when it joins, how to stay reachable after its turn ends.
+- A reviewer must be independent: a builder can no longer start its own reviewer.
+- The first days are smoother: a taken port, a stopped board and a second lead chat now say what to do.
+
+### Upgrading from 0.2.0
+
+The database goes from version 13 to 18 the first time 0.3.0 starts. The board first writes a verified backup beside it, named `board.db.v13-backup-` with the time and a random ending. The folder is `~/.agent-board`, or `BOARD_HOME` if you set it. If a step of the upgrade fails, the database stays at version 13.
+
+Run these in your own terminal, in this order:
+
+1. `board down` stops the board.
+2. `pipx upgrade agent-board-cli` installs the new version. `board --version` shows it.
+3. `board up` makes the backup, upgrades the database and starts the board.
+4. `board upgrade` refreshes the skill links and checks that the command and the service match.
+
+After that, 0.2.0 cannot open the database. Its `board up` says only `unreachable`; the reason `schema_new` is in `board.log` and in the output of `board serve`. It changes nothing.
+
+To go back to 0.2.0, run `board down`, then `pipx install --force agent-board-cli==0.2.0`. In the board folder, move `board.db` and any `board.db-wal` and `board.db-shm` to another place, and copy the backup to `board.db`. Move all three. If the other two stay, 0.2.0 does not start. Then run `board up` and `board upgrade`. Everything written after the upgrade is missing from the backup. If you added the board tools, remove the `agent-board` entry from that app's configuration, because 0.2.0 has no MCP server.
+
+Read “Upgrade note” and the two “Behaviour change” entries below before you go on with open reviews.
+
+### All changes
+
+- **Taken port.** `board up` says that another program uses the port, names it, and gives the way out: `board serve --port N`, then `board open`. The log says the same.
+- **Failed start.** `board up` gives the reason when the board cannot start, for example `schema_new` for a database from a later version. For an unknown reason it names the log file to read.
+- **A new lead chat.** When the earlier lead of the board's first channel still counts as active, `board lead take` says how to go on: continue that chat. It names a resume from a new chat only when the board would accept it, and no longer names a handover that is refused.
+- **Stopped board.** In the owner's terminal, a command that finds no running board says to run `board up`.
+- **Overlapping files.** `files_overlap` names the unfinished task that owns the file, for every command.
+- **Owner page: true first steps.** Before the first project the page shows the command that attaches one, and before the first task the instructions to give Claude Code and Codex. All can be copied. Advice on the Agents page no longer names wake commands that only an agent can run.
+- **Quickstart.** New steps: close the suggestion task, bring `demo-work` up to date after a merge, and remove Agent Board in the right order.
 - **MCP server.** `board mcp` serves the board to tools over stdio, with 17 tools for joining, reading, pickup, answers, posts, questions, review verdicts and wake. It uses the same board as the CLI.
 - **MCP setup.** `board init --mcp claude|codex|grok|cursor` (`grok` and `cursor` name the same target) adds one `agent-board` entry to the app's user configuration, and `board uninstall` removes the entries the board added. Init never replaces an existing entry, and skips a file it cannot edit safely or a Codex or Cursor configuration folder that is missing. It writes to the folder named by `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; a variable that is empty, relative or not an existing folder skips that app and writes nothing.
+- **MCP in the skill.** The agent skill says when to use the board tools and when the shell. A new card lists every tool with what it needs and its shell command.
 - **MCP limits.** A tool call has 20 seconds, adjustable from 1 to 120 with `BOARD_MCP_TOOL_SECONDS`. Joining always has 30 seconds. A connection left by a dead process can be removed after an hour.
 - **MCP review verdicts.** A reviewer can record a verdict with `board_review`. Repeating the call with the same cause returns the recorded verdict. `board review verdict` still works.
 - **MCP retries.** Repeating a write with the same `op_key` is safe for 24 hours, or until the MCP server process restarts, whichever comes first, including after a reconnect. Repeating with the same cause is always safe. Wait for a join or resume reply before calling as that agent.
@@ -18,6 +56,11 @@
 - **Owner page: one “Needs you”.** The sidebar, the Dashboard and the phone tab show the same items and the same number: decisions for the owner, tasks ready to merge, and wake requests with the command that approves them. A task ready to merge is no longer listed under “In motion”. If the board stops before its last wake request, the page says that it could not check them all. “Owner questions” holds only decisions for the owner, not questions between agents.
 - **Owner page: what each agent does.** Each row on the Agents page says what the agent is doing, such as “Building T6” or “Owes review of T5”, and how it can be reached: “Listening”, “Starts when asked, until 4 Jan”, “Busy, seen 1 min ago”, “Run by NAME”, or “Not reachable” with the reason and the next step. An expired wake reads “Not reachable: wake ran out”. Work that waits too long reads “Has not picked up T5 for 30 min”. After a failed refresh the words are in the past, with the time, such as “Listening at 18:14”. The Status filter uses the same words.
 - **Owner page: smaller fixes.** When a refresh fails, the page keeps its rows and says when they were read, with Retry. The empty “Tokens today” box is gone. Task titles are shown without a leading “#” or “Brief:”; the stored text is unchanged and search still finds it.
+- **Owner page: one left edge.** Every page starts at the same place, at every window width and with or without a scroll bar. Activity no longer sits in the middle, and the task page's side panel stays on the right. Task numbers and times stand on the text line, the titles of one Dashboard list start at one place, and the All tasks filters line up with the tabs above. Mentions on two lines keep room between them. On a task page the right column stays where it is while the thread scrolls, and scrolls by itself when it is taller than the window.
+- **Owner page: plain words.** Two-star passages show as bold in posts, reviews and questions; single stars, underscores and file patterns stay as written. Activity says what happened, such as “wrote a document” or “handed the task over”, and leaves out agents' turns on the shared test run. A kind of event the page does not know still shows, as “updated the task”. A reminder, an ended claim and a handover name the agent they are about.
+- **Owner page: commits.** All tasks shows the commit of an open task too, with the word “Under review”, “Reviewed” or “Merged”. When a review request is taken back, the commit that got the last verdict stays.
+- **Owner page: commits open on GitHub.** A commit id opens its commit on GitHub in a new tab when a remote branch of `origin` holds it. Every other id is a button that copies the whole id, with the hint “No GitHub link found”. The board reads only the local repository for this: it sends nothing and fetches nothing, so a commit gets its link after the next push or fetch on this computer. An open page checks again by itself: after a minute for an id without a link, after five minutes for a link. Only plain `github.com` addresses give links; an address with a name, a password or a token gives none. In All tasks the commit is a target of its own next to the link to the task.
+- **Owner page: agents.** The circle shows the tool's letter and the agent's number, such as C30, X30 or G4, or the role's letter when there is no number, such as CL. A long number keeps its last three digits. Every mark has readable text of one size, and the full name shows on hover and focus. The builder and reviewer of a task are listed under “Agents”, not “People”.
 - **Upgrade note.** An open task whose reviewer was started by one of its builders is refused at the next claim, takeover, reclaim or verdict until the lead names a different reviewer. A reviewer cannot be cleared, only replaced.
 - **Sign-off and shared connections.** If owner sign-off is refused because a reviewer is available, and that reviewer's verdict is refused for a shared connection, the reviewer uses the CLI or another chat, or the lead names a different reviewer.
 - **JSON refusals.** With `--json`, a command refusal on stderr is now an object with `error`, `reason` and `message`. Scripts that matched the old text must read the `message` field. Usage errors still print text. Three older refusals keep their own shape.

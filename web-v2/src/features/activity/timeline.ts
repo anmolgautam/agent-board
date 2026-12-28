@@ -18,8 +18,10 @@ export interface ActivityGroup {
   events: PublicEvent[];
 }
 
-/** One event as words: `<author> <verb> <sha>`, and the message text a snippet shows. */
+/** One event as words: `<agent> <verb> <sha>`, and the message text a snippet shows. */
 export interface EventLine {
+  /** The agent an event without an author is about, such as the one who was reminded. */
+  about?: string;
   verb: string;
   sha: string | null;
   text: string | null;
@@ -120,15 +122,10 @@ function field(payload: unknown, name: string): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-const short = (sha: string | null): string | null => (sha === null ? null : sha.slice(0, 7));
-
 const SYSTEM_VERBS: Readonly<Record<string, string>> = {
   claim: "claimed it",
-  "claim.lost": "lost the claim",
   "claim.reclaimed": "reclaimed it",
   pickup: "picked it up",
-  "pickup.nudge": "was nudged to pick it up",
-  "state.stale": "claim expired",
   takeover: "took it over",
   "coordinator.replaced": "replaced the coordinator",
   "lead.replaced": "replaced the lead",
@@ -140,6 +137,14 @@ const SYSTEM_VERBS: Readonly<Record<string, string>> = {
   "team.member": "changed the team",
   "review.pool": "set the review pool",
   "review.accept": "accepted the review",
+  "claim.released": "gave the claim back",
+  "task.own": "added a file to the task",
+  "doc.create": "wrote a document",
+  "doc.update": "changed a document",
+  "doc.restore": "brought back an older version of a document",
+  "doc.comment": "commented on a document",
+  "doc.resolve": "settled a comment on a document",
+  "doc.review.verdict": "reviewed a document",
 };
 
 const MESSAGE_VERBS: Readonly<Record<string, readonly [verb: string, field: string]>> = {
@@ -157,11 +162,16 @@ function shaLine(verb: string, sha: string | null, text: string | null = null): 
   return { verb: sha === null ? verb.replace(/ on$/, "") : verb, sha, text };
 }
 
+/** A line for an event the board wrote itself: it names the agent when the event holds one. */
+function about(name: string | null, verb: string, unnamed: string): EventLine {
+  return name === null ? { verb: unnamed, sha: null, text: null } : { about: name, verb, sha: null, text: null };
+}
+
 const DISCUSSION_VERBS: Readonly<Record<string, string>> = { post: "replied", "task.create": "opened the discussion" };
 
 /**
- * Words for one event. Unknown types and malformed payloads read as a quiet "updated it", never an error. In a
- * discussion task, posts are replies.
+ * Words for one event. A kind this page does not know stays visible and says what it can: the task or the board was
+ * updated. In a discussion task, posts are replies.
  */
 export function eventLine(event: PublicEvent, { discussion = false }: { discussion?: boolean } = {}): EventLine {
   const type: string = event.type;
@@ -173,19 +183,35 @@ export function eventLine(event: PublicEvent, { discussion = false }: { discussi
   }
   switch (type) {
     case "task.done": {
-      const sha = short(field(payload, "merged_commit"));
+      const sha = field(payload, "merged_commit");
       return sha === null ? { verb: "closed it without a merge", sha: null, text: null } : { verb: "merged", sha, text: null };
     }
     case "verdict": {
       const verb = field(payload, "result") === "pass" ? "passed review on" : "sent findings on";
-      return shaLine(verb, short(field(payload, "commit")), field(payload, "text"));
+      return shaLine(verb, field(payload, "commit"), field(payload, "text"));
     }
     case "review.request":
-      return shaLine("asked for review on", short(field(payload, "commit")));
+      return shaLine("asked for review on", field(payload, "commit"));
     case "pr.opened":
-      return shaLine("opened a PR on", short(field(payload, "head")));
+      return shaLine("opened a PR on", field(payload, "head"));
+    case "pickup.nudge":
+      return about(field(payload, "target"), "was reminded to pick it up", "still waits for someone to pick it up");
+    case "state.stale":
+      return about(field(payload, "agent"), "'s claim expired", "claim expired");
+    case "claim.lost": {
+      const next = field(payload, "replacement_agent");
+      return next === null ? about(field(payload, "agent"), "lost the claim", "the claim was lost") : about(next, "took over the claim", "");
+    }
+    case "task.move": {
+      const builder = field(payload, "builder");
+      return { verb: builder === null ? "handed the task over" : `handed the task over to ${builder}`, sha: null, text: null };
+    }
+    case "doc.review.request": {
+      const reviewer = field(payload, "reviewer");
+      return { verb: `asked ${reviewer === null ? "" : `${reviewer} `}for a review of a document`, sha: null, text: null };
+    }
     default:
-      return { verb: SYSTEM_VERBS[type] ?? "updated it", sha: null, text: null };
+      return { verb: SYSTEM_VERBS[type] ?? (event.task_id === null ? "updated the board" : "updated the task"), sha: null, text: null };
   }
 }
 

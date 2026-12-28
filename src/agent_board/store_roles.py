@@ -100,6 +100,18 @@ def handover(db: sqlite3.Connection, actor: str, channel: str, team: str | None)
     )
 
 
+def _active_control_lead(db: sqlite3.Connection, channel: str, holder: str) -> bool:
+    """Return whether this is the control channel and its lead still has a live session."""
+    return db.execute(
+        """
+        SELECT 1 FROM board_control
+        JOIN sessions ON sessions.name=? AND sessions.ended_at IS NULL
+        WHERE board_control.singleton=1 AND board_control.channel=?
+        """,
+        (holder, channel),
+    ).fetchone() is not None
+
+
 def take(
     store: "Store", actor: str, channel: str, team: str | None, replace: bool, expect: str | None
 ) -> Role:
@@ -134,17 +146,18 @@ def take_locked(
     if holder == actor and not replace:
         return Role(actor, generation, True)
     if holder is not None and not replace:
-        raise LeadTaken() if team is None else TeamTaken()
+        if team is not None:
+            raise TeamTaken()
+        if not _active_control_lead(db, channel, holder):
+            raise LeadTaken()
+        if store.wake_pinned(holder, now):
+            raise LeadTaken(why="lead_wake")
+        raise LeadTaken(why="lead_active")
     if team is None:
-        if holder is not None and holder != actor and db.execute(
-            """
-            SELECT 1 FROM board_control
-            JOIN sessions ON sessions.name=? AND sessions.ended_at IS NULL
-            WHERE board_control.singleton=1 AND board_control.channel=?
-            """,
-            (holder, channel),
-        ).fetchone():
-            raise NotAllowed("The control channel lead still has a live session")
+        if holder is not None and holder != actor and _active_control_lead(db, channel, holder):
+            if store.wake_pinned(holder, now):
+                raise NotAllowed("The control channel lead still has a live session", why="lead_wake")
+            raise NotAllowed("The control channel lead still has a live session", why="lead_active")
         if db.execute(
             """
             SELECT 1 FROM claims c JOIN tasks t ON t.id=c.task_id

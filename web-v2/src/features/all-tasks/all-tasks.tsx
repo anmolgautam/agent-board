@@ -4,13 +4,15 @@
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { lastUpdated } from "../../components/last-updated";
 import { Link } from "../../app/router";
+import { CommitId } from "../../components/ui/commit-id";
 import { Avatar } from "../../components/ui/avatar";
+import { useTip } from "../../lib/use-tip";
 import { Glyph, type GlyphName } from "../lane/glyphs";
 import { AtIcon } from "./icons";
 import { footerLabel, formatCount } from "./paging";
 import { DEFAULT_QUERY, MAX_QUERY_LENGTH, SCOPES, SCOPE_GROUP, SORTS, STATUS_GROUPS, catalogGroup, cleanQ, scopeForGroup, type AllTasksQuery, type GroupFilter, type TaskScope } from "./query";
 import type { TaskSort, TaskSummary } from "../../data";
-import { ageLabel, isDiscussion, people, rowKind, rowTitle, shortSha, stateWord } from "./rows";
+import { ageLabel, isDiscussion, people, rowKind, rowTitle, stateWord } from "./rows";
 import "./all-tasks.css";
 
 export type QueryChange = "push" | "replace";
@@ -256,7 +258,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
           <span aria-hidden="true" />
           <span aria-hidden="true" className="at-head-task">Task</span>
           <span aria-hidden="true">State</span>
-          <span aria-hidden="true">People</span>
+          <span aria-hidden="true">Agents</span>
           <span aria-hidden="true">Commit</span>
           <SortControl value={query.sort} onChange={(sort) => onQueryChange({ ...query, sort, q: search.current?.take() ?? query.q }, "push")} />
         </div>
@@ -355,8 +357,9 @@ const RowList = memo(function RowList({ rows, now, glyph }: { rows: readonly Tas
 const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
   const { word, tone } = stateWord(task);
   const names = people(task);
+  const tip = useTip();
   return (
-    <li>
+    <li {...tip} className="at-item">
       <Link to={{ view: "workspace", taskId: task.id }} className="at-row" data-nav-row="" data-kind={rowKind(task)}>
         <span className="at-mark" aria-hidden="true">
           {task.state === "backlog" ? <Glyph name="parked" className="at-filter-icon" />
@@ -372,11 +375,12 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
         </span>
         <span className="at-people">
           <span className="at-stack" aria-hidden="true">
-            {names.map((name) => <Avatar key={name} name={name} className="at-av" />)}
+            {names.map((name) => <Avatar key={name} name={name} named className="at-av" />)}
           </span>
+          {names.length > 0 ? <span className="name-tip" aria-hidden="true">{names.join(", ")}</span> : null}
           {names.length > 0 ? <span className="sr-only">{withNames(names)}</span> : null}
         </span>
-        <span className="at-sha">{shortSha(task.merged_commit)}</span>
+        <span className="at-commit" />
         {task.latest_event_at === null ? (
           <span className="at-age" />
         ) : (
@@ -385,6 +389,7 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
           </time>
         )}
       </Link>
+      {task.commit ? <span className="at-commit-over"><CommitId {...task.commit} board={task.board} /></span> : null}
     </li>
   );
 });

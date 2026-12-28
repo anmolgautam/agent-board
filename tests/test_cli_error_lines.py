@@ -172,7 +172,7 @@ def test_branch_required_fix_line_names_only_shipped_commands(
 
 @pytest.mark.parametrize("number, expected", [
     (errno.ENOENT, "unreachable: No board is running in this state directory. Fix: ask the owner to run board up, or check BOARD_STATE."),
-    (errno.ECONNREFUSED, "unreachable: The board socket refused the connection. Check that the board is running and try again."),
+    (errno.ECONNREFUSED, "unreachable: The board is not running. Fix: ask the owner to run board up."),
     (errno.ETIMEDOUT, "unreachable Check that the board is running in this state directory."),
 ])
 @pytest.mark.parametrize("wrapped", [False, True])
@@ -229,9 +229,7 @@ def test_owner_down_without_a_socket_uses_missing_socket_guidance(monkeypatch, t
     monkeypatch.setattr(Paths, "owner_token", lambda _paths: "synthetic_owner_proof")
     monkeypatch.setattr(Paths, "pending_owner", lambda _paths: None)
     assert cli.main() == 3
-    assert capsys.readouterr().err == (
-        "unreachable: No board is running in this state directory. Fix: ask the owner to run board up, or check BOARD_STATE.\n"
-    )
+    assert capsys.readouterr().err == "unreachable: The board is not running. Fix: Run board up.\n"
 
 
 @pytest.mark.parametrize("code, detail, key, fix", [

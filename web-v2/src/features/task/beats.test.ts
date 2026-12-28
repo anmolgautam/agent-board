@@ -149,13 +149,13 @@ describe("page beats", () => {
     const beats = pageBeats({ detail: detail({ state: "done", next_to_act: null }), story: buildStory(events), events });
     expect(beats.tone).toBe("complete");
     expect(beats.nodes.every((node) => node.state === "done")).toBe(true);
-    expect(beats.nodes[4].fact).toEqual({ text: "54bddf8", mono: true });
+    expect(beats.nodes[4].fact).toEqual({ text: "54bddf8", mono: true, commit: "54bddf8" });
   });
 
   it("states the served merge SHA when the merge event is not in the loaded history", () => {
     const beats = pageBeats({ detail: detail({ state: "done", next_to_act: null, close_basis: "merge_verified", merged_commit: "54bddf8aa11" }), story, events: snapshot.events });
     expect(beats.tone).toBe("complete");
-    expect(beats.nodes[4].fact).toEqual({ text: "54bddf8", mono: true });
+    expect(beats.nodes[4].fact).toEqual({ text: "54bddf8", mono: true, commit: "54bddf8aa11" });
   });
 
   it("takes the owner tone from the served owner_next, not from the decision list", () => {

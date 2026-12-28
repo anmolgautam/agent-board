@@ -3,7 +3,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { Lexer } from "marked";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import { Markdown, SafeLink } from "./markdown";
+import { Markdown, markdownLabel, SafeLink } from "./markdown";
 
 afterEach(() => {
   cleanup();
@@ -97,7 +97,7 @@ it("decodes basic named and numeric references once as text and preserves code l
   expect(container.querySelector("img")).toBeNull();
 });
 
-it("keeps raw HTML inert and leaves images, tables and emphasis as text", () => {
+it("keeps raw HTML inert and leaves images, tables and single-star emphasis as text", () => {
   const text = [
     "<script>window.executed = true</script>", "",
     "<img src=x onerror=alert(1)>", "",
@@ -106,12 +106,13 @@ it("keeps raw HTML inert and leaves images, tables and emphasis as text", () => 
     "Plain **bold** and *emphasis* with A & B",
   ].join("\n");
   const { container } = render(<Markdown text={text} />);
-  expect(container.querySelector("script, img, table, strong, em, [onerror]")).toBeNull();
+  expect(container.querySelector("script, img, table, em, [onerror]")).toBeNull();
   expect(container.textContent).toContain("<script>window.executed = true</script>");
   expect(container.textContent).toContain("<img src=x onerror=alert(1)>");
   expect(container.textContent).toContain("![image](https://example.test/image.png)");
   expect(container.textContent).toContain("| Head | Other |");
-  expect(container.textContent).toContain("Plain **bold** and *emphasis* with A & B");
+  expect(container.textContent).toContain("Plain bold and *emphasis* with A & B");
+  expect(container.querySelector("strong")?.textContent).toBe("bold");
 });
 
 it("sets and updates the CSS line limit only for a positive integer", () => {
@@ -169,6 +170,12 @@ it("renders a hostile 128 KiB input within the render budget", () => {
   expect(markup.includes("javascript:")).toBe(false);
 });
 
+it.each(["**a", "/**/", " **a/", "**a** ", "*", "** "])("renders 128 KiB of the mark %j within the render budget", (mark) => {
+  const start = performance.now();
+  renderToStaticMarkup(<Markdown text={`**a${mark.repeat(Math.floor((128 * 1024 - 3) / mark.length))}`} />);
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
 it("keeps a block's closing full stops in their own span, so a line clamp can drop them before its ellipsis", () => {
   const { container } = render(<Markdown text={"Ship it?\n\nThe focus ring.\n\n- one item.\n- two\n\nwait...\n\n# Done."} />);
   expect([...container.querySelectorAll(".markdown-stop")].map((stop) => stop.textContent)).toEqual([".", ".", "...", "."]);
@@ -201,4 +208,59 @@ it("can highlight board mentions in prose while leaving email, URLs, links and c
   expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
     "https://example.test/", "https://example.test/@path",
   ]);
+});
+
+it("shows two-star passages as bold, with code, links and mentions inside", () => {
+  const source = "Two findings, both **high**: **see `a**b.py` and [the notes](https://example.test/n) with @codex-builder.** Done **now**.";
+  const { container } = render(<Markdown text={source} mentions />);
+  const bold = [...container.querySelectorAll("strong")];
+  expect(bold.map((node) => node.textContent)).toEqual(["high", "see a**b.py and the notes\u00a0↗ with @codex-builder.", "now"]);
+  expect(bold[1]?.querySelector("code")?.textContent).toBe("a**b.py");
+  expect(bold[1]?.querySelector("a")?.getAttribute("href")).toBe("https://example.test/n");
+  expect(bold[1]?.querySelector(".feed-mention")?.textContent).toBe("@codex-builder");
+});
+
+it.each([
+  "Run src/*.py and tests/*.py",
+  "Run **/*.ts and src/**/*.tsx, then lib/** and docs/**",
+  "Files: src/**/*.py, **/*.ts and **.md, **.css",
+  "Keep some_name_here, __init__.py and __all__ as they are",
+  "Pass *args and **kwargs, or f(**one, **two)",
+  "x**2 + y**2 and 2**3**4",
+  "A lone ** and one more ** here",
+  "Not closed **here",
+  "*one star* and _one line_ and __two lines__",
+])("keeps every character of file patterns, names and lone stars: %s", (source) => {
+  const { container } = render(<Markdown text={source} />);
+  expect(container.textContent).toBe(source);
+  expect(container.querySelector("strong, em")).toBeNull();
+  expect(markdownLabel(source)).toBe(source);
+});
+
+it("keeps a file pattern inside and beside a bold passage", () => {
+  const { container } = render(<Markdown text="**Only src/**/*.ts and lib/*.py change**, not **/*.css" />);
+  expect(container.querySelector("strong")?.textContent).toBe("Only src/**/*.ts and lib/*.py change");
+  expect(container.textContent).toBe("Only src/**/*.ts and lib/*.py change, not **/*.css");
+});
+
+it("puts a bold ending's full stop in its own span, so a line clamp can drop it", () => {
+  const { container } = render(<Markdown text={"**All checks pass.**\n\nMore"} />);
+  expect(container.querySelector("strong .markdown-stop")?.textContent).toBe(".");
+});
+
+it.each([
+  ["bold", "**", "", "yy** end"],
+  ["bold with code", "**one `", "", "yy` two** end"],
+  ["the opening mark of bold", "", " *", "*yy** end"],
+  ["the opening mark of bold, after both stars", "", " **", "yy** end"],
+  ["the closing mark of bold", "**", "*", "* end"],
+  ["code", "`", "", "yy` end"],
+  ["a link's words", "[", "", "yy](https://example.test/) end"],
+  ["a link's address", "[label](https://example.test/", "", "yy) end"],
+])("shows no loose mark when a snippet is cut inside %s", (_where, open, close, rest) => {
+  const shown = `start ${open}`;
+  const text = `${shown}${"x".repeat(4096 - shown.length - close.length)}${close}${rest}`;
+  const { container } = render(<Markdown text={text} clamp={2} />);
+  expect(container.textContent).toMatch(/^start \w/);
+  expect(container.textContent).not.toMatch(/[*`[\]()]/);
 });

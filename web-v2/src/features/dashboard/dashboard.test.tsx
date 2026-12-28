@@ -44,7 +44,7 @@ vi.mock("../../data", () => ({
     status: "success",
     data: { needs_you: {
       count: 1 + lane.merges + lane.requests.length, capped: lane.capped,
-      decisions: { count: 1, items: [{ decision_id: "D-3", question: "<b>Release now?</b>", asked_at: "2026-12-06T08:00:00Z", task: { id: "T8", title: "Ship the board" } }] },
+      decisions: { count: 1, items: [{ decision_id: "D-3", question: "<b>Release **now**?</b>", asked_at: "2026-12-06T08:00:00Z", task: { id: "T8", title: "Ship the board" } }] },
       merges: { count: lane.merges, items: [{ id: "T9", title: "Approve package" }] },
       wake_requests: { count: lane.requests.length, items: lane.requests },
     } },
@@ -158,7 +158,7 @@ it("hides the page heading visually but keeps it in the document", () => {
   expect(screen.getByText("agent-board")).toBeTruthy();
 });
 
-it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred only by the shared data frame", () => {
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, moved only by the shared page edge", () => {
   const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "dashboard.css"), "utf8");
   const base = /\.dashboard-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(base).toMatch(/padding-inline:\s*48px/);
@@ -223,4 +223,12 @@ it("keeps its numbers and lists when a refresh fails, and says how old they are"
   const line = screen.getByText(/Dashboard could not refresh\. Last updated 14:05\./);
   await userEvent.click(within(line).getByRole("button", { name: "Retry" }));
   expect(failing.refresh).toHaveBeenCalledTimes(1);
+});
+
+it("starts every title of one list at the same place, after the longest id", () => {
+  const css = readFileSync("src/features/dashboard/dashboard.css", "utf8");
+  expect(/\n\.dashboard-list \{([^}]*)\}/.exec(css)?.[1]).toMatch(/grid-template-columns:\s*max-content minmax\(0, 1fr\)/);
+  const row = /\n\.dashboard-list > li \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(row).toMatch(/grid-column:\s*1 \/ -1/);
+  expect(row).toMatch(/grid-template-columns:\s*subgrid/);
 });
