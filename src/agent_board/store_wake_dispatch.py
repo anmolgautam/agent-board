@@ -427,7 +427,7 @@ CHAT_EVENT_KINDS = (
     "task.create", "task.assign", "task.move", "task.cancel", "task.done", "task.own", "task.grant",
     "task.parked", "task.promoted", "team.member", "lead.replaced", "team.replaced",
     "pickup", "claim", "claim.reclaimed", "claim.taken_over",
-    "review.request", "review.pool", "review.accept", "verdict", "pr.opened",
+    "review.request", "review.withdraw", "review.pool", "review.accept", "verdict", "pr.opened",
     "doc.create", "doc.update", "doc.restore", "doc.comment", "doc.resolve", "doc.review.request", "doc.review.verdict",
 )
 # The kinds are the fixed allow-list above, so building this statement takes no outside text.
