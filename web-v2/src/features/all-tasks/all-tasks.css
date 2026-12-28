@@ -55,10 +55,11 @@
 .at-scope input:focus-visible + .at-scope-label { outline: var(--ring); outline-offset: -1px; }
 .at-scopes .at-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-.at-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin-top: 12px; }
+/* The filters use the inner edges of the tabs above: the marked shapes start at one place, and so do the words. */
+.at-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-top: 12px; padding-inline: 3px; }
 .at-chip {
   display: inline-flex; align-items: center; gap: 6px; flex: none;
-  min-height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-row);
+  min-height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-row);
   background: transparent; color: var(--t2);
   font: inherit; font-weight: 500; white-space: nowrap; cursor: pointer;
 }
@@ -169,8 +170,10 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
   .at-tools > .at-search { order: 0; width: 100%; }
   .at-scopes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .at-scope-label { min-height: 32px; padding-inline: 4px; }
-  .at-chips { gap: 2px 0; margin-top: 10px; }
-  .at-chip { padding-inline: 4px; }
+  /* Two rows of three under each other, or three rows of two on a small phone. The touch area of a filter reaches half way to the next one. */
+  .at-chips { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; column-gap: 4px; row-gap: 8px; }
+  .at-chip { position: relative; min-height: 36px; padding-inline: 6px; }
+  .at-chip::after { position: absolute; inset: -4px; content: ""; }
   .at-table { margin-top: 16px; }
 
   .at-row { grid-template-columns: 16px minmax(0, 1fr) auto 40px; height: auto; min-height: 52px; padding: 8px; }
@@ -180,6 +183,10 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
   .at-head { display: flex; justify-content: flex-end; min-height: 36px; height: 36px; padding: 0 8px; }
   .at-head > span { display: none; }
   .at-skel > :nth-child(2), .at-skel > :nth-child(5), .at-skel > :nth-child(6) { display: none; }
+}
+
+@media (max-width: 389px) {
+  .at-chips { grid-template-columns: repeat(2, auto); column-gap: 16px; }
 }
 
 @media (hover: none) {
