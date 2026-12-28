@@ -16,6 +16,7 @@ from agent_board.store import Store
 from agent_board.store_schema import SCHEMA_VERSION
 from agent_board.store_identity import Session
 from conftest import legacy_channels
+from waits import MUST_HAPPEN
 
 _FIXTURE = Path(__file__).parent / "fixtures/v3/board.sql"
 _PRESERVED = ("agents", "claims", "decisions", "inbox", "sessions", "tasks", "verdicts")
@@ -237,7 +238,7 @@ def test_upgrade_fault_leaves_v3_and_existing_backups_intact(legacy, monkeypatch
 
 
 def _open_worker(path, gate):
-    gate.wait(timeout=15)
+    gate.wait(timeout=MUST_HAPPEN)
     with closing(Store(path)) as store:
         assert rows(store._db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
         assert rows(store._db, "PRAGMA foreign_key_check") == []

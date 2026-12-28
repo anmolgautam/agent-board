@@ -13,6 +13,7 @@ from agent_board.store_repo import Repository
 from agent_board.window import detect_window
 from helpers_server import http_board
 from test_docs_migrate import seed_v7, _assert_history
+from waits import MUST_HAPPEN
 
 
 @pytest.fixture
@@ -240,7 +241,7 @@ def test_concurrent_twins(tmp_path):
             proc.join(max(0, deadline - monotonic()))
             assert proc.exitcode == 0
         base = "codex-builder-ui"
-        assert {results.get(timeout=1) for _ in procs} == {base, *(f"{base}-{n}" for n in range(2, 9))}
+        assert {results.get(timeout=MUST_HAPPEN) for _ in procs} == {base, *(f"{base}-{n}" for n in range(2, 9))}
     finally:
         for proc in procs:
             if proc.is_alive():

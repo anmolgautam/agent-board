@@ -14,6 +14,7 @@ from conftest import BUILDER, REVIEWER
 from helpers_server import CHANNEL, http_board
 from test_cli import cli
 from test_docs_store import make, store
+from waits import MUST_HAPPEN
 
 
 def setup_review(store):
@@ -155,7 +156,7 @@ def test_comment_mention_wakes_waiter(cli, tmp_path, monkeypatch):
     monkeypatch.setattr(Store, "inbox", spy)
     with ThreadPoolExecutor(max_workers=1) as pool:
         waiter = pool.submit(cli.data, REVIEWER, "wait", "--for-me", "--type", "doc.comment", "--timeout", "5s")
-        assert waiting.wait(timeout=2)
+        assert waiting.wait(timeout=MUST_HAPPEN)
         event = cli.data(BUILDER, "doc", "comment", key, "--text", f"@{REVIEWER} comment")
         entry, = waiter.result(timeout=2)["entries"]
     assert entry["subject"] == key and entry["id"] == event["id"]

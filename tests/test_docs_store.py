@@ -9,6 +9,7 @@ import pytest
 from agent_board import store_docs as docs
 from agent_board.errors import BoardError, InvalidInput, NotAllowed, NotFound, StaleVerdict, TooLarge
 from agent_board.store import Store
+from waits import MUST_HAPPEN
 
 
 @pytest.fixture
@@ -54,7 +55,7 @@ def test_concurrent_update(store, tmp_path):
     both = Barrier(2)
 
     def edit(s, body):
-        both.wait(timeout=5)
+        both.wait(timeout=MUST_HAPPEN)
         try:
             docs.update(s, "alice", key, body, 1, "Edit")
             return "ok", body

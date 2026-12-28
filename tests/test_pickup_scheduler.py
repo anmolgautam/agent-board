@@ -9,6 +9,7 @@ from agent_board.errors import Busy
 from agent_board.pickup_scheduler import PickupScheduler
 from agent_board.store_pickup_due import DueBatch
 from conftest import BUILDER, REVIEWER
+from waits import MUST_HAPPEN
 
 EMPTY = DueBatch(0, 0, ())
 
@@ -107,7 +108,7 @@ def test_background_wait_and_shutdown_interruptible_without_sleep():
 
     scheduler = _scheduler(lambda: EMPTY, [], wait=wait)
     assert scheduler.start()
-    assert entered.wait(5)
+    assert entered.wait(MUST_HAPPEN)
     assert not scheduler.start()
     assert scheduler.stop()
     assert scheduler.stop()
@@ -120,12 +121,12 @@ def test_stop_during_tick_cancels_committed_jobs_and_skips_notification():
 
     def due():
         entered.set()
-        if not release.wait(10):
+        if not release.wait(MUST_HAPPEN):
             raise RuntimeError
         return DueBatch(1, 1, ("one", "two"))
 
     scheduler = _scheduler(due, activity)
-    assert scheduler.start() and entered.wait(5)
+    assert scheduler.start() and entered.wait(MUST_HAPPEN)
     assert scheduler.tick() == 30
     assert not scheduler.stop(timeout=0)
     release.set()
@@ -169,7 +170,7 @@ def test_failed_tick_does_not_end_background_loop():
 
     scheduler = _scheduler(due, [], wait=wait)
     assert scheduler.start()
-    assert finished.wait(5)
+    assert finished.wait(MUST_HAPPEN)
     assert scheduler.stop()
     assert delays == [30, 60, 0.5]
 
@@ -202,7 +203,7 @@ def test_stop_from_notification_cancels_remaining_jobs_despite_callback_failure(
         finished.set()
 
     scheduler = PickupScheduler(lambda: DueBatch(2, 1, ("one", "two")), notify, lambda _: True, cancel)
-    assert scheduler.start() and finished.wait(5)
+    assert scheduler.start() and finished.wait(MUST_HAPPEN)
     assert scheduler.stop()
     assert cancelled == ["one", "two"] and stopped == [False]
     assert "pickup_cancel_failed" in caplog.text and "private detail" not in caplog.text
@@ -266,7 +267,7 @@ def test_stop_includes_manual_tick_in_drain_result():
 
     def due():
         entered.set()
-        if not release.wait(10):
+        if not release.wait(MUST_HAPPEN):
             raise RuntimeError
         return EMPTY
 
@@ -274,7 +275,7 @@ def test_stop_includes_manual_tick_in_drain_result():
     manual = Thread(target=scheduler.tick)
     manual.start()
     try:
-        assert entered.wait(5)
+        assert entered.wait(MUST_HAPPEN)
         assert not scheduler.stop(timeout=0)
     finally:
         release.set()

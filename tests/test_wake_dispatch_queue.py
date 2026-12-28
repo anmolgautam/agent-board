@@ -13,6 +13,7 @@ from helpers_server import http_board
 from agent_board import store_migrate, store_wake_dispatch as dispatch
 from agent_board.clock import FakeClock
 from agent_board.pickup_worker import PickupWorker
+from waits import MUST_HAPPEN
 
 _AGENT = "wake-builder"
 _HANDLE = "a" * 12
@@ -285,13 +286,13 @@ def test_dispatch_pool_starts_four_workers_and_caps_waiting_jobs_at_64():
             started.append(number)
             if len(started) == 4:
                 active.set()
-        assert release.wait(5)
+        assert release.wait(MUST_HAPPEN)
 
     pool = PickupWorker(process, cancelled.append, overflowed.append, workers=4, capacity=64)
     assert pool.start()
     try:
         assert all(pool.submit(number) for number in range(4))
-        assert active.wait(5)
+        assert active.wait(MUST_HAPPEN)
         assert all(pool.submit(number) for number in range(4, 68))
         assert not pool.submit(68)
         assert overflowed == [68]
@@ -315,15 +316,15 @@ def test_repeated_commit_signals_do_not_duplicate_inflight_work_or_block_other_k
         ready.remove(key)
         if key == hung:
             started.set()
-            assert release.wait(5)
+            assert release.wait(MUST_HAPPEN)
         else:
             delivered.set()
 
     scheduler = pickup_scheduler.WakeScheduler(lambda: [hung, *ready], send)
     assert scheduler.start()
     try:
-        assert started.wait(5)
-        assert delivered.wait(5)
+        assert started.wait(MUST_HAPPEN)
+        assert delivered.wait(MUST_HAPPEN)
         for _ in range(4):
             scheduler.tick()
         assert calls.count(hung) == calls.count(healthy) == 1

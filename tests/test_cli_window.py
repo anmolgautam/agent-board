@@ -12,6 +12,7 @@ from agent_board.paths import Paths, Session
 from agent_board import window
 from agent_board import window_files as files
 from agent_board.window import detect_window
+from waits import MUST_HAPPEN
 
 _ID = "synthetic-window-c1"
 _PARENT = "parent-window-1@h1"
@@ -368,7 +369,7 @@ def test_eligible_selection_reaches_a_unix_listener(monkeypatch, capsys, caplog)
         target=_serve_whoami, args=(paths.socket, stop, ready, accepted), daemon=True,
     )
     thread.start()
-    assert ready.wait(2)
+    assert ready.wait(MUST_HAPPEN)
     try:
         status, out, err = _run(monkeypatch, capsys, "--json", "whoami")
         leaked = _SECRET in out or _SECRET in err or _SECRET in caplog.text

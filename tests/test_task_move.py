@@ -11,6 +11,7 @@ from agent_board.store import Store
 from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER, add_worktree, init_committed_git
 
 from test_reclaim_store import CHANNEL as RECOVERY_CHANNEL, recovery as recovery
+from waits import MUST_HAPPEN
 
 CHANNEL = "#ctx-fix"
 NEXT = "destination"
@@ -342,7 +343,7 @@ def contend_in_order(first, second, monkeypatch):
     def held():
         with write() as now:
             entered.set()
-            assert waiting.wait(3)
+            assert waiting.wait(MUST_HAPPEN)
             yield now
 
     def notify(query):
@@ -354,7 +355,7 @@ def contend_in_order(first, second, monkeypatch):
         with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
             patch.setattr(a, "_write", held)
             first_result = pool.submit(fn)
-            assert entered.wait(3)
+            assert entered.wait(MUST_HAPPEN)
             second_result = pool.submit(gn)
             first_result.result(timeout=5)
             second_result.result(timeout=5)

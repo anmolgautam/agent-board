@@ -9,6 +9,7 @@ from agent_board.clock import FakeClock
 from agent_board.errors import BoardError
 from agent_board.store import Store
 from helpers_server import http_board
+from waits import MUST_HAPPEN
 
 
 def denied(code, operation, *args, **kwargs):
@@ -149,7 +150,7 @@ def test_reviewer_only_legacy_overlap_and_team_notifications(team_board):
 def _race_worker(path, gate, results, args):
     with closing(Store(path, clock=FakeClock(100))) as s:
         op, actor, *rest = args
-        gate.wait(timeout=15)
+        gate.wait(timeout=MUST_HAPPEN)
         try:
             if op == "lead":
                 s.lead_take(actor, "general")
@@ -178,7 +179,7 @@ def race(path, args):
         for p in workers:
             p.join(20)
             assert p.exitcode == 0
-        return sorted(results.get(timeout=3) for _ in workers)
+        return sorted(results.get(timeout=MUST_HAPPEN) for _ in workers)
     finally:
         for p in workers:
             if p.is_alive():
@@ -363,7 +364,7 @@ def test_unrouted_pages_and_group_boundaries(team_board):
 def _ordered_operation(database, method, args, kwargs, start, complete, results):
     with closing(Store(database, clock=FakeClock(100))) as store:
         if start is not None:
-            assert start.wait(10), "first transaction did not finish"
+            assert start.wait(MUST_HAPPEN), "first transaction did not finish"
         try:
             getattr(store, method)(*args, **kwargs)
             results.put((method, "ok"))
@@ -406,7 +407,7 @@ def test_role_change_and_writes_in_both_orders(team_board, tmp_path, replace_fir
         for worker in workers:
             worker.join(15)
             assert worker.exitcode == 0
-        assert dict(results.get(timeout=1) for _ in workers) == {
+        assert dict(results.get(timeout=MUST_HAPPEN) for _ in workers) == {
             "lead_take": "ok",
             operation: "not_allowed" if replace_first else "ok",
         }

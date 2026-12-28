@@ -15,6 +15,7 @@ from agent_board.store_records import Provenance, bind_provenance, reset_provena
 from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER, init_git
 from helpers_server import http_board as http_board
 from test_reclaim_store import recovery as recovery
+from waits import MUST_HAPPEN
 
 CHANNEL = "#ctx-fix"
 COMMIT = "a" * 40
@@ -816,7 +817,7 @@ def _race(path, task, actor, connection, cause, barrier, results):
     store = Store(path, clock=FakeClock(100), busy_timeout=15)
     try:
         with _through(connection):
-            barrier.wait(timeout=15)
+            barrier.wait(timeout=MUST_HAPPEN)
             try:
                 event = store.verdict(actor, task, COMMIT, "pass", f"{actor} looked", cause=cause)
             except BoardError as error:

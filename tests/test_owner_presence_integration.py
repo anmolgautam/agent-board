@@ -6,6 +6,7 @@ from agent_board.server import BoardService
 from conftest import BUILDER, COORDINATOR
 from helpers_server import CHANNEL, http_board  # noqa: F401
 from test_web import request as http_request
+from waits import MUST_HAPPEN
 
 
 def test_owner_page_reads_active_wait_and_refreshes_through_production_cache(request, monkeypatch):
@@ -44,7 +45,7 @@ def test_owner_page_reads_active_wait_and_refreshes_through_production_cache(req
     monkeypatch.setattr(server._changed, "wait", observe_wait)
     http_board.clock.advance(15)
     pending = http_board.background_wait(BUILDER, timeout=10)
-    assert blocked.wait(3), "fixture wait did not block"
+    assert blocked.wait(MUST_HAPPEN), "fixture wait did not block"
     try:
         changes = server.store._db.total_changes
         assert ">Waiting · 0 s</span>" in sidebar()
@@ -54,7 +55,7 @@ def test_owner_page_reads_active_wait_and_refreshes_through_production_cache(req
     finally:
         http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR,
                       body={"text": f"@{BUILDER} Inspect the fictional result."})
-        response = pending.get(timeout=3)
+        response = pending.get(timeout=MUST_HAPPEN)
     assert isinstance(response, dict) and response["entries"]
 
     http_board.clock.advance(14)

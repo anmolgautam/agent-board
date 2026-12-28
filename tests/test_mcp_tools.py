@@ -10,6 +10,7 @@ from agent_board.errors import NoSession
 from agent_board.mcp_context import ToolContext
 from agent_board.mcp_tools import call_tool
 from agent_board.store_identity import Session
+from waits import MUST_HAPPEN
 
 
 class Fake:
@@ -320,7 +321,7 @@ def test_two_enrollments_cannot_both_request_the_last_slot(context):
         if path == "/join":
             if op_key.endswith(":join-one"):
                 first_entered.set()
-                assert release_first.wait(5)
+                assert release_first.wait(MUST_HAPPEN)
             else:
                 second_entered.set()
             return {"name": f"helper-{op_key.rsplit(':', 1)[-1]}", "handle": "123456789abc", "secret": "private-proof"}
@@ -336,9 +337,9 @@ def test_two_enrollments_cannot_both_request_the_last_slot(context):
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(enroll, "one")
         try:
-            assert first_entered.wait(5)
+            assert first_entered.wait(MUST_HAPPEN)
             second = pool.submit(enroll, "two")
-            assert second_started.wait(5)
+            assert second_started.wait(MUST_HAPPEN)
             assert not second_entered.wait(0.25)
         finally:
             release_first.set()
@@ -400,14 +401,14 @@ def test_slow_enrollment_does_not_block_existing_alias(context):
     def request(session, method, path, fields, *, op_key=None):
         if path == "/join":
             entered.set()
-            assert release.wait(5)
+            assert release.wait(MUST_HAPPEN)
         return original(session, method, path, fields, op_key=op_key)
 
     context.client.request = request
     with ThreadPoolExecutor(max_workers=2) as pool:
         slow = pool.submit(join, context)
         try:
-            assert entered.wait(5)
+            assert entered.wait(MUST_HAPPEN)
             read = pool.submit(run, context, "read", **{"as": "codex-builder", "target": "e-1"})
             assert read.result(timeout=1)["ok"]
         finally:

@@ -16,6 +16,7 @@ from agent_board.errors import BoardError, IdentityConflict, InvalidInput, NoSes
 from agent_board.paths import LocalFiles, Paths
 from agent_board.store import Store
 from agent_board.store_identity import RECOVER_QUIET_SECONDS, Session
+from waits import MUST_HAPPEN
 
 _RAW_ID = "synthetic-recover-window-id"
 _OTHER_ID = "synthetic-other-window-id"
@@ -355,7 +356,7 @@ def _recover_worker(db_path, timestamp, old, barrier, results):
 
     store = Store(db_path, clock=FakeClock(timestamp))
     try:
-        barrier.wait(timeout=15)
+        barrier.wait(timeout=MUST_HAPPEN)
         try:
             new = store.recover(old, "claude")
         except BoardError as error:
@@ -375,7 +376,7 @@ def _rebind_worker(state, key, old, new, barrier, results):
 
     os.environ["BOARD_STATE"] = state
     os.environ["BOARD_HOME"] = state + "-home"
-    barrier.wait(timeout=15)
+    barrier.wait(timeout=MUST_HAPPEN)
     try:
         moved = window_files.rebind(Paths(), key, old, new)
     except BoardError as error:

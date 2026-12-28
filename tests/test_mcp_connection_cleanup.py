@@ -35,6 +35,7 @@ from agent_board.paths import Paths
 from agent_board.store import Store
 from helpers_server import http_board  # noqa: F401 -- fixture used by mcp_board
 from mcp_harness import McpBoard, UnixProxy, mcp_board, proxy  # noqa: F401 -- fixtures
+from waits import MUST_HAPPEN
 
 HOUR = 3600
 DRAIN = 5.0
@@ -198,7 +199,7 @@ class _OpenGate:
 
             def open_connection(self) -> str:
                 gate.opening.set()
-                if not gate.release.wait(10):
+                if not gate.release.wait(MUST_HAPPEN):
                     raise TimeoutError()
                 if gate.timeouts:
                     gate.timeouts -= 1
@@ -234,7 +235,7 @@ def test_close_during_an_open_returns_within_its_budget_and_the_opener_releases_
     adapter = StdioClient(Paths())
     with ThreadPoolExecutor(max_workers=2) as pool:
         call = pool.submit(adapter.request, None, "GET", "/whoami", {})
-        assert gate.opening.wait(5)
+        assert gate.opening.wait(MUST_HAPPEN)
         started = monotonic()
         closing_call = pool.submit(adapter.close)
         try:

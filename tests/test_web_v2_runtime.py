@@ -13,6 +13,7 @@ from time import monotonic
 import pytest
 
 from agent_board.web_runtime import WebRuntime, WebRuntimeStartFailed, create_health_app
+from waits import MUST_HAPPEN
 
 
 def _prebound(*, listen=False):
@@ -94,7 +95,7 @@ def test_start_waits_for_lifespan_and_accepts_queued_health_only_after_it_is_rea
     async def lifespan(app):
         assert current_thread() is not main_thread()
         starting.set()
-        await asyncio.to_thread(release.wait, 2)
+        await asyncio.to_thread(release.wait, MUST_HAPPEN)
         yield
         assert runtime.closing.is_set()
         stopped.set()
@@ -105,7 +106,7 @@ def test_start_waits_for_lifespan_and_accepts_queued_health_only_after_it_is_rea
         with ThreadPoolExecutor(max_workers=1) as executor, socket.create_connection(("127.0.0.1", port), timeout=1) as conn:
             readiness = executor.submit(runtime.start)
             try:
-                assert starting.wait(1)
+                assert starting.wait(MUST_HAPPEN)
                 assert not readiness.done()
                 conn.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 conn.settimeout(0.05)
@@ -113,7 +114,7 @@ def test_start_waits_for_lifespan_and_accepts_queued_health_only_after_it_is_rea
                     conn.recv(1)
             finally:
                 release.set()
-            readiness.result(timeout=1)
+            readiness.result(timeout=MUST_HAPPEN)
             conn.settimeout(1)
             assert conn.recv(1024).startswith(b"HTTP/1.1 200 OK\r\n")
     finally:
@@ -223,7 +224,7 @@ def test_idle_fastapi_sse_disconnects_and_shutdown_wakes_four_streams():
                 assert response.read(len(b"data: ready\n\n")) == b"data: ready\n\n"
             conn.close()
             response.close()
-            assert streams[4].wait(1)
+            assert streams[4].wait(MUST_HAPPEN)
             assert not any(streams[i].is_set() for i in range(4))
             runtime.request_stop()
             assert runtime.wait_closed(timeout=1)
@@ -278,7 +279,7 @@ def test_sse_stalled_send_is_cancelled_without_blocking_other_requests(monkeypat
             requests.callback(conn.close)
             requests.callback(response.close)
             began = monotonic()
-            assert stalled.wait(1)
+            assert stalled.wait(MUST_HAPPEN)
             conn, health = _get(port, "/health")
             requests.callback(conn.close)
             assert health.status == 200
@@ -291,7 +292,7 @@ def test_sse_stalled_send_is_cancelled_without_blocking_other_requests(monkeypat
             else:
                 assert cancelled.wait(2.5)
                 assert 1.8 <= monotonic() - began < 2.5
-            assert ended.wait(1)
+            assert ended.wait(MUST_HAPPEN)
     finally:
         runtime.request_stop(force=True)
         assert runtime.wait_closed()
@@ -335,7 +336,7 @@ def test_forced_stop_interrupts_an_existing_http_drain_and_runs_lifespan():
             requests.callback(response.close)
             assert response.read(5) == b"ready"
             runtime.request_stop()
-            assert closing.wait(1)
+            assert closing.wait(MUST_HAPPEN)
             assert runtime.is_alive()
             assert not request_ended.is_set()
             runtime.request_stop(force=True)
@@ -551,13 +552,13 @@ def test_legacy_lane_bounds_execution_and_queue(monkeypatch):
 
         def work(i):
             started[i].set()
-            assert release.wait(3)
+            assert release.wait(MUST_HAPPEN)
             return i
 
         tasks = [asyncio.create_task(lane.run(lambda i=i: work(i))) for i in range(2)]
         try:
             for event in started:
-                assert await asyncio.to_thread(event.wait, 2)
+                assert await asyncio.to_thread(event.wait, MUST_HAPPEN)
             queued = [asyncio.create_task(lane.run(lambda: "ran")) for _ in range(4)]
             await asyncio.sleep(0)
             with pytest.raises(Busy):
@@ -589,11 +590,11 @@ def test_legacy_lane_retains_worker_after_caller_leaves(monkeypatch, cancel):
 
         def blocking():
             started.set()
-            assert release.wait(3)
+            assert release.wait(MUST_HAPPEN)
 
         task = asyncio.create_task(lane.run(blocking))
         try:
-            assert await asyncio.to_thread(started.wait, 1)
+            assert await asyncio.to_thread(started.wait, MUST_HAPPEN)
             if cancel:
                 task.cancel()
             with pytest.raises(asyncio.CancelledError if cancel else Busy):

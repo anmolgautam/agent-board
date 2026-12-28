@@ -22,6 +22,7 @@ from agent_board.client import Client
 from agent_board.errors import BoardError, Busy, InvalidTransition, NotAllowed
 from agent_board.paths import Paths
 from agent_board.store_identity import Session
+from waits import MUST_HAPPEN
 
 
 BINDING = "01c4b2ed-2aff-42f5-b62c-6392f400aa81"
@@ -180,7 +181,7 @@ def unix_replies():
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             received.put((self.path, self.headers["Authorization"], json.loads(body)))
-            reply = answers.get(timeout=5)
+            reply = answers.get(timeout=MUST_HAPPEN)
             if reply is None:
                 return
             raw = json.dumps(reply).encode()
@@ -204,7 +205,7 @@ def unix_replies():
 def _receive(stream):
     with selectors.DefaultSelector() as ready:
         ready.register(stream, selectors.EVENT_READ)
-        assert ready.select(3), "timed out waiting for a frame"
+        assert ready.select(MUST_HAPPEN), "timed out waiting for a frame"
     return json.loads(stream.readline())
 
 
@@ -241,7 +242,7 @@ def test_stdio_keeps_one_poll_in_flight_and_reconnects_with_a_new_instance(unix_
         with _connector() as process:
             try:
                 _start_connector(process, received)
-                path, authorization, body = received.get(timeout=3)
+                path, authorization, body = received.get(timeout=MUST_HAPPEN)
                 assert (path, authorization) == ("/wake/channel/next", f"Bearer {SELECTOR}.{FAKE_SESSION.secret}")
                 assert set(body) == {"binding", "instance"} and body["binding"] == BINDING
                 instance = body["instance"]
@@ -264,7 +265,7 @@ def test_stdio_keeps_one_poll_in_flight_and_reconnects_with_a_new_instance(unix_
                             "jsonrpc": "2.0", "method": "notifications/claude/channel", "params": {"content": command},
                         }
                         assert shlex.split(reply["params"]["content"]) == ["board", "--as", SELECTOR, *argv]
-                        _, _, next_body = received.get(timeout=3)
+                        _, _, next_body = received.get(timeout=MUST_HAPPEN)
                         assert next_body == body
                 process.stdin.close()
                 assert process.wait(timeout=2) == 0

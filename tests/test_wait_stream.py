@@ -8,6 +8,7 @@ from agent_board.server_wait import StreamPage
 from agent_board.store import Store
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
 from helpers_server import http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 def page(board, actor, after=None, size=16):
@@ -87,7 +88,7 @@ def single_slot(monkeypatch):
 
 
 def _race_wait(board, actor, barrier, results):
-    barrier.wait(timeout=10)
+    barrier.wait(timeout=MUST_HAPPEN)
     reply = board.call("GET", "/wait/stream?after=0&timeout=2", as_agent=actor)
     results.put((actor, reply.status, reply.data, reply.headers.get("Retry-After")))
 
@@ -103,7 +104,7 @@ def test_four_processes_compete_for_one_slot_and_slot_is_reusable(single_slot, h
     try:
         for worker in workers:
             worker.start()
-        replies = [results.get(timeout=10) for _ in workers]
+        replies = [results.get(timeout=MUST_HAPPEN) for _ in workers]
         assert sorted(reply[1] for reply in replies) == [200, 503, 503, 503]
         for _, status, data, retry in replies:
             if status == 503:
@@ -182,7 +183,7 @@ def test_parked_agents_receive_one_post_without_blocking_writer(parked_agents, h
         futures = []
         for name in names:
             futures.append(pool.submit(http_board.ok, "GET", "/wait/stream?timeout=20&after=0", as_agent=name))
-            assert checked.get(timeout=2) == name
+            assert checked.get(timeout=MUST_HAPPEN) == name
         assert peak == parked_agents
         assert all(not future.done() for future in futures)
         if parked_agents == 40:
@@ -223,7 +224,7 @@ def test_stopped_follower_releases_capacity_while_idle(single_slot, http_board, 
     monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 0.05)
     with closing(UnixConnection(Paths().socket, timeout=5)) as client:
         client.request("GET", "/wait/stream?after=0", headers={"Authorization": "Bearer " + http_board.tokens[OBSERVER]})
-        assert parked.wait(2)
+        assert parked.wait(MUST_HAPPEN)
     assert released.wait(1), "the vanished consumer still occupies the only wait slot"
     assert page(http_board, BUILDER)["entries"] == []
 
@@ -256,7 +257,7 @@ def test_refused_waiter_keeps_priority_over_newcomer(single_slot, request, monke
     def hold_short_reply(handler, status, payload=None, **headers):
         if handler.path == "/whoami":
             short_reply_started.set()
-            assert finish_short_reply.wait(5)
+            assert finish_short_reply.wait(MUST_HAPPEN)
         return send(handler, status, payload, **headers)
 
     def hold_waiter_release(self):
@@ -264,7 +265,7 @@ def test_refused_waiter_keeps_priority_over_newcomer(single_slot, request, monke
             return release(self)
         finishing.set()
         try:
-            assert release_waiter.wait(5)
+            assert release_waiter.wait(MUST_HAPPEN)
         finally:
             release(self)
             released.set()
@@ -280,11 +281,11 @@ def test_refused_waiter_keeps_priority_over_newcomer(single_slot, request, monke
     with ThreadPoolExecutor(1) as executor, closing(UnixConnection(Paths().socket, timeout=5)) as listener:
         try:
             listener.request("GET", "/wait/stream?after=0&timeout=10", headers={"Authorization": "Bearer " + board.tokens[OBSERVER]})
-            assert parked.wait(2)
+            assert parked.wait(MUST_HAPPEN)
             assert poll(REVIEWER) == refusal
             if hold_permit_during_retry:
                 short = executor.submit(board.call, "GET", "/whoami", as_agent=COORDINATOR)
-                assert short_reply_started.wait(2)
+                assert short_reply_started.wait(MUST_HAPPEN)
             listener.close()
             assert finishing.wait(2)
             if hold_permit_during_retry:
@@ -294,7 +295,7 @@ def test_refused_waiter_keeps_priority_over_newcomer(single_slot, request, monke
                 assert short.result(timeout=2).status == 200
                 assert poll(REVIEWER) == refusal
             release_waiter.set()
-            assert released.wait(2)
+            assert released.wait(MUST_HAPPEN)
             assert poll(BUILDER) == refusal, "the newcomer bypassed the previously refused queue head"
             assert poll(REVIEWER)[0] == 200
         finally:
@@ -319,7 +320,7 @@ def test_replaced_session_cannot_receive_next_page_after_parking(http_board, mon
     monkeypatch.setattr(StreamPage, "read", observed_read)
     with ThreadPoolExecutor(1) as executor:
         pending = executor.submit(http_board.call, "GET", "/wait/stream?after=0&timeout=3", as_agent=OBSERVER)
-        assert parked.wait(2)
+        assert parked.wait(MUST_HAPPEN)
         proof = Paths().read_session(http_board.tokens[OBSERVER].partition(".")[0])
         with closing(Store(http_board.database)) as store:
             store.resume(proof, "claude")
@@ -362,7 +363,7 @@ def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_
         if isinstance(payload, dict) and payload.get("entries") and handler.path.startswith("/wait/stream") and not ready.is_set():
             # The ticket was released. Hold the first page here until the rival has it.
             ready.set()
-            assert parked.wait(5)
+            assert parked.wait(MUST_HAPPEN)
         if payload == {"error": "too_many_waiters"}:
             refused.set()
         send(handler, status, payload, **headers)
@@ -375,9 +376,9 @@ def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
     ) as follower:
         try:
-            assert ready.wait(5)
+            assert ready.wait(MUST_HAPPEN)
             rival = executor.submit(http_board.call, "GET", "/wait/stream?after=0&timeout=4", as_agent=OBSERVER)
-            assert refused.wait(3)
+            assert refused.wait(MUST_HAPPEN)
             events = [first]
             for message in ("during refusal", "also pending"):
                 events.append(http_board.ok("POST", f"/tasks/{first['task_id']}/post", as_agent=COORDINATOR, body={"text": message}))
@@ -387,7 +388,7 @@ def test_cli_follows_across_a_slot_stolen_between_pages(single_slot: None, http_
             with selectors.DefaultSelector() as waiting:
                 waiting.register(follower.stdout, selectors.EVENT_READ)
                 for event in events:
-                    assert waiting.select(5)
+                    assert waiting.select(MUST_HAPPEN)
                     line = follower.stdout.readline()
                     assert line, "follower exited during admission retry"
                     assert json.loads(line)["id"] == event["id"]

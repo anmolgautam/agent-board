@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from helpers_server import http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 def document():
@@ -166,7 +167,7 @@ def test_live_feed_close_has_a_bound(tmp_path, monkeypatch, caplog):
     async def exercise():
         async def run_feed():
             async with feed.running(asyncio.Event()):
-                assert await asyncio.to_thread(entered.wait, 1)
+                assert await asyncio.to_thread(entered.wait, MUST_HAPPEN)
 
         try:
             with pytest.raises(ApiError, match="unavailable"):

@@ -15,6 +15,7 @@ from agent_board.web_api.tasks import read_task_detail
 from conftest import BUILDER, COORDINATOR, add_worktree, init_committed_git, init_git
 from test_task_merged import _commit, _git
 from test_server_presence import presence_board as presence_board
+from waits import MUST_HAPPEN
 
 
 CHANNEL = "build"
@@ -299,7 +300,7 @@ def test_unix_done_checks_live_presence(presence_board, tmp_path, monkeypatch, s
             pool = cleanup.enter_context(ThreadPoolExecutor(max_workers=1))
             pending = pool.submit(client.request, "GET", "/wait?timeout=15&type=pr.opened")
             cleanup.callback(board.retire_window, reviewer)
-            assert parked.wait(5) and not pending.done()
+            assert parked.wait(MUST_HAPPEN) and not pending.done()
         clock.advance(resolve_board_policy(BoardPolicyContext()).quiet_after_seconds + 1)
         if source == "seen":
             client.request("GET", f"/who?channel={CHANNEL}")

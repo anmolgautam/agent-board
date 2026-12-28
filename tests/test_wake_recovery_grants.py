@@ -7,6 +7,7 @@ import pytest
 
 from agent_board import store_wake_dispatch as dispatch
 from _wake_recovery import RecoveryBoard, WAKE_RECOVERY_POLICY as POLICY, WAKE_RECOVERY_TIMING as TIMING, wake_recovery as wake_recovery
+from waits import MUST_HAPPEN
 
 
 def test_minute_budget_is_per_agent_across_a_new_binding(wake_recovery: RecoveryBoard) -> None:
@@ -102,7 +103,7 @@ def test_last_hourly_slot_counts_an_emission_in_flight_across_rebinding(wake_rec
     def pause_first_emission(job: dispatch.Dispatch) -> None:
         if job.binding.key == first_key:
             outside_transaction.set()
-            assert release.wait(timeout=5)
+            assert release.wait(timeout=MUST_HAPPEN)
 
     wake_recovery.on_send = pause_first_emission
     wake_recovery.questions(1)
@@ -110,7 +111,7 @@ def test_last_hourly_slot_counts_an_emission_in_flight_across_rebinding(wake_rec
     with ThreadPoolExecutor(max_workers=1) as pool:
         sending = pool.submit(wake_recovery.deliver, first_key)
         try:
-            assert outside_transaction.wait(timeout=5), "The first contender must reach the fake host"
+            assert outside_transaction.wait(timeout=MUST_HAPPEN), "The first contender must reach the fake host"
             wake_recovery.bind(2)
             wake_recovery.questions(1)
             wake_recovery.tick(dispatch.COALESCE_SECONDS)
@@ -236,7 +237,7 @@ def _contend(pipe, path, key, now, barrier, legacy_source) -> None:
     from agent_board import store_wake_budget as budget
 
     with closing(Store(path, clock=FakeClock(now))) as store:
-        barrier.wait(timeout=10)
+        barrier.wait(timeout=MUST_HAPPEN)
         with store._write() as when:
             if legacy_source is None:
                 won = dispatch.begin(store._db, key, when) is not None
@@ -283,7 +284,7 @@ def test_four_processes_have_one_remaining_winner(wake_recovery: RecoveryBoard, 
             )
             for source in sources
         ]
-        barrier.wait(timeout=10)
+        barrier.wait(timeout=MUST_HAPPEN)
         assert sum(child.receive() is True for child in children) == 1
         for child in children:
             child.wait()
@@ -470,8 +471,8 @@ def _try_emitting(pipe, path, offer, now, start, barrier):
     from agent_board.store import Store
 
     with closing(Store(path, clock=FakeClock(now))) as store:
-        barrier.wait(timeout=10)
-        assert start.wait(timeout=10)
+        barrier.wait(timeout=MUST_HAPPEN)
+        assert start.wait(timeout=MUST_HAPPEN)
         with store._write() as when:
             won = dispatch.mark_emitting(store._db, offer, when)
         pipe.send(won)
@@ -501,7 +502,7 @@ def test_replaced_process_cannot_emit_and_current_grant_wins_once(wake_recovery:
             cleanup.enter_context(spawn_worker(_try_emitting, board.path, offer, board.clock.now(), ready, start))
             for offer, ready in ((original, old_ready), (stale, old_ready), (current, current_ready), (current, current_ready))
         ]
-        start.wait(timeout=10)
+        start.wait(timeout=MUST_HAPPEN)
         old_ready.set()
         assert [worker.receive() for worker in children[:2]] == [False, False]
         current_ready.set()

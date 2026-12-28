@@ -14,6 +14,7 @@ from helpers_server import http_board  # noqa: F401
 from test_cli import cli  # noqa: F401
 from test_listen import board_wait  # noqa: F401
 from test_wait import _until, waits  # noqa: F401
+from waits import MUST_HAPPEN
 
 CHANNEL = "#ctx-fix"
 
@@ -109,13 +110,13 @@ def test_six_helpers_and_eight_direct_questions(waits, monkeypatch):
     monkeypatch.setattr(store_directed, "read", observed)
     with ThreadPoolExecutor(1) as pool:
         parked = pool.submit(directed, waits, timeout=20, written=True)
-        assert checked.wait(3)
+        assert checked.wait(MUST_HAPPEN)
         for n in range(300):
             event = s.post(helpers[n % 6], task, "@" + helpers[(n + 1) % 6])
             assert COORDINATOR in event.recipients
             checked.clear()
             waits.service.notify_waiters()
-            assert checked.wait(3) and not parked.done()
+            assert checked.wait(MUST_HAPPEN) and not parked.done()
         ask = s.ask(helpers[0], task, "@lead", "Confirm result")
         waits.service.notify_waiters()
         assert parked.result(timeout=3) == [("action", ask.id)]
@@ -245,7 +246,7 @@ def test_post_and_notify_can_finish_during_directed_sql_scan(waits, monkeypatch)
     def pause_once(*args, **kwargs):
         if not started.is_set():
             started.set()
-            assert release.wait(4)
+            assert release.wait(MUST_HAPPEN)
         return original(*args, **kwargs)
 
     def post():
@@ -256,7 +257,7 @@ def test_post_and_notify_can_finish_during_directed_sql_scan(waits, monkeypatch)
     monkeypatch.setattr(store_actions, "_actions", pause_once)
     with ThreadPoolExecutor(2) as pool:
         listener = pool.submit(directed, waits, timeout=6, written=True)
-        assert started.wait(2)
+        assert started.wait(MUST_HAPPEN)
         try:
             ask = pool.submit(post).result(timeout=2)
         finally:
@@ -273,13 +274,13 @@ def test_post_just_before_reader_opens(waits, monkeypatch):
     def pause(path):
         if not entered.is_set():
             entered.set()
-            assert release.wait(3)
+            assert release.wait(MUST_HAPPEN)
         return open_reader(path)
 
     monkeypatch.setattr(store_directed, "open_read_connection", pause)
     with ThreadPoolExecutor(1) as pool:
         pending = pool.submit(directed, waits, timeout=4, written=True)
-        assert entered.wait(2)
+        assert entered.wait(MUST_HAPPEN)
         try:
             ask = waits.store.ask(BUILDER, task, "@lead", "Before open")
             waits.service.notify_waiters()

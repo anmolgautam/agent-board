@@ -17,6 +17,7 @@ from conftest import BUILDER, COORDINATOR, REPLACEMENT, REVIEWER, init_committed
 from helpers_server import CHANNEL as HTTP_CHANNEL, http_board
 from test_reclaim_store import CHANNEL, recovery
 from test_server_presence import _request, presence_board
+from waits import MUST_HAPPEN
 
 
 def deadline(store, claim):
@@ -212,7 +213,7 @@ def test_wait_stops_polling_after_peer_closes(presence_board, monkeypatch, metho
     def wake(delay):
         wakes.append(delay)
         parked.set()
-        assert closed.wait(3)
+        assert closed.wait(MUST_HAPPEN)
         clock.advance(delay)
 
     monkeypatch.setattr(board._changed, "wait", wake)
@@ -220,10 +221,10 @@ def test_wait_stops_polling_after_peer_closes(presence_board, monkeypatch, metho
     headers = {"Authorization": f"Bearer {session.name}@{session.handle}.{session.secret}", "Content-Type": "application/json"}
     with closing(UnixConnection(board.unix.server_address, timeout=3)) as peer:
         peer.request(method, path, body=body, headers=headers)
-        assert parked.wait(3)
+        assert parked.wait(MUST_HAPPEN)
     closed.set()
     with board._requests:
-        assert board._requests.wait_for(lambda: board._active == 0, timeout=3)
+        assert board._requests.wait_for(lambda: board._active == 0, timeout=MUST_HAPPEN)
     assert len(wakes) == 1
 
 
@@ -234,11 +235,11 @@ def test_wait_heartbeat_contends_with_expiry_at_deadline(active, tmp_path, monke
     def hold_heartbeat(sql):
         if sql.startswith("UPDATE claims") and "SET lease_until=" in sql:
             updating.set()
-            contending.wait(3)
+            contending.wait(MUST_HAPPEN)
 
     with closing(Store(tmp_path / "board.db", clock=clock)) as rival:
         def expire_at_deadline():
-            if not updating.wait(3):
+            if not updating.wait(MUST_HAPPEN):
                 return "no heartbeat"
             clock.advance(1)
             return rival.expire_due()
@@ -340,14 +341,14 @@ def race(r, other, competitor, presence_first, monkeypatch, heartbeat=None):
             locked.set()
             if presence_first:
                 probed.set()
-            assert attempted.wait(5), "second writer did not contend"
+            assert attempted.wait(MUST_HAPPEN), "second writer did not contend"
             yield now
 
     @contextmanager
     def queue_second():
         if not presence_first:
             probed.set()
-        assert locked.wait(5), "first writer did not acquire lock"
+        assert locked.wait(MUST_HAPPEN), "first writer did not acquire lock"
         with second_write() as now:
             yield now
 
@@ -370,7 +371,7 @@ def race(r, other, competitor, presence_first, monkeypatch, heartbeat=None):
             patch.setattr(first, "_write", hold_first)
             patch.setattr(second, "_write", queue_second)
             presence = pool.submit(outcome, pulse)
-            assert probed.wait(5)
+            assert probed.wait(MUST_HAPPEN)
             r.clock.advance(1)
             rival = pool.submit(outcome, competitor)
             return presence.result(timeout=8), rival.result(timeout=8), r.store._db.total_changes - before
@@ -602,7 +603,7 @@ def test_concurrent_burst_changes_one_row(active, monkeypatch):
 
     @contextmanager
     def wait_for_other_probes():
-        pending.wait(timeout=5)
+        pending.wait(timeout=MUST_HAPPEN)
         with write() as now:
             yield now
 
