@@ -244,14 +244,17 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
   color: var(--t2);
 }
 .agent-name-header { font-weight: 600; }
+/* A mention is a box with room above and below, so the boxes of two lines never touch, whatever the text's line height is. */
 .agent-name.mention-pill {
+  display: inline-block;
+  max-inline-size: 100%;
+  margin-block: 2px;
+  line-height: 1.3;
   border-radius: 4px;
   padding: 0 3px;
   background: var(--s3);
 }
 .agent-name.mention-pill.feed-mention {
-  display: inline-block;
-  max-inline-size: 100%;
   padding-inline: 4px;
   color: var(--t1);
   font-weight: 600;

@@ -217,5 +217,15 @@ it("sets a task-thread mention at the author label's size, not the body's", () =
   const chip = taskCss.match(/\.task-view \.agent-name\.mention-pill\.feed-mention\s*\{([^}]*)\}/)?.[1] ?? "";
   expect(base).toBe("var(--fs-13)");
   expect(chip).toContain(`font-size: ${base}`);
-  expect(chip).toMatch(/line-height:\s*1\.4/);
+});
+
+it("keeps at least 4 px between mentions on two lines, wherever a mention is shown", () => {
+  const pill = /\n\.agent-name\.mention-pill \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  // A background on inline text never moves the next line away; a box with a margin does.
+  expect(pill).toMatch(/display:\s*inline-block/);
+  expect(2 * Number(/margin-block:\s*(\d+)px/.exec(pill)?.[1])).toBeGreaterThanOrEqual(4);
+  expect(pill).toMatch(/line-height:\s*1\.3/);
+  expect(pill).toMatch(/max-inline-size:\s*100%/);
+  const task = readFileSync("src/features/task/task.css", "utf8");
+  for (const rule of task.match(/\.mention-pill[^{]*\{[^}]*\}/g) ?? []) expect(rule).not.toMatch(/line-height|margin|display/);
 });
