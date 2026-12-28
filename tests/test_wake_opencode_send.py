@@ -87,7 +87,6 @@ def test_every_command_is_one_of_the_listed_ones(host: OpenCode, program: Path) 
     host.look(CHAT, NOTICE)
     host.send(CHAT, NOTICE, TEXT)
     host.look(CHAT, NOTICE)
-    host.check()
     service = [["service", "status"], ["api", "get", "/api/info"]]
     chat = ["api", "session.get", "--param", f"sessionID={CHAT}"]
     queued = ["api", "session.inbox.list", "--param", f"sessionID={CHAT}"]
@@ -97,7 +96,7 @@ def test_every_command_is_one_of_the_listed_ones(host: OpenCode, program: Path) 
     ran = [call["arguments"] for call in standin.calls(program)]
     sent = ran[9]
     assert json.loads(sent[-1]) == json.loads(_body()) and sent[:-1] == send[:-1]
-    assert ran == [["--version"], *service, chat, *service, chat, queued, delivered, sent, *service, chat, queued, delivered, *service]
+    assert ran == [["--version"], *service, chat, *service, chat, queued, delivered, sent, *service, chat, queued, delivered]
     assert wake_opencode.guarded(program) == [
         "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny process-fork)(deny signal)", str(program)]
 
@@ -204,14 +203,6 @@ def test_a_slow_look_ends_with_its_time_and_says_so_apart_from_a_stop(host: Open
         host.look(CHAT, seconds=1.0)
     # Each command was within its own limit, so OpenCode is slow and not stopped.
     assert error.value.reason == "opencode_busy"
-
-
-def test_only_the_service_is_asked_when_no_chat_is_named(host: OpenCode, program: Path) -> None:
-    standin.update(program, service="stopped")
-    with pytest.raises(HostUnavailable) as error:
-        host.check()
-    assert error.value.reason == "opencode_stopped"
-    assert [call["arguments"] for call in standin.calls(program)] == [["--version"], ["service", "status"]]
 
 
 def test_a_send_that_never_ran_is_certain_and_not_unknown(host: OpenCode, program: Path) -> None:

@@ -91,6 +91,8 @@ def _apply_hold(db: sqlite3.Connection, view: dict[str, object], generation: int
     """Replace the shown state of a binding that waits for its chat, as a disconnected terminal's is replaced."""
     row = db.execute("SELECT state FROM wake_dispatch WHERE agent=? AND generation=?", (view["agent"], generation)).fetchone()
     waits = row is not None and row["state"] == "deferred"
+    if waits and str(view.get("delivery_state")).startswith("deferred"):
+        view["delivery_state"] = "deferred (waiting for the chat)"
     if reason == "opencode_gone":
         view["unavailable_reason"] = reason
     elif reason is not None and (waits or view["wake"] == "approved"):
@@ -100,8 +102,6 @@ def _apply_hold(db: sqlite3.Connection, view: dict[str, object], generation: int
             view.update(delivery_state="delivery unknown", unavailable_reason="notice_unknown")
         else:
             view.update(wake="unavailable" if reason.startswith("opencode_") else "held", unavailable_reason=reason)
-    elif waits and str(view.get("delivery_state")).startswith("deferred"):
-        view["delivery_state"] = "deferred (waiting to look at the chat)"
     if view.get("delivery_state") == "uncertain":
         view["delivery_state"] = "delivery uncertain"
 

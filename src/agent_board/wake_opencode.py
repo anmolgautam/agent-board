@@ -141,11 +141,6 @@ class OpenCode:
             look = _read_chat(chat, chat_id, pid)
             return look if notice_id is None else replace(look, notice=self._notice(program, chat_id, notice_id, deadline))
 
-    def check(self) -> None:
-        """Return when OpenCode could be asked about a chat, or raise ``HostUnavailable``."""
-        with self._alone(_LOOK_SECONDS) as deadline:
-            self._service(deadline)
-
     def send(self, chat_id: str, notice_id: str, text: str) -> SendResult:
         """Put one notice into a chat, right after a look. Never send the same id twice: that can start a stopped chat."""
         body = json.dumps(

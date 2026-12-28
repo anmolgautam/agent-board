@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from agent_board import cli_opencode, store_wake_dispatch as dispatch, wake_lane
+from agent_board import cli_opencode, cli_pickup, store_wake_dispatch as dispatch, wake_lane
 from agent_board.wake_opencode import OpenCode
 from chat_board import AGENT, CHAT, chat_board
 import opencode_standin as standin
@@ -145,6 +145,41 @@ def test_a_stopped_opencode_is_asked_once_in_thirty_seconds_and_only_while_work_
     before = board.commands()
     board.run(300)
     assert board.commands() == before
+
+
+def test_a_stopped_opencode_is_asked_once_for_all_chats(tmp_path, monkeypatch):
+    with chat_board(tmp_path, monkeypatch, agents=3) as board:
+        standin.update(board.program, service="stopped")
+        for name in board.agents:
+            board.ask(agent=name)
+        board.step(3)
+        assert [call["arguments"] for call in standin.calls(board.program)][1:] == [["service", "status"]]
+        assert [board.show(name)["unavailable_reason"] for name in board.agents] == ["opencode_stopped"] * 3
+        standin.update(board.program, service="running")
+        board.run(100)
+        assert [board.charges(name) for name in board.agents] == [1, 1, 1]
+
+
+@pytest.mark.parametrize(("case", "words"), [
+    ("stopped", "wake unavailable (opencode_stopped) "), ("interrupted", "wake held (interrupted) "), ("revert open", "wake held (revert) "),
+    ("archived", "wake unavailable (opencode_archived) "),
+])
+def test_wake_show_says_what_ends_a_hold(board, case, words):
+    _HELD[case][0](board)
+    board.ask()
+    board.step(3)
+    text, status = cli_pickup._wake_format("show", board.show())
+    assert status == 0 and f"{AGENT} {words}" in text and "deferred (waiting for the chat)" in text
+    assert f"| {cli_opencode.WAITS[_HELD[case][1][1]]} |" in text
+
+
+def test_wake_show_names_a_lost_notice(board):
+    board.ask()
+    board.step(3)
+    standin.revert(board.program, CHAT, commit=True)
+    board.run(200)
+    text, _ = cli_pickup._wake_format("show", board.show())
+    assert "| delivery unknown |" in text and f"| {cli_opencode.WAITS['notice_unknown']} |" in text
 
 
 def test_other_holds_are_looked_at_after_ten_minutes_or_when_the_agent_is_active(board):

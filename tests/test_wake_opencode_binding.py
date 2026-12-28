@@ -9,6 +9,7 @@ from multiprocessing.synchronize import Event
 from pathlib import Path
 from queue import Queue
 import sqlite3
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -511,6 +512,38 @@ def test_a_confirmation_never_reaches_the_codex_program(desk, monkeypatch):
     assert (ran, chat, len(notice)) == ([], CHAT, 36)
     prefix = f"Agent Board: to confirm wake for this window run: board --as {selector} wake confirm w-"
     assert text.startswith(prefix) and _confirm(desk, "w-" + text.removeprefix(prefix)) == (200, {"agent": NAME, "state": "verified"})
+
+
+@pytest.mark.parametrize(("chat", "result", "attempt", "charges", "sends"), [
+    ({"reason": "opencode_stopped"}, "accepted", "unavailable", 0, 0), ({"interrupted": True}, "accepted", "unavailable", 0, 0),
+    ({"folder": "/"}, "accepted", "unavailable", 0, 0), ({}, "refused", "unavailable", 0, 1), ({}, "unknown", "ambiguous", 1, 1),
+])
+def test_a_confirmation_that_cannot_go_out_is_not_charged(desk, monkeypatch, chat, result, attempt, charges, sends):
+    sent = []
+    monkeypatch.setattr(OpenCode, "send", lambda _self, chat, *_: sent.append(chat) or result)
+    monkeypatch.setattr(PickupRuntime, "enqueue_handshake", _ENQUEUE)
+    _enable(desk)
+    shown = _owner(desk, agent=NAME)[1]
+    looks, look = len(desk.host.looks), desk.host.look
+
+    def changed(name):
+        # The approval looks first. The confirmation looks again, right before it sends.
+        if len(desk.host.looks) > looks:
+            for field_name, value in chat.items():
+                if field_name != "interrupted":
+                    setattr(desk.host, field_name, value)
+        return replace(look(name), was_interrupted=len(desk.host.looks) > looks + 1 and "interrupted" in chat)
+
+    monkeypatch.setattr(desk.host, "look", changed)
+    assert _owner(desk, agent=NAME, request=shown["request"])[1]["handshake"] == "queued"
+    until = time.monotonic() + 10
+    while (found := _sql(desk.board, "SELECT state FROM wake_attempts")) != [(attempt,)]:
+        assert time.monotonic() < until, found
+        time.sleep(0.02)
+    assert (_sql(desk.board, "SELECT count(*) FROM wake_budget_charges"), len(sent)) == ([(charges,)], sends)
+    view = desk.board.ok("GET", "/wake", as_agent=NAME)
+    reason = chat.get("reason") or ("interrupted" if "interrupted" in chat else "opencode_moved" if chat else None)
+    assert view.get("unavailable_reason") == reason
 
 
 # Nothing private stays behind.
