@@ -148,9 +148,15 @@ def take_locked(
     if holder is not None and not replace:
         if team is not None:
             raise TeamTaken()
-        raise LeadTaken(why="lead_active") if _active_control_lead(db, channel, holder) else LeadTaken()
+        if not _active_control_lead(db, channel, holder):
+            raise LeadTaken()
+        if store.wake_pinned(holder, now):
+            raise LeadTaken(why="lead_wake")
+        raise LeadTaken(why="lead_active")
     if team is None:
         if holder is not None and holder != actor and _active_control_lead(db, channel, holder):
+            if store.wake_pinned(holder, now):
+                raise NotAllowed("The control channel lead still has a live session", why="lead_wake")
             raise NotAllowed("The control channel lead still has a live session", why="lead_active")
         if db.execute(
             """

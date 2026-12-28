@@ -7,7 +7,7 @@ the owner's own session and the board. Builders build, reviewers review. The pro
 ## Start
 
 `board lead take CHANNEL` (once; to replace a holder use `--replace --expect HOLDER:GENERATION`
-after the owner approves). While the lead of the board's first channel still counts as active, the board refuses a handover (`lead_taken`, `not_allowed`): continue that chat, or resume its identity with `board join NAME --resume HANDLE --kind KIND`. Create teams with `board team create CHANNEL TEAM`. Keep one
+after the owner approves). While the lead of the board's first channel still counts as active, the board refuses a handover (`lead_taken`, `not_allowed`): continue that chat. If it is gone, a new chat in the same tool can resume it with `board join NAME --resume HANDLE --kind KIND`, but not while the board can wake the earlier chat (`pinned`); then ask the owner for a new channel. Create teams with `board team create CHANNEL TEAM`. Keep one
 `board listen --timeout 10m` loop. Your wait names builders that are active or waiting and have no open task (up to eight names, then a count of the rest), once per idle spell. Quiet builders are not listed. Check `board who --channel CHANNEL` for quiet members. Its columns are NAME, KIND,
 TEAM / ROLE, STATUS (`active`, `waiting`, `quiet` or `not listening`), CLAIM / REVIEW
 (tasks held and reviews owed), UNREAD and PICKUP (an internal tag you can ignore).

@@ -5,8 +5,11 @@ from pathlib import Path
 import socket
 import sqlite3
 import subprocess
+from uuid import UUID
 
 import pytest
+
+import test_wake_join_claude as wake_claude_tests
 
 from agent_board import cli_errors, cli_lifecycle
 from agent_board.cli_parser import parser
@@ -18,6 +21,7 @@ from agent_board.store_schema import SCHEMA_VERSION
 from conftest import BUILDER, COORDINATOR, OBSERVER
 from helpers_server import CHANNEL, http_board  # noqa: F401  (fixture)
 from test_cli import cli  # noqa: F401  (fixture)
+from test_wake_join_claude import board as live_board  # noqa: F401  (fixture)
 from test_up_owner import browser, no_agent_markers, run_cli  # noqa: F401  (fixtures)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,9 +128,117 @@ def test_a_new_chat_is_told_how_to_go_on_as_lead(board):
     assert (taken.code, handover.code) == ("lead_taken", "not_allowed")
     for error in (taken, handover):
         line = cli_errors.fix_line(error, None)
-        assert "still counts as active" in line and "Continue that chat" in line
+        assert "still counts as active" in line and "Continue that chat." in line
         assert "board join NAME --resume HANDLE --kind KIND" in line and "new channel" in line
         assert "--replace" not in line
+
+
+@pytest.fixture
+def lead_board(live_board, cli):  # noqa: F811
+    """A running board whose first channel is led by a chat, with its live wake registry."""
+    board = live_board
+    with closing(Store(board.http.database, clock=board.http.clock)) as store:
+        board.generation = _control(store)
+    board.cli = cli
+    return board
+
+
+def _tell_new_chat(lead):
+    """Return what a new chat reads when it takes the lead, plainly and as a handover."""
+    lines = {lead.cli.call(OBSERVER, "lead", "take", CHANNEL, *extra).stderr.partition(": ")[2]
+             for extra in ((), ("--replace", "--expect", f"{COORDINATOR}:{lead.generation}"))}
+    assert len(lines) == 1
+    return lines.pop()
+
+
+def _resume_lead(lead, kind):
+    handle = wake_claude_tests._session(lead.http, COORDINATOR).handle
+    return lead.cli.call(None, "join", COORDINATOR, "--resume", handle, "--kind", kind)
+
+
+def _pin_codex(lead):
+    handle = wake_claude_tests._session(lead.http, COORDINATOR).handle
+    with closing(Store(lead.http.database, clock=lead.http.clock)) as store, store._write() as now:
+        store._db.execute("UPDATE agents SET kind='codex' WHERE name=?", (COORDINATOR,))
+        store._db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,approved_by,set_at,
+               generation,generation_floor,channel,repo_id,expires_at)
+               SELECT ?,'codex_queue',?,'verified',?,?,?,1,1,channel,repo_id,? FROM channels WHERE channel=?""",
+            (COORDINATOR, str(UUID(int=7)), handle, COORDINATOR, now, now + 7200, CHANNEL),
+        )
+
+
+def test_without_wake_the_named_resume_makes_the_new_chat_the_lead(lead_board):
+    line = _tell_new_chat(lead_board)
+    assert "Fix: Continue that chat." in line and "board join NAME --resume HANDLE --kind KIND" in line
+
+    resumed = _resume_lead(lead_board, "claude")
+
+    assert resumed.returncode == 0, resumed.stderr
+    selector = resumed.stdout.strip().removeprefix("board --as ").split()[0]
+    taken = lead_board.cli.call(None, "--as", selector, "lead", "take", CHANNEL)
+    assert taken.returncode == 0 and COORDINATOR in taken.stdout
+
+
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_with_wake_only_the_earlier_chat_is_named_and_it_still_leads(lead_board, kind):
+    if kind == "claude":
+        wake_claude_tests._connect(lead_board, COORDINATOR)
+    else:
+        _pin_codex(lead_board)
+    line = _tell_new_chat(lead_board)
+    assert "Fix: Continue that chat." in line and "new channel" in line and "--resume" not in line
+
+    refused = _resume_lead(lead_board, kind)
+
+    assert refused.returncode == 2 and "identity_conflict: pinned" in refused.stderr
+    lead_board.cli.ok(COORDINATOR, "lead", "take", CHANNEL)
+
+
+def test_a_lapsed_connector_names_the_resume_again(lead_board):
+    wake_claude_tests._connect(lead_board, COORDINATOR)
+    assert "--resume" not in _tell_new_chat(lead_board)
+    lead_board.lease_clock.now += 3600
+    assert "--resume" in _tell_new_chat(lead_board)
+    assert _resume_lead(lead_board, "claude").returncode == 0
+
+
+@pytest.mark.parametrize("place", ["nowhere", "here", "worktree"])
+def test_the_guide_brings_the_working_branch_up_to_date(tmp_path, place):
+    repo, other = tmp_path / "repo", tmp_path / "other"
+
+    def git(*args, cwd=repo, ok=True):
+        result = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                                cwd=cwd, capture_output=True, text=True, timeout=10)
+        assert (result.returncode == 0) is ok, result.stderr
+        return result.stdout
+
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    git("branch", "demo-work")
+    git("commit", "-q", "--allow-empty", "-m", "two")
+    git("fetch", ".", "main:demo-work")
+    git("switch", "demo-work")
+    git("commit", "-q", "--allow-empty", "-m", "own")
+    git("switch", "main")
+    git("commit", "-q", "--allow-empty", "-m", "three")
+    checkout = repo
+    if place == "here":
+        git("switch", "demo-work")
+    elif place == "worktree":
+        git("worktree", "add", "-q", str(other), "demo-work")
+        git("switch", "demo-work", ok=False)
+        checkout = next(Path(line.split()[0]) for line in git("worktree", "list").splitlines() if "[demo-work]" in line)
+        assert checkout.name == "other"
+    git("fetch", ".", "main:demo-work", ok=False)
+    if place == "nowhere":
+        assert "[demo-work]" not in git("worktree", "list")
+        git("switch", "demo-work")
+    git("merge", "--no-edit", "main", cwd=checkout)
+    git("merge-base", "--is-ancestor", "main", "demo-work")
+    guide = (ROOT / "docs/guide.md").read_text()
+    assert "run `git worktree list`" in guide and "run `git merge main` in that folder" in guide
 
 
 def test_a_replaceable_lead_keeps_the_handover_hint(board):
@@ -173,6 +285,8 @@ def test_the_readme_covers_the_steps_after_the_first_task():
     assert "If Codex answers `sandbox_denied`" in text and "run `board up` again" in text
     start = text[text.index("Start in Terminal.app"):text.index("**Open the board.**")]
     assert "You also need Claude Code and Codex, installed and signed in." in start
+    assert "git switch demo-work" not in text and "docs/guide.md#after-you-merge" in text
+    assert "docs/guide.md#continue-on-the-next-day" in text and "## Continue on the next day" in (ROOT / "docs/guide.md").read_text()
     assert "docs/guide.md#close-a-task-with-one-tool" in start
     assert "No matching distribution found" in start and "pipx install --python python3.13 agent-board-cli" in start
     assert "git fetch . main:demo-work" in (ROOT / "docs/guide.md").read_text()
