@@ -251,6 +251,11 @@ describe("rows", () => {
     expect(none!.querySelector(".at-commit")?.textContent).toBe("");
   });
 
+  it("calls the builder and the reviewer agents, not people", () => {
+    const { container } = setup();
+    expect([...container.querySelectorAll(".at-head > span")].map((cell) => cell.textContent)).toEqual(["", "Task", "State", "Agents", "Commit"]);
+  });
+
   it("gives the age its full time", () => {
     setup();
     const time = rowLinks()[0]!.querySelector("time");

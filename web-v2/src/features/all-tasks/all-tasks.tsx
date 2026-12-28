@@ -257,7 +257,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
           <span aria-hidden="true" />
           <span aria-hidden="true" className="at-head-task">Task</span>
           <span aria-hidden="true">State</span>
-          <span aria-hidden="true">People</span>
+          <span aria-hidden="true">Agents</span>
           <span aria-hidden="true">Commit</span>
           <SortControl value={query.sort} onChange={(sort) => onQueryChange({ ...query, sort, q: search.current?.take() ?? query.q }, "push")} />
         </div>

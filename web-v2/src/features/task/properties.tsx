@@ -81,8 +81,8 @@ function People({ detail }: { detail: TaskDetail & WithActivity }): ReactElement
   ].filter((person): person is { role: string; name: string } => person.name !== null);
   if (people.length === 0) return null;
   return (
-    <section className="task-prop" aria-label="People">
-      <h4>People</h4>
+    <section className="task-prop" aria-label="Agents">
+      <h4>Agents</h4>
       <ul>
         {people.map((person) => (
           <PersonRow key={person.role} name={person.name} role={person.role} live={personActivity(detail.activity, person.name)} />
@@ -164,7 +164,7 @@ function Files({ taskId, files, onOpenFile }: Pick<PropertiesProps, "taskId" | "
 }
 
 /**
- * The properties rail, at 1280 px and wider. Only facts with a real source: the people from the task
+ * The properties rail, at 1280 px and wider. Only facts with a real source: the agents from the task
  * detail, the reviewed commit, the pull request and the files in the loaded history. Branch names and
  * diff counts are not served, so they are not shown.
  */
