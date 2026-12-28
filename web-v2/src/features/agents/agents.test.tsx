@@ -206,7 +206,7 @@ it("says how to renew a wake that ran out; the step differs by tool", () => {
   const row = (name: string) => within(screen.getByText(name).closest("li") as HTMLElement);
   expect(row("old-codex").getByRole("tooltip").textContent).toBe("Ask this agent to turn wake on again, and approve it if asked.");
   expect(row("old-claude").getByRole("tooltip").textContent)
-    .toBe("Run board wake channel-setup again for this agent, then relaunch, turn wake on again and approve it.");
+    .toBe("Ask this agent to run board wake channel-setup. Start it again with the line it prints, have it turn wake on, then approve it.");
 });
 
 const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "agents.css"), "utf8");

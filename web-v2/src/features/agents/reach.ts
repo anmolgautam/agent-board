@@ -32,14 +32,14 @@ const UNAVAILABLE: Record<NonNullable<PresenceWake["unavailable_reason"]>, Why> 
   },
   channel_disconnected: { reason: "disconnected", help: "In Claude Code, open /mcp and reconnect agent-board." },
   unsupported_tool: { reason: "this tool cannot be woken", help: "Ask it to listen for work in its own window." },
-  codex_unavailable: { reason: "Codex wake is off on this machine", help: "Run board wake show to see why." },
+  codex_unavailable: { reason: "Codex wake is off on this machine", help: "Ask this agent to run board wake show and tell you why." },
 };
 
 function ranOut(agent: PresenceItem): Why {
   return {
     reason: "wake ran out",
     help: agent.kind === "claude"
-      ? "Run board wake channel-setup again for this agent, then relaunch, turn wake on again and approve it."
+      ? "Ask this agent to run board wake channel-setup. Start it again with the line it prints, have it turn wake on, then approve it."
       : AGAIN,
   };
 }
