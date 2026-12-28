@@ -15,26 +15,21 @@ interface Base {
 
 export type SystemEventType =
   | "claim"
-  | "claim.lost"
   | "claim.reclaimed"
   | "coordinator.replaced"
   | "lead.replaced"
   | "pickup"
-  | "pickup.nudge"
-  | "state.stale"
   | "takeover"
   | "task.parked"
   | "task.promoted"
   | "team.replaced"
   | "claim.released"
-  | "task.move"
   | "task.own"
   | "doc.create"
   | "doc.update"
   | "doc.restore"
   | "doc.comment"
   | "doc.resolve"
-  | "doc.review.request"
   | "doc.review.verdict"
   | "unknown";
 
@@ -58,6 +53,10 @@ export type PublicEvent =
   | components["schemas"]["ReviewAcceptEvent"]
   | components["schemas"]["TaskGrantEvent"]
   | components["schemas"]["TeamMemberEvent"]
+  | components["schemas"]["NudgeEvent"]
+  | components["schemas"]["ClaimEndEvent"]
+  | components["schemas"]["TaskMoveEvent"]
+  | components["schemas"]["DocReviewRequestEvent"]
   | (Base & { type: "task.done"; payload: { merged_commit: string | null; reason?: string } })
   | (Base & { type: SystemEventType; payload: Record<string, never> });
 

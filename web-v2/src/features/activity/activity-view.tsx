@@ -79,17 +79,18 @@ interface EventRowProps {
 function EventRow({ event, now, discussion }: EventRowProps): ReactElement {
   const line = eventLine(event, { discussion });
   const timestamp = activityTimestamp(event.created_at, now);
-  const verb = event.author === null ? line.verb.charAt(0).toUpperCase() + line.verb.slice(1) : line.verb;
+  const agent = event.author ?? line.about ?? null;
+  const verb = agent === null ? line.verb.charAt(0).toUpperCase() + line.verb.slice(1) : line.verb;
   return (
     <li className="a-ev" data-anchor={event.id} tabIndex={-1}>
-      {event.author === null ? (
+      {agent === null ? (
         <span className="av a-av a-av-sys" aria-hidden="true"><ActivityIcon name="board" /></span>
       ) : (
-        <Avatar name={event.author} className="a-av" />
+        <Avatar name={agent} className="a-av" />
       )}
       <span className="a-line">
-        {event.author === null ? null : <><b>{event.author}</b> </>}
-        {verb}
+        {agent === null ? null : <b>{agent}</b>}
+        {agent === null || verb.startsWith("'") ? verb : ` ${verb}`}
         {line.sha === null ? null : <> <span className="a-sha mono">{line.sha}</span></>}
       </span>
       {timestamp === null ? null : (

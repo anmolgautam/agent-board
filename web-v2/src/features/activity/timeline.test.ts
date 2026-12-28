@@ -234,6 +234,28 @@ describe("eventLine", () => {
     expect(room("doc.review.verdict")).toBe("reviewed a document");
   });
 
+  it("names the agent an event without an author is about", () => {
+    expect(line("pickup.nudge", { target: "claude-builder-30" })).toMatchObject({ about: "claude-builder-30", verb: "was reminded to pick it up" });
+    expect(line("state.stale", { agent: "claude-docs" })).toMatchObject({ about: "claude-docs", verb: "'s claim expired" });
+    expect(line("claim.lost", { agent: "claude-docs" })).toMatchObject({ about: "claude-docs", verb: "lost the claim" });
+    expect(line("claim.lost", { replacement_agent: "codex-builder" })).toMatchObject({ about: "codex-builder", verb: "took over the claim" });
+  });
+
+  it("says who the task or the review goes to", () => {
+    expect(line("task.move", { builder: "codex-builder" }).verb).toBe("handed the task over to codex-builder");
+    expect(line("doc.review.request", { reviewer: "grok-4" }, null).verb).toBe("asked grok-4 for a review of a document");
+  });
+
+  it("still makes a sentence when the event holds no name", () => {
+    for (const [type, verb] of [
+      ["pickup.nudge", "still waits for someone to pick it up"], ["state.stale", "claim expired"], ["claim.lost", "the claim was lost"],
+    ] as const) {
+      const given = line(type, { target: null, agent: null });
+      expect(given.verb).toBe(verb);
+      expect(given.about ?? null).toBeNull();
+    }
+  });
+
   it("treats a malformed payload as empty rather than throwing", () => {
     expect(line("post", {})).toEqual({ verb: "posted", sha: null, text: null });
     expect(line("verdict", { result: "pass" })).toMatchObject({ verb: "passed review", sha: null });

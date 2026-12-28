@@ -499,10 +499,10 @@ def test_rest_doc_comment_names_its_kind_without_invalid_payload_fallback(http_b
     assert "event_payload_invalid" not in caplog.text
 
 
-def test_rest_task_move_names_its_kind_with_an_empty_payload(http_board, caplog):
+def test_rest_task_move_names_its_kind_and_the_new_builder(http_board, caplog):
     from conftest import COORDINATOR
     from helpers_server import CHANNEL
-    from agent_board.web_api.tasks import EventPage, SystemEvent
+    from agent_board.web_api.tasks import EventPage, TaskMoveEvent
 
     item = http_board.create()
     http_board.ok("POST", "/team/create", as_agent=COORDINATOR, body={"team": "destination", "channel": CHANNEL})
@@ -520,5 +520,5 @@ def test_rest_task_move_names_its_kind_with_an_empty_payload(http_board, caplog)
     response = http_board.call("GET", "/api/v1/activity", headers=http_board.owner_headers())
     assert response.status == 200
     (entry,) = (e for e in EventPage.model_validate(response.data).items if e.id == event["id"])
-    assert isinstance(entry, SystemEvent) and entry.type == "task.move" and entry.payload.model_dump() == {}
+    assert isinstance(entry, TaskMoveEvent) and entry.type == "task.move" and set(entry.payload.model_dump()) == {"builder"}
     assert "event_payload_invalid" not in caplog.text

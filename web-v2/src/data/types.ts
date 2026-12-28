@@ -77,7 +77,7 @@ interface ActivityTaskContext {
 }
 
 export interface EventPage {
-  items: Array<(TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | SystemEvent) & ActivityTaskContext>;
+  items: Array<(TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["NudgeEvent"] | components["schemas"]["ClaimEndEvent"] | components["schemas"]["TaskMoveEvent"] | components["schemas"]["DocReviewRequestEvent"] | SystemEvent) & ActivityTaskContext>;
   next_cursor: string | null;
 }
 
@@ -232,7 +232,7 @@ export interface SystemEvent {
   id: string;
   payload: PublicPayload;
   task_id: string | null;
-  type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown" | "claim.released" | "task.move" | "task.own" | "doc.create" | "doc.update" | "doc.restore" | "doc.comment" | "doc.resolve" | "doc.review.request" | "doc.review.verdict";
+  type: "claim" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown" | "claim.released" | "task.own" | "doc.create" | "doc.update" | "doc.restore" | "doc.comment" | "doc.resolve" | "doc.review.verdict";
 }
 
 export interface TaskAssignEvent {

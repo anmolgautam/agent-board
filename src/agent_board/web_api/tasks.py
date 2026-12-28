@@ -186,6 +186,31 @@ class TeamMemberPayload(PublicPayload):
     released: str | None
 
 
+class NudgePayload(PublicPayload):
+    """The agent reminded to pick up work, or null when nobody holds the role."""
+
+    target: str | None
+
+
+class ClaimEndPayload(PublicPayload):
+    """The agent whose claim ended, or the agent that took it over. Old events may name neither."""
+
+    agent: str | None
+    replacement_agent: str | None
+
+
+class TaskMovePayload(PublicPayload):
+    """The builder the task went to, when one was named."""
+
+    builder: str | None
+
+
+class DocReviewRequestPayload(PublicPayload):
+    """The agent asked to review a document."""
+
+    reviewer: str | None
+
+
 class TaskDonePayload(PublicPayload):
     """Merge commit, or null when the lead closed without a merge."""
 
@@ -324,11 +349,38 @@ class TaskDoneEvent(EventFields):
     payload: TaskDonePayload
 
 
+class NudgeEvent(EventFields):
+    """The board reminded an agent to pick up work."""
+
+    type: Literal["pickup.nudge"]
+    payload: NudgePayload
+
+
+class ClaimEndEvent(EventFields):
+    """A claim that ran out or went to another agent."""
+
+    type: Literal["claim.lost", "state.stale"]
+    payload: ClaimEndPayload
+
+
+class TaskMoveEvent(EventFields):
+    """A task handed over to another team or builder."""
+
+    type: Literal["task.move"]
+    payload: TaskMovePayload
+
+
+class DocReviewRequestEvent(EventFields):
+    """A document sent to a reviewer."""
+
+    type: Literal["doc.review.request"]
+    payload: DocReviewRequestPayload
+
+
 SystemKind = Literal[
-    "claim", "claim.lost", "claim.reclaimed", "coordinator.replaced", "lead.replaced",
-    "pickup", "pickup.nudge", "state.stale", "takeover", "task.parked", "task.promoted", "team.replaced", "unknown",
-    "claim.released", "task.move", "task.own", "doc.create", "doc.update", "doc.restore", "doc.comment",
-    "doc.resolve", "doc.review.request", "doc.review.verdict",
+    "claim", "claim.reclaimed", "coordinator.replaced", "lead.replaced", "pickup", "takeover", "task.parked",
+    "task.promoted", "team.replaced", "unknown", "claim.released", "task.own", "doc.create", "doc.update",
+    "doc.restore", "doc.comment", "doc.resolve", "doc.review.verdict",
 ]
 # Agents taking turns on one shared test run. It says nothing to the owner, so the activity read leaves these kinds
 # out. Name every kind here one by one: a kind nobody named stays visible.
@@ -345,7 +397,8 @@ class SystemEvent(EventFields):
 type EventItem = Annotated[
     TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent
     | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | PullRequestOpenedEvent | TaskDoneEvent
-    | ReviewPoolEvent | ReviewAcceptEvent | TaskGrantEvent | TeamMemberEvent | SystemEvent,
+    | ReviewPoolEvent | ReviewAcceptEvent | TaskGrantEvent | TeamMemberEvent | NudgeEvent | ClaimEndEvent
+    | TaskMoveEvent | DocReviewRequestEvent | SystemEvent,
     Field(discriminator="type"),
 ]
 
@@ -448,6 +501,11 @@ _EVENT_MODELS: dict[str, type[EventItem]] = {
     "review.accept": ReviewAcceptEvent,
     "task.grant": TaskGrantEvent,
     "team.member": TeamMemberEvent,
+    "pickup.nudge": NudgeEvent,
+    "claim.lost": ClaimEndEvent,
+    "state.stale": ClaimEndEvent,
+    "task.move": TaskMoveEvent,
+    "doc.review.request": DocReviewRequestEvent,
 }
 _PUBLIC_EVENT_TYPES = {stored_event_type(name): name for name in ("state.stale", "takeover")}
 _SqlValue = str | int | float
@@ -458,7 +516,7 @@ def _payload_projection() -> str:
     for name, event in _EVENT_MODELS.items():
         payload = cast(type[PublicPayload], event.model_fields["payload"].annotation)
         fields = ", ".join(f"'{key}', json_extract(e.data, '$.{key}')" for key in payload.model_fields)
-        variants.append(f"WHEN '{name}' THEN json_object({fields})")
+        variants.append(f"WHEN '{stored_event_type(name)}' THEN json_object({fields})")
     return "CASE WHEN json_valid(e.data) THEN CASE e.type " + " ".join(variants) + " ELSE '{}' END ELSE '{}' END"
 
 
@@ -534,8 +592,8 @@ def _task_fields(row: sqlite3.Row, *, title_limit: int | None = None) -> TaskSum
 
 def _event_fields(row: sqlite3.Row, *, board: str, task: bool) -> EventItem:
     kind: str = row["type"]
-    model = _EVENT_MODELS.get(kind, SystemEvent)
     public_kind = _PUBLIC_EVENT_TYPES.get(kind, kind)
+    model = _EVENT_MODELS.get(public_kind, SystemEvent)
     if model is SystemEvent and public_kind not in get_args(SystemKind):
         public_kind = "unknown"
     fields = {

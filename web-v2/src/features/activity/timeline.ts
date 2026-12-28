@@ -18,8 +18,10 @@ export interface ActivityGroup {
   events: PublicEvent[];
 }
 
-/** One event as words: `<author> <verb> <sha>`, and the message text a snippet shows. */
+/** One event as words: `<agent> <verb> <sha>`, and the message text a snippet shows. */
 export interface EventLine {
+  /** The agent an event without an author is about, such as the one who was reminded. */
+  about?: string;
   verb: string;
   sha: string | null;
   text: string | null;
@@ -124,11 +126,8 @@ const short = (sha: string | null): string | null => (sha === null ? null : sha.
 
 const SYSTEM_VERBS: Readonly<Record<string, string>> = {
   claim: "claimed it",
-  "claim.lost": "lost the claim",
   "claim.reclaimed": "reclaimed it",
   pickup: "picked it up",
-  "pickup.nudge": "was nudged to pick it up",
-  "state.stale": "claim expired",
   takeover: "took it over",
   "coordinator.replaced": "replaced the coordinator",
   "lead.replaced": "replaced the lead",
@@ -141,14 +140,12 @@ const SYSTEM_VERBS: Readonly<Record<string, string>> = {
   "review.pool": "set the review pool",
   "review.accept": "accepted the review",
   "claim.released": "gave the claim back",
-  "task.move": "handed the task over",
   "task.own": "added a file to the task",
   "doc.create": "wrote a document",
   "doc.update": "changed a document",
   "doc.restore": "brought back an older version of a document",
   "doc.comment": "commented on a document",
   "doc.resolve": "settled a comment on a document",
-  "doc.review.request": "asked for a review of a document",
   "doc.review.verdict": "reviewed a document",
 };
 
@@ -165,6 +162,11 @@ const MESSAGE_VERBS: Readonly<Record<string, readonly [verb: string, field: stri
 /** A verb ending in "on" drops it when the commit is missing: "passed review", not "passed review on". */
 function shaLine(verb: string, sha: string | null, text: string | null = null): EventLine {
   return { verb: sha === null ? verb.replace(/ on$/, "") : verb, sha, text };
+}
+
+/** A line for an event the board wrote itself: it names the agent when the event holds one. */
+function about(name: string | null, verb: string, unnamed: string): EventLine {
+  return name === null ? { verb: unnamed, sha: null, text: null } : { about: name, verb, sha: null, text: null };
 }
 
 const DISCUSSION_VERBS: Readonly<Record<string, string>> = { post: "replied", "task.create": "opened the discussion" };
@@ -194,6 +196,22 @@ export function eventLine(event: PublicEvent, { discussion = false }: { discussi
       return shaLine("asked for review on", short(field(payload, "commit")));
     case "pr.opened":
       return shaLine("opened a PR on", short(field(payload, "head")));
+    case "pickup.nudge":
+      return about(field(payload, "target"), "was reminded to pick it up", "still waits for someone to pick it up");
+    case "state.stale":
+      return about(field(payload, "agent"), "'s claim expired", "claim expired");
+    case "claim.lost": {
+      const next = field(payload, "replacement_agent");
+      return next === null ? about(field(payload, "agent"), "lost the claim", "the claim was lost") : about(next, "took over the claim", "");
+    }
+    case "task.move": {
+      const builder = field(payload, "builder");
+      return { verb: builder === null ? "handed the task over" : `handed the task over to ${builder}`, sha: null, text: null };
+    }
+    case "doc.review.request": {
+      const reviewer = field(payload, "reviewer");
+      return { verb: `asked ${reviewer === null ? "" : `${reviewer} `}for a review of a document`, sha: null, text: null };
+    }
     default:
       return { verb: SYSTEM_VERBS[type] ?? (event.task_id === null ? "updated the board" : "updated the task"), sha: null, text: null };
   }

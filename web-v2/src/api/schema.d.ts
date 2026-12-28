@@ -487,6 +487,53 @@ export interface components {
             reason: string;
         };
         /**
+         * ClaimEndEvent
+         * @description A claim that ran out or went to another agent.
+         */
+        ClaimEndEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
+            payload: components["schemas"]["ClaimEndPayload"];
+            /** Task Group */
+            task_group?: string | null;
+            /** Task Id */
+            task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "claim.lost" | "state.stale";
+        };
+        /**
+         * ClaimEndPayload
+         * @description The agent whose claim ended, or the agent that took it over. Old events may name neither.
+         */
+        ClaimEndPayload: {
+            /** Agent */
+            agent: string | null;
+            /** Replacement Agent */
+            replacement_agent: string | null;
+        };
+        /**
          * Code
          * @description The language and contents of a fenced code block.
          */
@@ -727,6 +774,51 @@ export interface components {
             next_cursor: string | null;
         };
         /**
+         * DocReviewRequestEvent
+         * @description A document sent to a reviewer.
+         */
+        DocReviewRequestEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
+            payload: components["schemas"]["DocReviewRequestPayload"];
+            /** Task Group */
+            task_group?: string | null;
+            /** Task Id */
+            task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "doc.review.request";
+        };
+        /**
+         * DocReviewRequestPayload
+         * @description The agent asked to review a document.
+         */
+        DocReviewRequestPayload: {
+            /** Reviewer */
+            reviewer: string | null;
+        };
+        /**
          * DocSummary
          * @description Current document metadata without its body.
          */
@@ -884,7 +976,7 @@ export interface components {
             /** Media Type */
             media_type: string;
         };
-        EventItem: components["schemas"]["TextEvent"] | components["schemas"]["ReviewRequestEvent"] | components["schemas"]["VerdictEvent"] | components["schemas"]["QuestionAskEvent"] | components["schemas"]["QuestionAnswerEvent"] | components["schemas"]["DecisionAskEvent"] | components["schemas"]["DecisionAnswerEvent"] | components["schemas"]["TaskAssignEvent"] | components["schemas"]["TaskCancelEvent"] | components["schemas"]["PullRequestOpenedEvent"] | components["schemas"]["TaskDoneEvent"] | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["SystemEvent"];
+        EventItem: components["schemas"]["TextEvent"] | components["schemas"]["ReviewRequestEvent"] | components["schemas"]["VerdictEvent"] | components["schemas"]["QuestionAskEvent"] | components["schemas"]["QuestionAnswerEvent"] | components["schemas"]["DecisionAskEvent"] | components["schemas"]["DecisionAnswerEvent"] | components["schemas"]["TaskAssignEvent"] | components["schemas"]["TaskCancelEvent"] | components["schemas"]["PullRequestOpenedEvent"] | components["schemas"]["TaskDoneEvent"] | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["NudgeEvent"] | components["schemas"]["ClaimEndEvent"] | components["schemas"]["TaskMoveEvent"] | components["schemas"]["DocReviewRequestEvent"] | components["schemas"]["SystemEvent"];
         /**
          * EventPage
          * @description A full-item page of visible public events.
@@ -1100,6 +1192,51 @@ export interface components {
              * @enum {string}
              */
             reason: "action" | "inbox_backlog";
+        };
+        /**
+         * NudgeEvent
+         * @description The board reminded an agent to pick up work.
+         */
+        NudgeEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
+            payload: components["schemas"]["NudgePayload"];
+            /** Task Group */
+            task_group?: string | null;
+            /** Task Id */
+            task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "pickup.nudge";
+        };
+        /**
+         * NudgePayload
+         * @description The agent reminded to pick up work, or null when nobody holds the role.
+         */
+        NudgePayload: {
+            /** Target */
+            target: string | null;
         };
         /**
          * OpenDecision
@@ -1756,7 +1893,7 @@ export interface components {
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            type: "claim" | "claim.lost" | "claim.reclaimed" | "claim.released" | "coordinator.replaced" | "doc.comment" | "doc.create" | "doc.resolve" | "doc.restore" | "doc.review.request" | "doc.review.verdict" | "doc.update" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.move" | "task.own" | "task.parked" | "task.promoted" | "team.replaced" | "unknown";
+            type: "claim" | "claim.reclaimed" | "claim.released" | "coordinator.replaced" | "doc.comment" | "doc.create" | "doc.resolve" | "doc.restore" | "doc.review.verdict" | "doc.update" | "lead.replaced" | "pickup" | "takeover" | "task.own" | "task.parked" | "task.promoted" | "team.replaced" | "unknown";
         };
         /**
          * Table
@@ -2017,6 +2154,51 @@ export interface components {
              * @enum {string}
              */
             type: "task.grant";
+        };
+        /**
+         * TaskMoveEvent
+         * @description A task handed over to another team or builder.
+         */
+        TaskMoveEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
+            payload: components["schemas"]["TaskMovePayload"];
+            /** Task Group */
+            task_group?: string | null;
+            /** Task Id */
+            task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "task.move";
+        };
+        /**
+         * TaskMovePayload
+         * @description The builder the task went to, when one was named.
+         */
+        TaskMovePayload: {
+            /** Builder */
+            builder: string | null;
         };
         /**
          * TaskPage

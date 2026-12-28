@@ -25,6 +25,27 @@ function view(extra: Partial<ActivityTimelineProps> = {}) {
 /** The first (newest) group with this title: a task can have multiple runs. */
 const group = (title: string) => screen.getAllByRole("link", { name: title })[0]?.closest("article") as HTMLElement;
 
+describe("an event the board wrote itself", () => {
+  const row = (event: PublicEvent) => {
+    view({ events: [event] });
+    return document.querySelector(".a-ev") as HTMLElement;
+  };
+
+  it("names the agent it is about and shows that agent's mark", () => {
+    const nudge = row(ev("pickup.nudge", "T1", at(12, 0), { target: "claude-builder-30" }, null));
+    expect(nudge.querySelector(".a-line")?.textContent).toBe("claude-builder-30 was reminded to pick it up");
+    expect(nudge.querySelector(".av")?.textContent).toBe("C30");
+    cleanup();
+    expect(row(ev("state.stale", "T1", at(12, 0), { agent: "claude-docs" }, null)).querySelector(".a-line")?.textContent).toBe("claude-docs's claim expired");
+  });
+
+  it("shows the board's mark and a whole sentence when no agent is known", () => {
+    const nudge = row(ev("pickup.nudge", "T1", at(12, 0), { target: null }, null));
+    expect(nudge.querySelector(".a-line")?.textContent).toBe("Still waits for someone to pick it up");
+    expect(nudge.querySelector(".a-av-sys")).toBeTruthy();
+  });
+});
+
 describe("continuous activity", () => {
   it("keeps one task run together across midnight and shows local timestamps on each update", async () => {
     const recent = ev("post", "T1", at(0, 7), { text: "New post" });
