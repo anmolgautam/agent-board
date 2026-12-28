@@ -10,7 +10,7 @@ from time import monotonic
 
 from . import store_pr, store_repo, store_review
 from .store_repo import Repository
-from . import store_actions, store_attachments, store_wake_dispatch
+from . import store_ack, store_actions, store_attachments, store_wake_dispatch
 from .attachment_files import BlobFiles
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
@@ -654,17 +654,19 @@ class Store(ClaimStore):
 
     def ack_counts(self, actor: str, event_ids: Sequence[str]) -> tuple[int, int]:
         """Count newly acknowledged and absent distinct IDs. Already acknowledged IDs count toward neither."""
+        report = self.ack_report(actor, event_ids)
+        return report.acked, report.absent
+
+    def ack_report(self, actor: str, event_ids: Sequence[str]) -> store_ack.AckReport:
+        """Acknowledge entries and name the helpers whose open requests stay on the caller's list."""
         _check_sequence(event_ids)
         numbers = {_id_number(event_id, "e-") for event_id in event_ids}
-        condition = " WHERE agent=? AND event_id IN (SELECT value FROM json_each(?))"
-        args = (actor, json.dumps(list(numbers)))
         with self._write() as now:
             self._agent(actor)
-            matched = self._db.execute("SELECT count(*) FROM inbox" + condition, args).fetchone()[0]
-            count = self._db.execute("UPDATE inbox SET acked_at=?" + condition + " AND acked_at IS NULL", (now, *args)).rowcount
-            if count and self._wake_schema:
+            report = store_ack.acknowledge(self._db, actor, numbers, now, wake=self._wake_schema)
+            if report.acked and self._wake_schema:
                 store_actions.ack_progress(self._db, actor, now)
-            return count, len(numbers) - matched
+            return report
 
     def ack_all(
         self, actor: str, *, event_types: Sequence[str] | None = None, task_id: str | None = None,
@@ -673,6 +675,8 @@ class Store(ClaimStore):
         clause, args = self._inbox_filter(event_types, task_id)
         with self._write() as now:
             self._agent(actor)
+            if self._wake_schema:
+                store_ack.add_missing_results(self._db, actor, clause, args)
             newest = self._db.execute("SELECT max(event_id) FROM inbox WHERE agent=? AND acked_at IS NULL", (actor,)).fetchone()[0]
             count = self._db.execute(
                 "UPDATE inbox SET acked_at=? WHERE agent=? AND acked_at IS NULL AND event_id<=?" + clause,

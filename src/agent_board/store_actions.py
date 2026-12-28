@@ -15,6 +15,7 @@ from .store_common import MAX_PAGE_SIZE, _id_number, _limit
 from . import store_wake_recovery
 from .store_pickup_read import TOP_PARENT_SQL, _RESOLVE_TARGETS, top_parent
 from .store_records import Event
+from .states import CLOSED_STATES
 
 if TYPE_CHECKING:
     from .store import Store
@@ -266,6 +267,9 @@ _DIRECTED_NOTICES = f"""
         WHERE child.name=json_extract(e.data,'$.target') AND child.joined_by=:actor)
 """
 
+# A result (an answer or a verdict) leaves the parent's list when the parent acknowledges its own copy
+# or the task closes. A request leaves only when the helper is done with it or it is reassigned.
+_CLOSED = "('" + "','".join(CLOSED_STATES) + "')"
 _PARENT_DUTIES = f"""
 parent_helpers AS MATERIALIZED (
     SELECT candidate.agent,w.channel FROM wake_targets w
@@ -309,12 +313,15 @@ parent_candidates(id, helper, channel) AS (
     CROSS JOIN threads th ON th.id=e.thread_id AND th.channel=h.channel
     CROSS JOIN questions q ON q.id=CAST(substr(json_extract(e.data,'$.question_id'),3) AS INTEGER)
                           AND q.thread_id=th.id AND q.answer_event_id=e.id AND q.asker=h.agent
-    WHERE e.author IS NOT h.agent {{event_filter}}
+    LEFT JOIN tasks t ON t.id=th.id
+    WHERE e.author IS NOT h.agent AND (t.state IS NULL OR t.state NOT IN {_CLOSED}) {{event_filter}}
 ),
 parent_duties AS (
     SELECT c.id,c.helper FROM parent_candidates c JOIN parent_helpers h ON h.agent=c.helper AND h.channel=c.channel
     CROSS JOIN events e ON e.id=c.id
     WHERE e.author IS NOT :actor AND e.type NOT IN ('post','pickup.nudge')
+      AND NOT (e.type IN ('question.answer','verdict') AND EXISTS (
+          SELECT 1 FROM inbox own WHERE own.agent=:actor AND own.event_id=e.id AND own.acked_at IS NOT NULL))
 )
 """
 
@@ -380,6 +387,7 @@ _COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after") + ")"
 _WAKE_RANGE = _pending_query("BETWEEN :first AND :through", directed=True, wake=True)
 _WAKE_COUNT = "SELECT count(*) FROM (" + _WAKE_RANGE + ")"
 _WAKE_PAGE = _pending_query("> :after", directed=True, wake=True)
+_WAKE_LISTED = _pending_query("IN (SELECT value FROM json_each(:ids))", directed=True, wake=True)
 _WAKE_LATEST = "SELECT max(id) FROM (" + _pending_query("> :after", directed=True, wake=True, newest=True) + ")"
 _PARENT_PAGE_META = (
     "WITH " + ",\n".join((_VISIBLE, _WAKE_REVIEW_ITEMS,
@@ -401,6 +409,11 @@ _PARENT_PAGE_META = (
     SELECT id,helper,unavailable,max(0,total-:helper_limit) AS more
     FROM ranked WHERE position<=:helper_limit ORDER BY id,position
     """
+)
+_PARENT_IDS = (
+    "WITH " + ",\n".join((_VISIBLE, _WAKE_REVIEW_ITEMS, _PICKUPS.format(order="ASC", pickup_filter=""),
+                         _PARENT_DUTIES.format(top_parent=_PARENT_TOP, event_filter="", question_filter="", wake_review_filter="")))
+    + " SELECT DISTINCT id FROM parent_duties"
 )
 _DIRECTED_PENDING = _pending_query(directed=True)
 _DIRECTED_REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))", directed=True)
@@ -521,6 +534,13 @@ def wake_duty_ids(
     return [row[0] for row in db.execute(_WAKE_PAGE, params)]
 
 
+def own_wake_duties(db: sqlite3.Connection, actor: str, channel: str, event_ids: Sequence[int]) -> set[int]:
+    """Pick the listed events the actor owes itself, leaving out those listed only for its helpers."""
+    params = {"actor": actor, "channels": json.dumps([channel]), "size": len(event_ids), "ids": json.dumps(list(event_ids)),
+              "include_answered": 0, "include_parent_duties": 0}
+    return {row[0] for row in db.execute(_WAKE_LISTED, params)}
+
+
 def wake_duty_latest(db: sqlite3.Connection, actor: str, channel: str, *, after: int) -> int | None:
     """Return the newest current wake duty above the mark in one projection query."""
     params = {"actor": actor, "channels": json.dumps([channel]), "size": 1, "include_answered": 0,
@@ -559,6 +579,18 @@ def wake_parent_duties(
         summary = labels.setdefault(row["id"], {"helper_duties": [], "helper_duties_more": row["more"]})
         summary["helper_duties"].append({"agent": row["helper"], "helper_unavailable": bool(row["unavailable"])})
     return labels
+
+
+def parent_duty_ids(db: sqlite3.Connection, actor: str, channel: str) -> set[int]:
+    """Return every helper duty currently on a verified parent's wake list."""
+    params = {"actor": actor, "channels": json.dumps([channel]), "size": -1, "include_answered": 0, "include_parent_duties": 1}
+    return {row[0] for row in db.execute(_PARENT_IDS, params)}
+
+
+def add_receipts(db: sqlite3.Connection, actor: str, ids: Collection[int]) -> None:
+    """Add missing inbox entries for listed events, leaving each event's original recipients unchanged."""
+    if ids:
+        db.execute(_RECEIPTS, {"actor": actor, "ids": json.dumps(sorted(ids))})
 
 
 def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | None = None, limit: int = MAX_PAGE_SIZE) -> list[Event]:
@@ -695,8 +727,7 @@ def classified_page(
         events = store._events(actions + info)
         # A successor can acknowledge the current verdict without changing its original recipients.
         verdicts = [number for number, event in zip(actions, events, strict=False) if event.type == "verdict"]
-        if verdicts:
-            db.execute(_RECEIPTS, {"actor": actor, "ids": json.dumps(verdicts)})
+        add_receipts(db, actor, verdicts)
         if info:
             db.execute(_ACK, {"actor": actor, "ids": json.dumps(info), "now": now})
         entries = [Delivery(event, "action" if i < len(actions) else "info") for i, event in enumerate(events)]

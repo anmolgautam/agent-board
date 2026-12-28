@@ -390,9 +390,9 @@ def test_an_id_missing_from_the_inbox_that_is_still_pending_is_not_cleared(acker
                           "Fix: run board wait to receive it, then board ack e-110\n")
 
 
-def test_an_id_missing_from_the_inbox_and_not_pending_is_acked(acker):
+def test_an_id_missing_from_the_inbox_and_not_pending_is_never_called_acked(acker):
     status, output, _ = acker(["ack", "e-110"], acks=[{"acked": 0, "skipped": 1}], pending=[])
-    assert (status, output.out) == (0, "e-110 acked; not in your inbox\n")
+    assert (status, output.out) == (0, "e-110 not in your inbox; nothing to ack\n")
 
 
 def test_fifty_one_copies_of_one_id_are_refused_before_any_request(acker):

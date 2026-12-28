@@ -479,7 +479,7 @@ def _work(
     if len(ids) > MAX_PAGE_SIZE:
         raise TooLarge()
     reply = ctx.client.request(session, "POST", "/ack", {"event_ids": [_action_id(item, _EVENT) for item in ids]})
-    return _only(reply, "acked skipped")
+    return _only(reply, "acked skipped helper_open")
 
 
 def _dispatch(
