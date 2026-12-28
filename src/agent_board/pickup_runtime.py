@@ -24,6 +24,8 @@ from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
 from .wake_codex import ConfirmedEnqueue, DoorbellJob, HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
 
+from .wake_methods import capabilities, matching, uses_connector
+
 if TYPE_CHECKING:
     from .server import BoardService
 
@@ -33,6 +35,7 @@ _DOORBELL_TIMEOUT = store_wake_dispatch.ATTEMPT_LEASE_SECONDS - _WAKE_SETTLE_MAR
 _WAKE_MAINTENANCE_SECONDS = 30.0
 _DOORBELL_ITEM_LIMIT = 200
 _CODEX_OUTCOMES: dict[str, store_wake_dispatch.Outcome] = {"unavailable": "failed", "spawn_failed": "failed"}
+_TELLS_COORDINATOR = matching(lambda method: method.tells_coordinator)
 _LOG = logging.getLogger(__name__)
 _Reservation = store_wake.Reservation | HandshakeReservation
 
@@ -105,12 +108,13 @@ class _Doorbells:
         db = self._store._db
         missed_by = now - recovery.CODEX_RETRY_DELAYS[0]
         targets = db.execute(
-            """SELECT d.agent,d.generation,w.channel,d.newest_event_id FROM wake_targets w
-               JOIN wake_dispatch d USING(agent,generation) WHERE w.method='codex_queue'
+            f"""SELECT d.agent,d.generation,w.channel,d.newest_event_id FROM wake_targets w
+               JOIN wake_dispatch d USING(agent,generation) WHERE w.method{_TELLS_COORDINATOR}
                  AND w.state='verified' AND w.expires_at>? AND EXISTS (
                     SELECT 1 FROM wake_dispatch_attempts a WHERE a.agent=d.agent AND a.generation=d.generation
                     AND a.at<=? AND a.state IN ('sent','uncertain','needs_permission') AND a.coordinator_notice_id IS NULL)
-               ORDER BY w.agent LIMIT ?""", (now, missed_by, store_wake.MAX_ACTIVE_BINDINGS),
+               ORDER BY w.agent LIMIT ?""",  # noqa: S608 - the condition comes from the method table
+            (now, missed_by, store_wake.MAX_ACTIVE_BINDINGS),
         )
         for target in targets:
             written = len(self._store._written)
@@ -127,9 +131,9 @@ class _Doorbells:
         # Discover upcoming deadlines during maintenance, then check at the first
         # scheduler tick after the deadline even if the next maintenance is later.
         upcoming = db.execute(
-            """SELECT min(a.at) FROM wake_targets w JOIN wake_dispatch_attempts a USING(agent,generation)
-               WHERE w.method='codex_queue' AND w.state='verified' AND w.expires_at>?
-                 AND a.at>? AND a.state IN ('sent','uncertain','needs_permission') AND a.coordinator_notice_id IS NULL""",
+            f"""SELECT min(a.at) FROM wake_targets w JOIN wake_dispatch_attempts a USING(agent,generation)
+               WHERE w.method{_TELLS_COORDINATOR} AND w.state='verified' AND w.expires_at>?
+                 AND a.at>? AND a.state IN ('sent','uncertain','needs_permission') AND a.coordinator_notice_id IS NULL""",  # noqa: S608
             (now, missed_by),
         ).fetchone()[0]
         return float(upcoming) + recovery.CODEX_RETRY_DELAYS[0] if upcoming is not None else float("inf")
@@ -190,7 +194,7 @@ class _Doorbells:
                 store_wake_dispatch.begin(db, key, now, listener_live=listener_live)
                 return False
             reminder = None
-            if marks is None or target.method == "claude_channel":
+            if marks is None or capabilities(target.method).combines_reminder:
                 reminder = recovery.offer(db, key.agent, key.generation, target.channel, target.method, now)
             # One due Channel notice can cover the new forward work and advance the
             # older reminder. Keep forward priority if the bounded reminder misses it.
@@ -286,7 +290,7 @@ class _Doorbells:
         interval = store_wake.BINDING_RENEW_INTERVAL_SECONDS
         renewal_due = active["expires_at"] <= now + store_wake.BINDING_LEASE_SECONDS - interval
         reconnect_ready = active["delivery"] == "deferred" and (
-            active["method"] != "claude_channel" or (active["thread_uuid"] is not None and self._channel_connected(
+            not uses_connector(active["method"]) or (active["thread_uuid"] is not None and self._channel_connected(
                 session.name, session.handle, active["thread_uuid"],
             ))
         )
@@ -372,7 +376,8 @@ class PickupRuntime:
     ) -> store_wake_dispatch.Outcome | ConfirmedEnqueue:
         """Deliver close to the bound window and distinguish rejection from uncertain delivery."""
         target = job.binding
-        if target.method == "claude_channel":
+        ability = capabilities(target.method)
+        if ability.needs_connector:
             notice = ChannelNotice(job.attempt_id, count=count, generation=target.key.generation)
             channel_outcome = self.channels.send(target.key.agent, target.handle, target.thread, notice, timeout=timeout)
             if channel_outcome == "unavailable":
@@ -384,7 +389,7 @@ class PickupRuntime:
             if channel_outcome == "cancelled":
                 return "cancelled"
             return "uncertain"
-        if target.method != "codex_queue" or not self._wake_available:
+        if ability.own_lane or not self._wake_available:
             return "deferred"
         result = codex(target, count, timeout)
         if result.outcome == "sent" and result.native_item_id is not None:
@@ -415,7 +420,7 @@ class PickupRuntime:
         ).fetchone()
         if target is not None and target["generation"] > 0:
             return None
-        if target is not None and target["method"] == "claude_channel":
+        if target is not None and uses_connector(target["method"]):
             if not self.channel_connected(agent, target["session_handle"], target["thread_uuid"]):
                 return None
         elif not self._wake_available:
@@ -493,7 +498,7 @@ class PickupRuntime:
                 "SELECT method,session_handle,thread_uuid FROM wake_targets WHERE agent=?", (reservation.agent,),
             ).fetchone()
             available = self._wake_available
-            if binding is not None and binding["method"] == "claude_channel":
+            if binding is not None and uses_connector(binding["method"]):
                 available = self.channel_connected(reservation.agent, binding["session_handle"], binding["thread_uuid"])
             current = store_wake_delivery.handshake_is_current(self._store._db, reservation, now)
         if not available:
@@ -535,14 +540,14 @@ class PickupRuntime:
                 if thread_id is None:
                     return None
                 binding = db.execute("SELECT method,session_handle FROM wake_targets WHERE agent=?", (reservation.agent,)).fetchone()
-                if binding["method"] == "claude_channel":
+                if uses_connector(binding["method"]):
                     return _TerminalJob(binding["session_handle"], thread_id,
                                         ChannelNotice(reservation.attempt_id, nonce=reservation.nonce))
             return HandshakeJob(thread_id, reservation.nonce, config, cwd, f"{reservation.agent}@{binding['session_handle']}")
         delivery = self._begin_reminder(reservation)
         if delivery is None:
             return None
-        if delivery.method == "claude_channel":
+        if uses_connector(delivery.method):
             return _TerminalJob(delivery.session_handle, delivery.thread_id,
                                 ChannelNotice(reservation.attempt_id, event_number=delivery.event_number))
         return WakeJob(delivery.event_number, delivery.thread_id, config, cwd)

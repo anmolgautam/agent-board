@@ -11,6 +11,9 @@ from .board_policy import BoardPolicyContext, resolve_board_policy
 from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store_wake_binding import binding_status
 from .store_wake_cancel import cancel_reserved
+from .wake_methods import DEFAULT_METHOD, ROUTES, capabilities, uses_connector
+
+_LIVE_STATES = ("pending", "approved", "verified")
 
 
 def binding_generation(db: sqlite3.Connection, agent: str, channel: str, now: float) -> int | None:
@@ -64,12 +67,13 @@ def show(db: sqlite3.Connection, actor: str, agent: str) -> dict[str, str | None
         "SELECT method, thread_uuid, state, set_at FROM wake_targets WHERE agent=?", (agent,)
     ).fetchone()
     parent = _parent(db, agent)
-    if row is None or row["method"] not in ("codex_queue", "claude_channel"):
+    if row is None or row["method"] in ROUTES:
         route = _effective_route(db, agent, None if row is None else str(row["method"]), parent)
         return {
             "agent": agent, "wake": None, "thread": None, "handshake": None, "parent_route": route,
         }
-    thread = f"…{row['thread_uuid'][-4:]}" if row["method"] == "codex_queue" and row["thread_uuid"] else None
+    ability = capabilities(row["method"])
+    thread = f"…{row['thread_uuid'][-4:]}" if ability.names_chat and row["thread_uuid"] else None
     attempt = None
     if row["state"] in ("approved", "verified"):
         attempt = db.execute(
@@ -80,7 +84,7 @@ def show(db: sqlite3.Connection, actor: str, agent: str) -> dict[str, str | None
         ).fetchone()
     return {
         "agent": agent,
-        **({"method": "claude_channel"} if row["method"] == "claude_channel" else {}),
+        **({} if ability.name == DEFAULT_METHOD else {"method": ability.name}),
         "wake": str(row["state"]),
         "thread": thread,
         "handshake": None if attempt is None else str(attempt["state"]),
@@ -109,16 +113,17 @@ def parent_route(
     if not _may_route(db, actor, agent, parent, route):
         raise NotAllowed()
     row = db.execute("SELECT method, state FROM wake_targets WHERE agent=?", (agent,)).fetchone()
-    direct = row is not None and (
-        (row["method"] == "codex_queue" and row["state"] != "off")
-        or (row["method"] == "claude_channel" and row["state"] in ("pending", "approved", "verified"))
+    # A chat keeps its binding until it is turned off. A connector's binding ends with the connector.
+    names_chat = row is not None and row["method"] not in ROUTES and capabilities(row["method"]).names_chat
+    direct = row is not None and row["method"] not in ROUTES and (
+        row["state"] != "off" if names_chat else row["state"] in _LIVE_STATES
     )
     if route == "on":
         if direct:
             raise InvalidTransition()
         _set_parent(db, agent, now, row is None)
         return {"agent": agent, "parent_route": "on", "parent": parent}
-    if not direct and (row is None or row["method"] != "codex_queue"):
+    if not direct and not names_chat:
         _persist_off(db, agent, now, row is None)
     return {"agent": agent, "parent_route": "off"}
 
@@ -184,7 +189,7 @@ def _effective_route(
     """Resolve parent routing from an explicit row, otherwise the Claude helper default."""
     if parent is None or not _shares(db, agent, parent):
         return None
-    if method == "none" or (method == "claude_channel" and state in ("pending", "approved", "verified")):
+    if method == "none" or (uses_connector(method) and state in _LIVE_STATES):
         return "off"
     if method == "parent":
         return "on"

@@ -20,10 +20,10 @@ from .store_wake_approval import approval_route, pending_since
 from .store_wake_cancel import cancel_reserved
 from .store_wake_controls import leads_agent_channel
 from .store_wake_controls import disable as disable_wake_control
+from .wake_methods import DEFAULT_METHOD, bound_kind, capabilities
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _NONCE = re.compile(r"[^\s\x00-\x1f]{1,128}")
-METHOD_KIND = {"codex_queue": "codex", "claude_channel": "claude"}
 _WAKE_STAGES = ("W", "1")
 MAX_ACTIVE_BINDINGS = 32
 BINDING_RENEW_INTERVAL_SECONDS = 600
@@ -86,11 +86,12 @@ def renew_binding_lease(db: sqlite3.Connection, agent: str, handle: str, now: fl
 
 
 def enable(
-    db: sqlite3.Connection, agent: str, session_handle: str, thread_uuid: str, now: float, *, method: str = "codex_queue",
+    db: sqlite3.Connection, agent: str, session_handle: str, thread_uuid: str, now: float, *, method: str = DEFAULT_METHOD,
 ) -> str:
     """Record this window's own opt-in for its native wake transport."""
     _clock(now)
-    _require_live_kind(db, agent, session_handle, METHOD_KIND.get(method))
+    ability = capabilities(method)
+    _require_live_kind(db, agent, session_handle, ability.kind)
     if db.execute("SELECT joined_by FROM agents WHERE name=?", (agent,)).fetchone()[0] is not None:
         raise NotAllowed("Helpers receive wake through their coordinator", reason="helper_uses_parent")
     if not isinstance(thread_uuid, str) or not _UUID.fullmatch(thread_uuid):
@@ -112,7 +113,7 @@ def enable(
     same_binding = (
         current is not None
         and current["method"] == method
-        and ((method != "claude_channel" and project is None) or current["session_handle"] == session_handle)
+        and ((not ability.needs_connector and project is None) or current["session_handle"] == session_handle)
         and (project is None or (current["repo_id"], current["channel"]) == (project["repo_id"], project["channel"]))
         and current["thread_uuid"] == thread_uuid
     )
@@ -173,7 +174,7 @@ def pending_request(db: sqlite3.Connection, agent: str, now: float) -> dict[str,
     ).fetchone()
     return {
         "agent": agent, "tool": row["kind"], "method": row["method"],
-        "thread": f"…{row['thread_uuid'][-4:]}" if row["method"] == "codex_queue" else None,
+        "thread": f"…{row['thread_uuid'][-4:]}" if capabilities(row["method"]).names_chat else None,
         "channels": _request_channels(db, agent), "pending_seconds": max(0, int(now - float(row["set_at"]))),
         "request": _request_reference(db, agent),
     }
@@ -209,7 +210,7 @@ def _require_pending(db: sqlite3.Connection, agent: str) -> None:
     binding = db.execute("SELECT state, method FROM wake_targets WHERE agent=?", (agent,)).fetchone()
     if (
         target is None or binding is None or binding["state"] != "pending"
-        or METHOD_KIND.get(binding["method"]) != target["kind"]
+        or bound_kind(binding["method"]) != target["kind"]
         or not _member_somewhere(db, agent)
     ):
         raise NotAllowed()
@@ -463,7 +464,7 @@ def _eligible(db: sqlite3.Connection, row: sqlite3.Row, agent: str, now: float) 
     return (
         binding is not None
         and binding["state"] == "verified"
-        and METHOD_KIND.get(binding["method"]) == row["target_kind"]
+        and bound_kind(binding["method"]) == row["target_kind"]
         and binding["session_handle"] == _live_handle(db, agent)
     )
 
@@ -580,7 +581,7 @@ def _dispatch_current(db: sqlite3.Connection, agent: str, pickup_id: int) -> boo
     return (
         binding is not None
         and binding["state"] == "verified"
-        and METHOD_KIND.get(binding["method"]) == row["target_kind"]
+        and bound_kind(binding["method"]) == row["target_kind"]
         and binding["session_handle"] == _live_handle(db, agent)
     )
 

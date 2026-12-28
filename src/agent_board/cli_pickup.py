@@ -11,6 +11,7 @@ from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed
 from .paths import Paths
 from .store_common import _id_number
 from .store_identity import canonical_name
+from .wake_methods import DEFAULT_METHOD, capabilities, is_wake_method
 
 CHANNEL_NOT_CONNECTED = (
     "This selector's terminal channel is not connected for that binding. "
@@ -116,11 +117,15 @@ def _wake_value(reply: dict[str, object], key: str) -> str:
 
 def _wake_binding(result: dict[str, object]) -> str:
     thread = _wake_value(result, "thread")
-    if result.get("method") == "claude_channel":
+    method = result.get("method") or DEFAULT_METHOD
+    if not isinstance(method, str) or not is_wake_method(method):
+        raise InvalidResponse()
+    ability = capabilities(method)
+    if not ability.names_chat:
         if thread != "-":
             raise InvalidResponse()
-        return " (Claude terminal channel)"
-    return f" (codex thread {thread})" if thread != "-" else ""
+        return f" ({ability.label})"
+    return f" ({ability.label} {thread})" if thread != "-" else ""
 
 
 def _pending_approval(result: dict[str, object], agent: str) -> str:
@@ -239,9 +244,9 @@ def _owner_question(shown: dict[str, object]) -> str:
     """Render the pending request the owner is about to approve."""
     agent, method = _line(_text(shown, "agent")), _text(shown, "method")
     channels = _field(shown, "channels")
-    if method not in ("codex_queue", "claude_channel") or not isinstance(channels, list):
+    if not is_wake_method(method) or not isinstance(channels, list):
         raise InvalidResponse()
-    codex = method == "codex_queue"
+    codex = capabilities(method).names_chat
     lines = [
         f"Wake request from {agent}",
         f"  Tool: {_line(_text(shown, 'tool'))}",

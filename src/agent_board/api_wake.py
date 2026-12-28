@@ -18,8 +18,10 @@ from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
 from .store_wake_binding import binding_status
 from .store_wake_approval import approval_route, post_pending_notice
 from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
+from .wake_methods import DEFAULT_METHOD, KINDS, matching, uses_connector
 
 _LOG = logging.getLogger(__name__)
+_CONNECTED = matching(lambda method: method.needs_connector)
 Reply = tuple[dict[str, object], HandshakeReservation | None]
 _PROMPT_OPEN = " (permission prompt open)"
 _HELD_LABELS = {label: label + _PROMPT_OPEN for label in ("stalled", "needs owner")}
@@ -110,14 +112,14 @@ def dispatch(
                 """SELECT a.kind, w.method, w.session_handle, w.thread_uuid FROM agents a
                    LEFT JOIN wake_targets w ON w.agent=a.name WHERE a.name=?""", (target,),
             ).fetchone()
-            if binding["method"] == "claude_channel":
+            if uses_connector(binding["method"]):
                 if view["wake"] in ("pending", "approved", "verified") and (
                     channels is None or not channels.connected(target, binding["session_handle"], binding["thread_uuid"])
                 ):
                     view.update(wake="unavailable", unavailable_reason="channel_disconnected")
             elif binding["kind"] == "claude" and binding["method"] is None and view["parent_route"] != "on":
                 view.update(wake="unavailable", unavailable_reason="terminal_channel_required")
-            elif binding["kind"] not in ("claude", "codex") and binding["method"] is None:
+            elif binding["kind"] not in KINDS and binding["method"] is None:
                 view.update(wake="unavailable", unavailable_reason="unsupported_tool")
             elif not wake_available and view["wake"] in ("approved", "verified"):
                 view["wake"] = "unavailable"
@@ -142,7 +144,7 @@ def dispatch(
         key = "claude_channel" if terminal else "codex_thread"
         thread = _Fields(values, required=(key,)).text(key)
         with store._write() as now:
-            method_name = "claude_channel" if terminal else "codex_queue"
+            method_name = "claude_channel" if terminal else DEFAULT_METHOD
             state = store_wake.enable(db, actor, handle, thread, now, method=method_name)
             if terminal and (channels is None or not channels.connected(actor, handle, thread)):
                 raise InvalidTransition()
@@ -248,7 +250,7 @@ def register_channel(
         db = store._db
         store_wake._require_live_kind(db, actor, handle, "claude")
         holder = db.execute("SELECT agent,session_handle,method FROM wake_targets WHERE thread_uuid=?", (binding,)).fetchone()
-        if holder is not None and (holder["agent"], holder["session_handle"], holder["method"]) != (actor, handle, "claude_channel"):
+        if holder is not None and ((holder["agent"], holder["session_handle"]) != (actor, handle) or not uses_connector(holder["method"])):
             raise NotAllowed()
         lease = channels.register(actor, handle, binding, instance, capacity=capacity)
     if relaunched:
@@ -273,10 +275,10 @@ def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> boo
                 lease.handle, lease.binding, now,
             ) and budget.take_channel(db, "dispatch_attempt_id", notice.attempt_id)
         row = db.execute(
-            """SELECT a.stage,a.pickup_id,w.state,w.nonce_hash,w.nonce_until FROM wake_attempts a
+            f"""SELECT a.stage,a.pickup_id,w.state,w.nonce_hash,w.nonce_until FROM wake_attempts a
                JOIN wake_targets w ON w.agent=a.agent
-               WHERE a.id=? AND a.agent=? AND a.state='dispatching' AND w.method='claude_channel' AND w.generation=0
-                 AND w.session_handle=? AND w.thread_uuid=? AND w.approved_by IS NOT NULL""",
+               WHERE a.id=? AND a.agent=? AND a.state='dispatching' AND w.method{_CONNECTED} AND w.generation=0
+                 AND w.session_handle=? AND w.thread_uuid=? AND w.approved_by IS NOT NULL""",  # noqa: S608 - the condition comes from the method table
             (notice.attempt_id, lease.actor, lease.handle, lease.binding),
         ).fetchone()
         if row is None:
