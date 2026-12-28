@@ -1,5 +1,8 @@
 """Which commit a task list row shows, and what the board knows about it."""
 
+import sqlite3
+from contextlib import closing
+
 from conftest import BUILDER, COORDINATOR, REVIEWER
 from helpers_server import http_board  # noqa: F401
 
@@ -57,6 +60,30 @@ def test_a_cancelled_task_shows_the_last_commit_that_got_a_verdict(http_board): 
     assert judged.shown() == {"sha": judged.commits[0], "kind": "reviewed"}
 
 
+def test_a_withdrawn_request_leaves_the_commit_that_got_a_verdict(http_board):  # noqa: F811
+    task = _Task(http_board)
+    task.review()
+    task.verdict("findings")
+    task.review()
+    _forget_the_request(http_board, task)
+    assert task.shown() == {"sha": task.commits[0], "kind": "reviewed"}
+
+
+def test_a_withdrawn_first_request_leaves_no_commit(http_board):  # noqa: F811
+    task = _Task(http_board)
+    task.review()
+    _forget_the_request(http_board, task)
+    assert task.shown() is None
+
+
+def _forget_the_request(http_board, task):
+    """The state after a builder takes a review request back: the task names neither the request nor its commit."""
+    with closing(sqlite3.connect(http_board.database)) as db, db:
+        db.execute(
+            "UPDATE tasks SET state='fixing', review_request_id=NULL, review_commit=NULL WHERE id=?", (int(task.id[1:]),),
+        )
+
+
 def test_a_commit_nobody_judged_is_never_called_reviewed(http_board):  # noqa: F811
     task = _Task(http_board)
     task.review()
@@ -78,3 +105,21 @@ def test_the_commits_of_a_page_come_from_one_indexed_read(board):
     (statement,) = seen
     plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + statement)]
     assert not [step for step in plan if step.startswith("SCAN") and "VIRTUAL TABLE" not in step]
+
+
+def test_the_look_back_for_a_verdict_has_an_end(board):
+    from agent_board.web_api import task_commits
+
+    db = board.store._db
+    with board.store._write():
+        board_name = db.execute("SELECT channel FROM threads LIMIT 1").fetchone()[0]
+        task = db.execute("INSERT INTO threads(kind, channel) VALUES ('task', ?)", (board_name,)).lastrowid
+        db.execute("INSERT INTO tasks(id, channel, owned_files, state) VALUES (?, ?, '[]', 'building')", (task, board_name))
+        event = "INSERT INTO events(thread_id, type, created_at, data, state) VALUES (?, ?, 1, '{}', 'building')"
+        request, verdict = (db.execute(event, (task, kind)).lastrowid for kind in ("review.request", "verdict"))
+        db.execute("INSERT INTO verdicts(request_id, event_id, commit_sha, result) VALUES (?, ?, ?, 'findings')", (request, verdict, "a" * 40))
+        db.executemany(event, [(task, "post")] * (task_commits.LOOK_BACK - 1))
+    assert task_commits.read_commits(db, [task])[task].sha == "a" * 40
+    with board.store._write():
+        db.execute(event, (task, "post"))
+    assert task_commits.read_commits(db, [task]) == {}
