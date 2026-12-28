@@ -3,6 +3,7 @@ import { Link, type View } from "../../app/router";
 import { useTip } from "../../lib/use-tip";
 import { LivePill } from "../../components/live-pill";
 import { Avatar } from "../../components/ui/avatar";
+import { CommitId } from "../../components/ui/commit-id";
 import type { NeedsYou, TaskSummary, WakeRequest } from "../../data";
 import { readStored, storeChoice } from "../../shell-size";
 import { allTasksSearch, DEFAULT_QUERY } from "../all-tasks/query";
@@ -85,6 +86,7 @@ function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSumma
           {facts.age && !live ? <span className="ln-mono ln-age">{facts.age}</span> : null}
         </span>
       </Link>
+      {facts.commit === undefined ? null : <CommitId sha={facts.commit} board={task.board} className="ln-commit" />}
     </li>
   );
 }

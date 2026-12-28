@@ -240,8 +240,9 @@ it("a merged row names its merged SHA", async () => {
   setup();
   await userEvent.click(within(section("Merged today")).getByRole("button", { name: /Merged today/ }));
   const row = within(section("Merged today")).getByRole("link", { name: /Keyboard shortcuts in the search palette/ });
-  expect(row.textContent).toContain("9b31e06");
-  expect(row.textContent).not.toContain("9b31e06d");
+  const commit = row.closest("li")!.querySelector(".commit-id")!;
+  expect(commit.textContent).toBe("9b31e06");
+  expect(row.contains(commit)).toBe(false);
 });
 
 it("a selected row, view or group link has a hairline cue besides its surface, and the owner bar keys on owner_next", () => {

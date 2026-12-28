@@ -234,8 +234,9 @@ describe("rows", () => {
     expect(within(merged).getByText("T250")).toBeTruthy();
     expect(within(merged).getByText("Keyboard shortcuts in the search palette")).toBeTruthy();
     expect(merged.querySelector(".at-word")?.textContent).toBe("Merged");
-    expect(within(merged).getByText("9b31e06")).toBeTruthy();
-    expect(within(merged).getByText("Merged: commit 9b31e06c2f")).toBeTruthy();
+    const commit = merged.closest("li")!.querySelector(".commit-id")!;
+    expect(commit.textContent).toBe("9b31e06Merged");
+    expect(merged.contains(commit)).toBe(false);
     expect(within(merged).getByText("52m")).toBeTruthy();
     expect(within(merged).getByText("GB")).toBeTruthy();
     expect(within(merged).getByText("XC")).toBeTruthy();
@@ -259,9 +260,8 @@ describe("rows", () => {
     const commit = { sha: "410715bcafe0", kind: "under_review" } as const;
     setup({ rows: [{ ...MOCK_ROWS[0]!, commit }, { ...MOCK_ROWS[1]!, commit: null }] });
     const [open, none] = rowLinks();
-    expect(within(open!).getByText("410715b")).toBeTruthy();
-    expect(within(open!).getByText("Under review: commit 410715bcafe0")).toBeTruthy();
-    expect(none!.querySelector(".at-commit")?.textContent).toBe("");
+    expect(open!.closest("li")!.querySelector(".commit-id")?.textContent).toBe("410715bUnder review");
+    expect(none!.closest("li")!.querySelector(".commit-id")).toBeNull();
   });
 
   it("calls the builder and the reviewer agents, not people", () => {

@@ -82,6 +82,8 @@ export interface BeatFact {
   short?: string;
   /** SHAs and times are set in mono. */
   mono?: boolean;
+  /** The whole id when the fact is a commit. */
+  commit?: string;
   /** The owner's turn: drawn in the owner colour. */
   owner?: boolean;
 }
@@ -146,7 +148,7 @@ function historyFact(beat: Beat, input: PageBeatsInput, startAt: string | undefi
       // The served merge commit holds even when the merge event is older than the loaded history.
       const merge = [...events].reverse().find((event) => event.type === "merge" && !isCloseWithoutMerge(event));
       const sha = input.detail.merged_commit ?? merge?.sha;
-      return sha == null ? undefined : { text: sha.slice(0, 7), mono: true };
+      return sha == null ? undefined : { text: sha.slice(0, 7), mono: true, commit: sha };
     }
   }
 }

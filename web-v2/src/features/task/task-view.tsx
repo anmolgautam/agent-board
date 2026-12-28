@@ -1,3 +1,4 @@
+import { CommitBoard } from "../../components/ui/commit-id";
 import { TaskLink } from "../../components/ui/task-link";
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import "./task.css";
@@ -176,11 +177,14 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
   const trail = reviewTrailFromApi(detail.review_trail);
   const railDetail = replaying ? detailAsOf(detail, shown, trail) : detail;
   const railFacts = replaying ? historyFacts(railDetail, shown) : facts;
+  const said = nextLine(detail, next, story, ownerNext);
+  const named = [facts.commit, detail.current_verdict?.payload.commit].find((commit) => commit !== undefined && said?.includes(commit.slice(0, 7)));
   return (
+    <CommitBoard value={detail.board}>
     <main className="task-view" aria-labelledby="task-title-heading">
       <div className="task-page">
         <article className="task-thread">
-          <TaskHeader detail={detail} next={nextLine(detail, next, story, ownerNext)} />
+          <TaskHeader detail={detail} next={said} commit={named} />
           {replaySteps !== null ? (
             <ReplayBar replay={replaySteps} control={control} nowMs={nowMs} timeZone={timeZone} />
           ) : (
@@ -203,5 +207,6 @@ export function TaskStoryView({ source, taskId, anchor, nowMs, timeZone }: TaskS
         )}
       </div>
     </main>
+    </CommitBoard>
   );
 }

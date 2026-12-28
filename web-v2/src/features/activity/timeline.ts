@@ -122,8 +122,6 @@ function field(payload: unknown, name: string): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-const short = (sha: string | null): string | null => (sha === null ? null : sha.slice(0, 7));
-
 const SYSTEM_VERBS: Readonly<Record<string, string>> = {
   claim: "claimed it",
   "claim.reclaimed": "reclaimed it",
@@ -185,17 +183,17 @@ export function eventLine(event: PublicEvent, { discussion = false }: { discussi
   }
   switch (type) {
     case "task.done": {
-      const sha = short(field(payload, "merged_commit"));
+      const sha = field(payload, "merged_commit");
       return sha === null ? { verb: "closed it without a merge", sha: null, text: null } : { verb: "merged", sha, text: null };
     }
     case "verdict": {
       const verb = field(payload, "result") === "pass" ? "passed review on" : "sent findings on";
-      return shaLine(verb, short(field(payload, "commit")), field(payload, "text"));
+      return shaLine(verb, field(payload, "commit"), field(payload, "text"));
     }
     case "review.request":
-      return shaLine("asked for review on", short(field(payload, "commit")));
+      return shaLine("asked for review on", field(payload, "commit"));
     case "pr.opened":
-      return shaLine("opened a PR on", short(field(payload, "head")));
+      return shaLine("opened a PR on", field(payload, "head"));
     case "pickup.nudge":
       return about(field(payload, "target"), "was reminded to pick it up", "still waits for someone to pick it up");
     case "state.stale":

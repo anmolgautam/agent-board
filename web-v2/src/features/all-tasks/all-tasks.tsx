@@ -359,7 +359,7 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
   const names = people(task);
   const tip = useTip();
   return (
-    <li {...tip}>
+    <li {...tip} className="at-item">
       <Link to={{ view: "workspace", taskId: task.id }} className="at-row" data-nav-row="" data-kind={rowKind(task)}>
         <span className="at-mark" aria-hidden="true">
           {task.state === "backlog" ? <Glyph name="parked" className="at-filter-icon" />
@@ -380,7 +380,7 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
           {names.length > 0 ? <span className="name-tip" aria-hidden="true">{names.join(", ")}</span> : null}
           {names.length > 0 ? <span className="sr-only">{withNames(names)}</span> : null}
         </span>
-        <span className="at-commit">{task.commit ? <CommitId {...task.commit} /> : null}</span>
+        <span className="at-commit" />
         {task.latest_event_at === null ? (
           <span className="at-age" />
         ) : (
@@ -389,6 +389,7 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
           </time>
         )}
       </Link>
+      {task.commit ? <span className="at-commit-over"><CommitId {...task.commit} board={task.board} /></span> : null}
     </li>
   );
 });

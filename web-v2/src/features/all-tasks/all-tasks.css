@@ -75,13 +75,16 @@
 
 .at-row {
   display: grid;
-  grid-template-columns: 16px 44px minmax(0, 1fr) 128px 76px 136px 48px;
+  grid-template-columns: 16px 44px minmax(0, 1fr) 128px 76px 144px 48px;
   column-gap: 12px; align-items: center;
   height: 40px; padding: 0 8px;
   border-bottom: 1px solid var(--hair);
   color: var(--t1); text-decoration: none;
 }
-a.at-row:hover { background: var(--s3); border-radius: var(--radius-row); }
+/* The task link and the commit lie in one cell: two targets side by side, neither inside the other. */
+.at-item { display: grid; }
+.at-item > * { grid-area: 1 / 1; min-width: 0; }
+.at-item:hover > a.at-row { background: var(--s3); border-radius: var(--radius-row); }
 a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-radius: var(--radius-row); }
 
 .at-head { height: 32px; color: var(--t3); font-size: var(--fs-12); font-weight: 500; }
@@ -108,6 +111,9 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 }
 
 .at-commit { min-width: 0; }
+/* Over the empty commit cell: the row's padding, the age and one gap from the right. Only the id itself takes a click. */
+.at-commit-over { display: flex; place-self: center end; width: 144px; margin: 0 68px 1px 0; color: var(--t2); pointer-events: none; }
+.at-commit-over :is(a, .commit-copy) { pointer-events: auto; }
 .at-age { justify-self: end; font: 400 var(--fs-12)/16px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); white-space: nowrap; }
 
 /* Finished rows step back: done reads quieter, cancelled is struck through. */
@@ -162,7 +168,8 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 /* A narrow desktop puts the word under the id, so that the title keeps its room. */
 @media (min-width: 1024px) and (max-width: 1199px) {
   .at-row { grid-template-columns: 16px 44px minmax(0, 1fr) 128px 76px 76px 48px; }
-  .at-commit .commit-id { flex-direction: column; align-items: flex-start; gap: 3px; }
+  .at-commit-over { width: 76px; }
+  .at-commit-over .commit-id { flex-direction: column; align-items: flex-start; gap: 3px; }
 }
 @media (max-width: 1023px) {
   .at-page { padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
@@ -177,7 +184,7 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
   .at-table { margin-top: 16px; }
 
   .at-row { grid-template-columns: 16px minmax(0, 1fr) auto 40px; height: auto; min-height: 52px; padding: 8px; }
-  .at-row > .at-id, .at-row > .at-people, .at-row > .at-commit { display: none; }
+  .at-row > .at-id, .at-row > .at-people, .at-row > .at-commit, .at-commit-over { display: none; }
 
   /* The head keeps only the sort control. */
   .at-head { display: flex; justify-content: flex-end; min-height: 36px; height: 36px; padding: 0 8px; }

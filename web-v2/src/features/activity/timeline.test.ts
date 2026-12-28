@@ -186,12 +186,12 @@ describe("eventLine", () => {
 
   it("says what happened, with the SHA for commits", () => {
     expect(line("claim")).toEqual({ verb: "claimed it", sha: null, text: null });
-    expect(line("task.done", { merged_commit: "5d0e3b8f11" })).toEqual({ verb: "merged", sha: "5d0e3b8", text: null });
+    expect(line("task.done", { merged_commit: "5d0e3b8f11" })).toEqual({ verb: "merged", sha: "5d0e3b8f11", text: null });
     expect(line("task.done", { merged_commit: null })).toEqual({ verb: "closed it without a merge", sha: null, text: null });
-    expect(line("verdict", { result: "pass", commit: "a1c94e7d0b", text: "ok" })).toEqual({ verb: "passed review on", sha: "a1c94e7", text: "ok" });
-    expect(line("verdict", { result: "findings", commit: "a1c94e7d0b", text: "two" })).toMatchObject({ verb: "sent findings on", sha: "a1c94e7" });
-    expect(line("review.request", { commit: "9b1e44c2aa" })).toMatchObject({ verb: "asked for review on", sha: "9b1e44c" });
-    expect(line("pr.opened", { head: "77aa00bb11", url: "https://example.test/pr/1" })).toMatchObject({ verb: "opened a PR on", sha: "77aa00b" });
+    expect(line("verdict", { result: "pass", commit: "a1c94e7d0b", text: "ok" })).toEqual({ verb: "passed review on", sha: "a1c94e7d0b", text: "ok" });
+    expect(line("verdict", { result: "findings", commit: "a1c94e7d0b", text: "two" })).toMatchObject({ verb: "sent findings on", sha: "a1c94e7d0b" });
+    expect(line("review.request", { commit: "9b1e44c2aa" })).toMatchObject({ verb: "asked for review on", sha: "9b1e44c2aa" });
+    expect(line("pr.opened", { head: "77aa00bb11", url: "https://example.test/pr/1" })).toMatchObject({ verb: "opened a PR on", sha: "77aa00bb11" });
   });
 
   it("carries message text for the snippet", () => {
