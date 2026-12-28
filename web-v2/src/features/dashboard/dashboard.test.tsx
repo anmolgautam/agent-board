@@ -224,3 +224,11 @@ it("keeps its numbers and lists when a refresh fails, and says how old they are"
   await userEvent.click(within(line).getByRole("button", { name: "Retry" }));
   expect(failing.refresh).toHaveBeenCalledTimes(1);
 });
+
+it("starts every title of one list at the same place, after the longest id", () => {
+  const css = readFileSync("src/features/dashboard/dashboard.css", "utf8");
+  expect(/\n\.dashboard-list \{([^}]*)\}/.exec(css)?.[1]).toMatch(/grid-template-columns:\s*max-content minmax\(0, 1fr\)/);
+  const row = /\n\.dashboard-list > li \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(row).toMatch(/grid-column:\s*1 \/ -1/);
+  expect(row).toMatch(/grid-template-columns:\s*subgrid/);
+});
