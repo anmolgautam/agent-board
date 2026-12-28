@@ -69,6 +69,7 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
   .a-head { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .a-head .a-id { display: none; }
   .a-ev { margin-left: 0; }
+  .a-line { white-space: normal; }
   .a-show { margin-left: 34px; }
   .a-skel-title, .a-skel-line { margin-left: 0; }
 }

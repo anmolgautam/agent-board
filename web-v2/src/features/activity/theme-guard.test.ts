@@ -52,3 +52,8 @@ it("ends the updates button's arrow where the times below it end, with its click
   expect(button).toMatch(/height:\s*24px/);
   expect(button).toMatch(/padding:\s*0 8px/);
 });
+
+it("never cuts off what happened on a phone: the line takes a second row", () => {
+  const phone = /@media \(max-width: 1023px\) \{([\s\S]*?)\n\}/.exec(files["./activity.css"])?.[1] ?? "";
+  expect(phone).toMatch(/\.a-line \{[^}]*white-space:\s*normal/);
+});
