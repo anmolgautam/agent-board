@@ -441,7 +441,7 @@ def _row(
 
 def _task_groups(board: _Board, rows: list[tuple[str, TaskSummary]], *, current: str | None) -> str:
     if not rows:
-        return '<p class="empty">No tasks yet. A coordinator adds them with <code>board task create</code>.</p>'
+        return '<p class="empty">No tasks yet. A coordinator adds them with <code>board task create CHANNEL --brief FILE</code>.</p>'
     show_channel = len({channel for channel, _ in rows}) > 1
     states = list(_STATE_ORDER) + sorted({task.state for _, task in rows} - set(_STATE_ORDER))
     groups = []
