@@ -17,7 +17,7 @@ import { BoardChoices, BoardSwitcher } from "../features/nav/board-switcher";
 import { useRowKeys } from "../features/nav/use-row-keys";
 import { StoryGlyph, TaskView } from "../features/task";
 import { Link, navigate, routeUrl, useRoute, viewRouteOf, type Route } from "./router";
-import { ContentSkeleton, EmptyBoard, ErrorPage, NoBoards, Notice, RequestsPage, StaleNotice, TaskPane } from "./states";
+import { ContentSkeleton, EmptyBoard, ErrorPage, NoBoards, Notice, RequestsPage, StaleNotice, TaskPane, UnsurePage } from "./states";
 import { DocsStub } from "./stubs/stubs";
 import { TaskData } from "./task-source";
 import { useNarrow } from "./use-narrow";
@@ -85,7 +85,7 @@ type HomeProps = { shell: ShellRead; route: Route; narrow: boolean; now: Date; g
 function WorkspaceHome({ shell, route, narrow, now, glyph }: HomeProps): ReactElement {
   const groups = shell.lane.groups;
   const needs = groups === null ? null : groups.find((group) => group.key === "needs_you");
-  const home = workspaceHome({ taskId: route.taskId, needs: groups === null ? null : (needs?.count ?? 0), firstNeeds: needs?.preview[0]?.id ?? null, narrow });
+  const home = workspaceHome({ taskId: route.taskId, needs: groups === null ? null : (needs?.count ?? 0), unsure: shell.lane.needs?.capped, firstNeeds: needs?.preview[0]?.id ?? null, narrow });
   const open = home.show === "open" ? home.taskId : null;
   useEffect(() => {
     // A desktop opens the first task that needs the owner beside the lane: a replace, so Back skips the bare `/`.
@@ -99,6 +99,7 @@ function WorkspaceHome({ shell, route, narrow, now, glyph }: HomeProps): ReactEl
   const silent = groups !== null && groups.every((group) => group.count === 0);
   if (home.show === "all_clear" && silent && shell.overview.status === "loading") return <ContentSkeleton slow />;
   if (home.show === "requests") return <RequestsPage count={shell.lane.needs?.wake_requests.count ?? 0} />;
+  if (home.show === "unsure") return <UnsurePage />;
   if (home.show === "all_clear") return <AllClear {...mergesOf(groups)} now={now} />;
   return (
     <div className="ab-phone-lane">
@@ -246,7 +247,7 @@ function notices(shell: ShellRead, view: Route["view"]): { lane: ReactNode; coun
 
 /** What a screen reader hears when the number of waiting items changes. */
 function needsSpoken(count: number, capped: boolean | undefined): string {
-  if (count === 0) return "Nothing needs you";
+  if (count === 0) return capped ? "The board could not check every wake request" : "Nothing needs you";
   return `${countLabel(count, capped)} ${count === 1 ? "item needs" : "items need"} you`;
 }
 

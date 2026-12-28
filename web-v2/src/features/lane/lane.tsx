@@ -103,8 +103,9 @@ function RequestRow({ request, now }: { request: WakeRequest; now: Date }): Reac
   );
 }
 
-function Empty({ section }: { section: LaneSection }): ReactElement | null {
+function Empty({ section, unsure }: { section: LaneSection; unsure?: boolean }): ReactElement | null {
   if (section.key === "needs_you") {
+    if (unsure) return <p className="ln-empty">Could not check every wake request</p>;
     return (
       <p className="ln-empty">
         <Glyph name="clear" />
@@ -128,7 +129,7 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
   };
   // Needs you at zero says "Nothing waiting" instead of a count and a link to an empty list (the all-clear
   // mock); every other group keeps both. A folded group with nothing in it has nothing to unfold.
-  const clear = section.key === "needs_you" && section.count === 0;
+  const clear = section.key === "needs_you" && section.count === 0 && !ctx.needs?.capped;
   const count = clear ? null : <span className="ln-n">{countLabel(section.count, section.key === "needs_you" && ctx.needs?.capped)}</span>;
   const requests = requestRows(section, ctx.needs);
   const toggles = section.folded && section.count > 0;
@@ -156,7 +157,7 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
       </h2>
       <div id={bodyId} hidden={!shown}>
         {!shown ? null : section.count === 0 ? (
-          <Empty section={section} />
+          <Empty section={section} unsure={ctx.needs?.capped} />
         ) : section.rows.length + requests.length === 0 ? null : (
           <ul className="ln-rows">
             {section.rows.map((task) => (

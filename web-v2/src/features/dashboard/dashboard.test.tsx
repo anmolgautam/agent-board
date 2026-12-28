@@ -11,7 +11,7 @@ import { DashboardTab } from "./index";
 
 const { presenceDepth, cappedCounts, failing, lane } = vi.hoisted(() => ({
   failing: { value: false, refresh: vi.fn() },
-  lane: { requests: [] as { agent: string; command: string; asked_at: string }[], merges: 1 },
+  lane: { requests: [] as { agent: string; command: string; asked_at: string }[], merges: 1, capped: false },
   presenceDepth: { value: 11 },
   cappedCounts: { value: false },
 }));
@@ -43,7 +43,7 @@ vi.mock("../../data", () => ({
   useLane: () => ({
     status: "success",
     data: { needs_you: {
-      count: 1 + lane.merges + lane.requests.length, capped: false,
+      count: 1 + lane.merges + lane.requests.length, capped: lane.capped,
       decisions: { count: 1, items: [{ decision_id: "D-3", question: "<b>Release now?</b>", asked_at: "2026-12-06T08:00:00Z", task: { id: "T8", title: "Ship the board" } }] },
       merges: { count: lane.merges, items: [{ id: "T9", title: "Approve package" }] },
       wake_requests: { count: lane.requests.length, items: lane.requests },
@@ -69,6 +69,17 @@ afterEach(() => {
   failing.refresh.mockReset();
   lane.requests = [];
   lane.merges = 1;
+  lane.capped = false;
+});
+
+it("says when the board could not check every wake request", () => {
+  const { rerender } = render(<DashboardTab />);
+  expect(screen.queryByText(/could not check every wake request/)).toBeNull();
+  lane.capped = true;
+  rerender(<DashboardTab />);
+  const needs = screen.getByRole("region", NEEDS);
+  expect(within(needs).getByRole("heading", { name: "Wake requests" })).toBeTruthy();
+  expect(within(needs).getByText(/The board could not check every wake request\./)).toBeTruthy();
 });
 
 const NEEDS = { name: /^Needs you/ };

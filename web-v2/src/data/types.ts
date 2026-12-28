@@ -366,7 +366,7 @@ export type TaskCatalogGroup = TaskGroup | "open" | "closed" | "open_discussions
 
 export type LaneKey = Exclude<TaskGroup, "backlog" | "done" | "cancelled"> | "merged_today";
 
-/** Everything that waits for the owner, built once by the server. `items` is bounded; every count is exact. */
+/** Everything that waits for the owner, built once by the server. `items` is bounded; the counts are exact unless `capped`. */
 export interface NeedsYou {
   count: number;
   /** The board stopped counting: `count` is a lower bound. */

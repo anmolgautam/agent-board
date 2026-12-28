@@ -119,9 +119,10 @@ export function requestRows(section: LaneSection, needs: NeedsYou | null | undef
   return needs.wake_requests.items.slice(0, Math.max(0, SPEC.needs_you.bound - section.rows.length));
 }
 
-/** An exact count, or `100+` when the board stopped counting. */
+/** An exact count, or `100+` when the board stopped counting. It found none before it stopped: `?`, not zero. */
 export function countLabel(count: number, capped: boolean | undefined): string {
-  return capped ? `${count}+` : String(count);
+  if (!capped) return String(count);
+  return count === 0 ? "?" : `${count}+`;
 }
 
 const FILTERS: ReadonlySet<string> = new Set<TaskFilter>(["needs_you", "ready", "in_motion", "stuck", "discussions", "backlog", "done", "cancelled"]);

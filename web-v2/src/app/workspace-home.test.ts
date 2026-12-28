@@ -15,6 +15,11 @@ it("nothing waiting: all clear, on desktop and phone", () => {
   expect(workspaceHome({ taskId: null, needs: 0, firstNeeds: null, narrow: true })).toEqual({ show: "all_clear" });
 });
 
+it("a zero that is a lower bound is no all-clear", () => {
+  expect(workspaceHome({ taskId: null, needs: 0, unsure: true, firstNeeds: null, narrow: false })).toEqual({ show: "unsure" });
+  expect(workspaceHome({ taskId: null, needs: 0, unsure: true, firstNeeds: null, narrow: true })).toEqual({ show: "lane" });
+});
+
 it("something waiting: a desktop opens the first, a phone lists the lane", () => {
   expect(workspaceHome({ taskId: null, needs: 2, firstNeeds: "T254", narrow: false })).toEqual({ show: "open", taskId: "T254" });
   expect(workspaceHome({ taskId: null, needs: 2, firstNeeds: "T254", narrow: true })).toEqual({ show: "lane" });

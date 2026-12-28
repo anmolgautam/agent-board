@@ -116,7 +116,7 @@ export function TabBar({ route, needsCount, needsMore, theme, boards }: Props): 
       <Link to={viewLink("dashboard")} className="ab-tab" onClick={showNeeds} aria-current={tab(route.view === "dashboard")}>
         <Glyph name="inbox" />
         Needs you
-        {needsCount !== null && needsCount > 0 ? <span className="ab-badge">{countLabel(needsCount, needsMore)}</span> : null}
+        {needsCount !== null && (needsCount > 0 || needsMore) ? <span className="ab-badge">{countLabel(needsCount, needsMore)}</span> : null}
       </Link>
       <Link to={viewLink("activity")} className="ab-tab" aria-current={tab(route.view === "activity")}>
         <Glyph name="pulse" />

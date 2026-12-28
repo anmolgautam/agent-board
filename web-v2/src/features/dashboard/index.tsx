@@ -6,6 +6,7 @@ import { Card } from "../../components/ui/card";
 import { useCopy } from "../../components/use-copy";
 import { useLane, useOverview, type NeedsYou, type TaskState, type PresenceCount, type WakeRequest } from "../../data";
 import { PresencePages, presencePageLimit } from "../agents/presence-pages";
+import { countLabel } from "../lane/model";
 import "./dashboard.css";
 
 type DashboardProps = {
@@ -139,11 +140,12 @@ function NeedsYouLists({ needs, taskHref, tasksHref }: { needs: NeedsYou } & Pic
       ) : <p className="dashboard-muted">No open owner questions.</p>}
       <Rest shown={decisions.items.length} count={decisions.count} href={tasksHref} />
 
-      {requests.items.length > 0 && (
+      {(requests.items.length > 0 || needs.capped) && (
         <>
           <h3 className="dashboard-owner-heading dashboard-owner-subgroup">Wake requests</h3>
           <ul className="dashboard-list">{requests.items.map((request) => <WakeRow key={request.agent} request={request} />)}</ul>
           <Rest shown={requests.items.length} count={requests.count} />
+          {needs.capped && <p className="dashboard-muted">The board could not check every wake request. The Agents page shows each agent that needs your approval.</p>}
         </>
       )}
     </>
@@ -195,7 +197,7 @@ export function DashboardTab({ board, taskHref, tasksHref }: DashboardProps = {}
 
       <div className="dashboard-layout">
         <div className="dashboard-needs">
-          <Section id="dashboard-needs" title="Needs you" scrollable owner count={needs && formatCount(needs)}>
+          <Section id="dashboard-needs" title="Needs you" scrollable owner count={needs && countLabel(needs.count, needs.capped)}>
             {needs
               ? <NeedsYouLists needs={needs} taskHref={taskHref} tasksHref={tasksHref} />
               : <QueryNotice status={lane.status} refresh={lane.refresh} />}

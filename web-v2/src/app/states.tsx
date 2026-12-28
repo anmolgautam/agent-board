@@ -123,6 +123,17 @@ export function quoteArg(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+/** The board counted nothing, but stopped before its last wake request: not an all-clear. */
+export function UnsurePage(): ReactElement {
+  return (
+    <section className="ab-page" aria-labelledby="ab-unsure-h">
+      <h1 id="ab-unsure-h">Not every wake request could be checked.</h1>
+      <p className="ab-lede">No decision and no merge needs you. The Agents page shows each agent that needs your approval.</p>
+      <Link to={{ view: "agents", viewQuery: null, hash: "" }} className="ab-retry">Open Agents</Link>
+    </section>
+  );
+}
+
 /** Only wake requests wait: no task to open, and not an all-clear. */
 export function RequestsPage({ count }: { count: number }): ReactElement {
   return (

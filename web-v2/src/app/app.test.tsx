@@ -800,6 +800,31 @@ it("a wake request alone is never an all-clear or a blank page: Workspace says s
   expect(within(group("Needs you")).getByRole("link", { name: /Wake request from codex-builder/ })).toBeTruthy();
 });
 
+const unsure = (): ReadAdapter => {
+  const base = withLane(QUIET);
+  return { ...base, lane: async (query, signal) => {
+    const view = await base.lane(query, signal);
+    return query?.board === "board" ? { ...view, needs_you: { ...view.needs_you, count: 0, capped: true } } : view;
+  } };
+};
+
+it("a zero that is a lower bound never reads as nothing waiting, on any page", async () => {
+  mount(unsure());
+  expect(await within(content()).findByRole("heading", { level: 1, name: "Not every wake request could be checked." })).toBeTruthy();
+  expect(within(content()).getByRole("link", { name: "Open Agents" }).getAttribute("href")).toBe("/agents");
+  expect(within(group("Needs you")).getByText("Could not check every wake request")).toBeTruthy();
+  expect(within(screen.getByRole("navigation", { name: "Tabs" })).getByRole("link", { name: /Needs you/ }).textContent).toBe("Needs you?");
+  expect([...document.querySelectorAll("[aria-live='polite']")].map((node) => node.textContent)).toContain("The board could not check every wake request");
+  for (const words of ["You're caught up.", "Nothing waiting", "Nothing needs you"]) expect(screen.queryByText(words)).toBeNull();
+});
+
+it("a phone says so on the Workspace page too", async () => {
+  narrow = true;
+  mount(unsure());
+  expect(await within(content()).findByText("Could not check every wake request")).toBeTruthy();
+  expect(screen.queryByText("Nothing waiting")).toBeNull();
+});
+
 it("a phone lists the wake request on the Workspace page", async () => {
   narrow = true;
   mount(withLane(REQUEST_ONLY, createFixtureAdapter(), ["codex-builder"]));
