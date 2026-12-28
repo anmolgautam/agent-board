@@ -418,6 +418,103 @@ def test_a_listening_agent_needs_no_wake_and_no_message(desk: Desk, monkeypatch)
     assert len(desk.told()) == 1
 
 
+def _another_wake_takes_the_last_slot(desk: Desk, monkeypatch, ages) -> None:
+    """Between the scan and the send, another attempt of the same agent uses up a limit."""
+    begin, taken = dispatch.begin, []
+
+    def late(db, key, now, **options):
+        if not taken:
+            taken.append(key)
+            spend(db, desk.agent, [now - age for age in ages])
+        return begin(db, key, now, **options)
+
+    monkeypatch.setattr(dispatch, "begin", late)
+    desk.ask()
+    desk.step(3)
+    assert taken == [desk.board.key] and desk.sent() == 0
+
+
+@pytest.mark.parametrize("restarts", [False, True])
+@every_method
+def test_a_slot_lost_between_scan_and_send_is_still_shown_and_told(desk: Desk, monkeypatch, restarts: bool) -> None:
+    opens = desk.full_day(count=DAILY - 1)
+    _another_wake_takes_the_last_slot(desk, monkeypatch, [0])
+    if restarts:
+        desk.restart()
+    for _ in range(12):
+        desk.step(30)
+        found = desk.doorbells.limits.hold(desk.agent, desk.board.key.generation)
+        assert found is not None and (found.limit, found.opens_at, found.waiting) == ("day", opens, 1)
+        assert desk.limit() == ("day", opens)
+    assert len(desk.told()) == 1 and desk.sent() == 0
+    desk.step(opens - desk.clock.now())
+    assert desk.sent() == 1 and len(desk.told()) == 1
+
+
+def test_an_hour_slot_lost_between_scan_and_send_is_still_shown(desk: Desk, monkeypatch) -> None:
+    desk.spend([HOUR - 500 - 60 * index for index in range(HOURLY - 1)])
+    _another_wake_takes_the_last_slot(desk, monkeypatch, [0])
+    desk.step(30)
+    found = desk.doorbells.limits.hold(desk.agent, desk.board.key.generation)
+    assert found is not None and (found.limit, found.opens_at) == ("hour", START + 500)
+    assert desk.told() == []
+
+
+def test_a_slot_lost_after_the_reservation_is_still_shown_and_told(desk: Desk, monkeypatch) -> None:
+    desk.full_day(count=DAILY - 1)
+    emit, taken = dispatch.mark_emitting, []
+
+    def late(db, attempt, now):
+        if not taken:
+            taken.append(attempt)
+            spend(db, desk.agent, [now])
+        return emit(db, attempt, now)
+
+    monkeypatch.setattr(dispatch, "mark_emitting", late)
+    desk.ask()
+    for _ in range(12):
+        desk.step(30)
+    assert taken and desk.sent() == 0 and len(desk.told()) == 1
+    assert desk.doorbells.limits.hold(desk.agent, desk.board.key.generation) is not None
+
+
+def test_a_slot_that_is_given_back_is_used_at_once(desk: Desk, monkeypatch) -> None:
+    desk.full_day(count=DAILY - 1)
+    _another_wake_takes_the_last_slot(desk, monkeypatch, [0])
+    with desk.store._write() as now:
+        desk.store._db.execute("DELETE FROM wake_budget_charges WHERE agent=? AND at=?", (desk.agent, now))
+    desk.step(1)
+    assert desk.sent() == 1
+
+
+@pytest.mark.parametrize("charges", [DAILY, DAILY - 1])
+@every_method
+def test_work_that_an_earlier_version_put_off_is_found_after_the_start(desk: Desk, charges: int) -> None:
+    opens = desk.full_day(count=charges)
+    desk.ask()
+    with desk.store._write():
+        desk.store._db.execute("UPDATE wake_dispatch SET retry_at=? WHERE agent=?", (opens, desk.agent))
+    desk.restart()
+    desk.step(3)
+    held = desk.doorbells.limits.hold(desk.agent, desk.board.key.generation)
+    if charges == DAILY:
+        assert held is not None and len(desk.told()) == 1 and desk.sent() == 0
+    else:
+        assert held is None and desk.told() == [] and desk.sent() == 1
+
+
+def test_a_restart_does_not_shorten_the_wait_after_a_failed_send(desk: Desk) -> None:
+    desk.board.send_outcome = "failed"
+    desk.ask()
+    desk.step(3)
+    sent = desk.sent()
+    desk.restart()
+    desk.step(4)
+    assert sent == desk.sent() == 1
+    desk.step(1)
+    assert desk.sent() == 2
+
+
 def _scan_together(pipe, path, now, barrier) -> None:
     from agent_board import store_actions
 
