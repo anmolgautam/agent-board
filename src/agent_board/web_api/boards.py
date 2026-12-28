@@ -23,6 +23,7 @@ from .errors import ApiError
 from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
 from .scope import board_scope_clause, require_board
 from .tasks import EventPage, TaskPage, TaskState, read_activity, read_tasks
+from .titles import shown_title
 
 router = APIRouter()
 
@@ -358,7 +359,7 @@ def _presence_claims(
 ) -> dict[str, list[PresenceClaim]]:
     return {
         row["name"]: [
-            PresenceClaim(task=f"T{task}", state=state, title=title.splitlines()[0] if title.splitlines() else "")
+            PresenceClaim(task=f"T{task}", state=state, title=shown_title(title))
             for task, state, title in json.loads(row["items"])
         ]
         for row in db.execute(

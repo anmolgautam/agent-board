@@ -27,6 +27,7 @@ from .tasks import (
     attach_activity,
     read_tasks,
 )
+from .titles import shown_title
 
 TaskGroup = Literal[
     "needs_you", "ready", "in_motion", "stuck", "discussions", "backlog", "done", "cancelled",
@@ -182,8 +183,8 @@ def _normal_search(text: str) -> str:
 
 
 def _title_matches(brief: str, query: str) -> bool:
-    title = _first_line(brief)
-    return query in _normal_search(title.lstrip("# "))
+    """Search the stored first line and the title shown for it, so an old and a new title both find the task."""
+    return query in _normal_search(_first_line(brief)) or query in _normal_search(shown_title(brief))
 
 
 def _search_clause(q: str) -> tuple[str, tuple[_SqlValue, ...]]:
