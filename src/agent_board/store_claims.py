@@ -8,21 +8,23 @@ from pathlib import Path
 import sqlite3
 from typing import cast
 
-from . import store_eligibility, store_repo, store_roles, store_threads, store_transfer
+from . import store_eligibility, store_reclaim, store_repo, store_roles, store_threads, store_transfer
 from .errors import (
     AlreadyClaimed, CauseReused, ClaimLost, InvalidInput, NoClaim, NotFound, NotInTeam, WorktreeInUse, WorktreeMismatch,
 )
 from .states import closed_states_json, is_closed, lease_runs, transition
-from .store_common import MAX_PAGE_SIZE, _canonical, _limit, worktree_contains
+from .store_common import MAX_PAGE_SIZE, _canonical, _limit, _new_id, worktree_contains
 from .store_identity import IdentityStore, Session
 from .store_records import Claim, Event, EventValue
+
+LEASE_SECONDS = 600
 
 
 class ClaimStore(IdentityStore):
     """Claim operations sharing the task store's transactions.
 
-    ``Store`` is the only subclass. It keeps the methods that read the lease length. Helpers shared with
-    these methods take a whole ``Store``, which is what the ignored argument types are about.
+    ``Store`` is the only subclass. Helpers shared with these methods take a whole ``Store``, which is what
+    the ignored argument types are about.
     """
 
     _ended_claims: list[Claim]
@@ -48,15 +50,6 @@ class ClaimStore(IdentityStore):
 
     @abstractmethod
     def _set_state(self, task: sqlite3.Row, state: str, *, resume_state: str | None = None) -> sqlite3.Row: ...
-
-    @abstractmethod
-    def _new_claim(self, task: sqlite3.Row, actor: str, worktree: str, now: float) -> Claim: ...
-
-    @abstractmethod
-    def _set_lease(self, task: sqlite3.Row, now: float) -> None: ...
-
-    @abstractmethod
-    def renew(self, actor: str, task_id: str, claim_id: str) -> Claim: ...
 
     @abstractmethod
     def _thread_write(
@@ -89,6 +82,20 @@ class ClaimStore(IdentityStore):
         return Claim(
             cast(str, event.data["claim_id"]), cast(str, event.task_id), cast(str, event.data["agent"]),
             cast(str, event.data["worktree"]), cast(float, event.data["lease_until"]),
+        )
+
+    def _new_claim(self, task: sqlite3.Row, actor: str, worktree: str, now: float) -> Claim:
+        deadline = now + LEASE_SECONDS
+        number = _new_id(self._db.execute(
+            "INSERT INTO claims(task_id, agent, worktree, lease_until) VALUES (?, ?, ?, ?)",
+            (task["id"], actor, worktree, deadline),
+        ))
+        return Claim(f"c-{number}", f"T{task['id']}", actor, worktree, deadline)
+
+    def _set_lease(self, task: sqlite3.Row, now: float, *, seconds: int = LEASE_SECONDS) -> None:
+        self._db.execute(
+            "UPDATE claims SET lease_until = ? WHERE task_id = ? AND superseded = 0",
+            (now + seconds if lease_runs(task["state"]) else None, task["id"]),
         )
 
     def _verify_resume_worktree(self, actor: str, cwd: str | Path | None, now: float) -> None:
@@ -232,6 +239,14 @@ class ClaimStore(IdentityStore):
             self._record_result(actor, event, cause_number)
             return claim
 
+    def renew(self, actor: str, task_id: str, claim_id: str) -> Claim:
+        """Refresh the matching claim's lease if the task is in an editing state."""
+        with self._thread_write(actor, task_id) as (task, now):
+            claim = self._claim_record(self._require_claim(task, actor=actor, claim_id=claim_id))
+            self._set_lease(task, now)
+            lease_until = now + LEASE_SECONDS if lease_runs(task["state"]) else None
+            return Claim(claim.id, claim.task_id, claim.agent, claim.worktree, lease_until)
+
     def claim_check(self, actor: str, task_id: str, claim_id: str) -> Claim:
         """Check the resume claim and refresh its editing lease, or report its replacement."""
         try:
@@ -258,6 +273,22 @@ class ClaimStore(IdentityStore):
             if self._expired_claim(task, now) is not None:
                 raise ClaimLost()
             return self._claim_record(self._require_claim(task, actor=actor, claim_id=claim_id))
+
+    def task_reclaim(
+        self, actor: str, task_id: str, worktree: str | Path, *,
+        from_claim: str, proof: Session, cause: str | None = None,
+    ) -> tuple[Claim, Session]:
+        """Atomically replace a stale builder claim and the builder's window."""
+        return store_reclaim.reclaim(self, actor, task_id, worktree, from_claim=from_claim, proof=proof, cause=cause)  # type: ignore[arg-type]
+
+    def takeover(
+        self, actor: str, task_id: str, worktree: str | Path, *, cause: str | None = None, from_claim: str | None = None,
+        base: str | None = None, target_head: str | None = None, public: bool = False,
+        generated: bool = False, proof: Session | None = None,
+    ) -> Claim:
+        """Supersede a stale claim and resume editing with a different builder and worktree."""
+        return store_transfer.takeover(self, actor, task_id, worktree, cause=cause, from_claim=from_claim,  # type: ignore[arg-type]
+                                       base=base, target_head=target_head, public=public, generated=generated, proof=proof)
 
     def expire_due(self, limit: int = MAX_PAGE_SIZE) -> int:
         """Expire up to 50 due editing claims in one transaction and return the count."""

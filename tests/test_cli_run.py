@@ -44,7 +44,7 @@ def run_session(tmp_path, monkeypatch):
 
     # Keep the initial lease long enough for the server and CLI to start.
     # Renewals use the real wall clock and a short interval to exercise the guard.
-    monkeypatch.setattr(store, "LEASE_SECONDS", 0.9)
+    monkeypatch.setattr("agent_board.store_claims.LEASE_SECONDS", 0.9)
     with create_server(database, port=0, owner_token=owner) as server:
         worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         worker.start()
