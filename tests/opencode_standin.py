@@ -82,7 +82,9 @@ def _main(arguments: list[str]) -> int:
         return 2
     _reach_service(state)
     if arguments == ["api", "get", "/api/info"]:
-        print(json.dumps({"version": state["version"], "pid": state["pid"], "urls": state.get("urls", [state["url"]])}))
+        # The service can be another version than the command: an update replaces one before the other.
+        info = {"version": state.get("service_version", state["version"]), "pid": state["pid"], "urls": state.get("urls", [state["url"]])}
+        print(json.dumps({name: value for name, value in info.items() if name not in state.get("omit", ())}))
         return 0
     if arguments[1:3] == ["session.get", "--param"] and len(arguments) == 4:
         name = arguments[3].removeprefix("sessionID=")

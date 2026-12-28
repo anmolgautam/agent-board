@@ -133,9 +133,13 @@ class OpenCode:
                 raise HostUnavailable("opencode_stopped")
             _require_local(address)
             info = self._answer(program, "get", "/api/info", deadline=deadline)
-            urls, pid = info.get("urls", []), info.get("pid")
-            if not isinstance(urls, list) or type(pid) is not int or pid <= 0:
+            urls, pid, version = info.get("urls"), info.get("pid"), info.get("version")
+            # The status shows one address. Only the full list says that no other one is open.
+            if not isinstance(urls, list) or not urls or type(pid) is not int or pid <= 0 or not isinstance(version, str):
                 raise HostUnavailable("opencode_unclear")
+            # An update can replace the service and leave the command, so its version is read at every look.
+            if not supported(version):
+                raise HostUnavailable("opencode_version")
             for url in urls:
                 _require_local(url)
             chat = self._answer(program, "session.get", "--param", f"sessionID={chat_id}", deadline=deadline).get("data")

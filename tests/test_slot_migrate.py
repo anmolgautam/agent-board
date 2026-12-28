@@ -7,7 +7,7 @@ import sqlite3
 
 import pytest
 
-from agent_board import store_migrate, store_schema
+from agent_board import store_layout, store_migrate, store_schema
 from agent_board.errors import SchemaNew
 from test_docs_migrate import _assert_history, _layout, seed_v7
 
@@ -86,5 +86,9 @@ def test_current_slot_schema_opens_without_repair_probe(tmp_path: Path) -> None:
         queries: list[str] = []
         db.set_trace_callback(queries.append)
         store_migrate.initialize(db, path, 101)
-        assert not any("sqlite_schema WHERE sql=" in sql for sql in queries)
+        opened = [sql for sql in queries if "sqlite_schema" in sql]
+        # The layout check at each open reads that table. Nothing else may.
+        queries.clear()
+        assert store_layout.differences(db, store_schema.SCHEMA, ("wake_targets",)) == []
+        assert opened == [sql for sql in queries if "sqlite_schema" in sql]
         assert db.execute("SELECT count(*) FROM slot_requests").fetchone() == (0,)

@@ -203,13 +203,33 @@ def test_the_supported_versions(printed: str, supported: bool) -> None:
 def test_a_changed_program_is_checked_again(host: OpenCode, tmp_path: Path) -> None:
     host.look(CHAT)
     program = _program(tmp_path)
-    standin.write(program, version="3.0.0", chats={CHAT: standin.chat(tmp_path)})
+    standin.write(program, version="3.0.0", service_version="2.4.5", chats={CHAT: standin.chat(tmp_path)})
     host.look(CHAT)
     replaced = program.with_name("new")
     replaced.write_bytes(program.read_bytes())
     replaced.chmod(0o700)
     replaced.replace(program)
     assert _reason(host) == "opencode_version"
+
+
+@macos
+@pytest.mark.parametrize(("command", "service"), [("2.4.5", "2.1.4"), ("2.1.4", "2.4.5"), ("2.1.4", "2.1.4")])
+def test_a_supported_command_and_service_may_differ(host: OpenCode, tmp_path: Path, command: str, service: str) -> None:
+    standin.write(_program(tmp_path), version=command, service_version=service, chats={CHAT: standin.chat(tmp_path)})
+    assert host.look(CHAT).service_pid == 4242
+
+
+@macos
+def test_a_replaced_service_is_checked_at_every_look(host: OpenCode, tmp_path: Path) -> None:
+    program, chats = _program(tmp_path), {CHAT: standin.chat(tmp_path)}
+    host.look(CHAT)
+    for service in ("3.0.0", "2.1.3", "2.1.4-beta.1", ""):
+        standin.write(program, service_version=service, chats=chats)
+        assert _reason(host) == "opencode_version"
+        # The chat is not asked for.
+        assert standin.calls(program)[-1]["arguments"] == ["api", "get", "/api/info"]
+    standin.write(program, service_version="2.5.0", chats=chats)
+    assert host.look(CHAT).service_pid == 4242
 
 
 # Reading the answers.
@@ -220,6 +240,15 @@ def test_a_changed_program_is_checked_again(host: OpenCode, tmp_path: Path) -> N
     ({"url": "http://192.168.1.4:49374"}, "opencode_not_local"),
     ({"url": "http://127.0.0.1.example.com:49374"}, "opencode_not_local"),
     ({"urls": ["http://127.0.0.1:49374", "http://192.168.1.4:49374"]}, "opencode_not_local"),
+    # Measured with 2.1.4 and 2.4.5: a service on all addresses says so in its status and lists every address.
+    ({"url": "http://[::]:49374"}, "opencode_not_local"),
+    ({"urls": ["http://[::1]:49374", "http://[fe80::1]:49374"]}, "opencode_not_local"),
+    # A local status alone does not prove that no other address is open.
+    ({"urls": []}, "opencode_unclear"),
+    ({"urls": None}, "opencode_unclear"),
+    ({"omit": ["urls"]}, "opencode_unclear"),
+    ({"omit": ["version"]}, "opencode_unclear"),
+    ({"service_version": 2}, "opencode_unclear"),
     ({"url": "file:///tmp/x"}, "opencode_unclear"),
     ({"url": "running somewhere"}, "opencode_unclear"),
     ({"pid": 0}, "opencode_unclear"),
