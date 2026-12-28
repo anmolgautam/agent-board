@@ -205,6 +205,43 @@ def test_activity_interleaves_visible_board_ranges(scope_fixture):
     assert rows[0][0] == recent
 
 
+_SLOT_KINDS = ("slot.take", "slot.release", "slot.expire")
+
+
+@pytest.mark.parametrize("scope, channel", [
+    (AllBoards(), None), (AllBoards(), "#ctx-fix"), (Boards(frozenset({"#ctx-fix"})), None),
+    (Boards(frozenset({"#ctx-fix", "#extra"})), None),
+], ids=["all", "one-board", "one-visible", "two-visible"])
+def test_activity_leaves_out_test_slots_and_fills_its_page(scope_fixture, scope, channel):
+    db, _, visible, _, _, _ = scope_fixture
+    ensure_channel(db, "#extra")
+    room = db.execute("SELECT id FROM threads WHERE channel='#ctx-fix' AND kind='room' ORDER BY id LIMIT 1").fetchone()[0]
+    first = _insert_event(db, visible, "post", {"text": "First"})
+    for kind in _SLOT_KINDS * 4:
+        _insert_event(db, room, kind, {"slot": "suite", "ticket": 1, "holder": "someone"})
+    future = _insert_event(db, room, "future.kind", {})
+    last = _insert_event(db, visible, "post", {"text": "Last"})
+    rows = tasks.read_activity(db, scope, board=channel, limit=3, now=100)
+    assert [key for key, _ in rows] == [last, future, first]
+    assert rows[1][1].type == "unknown"
+    older = tasks.read_activity(db, scope, board=channel, before=future, limit=1, now=100)
+    assert [key for key, _ in older] == [first]
+
+
+def test_activity_passes_a_long_run_of_test_slots_quickly(scope_fixture):
+    db, _, visible, _, _, _ = scope_fixture
+    room = db.execute("SELECT id FROM threads WHERE channel='#ctx-fix' AND kind='room' ORDER BY id LIMIT 1").fetchone()[0]
+    db.executemany(
+        "INSERT INTO events(thread_id, type, created_at, data, state) VALUES (?, 'slot.take', 100, '{}', '')", [(room,)] * 10_000,
+    )
+    scope = Boards(frozenset({"#ctx-fix"}))
+    rows, sql = _traced(db, lambda: tasks.read_activity(db, scope, limit=3, now=100))
+    assert len(rows) == 3 and rows[0][1].task_id == f"T{visible}"
+    assert not any(step.startswith("SCAN events") or (step.startswith("SCAN event_boards") and "USING" not in step) for step in _plan(db, sql))
+    _, steps = _vm_steps(db, lambda: tasks.read_activity(db, scope, limit=3, now=100))
+    assert steps < 250_000
+
+
 def test_unrecognized_event_uses_closed_unknown_variant(scope_fixture):
     db, scope, visible, _, _, _ = scope_fixture
     _insert_event(db, visible, "future.operation", {"text": "private extension data"})

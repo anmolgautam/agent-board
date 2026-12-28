@@ -232,7 +232,7 @@ export interface SystemEvent {
   id: string;
   payload: PublicPayload;
   task_id: string | null;
-  type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown";
+  type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown" | "claim.released" | "task.move" | "task.own" | "doc.create" | "doc.update" | "doc.restore" | "doc.comment" | "doc.resolve" | "doc.review.request" | "doc.review.verdict";
 }
 
 export interface TaskAssignEvent {

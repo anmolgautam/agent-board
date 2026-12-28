@@ -3,23 +3,6 @@
 from helpers_server import http_board
 
 
-# Q-203 defers a dedicated task.move representation.
-DEFERRED_TASK_WAIT_KINDS = frozenset({"task.move"})
-
-# Q-184 keeps D1 document events out of the typed HTTP union. D2 empties this set.
-DEFERRED_DOC_WAIT_KINDS = frozenset(
-    {
-        "doc.create",
-        "doc.update",
-        "doc.restore",
-        "doc.comment",
-        "doc.resolve",
-        "doc.review.request",
-        "doc.review.verdict",
-    }
-)
-
-
 def test_read_contract_complete():
     from agent_board.web_api import create_api_app
 
@@ -472,7 +455,7 @@ def test_event_union_is_narrowable_and_tasks_have_latest_time(http_board):
     models = schema["components"]["schemas"]
     system = set(models["SystemEvent"]["properties"]["type"]["enum"])
     assert system.isdisjoint(_EVENT_MODELS)
-    assert _WAIT_EVENT_TYPES - (system | set(_EVENT_MODELS)) == DEFERRED_DOC_WAIT_KINDS | DEFERRED_TASK_WAIT_KINDS
+    assert system | set(_EVENT_MODELS) >= _WAIT_EVENT_TYPES
     assert models["EventItem"]["discriminator"]["mapping"]["pr.opened"] == "#/components/schemas/PullRequestOpenedEvent"
     for resource in schema["paths"].values():
         for parameter in resource["get"].get("parameters", []):
@@ -488,7 +471,7 @@ def test_event_union_is_narrowable_and_tasks_have_latest_time(http_board):
     assert (response.status, response.data["error"]["code"]) == (400, "invalid_cursor")
 
 
-def test_rest_doc_comment_uses_unknown_without_invalid_payload_fallback(http_board, caplog):
+def test_rest_doc_comment_names_its_kind_without_invalid_payload_fallback(http_board, caplog):
     from agent_board.web_api.tasks import EventPage, SystemEvent
     from conftest import BUILDER
     from helpers_server import CHANNEL
@@ -511,12 +494,12 @@ def test_rest_doc_comment_uses_unknown_without_invalid_payload_fallback(http_boa
     assert sentinel not in str(response.data)
     (item,) = (event for event in EventPage.model_validate(response.data).items if event.id == comment["id"])
     assert isinstance(item, SystemEvent)
-    assert item.type == "unknown"
+    assert item.type == "doc.comment"
     assert item.payload.model_dump() == {}
     assert "event_payload_invalid" not in caplog.text
 
 
-def test_rest_task_move_deferred_to_unknown(http_board, caplog):
+def test_rest_task_move_names_its_kind_with_an_empty_payload(http_board, caplog):
     from conftest import COORDINATOR
     from helpers_server import CHANNEL
     from agent_board.web_api.tasks import EventPage, SystemEvent
@@ -537,5 +520,5 @@ def test_rest_task_move_deferred_to_unknown(http_board, caplog):
     response = http_board.call("GET", "/api/v1/activity", headers=http_board.owner_headers())
     assert response.status == 200
     (entry,) = (e for e in EventPage.model_validate(response.data).items if e.id == event["id"])
-    assert isinstance(entry, SystemEvent) and entry.type == "unknown" and entry.payload.model_dump() == {}
+    assert isinstance(entry, SystemEvent) and entry.type == "task.move" and entry.payload.model_dump() == {}
     assert "event_payload_invalid" not in caplog.text

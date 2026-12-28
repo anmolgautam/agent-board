@@ -1,10 +1,10 @@
-"""Keep the v1 activity contract closed until D2 adds document variants."""
+"""Document events in the activity read: the kind only, never the text."""
 
 from helpers_server import CHANNEL, http_board
 from conftest import BUILDER
 
 
-def test_document_activity_is_unknown_and_omits_private_text(http_board):
+def test_document_activity_names_its_kind_and_omits_private_text(http_board):
     body = "doc-body-sentinel-028"
     comment = "doc-comment-sentinel-319"
     initial = http_board.ok("POST", "/docs/create", as_agent=BUILDER, body={
@@ -18,9 +18,9 @@ def test_document_activity_is_unknown_and_omits_private_text(http_board):
     assert body not in str(response.data)
     assert comment not in str(response.data)
     items = {event["id"]: event for event in response.data["items"]}
-    for source in (initial, note):
+    for source, kind in ((initial, "doc.create"), (note, "doc.comment")):
         item = items[source["id"]]
-        assert item["type"] == "unknown"
+        assert item["type"] == kind
         assert item["payload"] == {}
         assert item["task_id"] is None
         assert "subject" not in item

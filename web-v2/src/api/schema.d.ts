@@ -1756,7 +1756,7 @@ export interface components {
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown";
+            type: "claim" | "claim.lost" | "claim.reclaimed" | "claim.released" | "coordinator.replaced" | "doc.comment" | "doc.create" | "doc.resolve" | "doc.restore" | "doc.review.request" | "doc.review.verdict" | "doc.update" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.move" | "task.own" | "task.parked" | "task.promoted" | "team.replaced" | "unknown";
         };
         /**
          * Table

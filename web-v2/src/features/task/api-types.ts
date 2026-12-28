@@ -26,6 +26,16 @@ export type SystemEventType =
   | "task.parked"
   | "task.promoted"
   | "team.replaced"
+  | "claim.released"
+  | "task.move"
+  | "task.own"
+  | "doc.create"
+  | "doc.update"
+  | "doc.restore"
+  | "doc.comment"
+  | "doc.resolve"
+  | "doc.review.request"
+  | "doc.review.verdict"
   | "unknown";
 
 /**

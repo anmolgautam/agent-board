@@ -140,6 +140,16 @@ const SYSTEM_VERBS: Readonly<Record<string, string>> = {
   "team.member": "changed the team",
   "review.pool": "set the review pool",
   "review.accept": "accepted the review",
+  "claim.released": "gave the claim back",
+  "task.move": "handed the task over",
+  "task.own": "added a file to the task",
+  "doc.create": "wrote a document",
+  "doc.update": "changed a document",
+  "doc.restore": "brought back an older version of a document",
+  "doc.comment": "commented on a document",
+  "doc.resolve": "settled a comment on a document",
+  "doc.review.request": "asked for a review of a document",
+  "doc.review.verdict": "reviewed a document",
 };
 
 const MESSAGE_VERBS: Readonly<Record<string, readonly [verb: string, field: string]>> = {
@@ -160,8 +170,8 @@ function shaLine(verb: string, sha: string | null, text: string | null = null): 
 const DISCUSSION_VERBS: Readonly<Record<string, string>> = { post: "replied", "task.create": "opened the discussion" };
 
 /**
- * Words for one event. Unknown types and malformed payloads read as a quiet "updated it", never an error. In a
- * discussion task, posts are replies.
+ * Words for one event. A kind this page does not know stays visible and says what it can: the task or the board was
+ * updated. In a discussion task, posts are replies.
  */
 export function eventLine(event: PublicEvent, { discussion = false }: { discussion?: boolean } = {}): EventLine {
   const type: string = event.type;
@@ -185,7 +195,7 @@ export function eventLine(event: PublicEvent, { discussion = false }: { discussi
     case "pr.opened":
       return shaLine("opened a PR on", short(field(payload, "head")));
     default:
-      return { verb: SYSTEM_VERBS[type] ?? "updated it", sha: null, text: null };
+      return { verb: SYSTEM_VERBS[type] ?? (event.task_id === null ? "updated the board" : "updated the task"), sha: null, text: null };
   }
 }
 

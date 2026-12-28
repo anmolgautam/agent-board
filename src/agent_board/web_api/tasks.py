@@ -324,7 +324,12 @@ class TaskDoneEvent(EventFields):
 SystemKind = Literal[
     "claim", "claim.lost", "claim.reclaimed", "coordinator.replaced", "lead.replaced",
     "pickup", "pickup.nudge", "state.stale", "takeover", "task.parked", "task.promoted", "team.replaced", "unknown",
+    "claim.released", "task.move", "task.own", "doc.create", "doc.update", "doc.restore", "doc.comment",
+    "doc.resolve", "doc.review.request", "doc.review.verdict",
 ]
+# Agents taking turns on one shared test run. It says nothing to the owner, so the activity read leaves these kinds
+# out. Name every kind here one by one: a kind nobody named stays visible.
+_ACTIVITY_HIDES = ("slot.take", "slot.release", "slot.expire")
 
 
 class SystemEvent(EventFields):
@@ -730,20 +735,24 @@ def read_task_events(
     return events
 
 
+_HIDDEN_KINDS = ", ".join(f"'{kind}'" for kind in _ACTIVITY_HIDES)
+_SHOWN_EVENT = f"NOT EXISTS (SELECT 1 FROM events AS h WHERE h.id=event_id AND h.type IN ({_HIDDEN_KINDS}))"  # noqa: S608 - Constant kinds.
+
+
 def _activity_keys(
     scope: BoardScope, board: str | None, before: int | None, limit: int,
 ) -> tuple[str, tuple[_SqlValue, ...]]:
     if isinstance(scope, AllBoards) and board is None:
         before_key, params = _key_clause("id", before)
         return (
-            f"SELECT id FROM events WHERE {before_key} ORDER BY id DESC LIMIT ?",  # noqa: S608 - Bound key.
+            f"SELECT id FROM events WHERE {before_key} AND type NOT IN ({_HIDDEN_KINDS}) ORDER BY id DESC LIMIT ?",  # noqa: S608 - Bound key.
             (*params, limit),
         )
     if board is not None or (isinstance(scope, Boards) and len(scope.channels) <= 1):
         visible, visible_params = board_scope_clause(scope, "board", board)
         before_key, params = _key_clause("event_id", before)
         return (
-            f"SELECT event_id AS id FROM event_boards WHERE {visible} AND {before_key} ORDER BY event_id DESC LIMIT ?",  # noqa: S608 - Bound keys.
+            f"SELECT event_id AS id FROM event_boards WHERE {visible} AND {before_key} AND {_SHOWN_EVENT} ORDER BY event_id DESC LIMIT ?",  # noqa: S608 - Bound keys.
             (*visible_params, *params, limit),
         )
     if not isinstance(scope, Boards):
@@ -757,7 +766,7 @@ def _activity_keys(
         CROSS JOIN json_each((
             SELECT json_group_array(event_id) FROM (
                 SELECT event_id FROM event_boards
-                WHERE board=allowed.value AND {before_key} ORDER BY event_id DESC LIMIT ?
+                WHERE board=allowed.value AND {before_key} AND {_SHOWN_EVENT} ORDER BY event_id DESC LIMIT ?
             )
         )) AS candidate
         ORDER BY id DESC LIMIT ?

@@ -5,6 +5,7 @@ import type { BoardEvent, TaskSummary } from "./types";
 const STATUS_LABEL: Record<string, string> = {
   "claim.lost": "claim lost",
   "claim.reclaimed": "claim reclaimed",
+  "claim.released": "claim given back",
   "coordinator.replaced": "coordinator replaced",
   "lead.replaced": "lead replaced",
   "pickup": "pickup",
@@ -14,6 +15,8 @@ const STATUS_LABEL: Record<string, string> = {
   "state.stale": "went stale",
   "takeover": "takeover",
   "task.grant": "path granted",
+  "task.move": "handed over",
+  "task.own": "file added",
   "task.parked": "moved to Backlog",
   "task.promoted": "moved to Ready",
   "team.member": "team change",
