@@ -180,7 +180,9 @@ def test_a_wait_reply_cut_by_a_stopping_board_is_not_a_bad_reply(tmp_path):
         def answer(body):
             peer, _ = board.accept()
             with peer:
-                peer.recv(65536)
+                request = b""
+                while not request.endswith(b"}"):  # A close with unread bytes would reset the connection.
+                    request += peer.recv(65536)
                 peer.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 40\r\n\r\n" + body)
 
         for body, error in ((b'{"entries": [', client.Unreachable), (b"x" * 40, client.InvalidResponse)):
