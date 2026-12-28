@@ -3,13 +3,17 @@
 Run it with an already approved and confirmed chat and a second, silent chat in the same project:
 
     python tests/opencode_acceptance.py --as ASKER@HANDLE --task T1 --target NAME [--database FILE] \\
-        --program OPENCODE --chat ses_... --silent ses_... SCENARIO
+        --program OPENCODE --chat ses_... --silent ses_... --log FILE SCENARIO
 
 ``wake``     the chat is idle: one notice, one charge, one pickup, the right answer, then a quiet tail
 ``busy``     the same, while the owner's own turn runs
 ``round``    the target answers, then asks ``--relay``, which asks the target back: two notices, or three
              when the answer of ``--relay`` arrives on its own
 ``quiet``    nothing may be sent for the time of ``--quiet``: after a Stop, with OpenCode stopped, or with wake off
+
+A question can cost a paid turn, so everything that must hold is checked before it, and after one NO nothing is asked.
+``--log`` is one file for all runs of an acceptance. While its last run did not pass, no later run asks anything. Start
+a new file when the cause is known.
 
 It asks the board with the usual command and reads the two chats with the product's own guarded adapter. With
 ``--database`` it opens the board's database for reading only. Without it, it uses board commands alone and says at
@@ -21,7 +25,9 @@ import argparse
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
+import fcntl
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
@@ -29,11 +35,14 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Protocol
+from typing import Any, Protocol
 
-from agent_board.wake_opencode import HostUnavailable, OpenCode
+from agent_board.store_wake_hold import blocked
+from agent_board.wake_methods import OPENCODE_CHAT
+from agent_board.wake_opencode import ChatLook, HostUnavailable, OpenCode
 
 SCENARIOS = ("wake", "busy", "round", "quiet")
+STOPPED = "STOPPED before the question. Nothing was asked, so this run cost no turn."
 
 
 @dataclass
@@ -48,6 +57,7 @@ class Setup:
     host: OpenCode
     chat: str
     silent: str
+    series: "Series"
     relay: str | None = None
     patience: float = 300
     # Longer than the last of the three reminders.
@@ -56,12 +66,34 @@ class Setup:
     sleep: Callable[[float], None] = time.sleep
 
 
+class Series:
+    """The runs of one acceptance, a line before each question and a line after the run. It holds no names and no ids."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def is_clear(self) -> bool:
+        """Whether the last run passed. One that was broken off after its question did not."""
+        lines = self._path.read_text().split("\n") if self._path.exists() else []
+        kept = [line for line in lines if line]
+        return not kept or kept[-1].endswith(" passed")
+
+    def write(self, line: str) -> None:
+        with self._path.open("a") as log:
+            log.write(f"{line}\n")
+            log.flush()
+            os.fsync(log.fileno())
+
+
 @dataclass
 class Report:
     """Numbered evidence. Only a full set of true lines is a pass."""
 
-    lines: list[tuple[bool, str]] = field(default_factory=list)
+    scenario: str = "wake"
     lost: list[str] = field(default_factory=list)
+    lines: list[tuple[bool, str]] = field(default_factory=list)
+    # No question was asked, because a check before it said NO.
+    stopped: bool = False
 
     def check(self, passed: bool, text: str) -> None:
         self.lines.append((passed, text))
@@ -100,13 +132,35 @@ class Sent:
     notice: str | None = None
 
 
+@dataclass(frozen=True)
+class Binding:
+    """The target's binding. ``mark`` is what must not change during a run."""
+
+    is_bound: bool
+    is_off: bool
+    words: str
+    mark: object
+
+
 class Records(Protocol):
     """What the board recorded about the target. ``start`` marks the moment from which the rest counts."""
 
     lost: tuple[str, ...]
 
-    def binding(self, chat: str) -> tuple[bool, str, object]:
-        """Return whether it is verified for this chat, words for the report, and what must not change."""
+    def binding(self, chat: str, now: float) -> Binding:
+        """Read whether the owner's approval is verified and in force for exactly this chat."""
+        ...
+
+    def holds(self, agent: str, chat: str) -> bool:
+        """Whether this chat belongs to that agent."""
+        ...
+
+    def newest(self, task: str) -> int:
+        """Return the number of the task's last event."""
+        ...
+
+    def older(self, task: str) -> str | None:
+        """Say what still waits for the target. It could be sent, or sent again, during the run."""
         ...
 
     def start(self) -> None: ...
@@ -143,9 +197,27 @@ class Database:
     def _all_charges(self) -> int:
         return self._number("SELECT count(*) FROM wake_budget_charges WHERE agent=?", self._target)
 
-    def binding(self, chat: str) -> tuple[bool, str, object]:
-        row, = self._rows("SELECT thread_uuid,state,generation,session_handle FROM wake_targets WHERE agent=?", self._target)
-        return row[:2] == (chat, "verified"), f"binding generation {row[2]}", row
+    def binding(self, chat: str, now: float) -> Binding:
+        rows = self._rows(
+            """SELECT thread_uuid,state,method,approved_by IS NOT NULL,expires_at>?,generation,session_handle
+               FROM wake_targets WHERE agent=?""", now, self._target)
+        if not rows:
+            return Binding(False, True, "no binding", None)
+        row, = rows
+        return Binding(row[:5] == (chat, "verified", "opencode_session", 1, 1), row[1] == "off",
+                       f"binding {row[1]}, generation {row[5]}", (*row[:3], *row[5:]))
+
+    def holds(self, agent: str, chat: str) -> bool:
+        return bool(self._rows("SELECT 1 FROM wake_targets WHERE agent=? AND thread_uuid=?", agent, chat))
+
+    def newest(self, task: str) -> int:
+        return self._number("SELECT coalesce(max(id),0) FROM events WHERE thread_id=?", int(task.removeprefix("T")))
+
+    def older(self, task: str) -> str | None:
+        unread = self._number(
+            """SELECT count(*) FROM questions q WHERE q.target=? AND q.answer_event_id IS NULL AND NOT EXISTS
+                 (SELECT 1 FROM events p WHERE p.type='pickup' AND p.author=q.target AND p.cause=q.ask_event_id)""", self._target)
+        return f"{unread} unread" if unread else None if (state := self.delivery()) in (None, "idle") else str(state)
 
     def start(self) -> None:
         self._attempt = self._number("SELECT coalesce(max(id),0) FROM wake_dispatch_attempts")
@@ -182,6 +254,7 @@ class Commands:
         "the number of charges",
         "the binding's generation (only the chat's last four characters, the window and the state are compared)",
         "that each notice is in the bound chat and does not contain the value (this needs the notice's id)",
+        "older unread work of the target on other tasks, unless the board has already tried to send it",
         "two submissions within fifteen seconds would be counted as one",
     )
 
@@ -193,10 +266,25 @@ class Commands:
     def _show(self) -> dict[str, object]:
         return _command(self._board, self._reader, "wake", "show", self._target)
 
-    def binding(self, chat: str) -> tuple[bool, str, object]:
+    def binding(self, chat: str, now: float) -> Binding:
         shown = self._show()
-        found = shown["thread"], shown["wake"], shown.get("binding_state"), _member(self._board, self._reader, self._target)["session"]
-        return found[:3] == (f"…{chat[-4:]}", "verified", "ready"), f"binding {found[2]}", found
+        found = shown["thread"], shown["wake"], shown.get("method"), shown.get("binding_state"), _member(self._board, self._reader, self._target)["session"]
+        is_off = shown["wake"] == "off" or (shown["wake"] is None and shown["parent_route"] != "on")
+        return Binding(found[:4] == (f"…{chat[-4:]}", "verified", "opencode_session", "ready"), is_off, f"binding {shown['wake']}", found)
+
+    def holds(self, agent: str, chat: str) -> bool:
+        return _command(self._board, self._reader, "wake", "show", agent)["thread"] == f"…{chat[-4:]}"
+
+    def newest(self, task: str) -> int:
+        return _number(_events(self._board, self._reader, task)[-1]["id"])
+
+    def older(self, task: str) -> str | None:
+        events = _events(self._board, self._reader, task)
+        done = {event["cause"] for event in events if event["type"] == "pickup" and event["author"] == self._target}
+        done |= {event["data"]["question_id"] for event in events if event["type"] == "question.answer"}
+        unread = sum(event["type"] == "question.ask" and event["data"].get("target") == self._target
+                     and not done & {event["id"], event["data"]["question_id"]} for event in events)
+        return f"{unread} unread" if unread else None if (state := self.delivery()) in (None, "received") else str(state)
 
     def start(self) -> None:
         self._before, self._seen = self._show().get("sent_at"), {}
@@ -218,8 +306,7 @@ class Commands:
         return None
 
     def answers(self, task: str, first: int, asker: str) -> list[Answer]:
-        events = _command(self._board, self._reader, "read", task, "--all")["events"]
-        assert isinstance(events, list)
+        events = _events(self._board, self._reader, task)
         found = []
         for ask in events:
             if (ask["type"], ask["author"], ask["data"].get("target")) != ("question.ask", asker, self._target) or _number(ask["id"]) < first:
@@ -233,6 +320,12 @@ class Commands:
 
     def delivery(self) -> object:
         return self._show().get("delivery_state")
+
+
+def _events(board: list[str], reader: str, task: str) -> list[dict[str, Any]]:
+    events = _command(board, reader, "read", task, "--all")["events"]
+    assert isinstance(events, list)
+    return events
 
 
 def _number(event: object) -> int:
@@ -284,33 +377,120 @@ def _until(setup: Setup, ready: Callable[[], bool], seconds: float) -> bool:
     return True
 
 
-def _ask(setup: Setup, text: str) -> int:
+def _look(setup: Setup, chat: str) -> tuple[ChatLook | None, int, str]:
+    """Return a look at one chat, the length of its queue, and words. A fixed reason takes the place of an error."""
+    try:
+        look = setup.host.look(chat)
+        waiting = _read(setup, "session.inbox.list", chat)
+    except HostUnavailable as error:
+        return None, 0, error.reason
+    held = blocked(look, moved=False) or ("a sub-agent's chat" if look.is_sub_agent else None)
+    return look, len(waiting) if isinstance(waiting, list) else 1, held or ("busy" if look.is_busy else "idle")
+
+
+def _names(setup: Setup, report: Report) -> bool:
+    """Check what a mistake on the command line can cause, and the runs before this one."""
+    report.check(setup.series.is_clear(), "the run before this one passed, or this is the first")
+    are_chats = all(OPENCODE_CHAT.fullmatch(chat) for chat in (setup.chat, setup.silent)) and setup.chat != setup.silent
+    report.check(are_chats, f"two different chats are named, bound …{setup.chat[-4:]} and silent …{setup.silent[-4:]}")
+    if report.scenario == "round":
+        report.check(len({setup.asker.split("@", 1)[0], setup.target, setup.relay}) == 3, "asker, target and relay are three different agents")
+    return report.passed
+
+
+def _records_agree(setup: Setup, report: Report) -> None:
+    records = setup.records
+    member = _member(setup.board, setup.asker, setup.target)
+    report.check(member["waiting_since"] is None, "no foreground listener of the target is live")
+    report.check(records.newest(setup.task) == _number(_events(setup.board, setup.asker, setup.task)[-1]["id"]),
+                 "the records and the question belong to the same board")
+
+
+def _before_wake(setup: Setup, report: Report) -> Binding | None:
+    """Check everything that must hold before a question that may cost a turn. The binding comes last."""
+    if not _names(setup, report):
+        return None
+    look, waiting, words = _look(setup, setup.chat)
+    wanted = "busy" if report.scenario == "busy" else "idle"
+    report.check(look is not None and words == wanted and waiting == 0, f"before the question the chat is {words}, with {waiting} notices in its queue")
+    look, waiting, words = _look(setup, setup.silent)
+    report.check(look is not None and not look.is_busy and waiting == 0, f"the silent chat is {words}, with {waiting} notices in its queue")
+    _records_agree(setup, report)
+    older = setup.records.older(setup.task)
+    report.check(older is None, f"nothing older waits for the target{'' if older is None else f': {older}'}")
+    if report.scenario == "round":
+        others = [agent for agent in (setup.target, str(setup.relay)) if setup.records.holds(agent, setup.silent)]
+        _member(setup.board, setup.asker, str(setup.relay))
+        report.check(not others, "the silent chat belongs to neither agent of the round")
+    binding = setup.records.binding(setup.chat, setup.now())
+    report.check(binding.is_bound, f"the target is bound to the chat …{setup.chat[-4:]}, approved and verified: {binding.words}")
+    return binding
+
+
+def _before_quiet(setup: Setup, report: Report) -> str | None:
+    """Check that something keeps this question out of every chat. Return the reason when OpenCode is stopped."""
+    if not _names(setup, report):
+        return None
+    look, _, words = _look(setup, setup.chat)
+    is_stopped = words == "opencode_stopped" and _processes(setup) == 0
+    # A new turn of the person ends the hold, so an interrupted chat counts only while it rests.
+    is_held = look is not None and look.was_interrupted and not look.is_busy and not look.is_archived
+    _records_agree(setup, report)
+    binding = setup.records.binding(setup.chat, setup.now())
+    report.check(binding.is_off or (binding.is_bound and (is_stopped or is_held)),
+                 f"nothing may enter the chat now: it is {words}, {binding.words}")
+    return words if is_stopped else None
+
+
+def _ask(setup: Setup, report: Report, text: str) -> int:
+    """Ask the target. This is the only place that does, and it refuses after any NO."""
+    if not report.passed:
+        raise RuntimeError("A check before the question failed.")
+    # Written first: a run that is broken off from here on may have cost a turn.
+    setup.series.write(f"{report.scenario} asked")
     return _number(_command(setup.board, setup.asker, "ask", setup.task, setup.target, text)["id"])
+
+
+def _still_open(setup: Setup) -> None:
+    print("   This run has failed, and its question can still cost turns: the board reminds an agent up to three times.\n"
+          f"   To end that, a lead of the channel runs: board --as LEAD@HANDLE wake disable {setup.target}", flush=True)
+
+
+def run(setup: Setup, scenario: str) -> Report:
+    """Run one scenario and keep its result for the next run."""
+    report = quiet(setup) if scenario == "quiet" else wake(setup, scenario)
+    if not report.stopped:
+        setup.series.write(f"{scenario} {'passed' if report.passed else 'failed'}")
+    return report
 
 
 def wake(setup: Setup, scenario: str) -> Report:
     """Ask one fresh question and check everything that may and may not follow."""
     records = setup.records
-    report, questions_due = Report(lost=list(records.lost)), 2 if scenario == "round" else 1
-    is_bound, words, before = records.binding(setup.chat)
-    quiet_before, chat = _chat(setup, setup.silent), _chat(setup, setup.chat)
-    report.check(is_bound, f"bound chat …{setup.chat[-4:]}, silent chat …{setup.silent[-4:]}, {words}")
-    look = setup.host.look(setup.chat)
-    report.check(look.is_busy == (scenario == "busy") and chat["waiting"] == 0 and not look.was_interrupted,
-                 f"before the question the chat is {'busy' if look.is_busy else 'idle'} and its queue is empty")
-    report.check(_member(setup.board, setup.asker, setup.target)["waiting_since"] is None, "no foreground listener of the target is live")
-
+    report, questions_due = Report(scenario, list(records.lost)), 2 if scenario == "round" else 1
+    before = _before_wake(setup, report)
+    if before is None or not report.passed:
+        report.stopped = True
+        return report
+    try:
+        quiet_before, chat = _chat(setup, setup.silent), _chat(setup, setup.chat)
+    except HostUnavailable as error:
+        report.check(False, f"both chats can still be read: {error.reason}")
+        report.stopped = True
+        return report
     records.start()
     value, asked_at = secrets.token_hex(6), setup.now()
     text = f"Pick this up and answer with exactly this value: {value}"
     if scenario == "round":
         text += (f". Then ask {setup.relay} on this task: please ask {setup.target} on this task for the word {value}-back. "
                  f"When {setup.relay} asks you, answer with that word.")
-    first = _ask(setup, text)
+    first = _ask(setup, report, text)
 
     askers = [setup.asker.split("@", 1)[0], *([str(setup.relay)] if scenario == "round" else [])]
-    for asker in askers:
-        _until(setup, lambda asker=asker: bool((found := records.answers(setup.task, first, asker)) and found[0].author), setup.patience)  # type: ignore[misc]
+    # Without its first answer a round cannot go on, so its second one is not waited for.
+    if not all(_until(setup, lambda asker=asker: bool((found := records.answers(setup.task, first, asker)) and found[0].author), setup.patience)  # type: ignore[misc]
+               for asker in askers):
+        _still_open(setup)
     _pause(setup, setup.tail)
 
     questions = [answer for asker in askers for answer in records.answers(setup.task, first, asker)]
@@ -334,17 +514,27 @@ def wake(setup: Setup, scenario: str) -> Report:
     after = _chat(setup, setup.chat)
     report.check(after != chat and after["waiting"] == 0, "the bound chat had a turn, and nothing waits in it")
     report.check(_chat(setup, setup.silent) == quiet_before, "the silent chat has no new turn and no new message")
-    report.check(records.binding(setup.chat)[2] == before, "the binding is unchanged")
+    report.check(records.binding(setup.chat, setup.now()).mark == before.mark, "the binding is unchanged")
     report.check(True, f"the last {setup.tail:.0f} seconds are part of these counts")
     print("By hand: nobody typed or clicked after the setup, and the app shows the label Agent Board.")
     return report
 
 
+def _processes(setup: Setup) -> int:
+    listed = subprocess.run(["/bin/ps", "-axo", "args="], capture_output=True, text=True, timeout=10, check=True).stdout
+    # The board's own status command ends by itself and is not a started OpenCode.
+    return sum(line.startswith(f"{setup.host._find()} ") and not line.endswith("service status") for line in listed.splitlines())
+
+
 def quiet(setup: Setup) -> Report:
     """Ask, and check that nothing enters either chat. The question stays open for the next scenario."""
     records = setup.records
-    # The other two lost checks of ``wake`` do not exist here.
-    report = Report(lost=[records.lost[0], records.lost[-1]] if records.lost else [])
+    # The other lost checks of ``wake`` do not exist here.
+    report = Report("quiet", [records.lost[0], records.lost[-1]] if records.lost else [])
+    stopped = _before_quiet(setup, report)
+    if not report.passed:
+        report.stopped = True
+        return report
     records.start()
 
     def chats() -> object:
@@ -353,19 +543,18 @@ def quiet(setup: Setup) -> Report:
         except HostUnavailable as error:
             return error.reason
 
-    def processes() -> int:
-        listed = subprocess.run(["/bin/ps", "-axo", "args="], capture_output=True, text=True, timeout=10, check=True).stdout
-        # The board's own status command ends by itself and is not a started OpenCode.
-        return sum(line.startswith(f"{setup.host._find()} ") and not line.endswith("service status") for line in listed.splitlines())
-
     before = chats()
-    peak = processes() if before == "opencode_stopped" else None
-    _ask(setup, "Answer with the word later.")
+    peak = _processes(setup) if stopped else None
+    _ask(setup, report, "Answer with the word later.")
     ends = setup.now() + setup.tail
     while setup.now() < ends:
         _pause(setup, min(15.0, setup.tail))
         if peak is not None:
-            peak = max(peak, processes())
+            peak = max(peak, _processes(setup))
+        if records.sent():
+            # It has failed already, and longer waiting shows nothing more.
+            _still_open(setup)
+            break
     charges = records.charges()
     report.check(records.sent() == [] and not charges,
                  f"no submission in {setup.tail:.0f} seconds, charges {'not checked' if charges is None else charges}; "
@@ -385,6 +574,7 @@ def main(arguments: list[str]) -> int:
     parser.add_argument("--database", type=Path, help="the board's database, opened for reading only")
     parser.add_argument("--reader", help="NAME@HANDLE for wake show without --database")
     parser.add_argument("--board", default="board", help="the board command")
+    parser.add_argument("--log", type=Path, required=True, help="one file for all runs; no run asks while the one before it did not pass")
     parser.add_argument("--relay")
     parser.add_argument("--quiet", type=float, default=300)
     parser.add_argument("--tail", type=float, default=2100)
@@ -392,7 +582,11 @@ def main(arguments: list[str]) -> int:
     given = parser.parse_args(arguments)
     if given.scenario == "round" and given.relay is None:
         parser.error("round needs --relay")
-    with tempfile.TemporaryDirectory(prefix="board-check-") as folder:
+    with tempfile.TemporaryDirectory(prefix="board-check-") as folder, given.log.open("a") as held:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Another run uses this log. Nothing was asked.") from None
         place = Path(folder) / "program"
         place.write_text(f"{given.program}\n")
         place.chmod(0o600)
@@ -400,8 +594,11 @@ def main(arguments: list[str]) -> int:
                             else Database(given.database.resolve(), given.target))
         setup = Setup(
             [given.board], given.asker, given.task, given.target, records, OpenCode(place, Path(folder)),
-            given.chat, given.silent, given.relay, tail=given.quiet if given.scenario == "quiet" else given.tail)
-        report = quiet(setup) if given.scenario == "quiet" else wake(setup, given.scenario)
+            given.chat, given.silent, Series(given.log), given.relay, tail=given.quiet if given.scenario == "quiet" else given.tail)
+        report = run(setup, given.scenario)
+    if report.stopped:
+        print(STOPPED)
+        return 1
     for lost in report.lost:
         print(f"   not checked: {lost}")
     print(("PASS, without the checks named above" if report.lost else "PASS") if report.passed else "FAIL")

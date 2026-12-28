@@ -1,6 +1,8 @@
 """The whole path with a real board, real commands and the stand-in, and the check that a person runs later."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import fcntl
 import json
 import logging
 import re
@@ -57,6 +59,7 @@ class Room:
         self.task = board.create()["task_id"]
         self._over = Event()
         self.failed: list[str] = []
+        self.log = folder / "runs.txt"
         self._turns = [Thread(target=self._model, args=chat) for chat in ((NAME, CHAT), (SECOND, OTHER_CHAT))]
         for turn in self._turns:
             turn.start()
@@ -136,6 +139,7 @@ class Room:
         return acceptance.Setup(
             **{"board": [sys.executable, "-m", "agent_board.cli"], "asker": self.selector(COORDINATOR), "task": self.task, "target": NAME,
                "records": acceptance.Database(self.board.database, NAME), "host": host, "chat": CHAT, "silent": OTHER_CHAT, "relay": SECOND, "patience": 600,
+               "series": acceptance.Series(self.log),
                "now": self.board.clock.now, "sleep": self.sleep, **changes})
 
 
@@ -161,7 +165,7 @@ def test_one_question_wakes_the_idle_chat_once_and_nothing_follows(room):
     assert room.enable(NAME, CHAT)["state"] == "verified"
     report = acceptance.wake(room.setup(), "wake")
     _pass(report)
-    assert len(report.lines) == 11
+    assert len(report.lines) == 16
     # What the script concludes is also what the stand-in counted: the confirmation and one notice.
     assert (standin.inside(room.program, CHAT)["turns"], standin.inside(room.program, OTHER_CHAT)["turns"]) == (2, 0)
 
@@ -170,20 +174,21 @@ def test_board_commands_alone_come_to_the_same_result(room):
     room.enable(NAME, CHAT)
     report = acceptance.wake(room.setup(records=room.commands()), "wake")
     _pass(report)
-    assert (len(report.lines), len(report.lost)) == (10, 4)
+    assert (len(report.lines), len(report.lost)) == (15, 5)
 
 
 def test_board_commands_alone_see_a_second_submission_and_a_changed_window(room, monkeypatch):
     room.enable(NAME, CHAT)
     records = room.commands()
-    before = records.binding(CHAT)[2]
+    before = records.binding(CHAT, 0).mark
     # The model never reads its work, so the reminders follow.
     monkeypatch.setattr(room, "_work", lambda _name: None)
     report = acceptance.wake(room.setup(records=records, patience=30, tail=300), "wake")
     failed = " ".join(text for passed, text in report.lines if not passed)
     assert "submissions ['sent', 'sent']" in failed and "pickups" in failed
     room.command(NAME, "wake", "disable")
-    assert records.binding(CHAT)[2] != before and not records.binding(CHAT)[0]
+    after = records.binding(CHAT, 0)
+    assert after.mark != before and after.is_off and not after.is_bound
 
 
 def test_work_that_was_open_before_wake_was_enabled_wakes_the_chat_once(room):
@@ -237,20 +242,194 @@ def test_nothing_enters_the_chat_when_it_must_not(room, case):
         assert acceptance._until(room.setup(), lambda: standin.inside(room.program, CHAT)["turns"] == 2, 60)
 
 
-def test_the_script_does_not_pass_by_itself(room):
+def test_a_silent_chat_that_is_used_during_the_run_is_seen(room):
     room.enable(NAME, CHAT)
-    # A person writes in the silent chat, and the bound chat is woken twice.
     setup = room.setup(patience=4, tail=30)
-    standin.update(room.program, long_turns=True)
+    pause = setup.sleep
+    # A person writes in the silent chat after the question.
+    setup.sleep = lambda seconds: (pause(seconds), standin.start_turn(room.program, OTHER_CHAT))[0]
+    report = acceptance.wake(setup, "wake")
+    assert "the silent chat has no new turn" in _no(report)
+
+
+def _no(report: acceptance.Report) -> str:
+    return " | ".join(text for passed, text in report.lines if not passed)
+
+
+class Quietly:
+    """Try one run that must stop, and prove from the board and from the chats that it asked nothing."""
+
+    def __init__(self, room: Room, records: str) -> None:
+        self.room, self.records = room, records
+
+    def _count(self) -> object:
+        turns = {name: chat["turns"] for name, chat in standin.everything(self.room.program).items() if chat["turns"]}
+        return _sql(self.room.board, "SELECT count(*) FROM events WHERE type='question.ask'"), turns
+
+    def stops(self, scenario: str, reason: str, **changes: object) -> None:
+        if self.records == "commands":
+            changes = {"records": self.room.commands(), **changes}
+        before = self._count()
+        report = acceptance.run(self.room.setup(**changes), scenario)
+        assert reason in _no(report), (reason, report.lines)
+        assert report.stopped and not report.passed
+        assert self._count() == before, reason
+
+
+@pytest.fixture(params=["database", "commands"])
+def quietly(room, request):
+    return Quietly(room, request.param)
+
+
+TWO_CHATS, BOUND = "two different chats", "is bound to the chat"
+
+
+def test_a_wrong_name_or_chat_stops_before_the_question(quietly):
+    room = quietly.room
+    quietly.stops("wake", BOUND)
+    room.enable(NAME, CHAT)
+    # The reviewer's case: the agent is bound, but to another chat than the one that was named.
+    quietly.stops("wake", BOUND, chat=OTHER_CHAT, silent=CHAT)
+    for scenario in ("wake", "round", "quiet"):
+        quietly.stops(scenario, TWO_CHATS, silent=CHAT)
+    quietly.stops("wake", TWO_CHATS, silent="ses_x")
+    quietly.stops("wake", "opencode_gone", silent="ses_nosuchchat0000Zzz99")
+    quietly.stops("round", "three different agents", relay=NAME)
+    quietly.stops("round", "three different agents", relay=COORDINATOR)
+    room.enable(SECOND, OTHER_CHAT)
+    quietly.stops("round", "silent chat belongs to neither")
+    room.command(COORDINATOR, "wake", "disable", NAME)
+    quietly.stops("wake", BOUND)
+
+
+def test_a_chat_or_a_program_that_is_not_ready_stops_before_the_question(quietly):
+    room = quietly.room
+    room.enable(NAME, CHAT)
+    quietly.stops("busy", "the chat is idle")
+    for change, undo, reason in (
+        ({"version": "2.0.9"}, {"version": "2.4.5"}, "opencode_version"),
+        ({"service_version": "3.0.0"}, {"service_version": "2.4.5"}, "opencode_version"),
+        ({"service": "stopped"}, {"service": "running"}, "opencode_stopped"),
+        ({"urls": ["http://0.0.0.0:49374"]}, {"urls": ["http://127.0.0.1:49374"]}, "opencode_not_local"),
+    ):
+        standin.update(room.program, **change)
+        quietly.stops("wake", reason)
+        standin.update(room.program, **undo)
     standin.start_turn(room.program, OTHER_CHAT)
-    silent = acceptance._chat(setup, OTHER_CHAT)
+    quietly.stops("wake", "the silent chat is busy")
     standin.end_turn(room.program, OTHER_CHAT)
-    assert acceptance._chat(setup, OTHER_CHAT) != silent
-    setup.sleep = lambda seconds: (room.sleep(seconds), standin.start_turn(room.program, OTHER_CHAT))[0]
-    report = acceptance.wake(setup, "busy")
-    assert not report.passed
-    assert "before the question the chat is idle" in " ".join(text for passed, text in report.lines if not passed)
-    assert "the silent chat has no new turn" in " ".join(text for passed, text in report.lines if not passed)
+    standin.start_turn(room.program, CHAT)
+    quietly.stops("wake", "the chat is busy")
+    standin.press_stop(room.program, CHAT)
+    quietly.stops("wake", "the chat is interrupted")
+    standin.start_turn(room.program, CHAT)
+    standin.end_turn(room.program, CHAT)
+    standin.revert(room.program, CHAT, commit=False)
+    quietly.stops("wake", "the chat is revert")
+    standin.revert(room.program, CHAT, commit=True)
+    with standin._locked(room.program.parent) as state:
+        standin._inside(state, CHAT)["inbox"].append({"id": "msg_waiting", "text": "An older notice"})
+    quietly.stops("wake", "with 1 notices in its queue")
+
+
+def test_open_work_or_a_listener_stops_before_the_question(quietly, monkeypatch):
+    room = quietly.room
+    room.enable(NAME, CHAT)
+    member = acceptance._member
+    with monkeypatch.context() as patch:
+        patch.setattr(acceptance, "_member", lambda *given: {**member(*given), "waiting_since": 1.0})
+        for scenario in ("wake", "quiet"):
+            quietly.stops(scenario, "no foreground listener")
+    # The model leaves this one unread, so its reminders are still to come.
+    monkeypatch.setattr(room, "_work", lambda _name: None)
+    room.command(COORDINATOR, "ask", room.task, NAME, "An older question.")
+    assert acceptance._until(room.setup(), lambda: standin.inside(room.program, CHAT)["turns"] == 2, 60)
+    quietly.stops("wake", "nothing older waits for the target")
+
+
+def test_a_check_that_nothing_is_sent_needs_a_reason_why(quietly):
+    room, reason = quietly.room, "nothing may enter the chat"
+    room.enable(NAME, CHAT)
+    quietly.stops("quiet", reason)
+    standin.start_turn(room.program, OTHER_CHAT)
+    standin.press_stop(room.program, OTHER_CHAT)
+    # That chat was interrupted, but the agent would be woken in its own one.
+    quietly.stops("quiet", reason, chat=OTHER_CHAT, silent=CHAT)
+    standin.start_turn(room.program, CHAT)
+    standin.press_stop(room.program, CHAT)
+    standin.start_turn(room.program, CHAT)
+    # The person writes again, so the chat is free as soon as this turn ends.
+    quietly.stops("quiet", reason)
+    standin.end_turn(room.program, CHAT)
+    standin.update(room.program, version="2.0.9")
+    quietly.stops("quiet", reason)
+
+
+def test_after_a_run_that_did_not_pass_the_next_one_asks_nothing(quietly, monkeypatch):
+    room = quietly.room
+    room.enable(NAME, CHAT)
+    records = {"records": room.commands()} if quietly.records == "commands" else {}
+    _pass(acceptance.run(room.setup(tail=0, **records), "wake"))
+    quietly.stops("busy", "the chat is idle")
+    # A run that stopped before its question spent nothing, so it does not count.
+    assert room.log.read_text() == "wake asked\nwake passed\n"
+    monkeypatch.setattr(acceptance.secrets, "token_hex", lambda _size: "not the form of a value")
+    report = acceptance.run(room.setup(tail=0, **records), "wake")
+    assert not report.passed and not report.stopped
+    quietly.stops("wake", "the run before this one passed")
+    # A run that was broken off after its question left only the first of its two lines.
+    room.log.write_text("wake asked\n")
+    quietly.stops("wake", "the run before this one passed")
+    quietly.stops("quiet", "the run before this one passed")
+
+
+def test_the_database_must_be_the_one_of_the_board_that_is_asked(room, tmp_path):
+    room.enable(NAME, CHAT)
+    copy = tmp_path / "copy.sqlite3"
+    with closing(sqlite3.connect(room.board.database)) as db, closing(sqlite3.connect(copy)) as other:
+        db.backup(other)
+    room.command(COORDINATOR, "post", room.task, "Something newer.")
+    Quietly(room, "database").stops("wake", "the same board", records=acceptance.Database(copy, NAME))
+
+
+def test_the_only_place_that_asks_refuses_after_a_no(room):
+    report = acceptance.Report()
+    for passed in (None, True, False, True):
+        if passed is not None:
+            report.check(passed, "a check")
+        if not report.passed:
+            with pytest.raises(RuntimeError):
+                acceptance._ask(room.setup(), report, "Anything")
+    assert _sql(room.board, "SELECT count(*) FROM events WHERE type='question.ask'") == [(0,)] and not room.log.exists()
+
+
+@pytest.mark.parametrize("mode", ["database", "commands"])
+def test_the_program_ends_with_an_error_and_a_fixed_sentence(room, tmp_path, capsys, mode):
+    room.enable(NAME, CHAT)
+    board = tmp_path / "board"
+    board.write_text(f'#!/bin/sh\nexec {sys.executable} -m agent_board.cli "$@"\n')
+    board.chmod(0o700)
+    arguments = ["--as", room.selector(COORDINATOR), "--task", room.task, "--target", NAME, "--program", str(room.program), "--board", str(board),
+                 "--log", str(room.log), *(["--database", str(room.board.database)] if mode == "database" else []), "--tail", "0", "--chat", OTHER_CHAT]
+    for given in (["--silent", CHAT, "wake"], ["--silent", OTHER_CHAT, "wake"], ["--silent", CHAT, "quiet"]):
+        assert acceptance.main([*arguments, *given]) == 1
+        shown = capsys.readouterr().out
+        assert shown.endswith(f"{acceptance.STOPPED}\n") and "PASS" not in shown
+    with room.log.open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(SystemExit, match="Another run"):
+            acceptance.main([*arguments, "--silent", CHAT, "wake"])
+    assert _sql(room.board, "SELECT count(*) FROM events WHERE type='question.ask'") == [(0,)]
+
+
+def test_a_run_that_has_failed_says_how_to_end_the_reminders(room, monkeypatch, capsys):
+    room.enable(NAME, CHAT)
+    monkeypatch.setattr(room, "_work", lambda _name: None)
+    assert not acceptance.wake(room.setup(patience=30, tail=30), "wake").passed
+    shown = capsys.readouterr().out
+    assert shown.count(f"wake disable {NAME}") == 1
+    # It is said when the answer is overdue, not after the long quiet tail.
+    assert shown.index("wake disable") < shown.index("questions, seconds until the answer")
 
 
 def test_nothing_private_stays_in_the_database_or_the_logs(room, caplog):
