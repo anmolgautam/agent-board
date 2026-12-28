@@ -22,6 +22,7 @@ _TRANSITIONS = {
     ("in_review", "findings"): "fixing",
     ("in_review", "pass"): "passed_review",
     ("in_review", "review_request"): "in_review",
+    ("in_review", "review_withdraw"): "building",
     ("passed_review", "review_request"): "in_review",
     ("passed_review", "mark_done"): "done",
 }

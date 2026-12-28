@@ -64,6 +64,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("task promote", "move a Backlog task to Ready"),
         ("task grant", "give a task one more file"),
         ("review accept", "accept a delta a pool member reviewed"),
+        ("review withdraw", "take an open review back (--reason, --park)"),
         ("task pr", "record the pull request for the passing review"),
         ("task merged", "close after a verified merge (--merge-sha)"),
         ("task done", "close with the passing review or owner answer (--merged, --cause)"),
@@ -291,6 +292,10 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     accept.add_argument("task")
     accept.add_argument("--commit", required=True, help="the current review request's commit")
     accept.add_argument("--reason", required=True)
+    withdraw = _command(review, "withdraw", "take back your open review request, or any as lead")
+    withdraw.add_argument("task")
+    withdraw.add_argument("--reason", required=True)
+    withdraw.add_argument("--park", action="store_true", help="as lead, also end the claim and move the task to Backlog")
 
     decision = _group(commands, "decision", "ask the owner and record the answer")
     ask = _command(decision, "ask", "ask the owner to choose an option")

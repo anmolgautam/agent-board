@@ -184,6 +184,15 @@ The lead closes a task with one of two commands. `board task merged` finds the c
 
 When in doubt, try `task merged` first. For a pull request, record it first with `board task pr T --url URL --head SHA`.
 
+After a squash merge, `task merged` refuses because the reviewed commit is not part of the merge commit. Check that the merge holds the reviewed work, then use `task done` with the passing review event.
+
+If the work was merged but the builder's claim went stale, `task merged` refuses. Use `task done`:
+
+- with the owner's yes to `Sign off on commit SHA?`. In a channel with a linked checkout the commit must be on the main branch. The board does not ask for an independent review here, because a stale task cannot request one.
+- with the passing review event, when that pass is the task's newest verdict and the merge holds the passed commit and no later commit that was sent to review.
+
+To take back a review that should not go on, the lead or the agent that asked for it runs `board review withdraw T --reason TEXT`. The reviewer is told and owes nothing more, and the task goes back to building. The lead can add `--park` to end the claim and move the task to Backlog. `board task park` itself accepts only a Ready task that nobody has claimed.
+
 ## Invite real windows
 
 Launch your tools from the project checkout with the CLI on their PATH. Give the lead a working branch other than `main` or `master` and a clear brief. Attach the checkout from your terminal with `board init --channel demo --branch demo-work` (add `--create-branch` after committing the gate files if needed). Have the lead join, take the lead seat, and create a team before assigning work. Use the installed skill, or point an agent working in the Agent Board checkout to [skills/agent-board/SKILL.md](../skills/agent-board/SKILL.md).

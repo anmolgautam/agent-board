@@ -151,7 +151,11 @@ def _verdict_basis(
 
 
 def _stale(store: "Store", task: "Row", request_id: int) -> StaleVerdict:
-    """Say that a request was answered or replaced only when the cause is such a request on this task."""
+    """Say that a request was withdrawn, answered or replaced only when the cause is such a request on this task."""
+    if store._db.execute(
+        "SELECT 1 FROM events WHERE thread_id=? AND type='review.withdraw' AND cause=? LIMIT 1", (task["id"], request_id),
+    ).fetchone():
+        return StaleVerdict(why="request_withdrawn")
     settled = store._db.execute(
         """SELECT 1 FROM events e WHERE e.id=:request AND e.thread_id=:task AND e.type='review.request'
            AND (e.id IS NOT :current OR EXISTS (SELECT 1 FROM verdicts WHERE request_id=e.id))""",
@@ -228,10 +232,11 @@ def set_pool(store: "Store", actor: str, task_id: str, names: Sequence[str]) -> 
                              targets=sorted(name for name in targets if name is not None))
 
 
-def _reason(text: str) -> str:
+def one_line_reason(text: str, kind: str) -> str:
+    """Clean a short reason that is shown on one line."""
     reason = text.strip()
     if len(reason) > _MAX_REASON:
-        raise TooLarge(f"Acceptance reason exceeds {_MAX_REASON} characters", limit=_MAX_REASON)
+        raise TooLarge(f"{kind} reason exceeds {_MAX_REASON} characters", limit=_MAX_REASON)
     if not reason or any(category(char) in _REFUSED_CATEGORIES for char in reason):
         raise InvalidInput("Give a one-line reason without control characters")
     _check_text(reason)
@@ -274,7 +279,7 @@ def accept(store: "Store", actor: str, task_id: str, commit: str, reason: str) -
     exactly as a passing verdict would, so only one outcome is ever recorded per request.
     """
     commit = commit.lower()
-    payload: dict[str, EventValue] = {"commit": commit, "reason": _reason(reason)}
+    payload: dict[str, EventValue] = {"commit": commit, "reason": one_line_reason(reason, "Acceptance")}
 
     def check(task: "Row") -> tuple[int, str, str, str | None] | Event:
         eligibility.review_authority(store._db, actor, task)

@@ -163,6 +163,13 @@ def reviewer_pool(db: sqlite3.Connection, task: sqlite3.Row) -> tuple[str, ...]:
     return () if replaced else members
 
 
+def has_open_questions(db: sqlite3.Connection, task: sqlite3.Row) -> bool:
+    """Report whether a question on the task still waits for an answer, which keeps it from Backlog."""
+    return db.execute(
+        "SELECT 1 FROM questions WHERE thread_id=? AND answer_event_id IS NULL LIMIT 1", (task["id"],),
+    ).fetchone() is not None
+
+
 def reviewer_refusal(
     db: sqlite3.Connection, actor: str, task: sqlite3.Row, *, builder: str | None = None,
 ) -> str | None:

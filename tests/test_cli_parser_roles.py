@@ -18,7 +18,7 @@ SECTIONS = [
 EVERY_AGENT = ["join", "whoami", "who", "wait", "listen", "pending", "pickup", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
 BUILDER = ["task next", "task claim", "claim check", "task own", "run", "review request", "slot run", "slot who"]
 COORDINATOR = ["lead take", "team take", "task create", "task assign", "task cancel", "decision ask", "decision answer"]
-LEAD = ["team create", "task park", "task promote", "task grant", "review accept", "task pr", "task merged", "task done",
+LEAD = ["team create", "task park", "task promote", "task grant", "review accept", "review withdraw", "task pr", "task merged", "task done",
         "wake approve"]
 LEGACY_WORDS = ["takeover", "renew", "show", "coordinator", "task move", "task reclaim", "slot take"]
 LEGACY_FORMS = [

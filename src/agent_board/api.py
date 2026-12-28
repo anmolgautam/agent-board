@@ -9,7 +9,7 @@ from time import monotonic
 from typing import cast
 
 from .errors import InvalidInput, NotFound, WrongRepo
-from . import store_attachments, store_grants, store_repo, store_review, store_roles
+from . import store_attachments, store_grants, store_repo, store_review, store_review_withdraw, store_roles
 from .store_repo import Repository
 from .store import Agent, Store
 from .store_presence import PresenceActivity
@@ -27,7 +27,7 @@ INBOX_EVENT_TYPES = frozenset({
     "claim", "claim.lost", "coordinator.replaced", "decision.answer", "decision.ask",
     "lead.replaced", "pickup", "pickup.nudge", "post", "question.answer", "question.ask", "review.request",
     "claim.reclaimed", "state.stale", "takeover", "task.assign", "task.cancel", "task.create", "task.done", "task.move", "team.replaced", "verdict",
-    "review.pool", "review.accept", "team.member", "task.grant",
+    "review.pool", "review.accept", "review.withdraw", "team.member", "task.grant",
 })
 
 
@@ -462,6 +462,10 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "review", "accept"):
             fields = _Fields(values, required=("commit", "reason"))
             return asdict(store_review.accept(store, actor, task, fields.text("commit"), fields.text("reason")))
+        case ("POST", "tasks", task, "review", "withdraw"):
+            park, rest = _flag(values, "park")
+            reason = _Fields(rest, required=("reason",)).text("reason")
+            return asdict(store_review_withdraw.withdraw(store, actor, task, reason, park=park))
         case ("POST", "ack"):
             if values.get("all") is True:
                 filters = {k: v for k, v in values.items() if k != "all"}

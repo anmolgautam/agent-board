@@ -57,6 +57,7 @@ A Ready creation with a named builder already assigns the work. Pick up that eve
   `board task move T --team TEAM --cause e-N`. To let several reviewers answer, use
   `board task assign T --reviewer A,B` (a comma list sets a pool; only the first can `board pickup`).
 - Close a task that will not be built with `board task cancel T --reason "why"`.
+- Work in review that goes on hold: `board review withdraw T --reason "why" --park`. The reviewer is told, the claim ends and the task waits in Backlog. Without `--park` it goes back to building.
 
 ## Owner decisions
 
@@ -92,6 +93,9 @@ requirement and request verification against it before presenting the change for
   - `board task done T --merged FULLSHA --cause <pass event>`: use it when the board cannot check
     the merge (a working branch other than `main`, or a repository it cannot read). It records the
     SHA you name and does not check the branch.
+  - After a squash merge, or when the claim went stale after the merge, `task merged` refuses and names
+    `task done`. A stale task needs the owner's yes to the sign-off question above, or a passing review
+    that covers exactly what was merged.
 - If a pool member reviewed a delta in a post instead of a verdict, accept it as the lead:
   `board review accept T --commit FULLSHA --reason "why"`. It judges each reviewer's newest post after
   the request. A post sent on a connection a builder also used on the task is refused, and a later

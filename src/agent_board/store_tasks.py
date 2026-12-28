@@ -146,6 +146,20 @@ def create(
         )
 
 
+def _check_parkable(task: sqlite3.Row) -> None:
+    """Only a Ready task can be parked. Say what to do with any other."""
+    state = task["state"]
+    if state == "ready":
+        return
+    if state == "backlog":
+        why = "already_parked"
+    elif is_closed(state):
+        why = "task_closed"
+    else:
+        why = "park_in_review" if state == "in_review" else "park_claimed"
+    raise InvalidTransition(state=state, action="park", why=why)
+
+
 def set_queue_state(store: "Store", actor: str, task_id: str, state: str, cause: str | None) -> Event:
     """Persist a lead-only park or promotion along with its activity and assignment effects."""
     if state not in ("ready", "backlog"):
@@ -158,14 +172,16 @@ def set_queue_state(store: "Store", actor: str, task_id: str, state: str, cause:
         if saved is not None:
             return saved
         previous = task["state"]
+        if parking:
+            _check_parkable(task)
         next_state = transition(previous, action)
         if parking:
             if store._current_claim(task) is not None:
-                raise InvalidTransition("Release the claim before parking the task", state=previous, action=action)
-            if store._db.execute(
-                "SELECT 1 FROM questions WHERE thread_id=? AND answer_event_id IS NULL LIMIT 1", (task["id"],),
-            ).fetchone():
-                raise InvalidTransition("Close open questions before parking the task", state=previous, action=action)
+                raise InvalidTransition(
+                    "Release the claim before parking the task", state=previous, action=action, why="park_claimed")
+            if eligibility.has_open_questions(store._db, task):
+                raise InvalidTransition(
+                    "Close open questions before parking the task", state=previous, action=action, why="park_open_questions")
         else:
             if task["builder"] is not None:
                 _checked_builder(store, task["builder"], task["channel"], task["team"], task["reviewer"], task=task["id"])
