@@ -1,6 +1,6 @@
 """Stable errors shared by the store and its callers."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 import re
 from typing import Any
@@ -87,6 +87,11 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "The new review request uses the commit already under review.",
             "Commit your fix, then request review of the new commit.",
         ),
+        "reviewed_not_in_merge": (
+            "The reviewed commit is not part of that merge commit. This is normal after a squash merge.",
+            "Check that the merge holds the reviewed work, then run board task done T --merged SHA --cause e-N"
+            " with the event of the passing verdict.",
+        ),
         "bad_verdict": ("The verdict must be pass or findings.", "Use result pass or result findings."),
         "task_or_channel": (
             "Name either a task or a ready channel, not both and not neither.",
@@ -134,6 +139,39 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "signoff_superseded": ("A newer sign-off or review request superseded this decision.", "Use the current owner answer or passing verdict."),
         "signoff_needs_builder": ("The task has no named builder.", "Assign the builder before requesting sign-off."),
         "signoff_never_claimed": ("No builder has claimed the task.", "Have the builder claim and complete the work before sign-off."),
+        "stale_merged": (
+            "The builder's claim went stale, so this command cannot close the task.",
+            "Run board task done T --merged SHA --cause e-N with the event of the passing verdict or of the owner's yes.",
+        ),
+        "stale_needs_signoff": (
+            "The builder's claim went stale, and no passing review covers exactly what was merged.",
+            "Run board decision ask T \"Sign off on commit SHA?\" --rec yes --option yes --option no --cause e-N."
+            " Record the owner's yes, then run board task done T --merged SHA --cause e-N with the event of that answer.",
+        ),
+        "withdraw_settled": (
+            "That review request is no longer open: it has a verdict, a newer request replaced it, or the task closed.",
+            "Read the task with board handoff T.",
+        ),
+        "withdraw_not_request": (
+            "That event is not a review request on this task.", "Name the open review request from board handoff T.",
+        ),
+        "park_in_review": (
+            "Only a Ready task that nobody has claimed can be parked, and this one is in review.",
+            "The lead runs board review withdraw T --cause e-N --reason TEXT --park with the review request from board handoff T.",
+        ),
+        "park_claimed": (
+            "Only a Ready task that nobody has claimed can be parked.",
+            "Let the builder finish, or end the work with board task cancel T --reason R.",
+        ),
+        "park_open_questions": (
+            "A task with an open question cannot be parked.",
+            "Answer each question with board answer Q-N TEXT, then try again.",
+        ),
+        "park_open_decision": (
+            "A task that waits for the owner cannot be parked.", "Record the owner's answer first, then try again.",
+        ),
+        "already_parked": ("The task is already in Backlog.", "Return it to Ready with board task promote T --cause e-N."),
+        "task_closed": ("The task is closed, so it cannot be parked.", "Create a new task for further work."),
         "builder_active": ("The builder holds a live claim.", "Wait until the claim is stale, or board task cancel T --reason R."),
         "builder_paused": ("The task is in review or waiting on the owner.", "Change the reviewer, or cancel."),
         "restart_not_stale": ("Only a stale task can restart.", "Check board handoff T."),
@@ -149,6 +187,10 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Only the owner can approve an OpenCode chat, because only the owner can recognise it.",
             "The owner runs board wake approve NAME in their own terminal.",
         ),
+        "withdraw_role": (
+            "Only the channel lead or the agent that asked for this review can withdraw it.", "Ask one of them on the task.",
+        ),
+        "park_lead_only": ("Only the channel lead can park a task.", "Withdraw without --park, or ask the lead."),
         "signoff_not_owner": ("The cause is not a linked owner answer.", "Use the answer event from the relayed owner decision."),
         "builder_helper": (
             "A builder of this task started this reviewer, or the reviewer's parent chain is too long to check.",
@@ -181,6 +223,10 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Name a different reviewer.",
         ),
         "independent_reviewer_available": ("An independent reviewer is available.", "Assign the reviewer and obtain a passing verdict."),
+        "holds_coordinator_seat": (
+            "That agent coordinates its team, and this assignment would empty that seat.",
+            "Name another builder, let another member take that seat first, or add --release-coordinator to move it anyway.",
+        ),
         "builds_elsewhere": (
             "The agent still builds an open task on its current team.",
             "Finish, move or reassign that task first, then assign the agent here.",
@@ -242,12 +288,17 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "This cause already produced a result with different content.",
             "Retry with the original arguments, or use a new cause event.",
         ),
+        "withdraw_recorded": (
+            "This review request was already withdrawn, by someone else or with another --reason or --park.",
+            "Nothing changed. Read the first withdrawal with board read T.",
+        ),
         "verdict_recorded": (
             "Your verdict is already recorded.",
             "Read the task's handoff; do not resend reworded text.",
         ),
     },
     "stale_verdict": {
+        "request_withdrawn": ("This review request was withdrawn.", "Stop the review. board read T shows the reason."),
         "request_settled": (
             "This request was already answered or replaced.",
             "Read the task's handoff for the current one.",
@@ -675,6 +726,12 @@ class StartCommitUnavailable(BoardError):
     """The commit a takeover starts from could not be fetched."""
 
     code = "start_commit_unavailable"
+
+
+def open_request(details: Mapping[str, object]) -> dict[str, str]:
+    """Return the validated id of the review request that is open now, when a refusal names one."""
+    value = details.get("open_request")
+    return {"open_request": value} if isinstance(value, str) and re.fullmatch(r"e-[1-9][0-9]{0,18}", value) else {}
 
 
 def recovery_fields(code: str, details: dict[str, object]) -> dict[str, str]:

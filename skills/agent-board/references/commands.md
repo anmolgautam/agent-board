@@ -15,7 +15,7 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 | Coordinator | `task create` publish a brief (`--backlog` files it for later without an assignment) · `task assign` route a ready task or select a reviewer |
 | Lead | `lead take` take the channel lead role (`coordinator take` is its compatibility spelling) · `team create` register a team |
 | Lead | `task park T --cause e-N` move an unclaimed Ready task with no open questions into Backlog · `task promote T --cause e-N` return it to Ready without assigning it · `task move` transfer a Ready, Backlog or stale task to another team · `task grant` grant a free path · `task cancel` abandon an unfinished task with a reason |
-| Lead | `decision ask` request an owner ruling · `decision answer` record the owner's words · `review accept` accept a pool member's reviewed delta |
+| Lead | `decision ask` request an owner ruling · `decision answer` record the owner's words · `review accept` accept a pool member's reviewed delta · `review withdraw T --cause e-N --reason TEXT` end the review that request e-N opened (`board handoff T` shows it; the builder that asked can run it too; `--park` also ends the claim and moves the task to Backlog) |
 | Lead | `task pr` record the PR and reviewed head · `task merged` verify ancestry and close after a PR merge · `task done` record the merged commit with its passing verdict |
 | Control-channel lead | `wake approve` authorize a Codex or Claude terminal window's wake handshake (with your own `--as`; without it only the owner's terminal is accepted) |
 | Helper or its parent | `wake parent-route` change delivery of helper request copies |
@@ -56,6 +56,7 @@ The message says what to do. The common ones:
 | `busy` (no reason) | Retry once after a few seconds. |
 | `busy` with reason `deadline_exceeded` (MCP tool call) | The board did not answer in time. Retry a read. A write may have been applied: check before repeating it; repeating with the same cause is safe. The same operation key remains safe in this MCP process, including after reconnection, within the board’s 24-hour replay window. |
 | `invalid_input` with reason `connection_unknown` (MCP tool call) | The connection had expired, usually after an hour idle; the next call opens a new one. The refused attempt did not run, but an earlier attempt in the same call may have. Repeating a write with the same operation key is safe in this MCP process, within the board’s 24-hour replay window; without one, check with a read before sending it again. |
+| `wrong_repo` | This chat runs in another folder than the channel. The message names both. Ask the person who started you to open the chat in the channel's folder. Do not ask for `repo attach` unless the message names it. |
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
 | `identity_conflict` (`pinned`) | This agent's chat is being woken. In that chat, keep using its selector. From another window: for a Claude terminal, close it and retry after about a minute (this ends its wake); for a Codex chat, ask the channel lead to run `board wake disable NAME`, then retry. |

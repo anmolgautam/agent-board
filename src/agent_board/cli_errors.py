@@ -3,7 +3,8 @@
 from argparse import Namespace
 import re
 
-from .errors import BoardError, error_reason, why_line
+from . import wrong_folder
+from .errors import BoardError, error_reason, open_request, why_line
 from .web_startup import WebRuntimeStartFailed
 
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
@@ -120,6 +121,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):
             return f"invalid_input (vague_name). Try {suggestion} with matching role and focus. Reserved tool prefixes and slugs over 27 characters use other."
+    if error.code == "wrong_repo" and (folders := wrong_folder.line(error.details)) is not None:
+        return folders
     if error.code == "owner_terminal_only" and args is not None:
         command = f"wake {args.action}" if args.command == "wake" else args.command
         if command in _OWNER_COMMANDS:
@@ -136,7 +139,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     if reason in _RECOVERY_REASONS:
         return f"{error.code}: {_RECOVERY_REASONS[reason]} Fix: Ask the person who launched you for your selector."
     if (line := why_line(error.code, error.details.get("why"))) is not None:
-        return line
+        current = open_request(error.details)
+        return f"{line} The open review request is {current['open_request']}." if current else line
     if error.code == "files_overlap" and args is not None and args.command == "task" and args.action in {"own", "grant"}:
         task = _validated_id(error.details.get("task_id"), _TASK, "")
         if task:

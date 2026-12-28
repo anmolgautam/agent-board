@@ -18,9 +18,8 @@ from .clock import Clock
 from .errors import (
     AlreadyExists, Busy, IdentityConflict, InvalidInput, NameTaken, NoSession, NotAllowed, NotFound, SessionReplaced,
 )
-from . import store_roles, store_wake
+from . import store_roles, store_wake, wrong_folder
 from .store_repo import Repository
-from .errors import WrongRepo
 from .store_common import _check_sequence, _translate_busy
 
 if TYPE_CHECKING:
@@ -295,7 +294,7 @@ class IdentityStore(ABC):
             channel, team = memberships[0]
         existing = self._db.execute("SELECT git_dir FROM channels WHERE channel=?", (channel,)).fetchone()
         if repository is not None and existing is not None and existing[0] != repository.git_dir:
-            raise WrongRepo()
+            raise wrong_folder.refusal(self._db, channel, repository.root)
         ensure_channel(self._db, channel)
         if repository is not None and existing is None:
             self._db.execute("UPDATE channels SET git_dir=?,repo=? WHERE channel=?",

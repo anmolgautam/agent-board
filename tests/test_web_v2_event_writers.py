@@ -114,9 +114,10 @@ def _pool_accept_grant_and_team_events(http_board, post):
     created = post("/tasks", COORDINATOR, **body)
     task = created["task_id"]
     path = f"/tasks/{task}"
-    moved = post(f"{path}/assign", COORDINATOR, reviewer=DESK)
+    moved = post(f"{path}/assign", COORDINATOR, builder=DESK, release_coordinator=True)
     member = next(event for event in http_board.ok("GET", f"{path}/thread?limit=50", as_agent=COORDINATOR)["events"]
                   if event["type"] == "team.member")
+    post(f"{path}/assign", COORDINATOR, builder=REPLACEMENT)
     granted = http_board.ok("POST", f"{path}/grant", as_agent=COORDINATOR,
                             body={"path": "docs/extra.md", "cause": created["id"]})
     claim = post("/claim", REPLACEMENT, **http_board.claim_body(task))
@@ -129,7 +130,7 @@ def _pool_accept_grant_and_team_events(http_board, post):
     assert moved["type"] == "task.assign"
     return task, {
         member["id"]: ("team.member", {
-            "agent": DESK, "action": "moved", "from_team": "cursor", "team": "claude", "role": "reviewer",
+            "agent": DESK, "action": "moved", "from_team": "cursor", "team": "claude", "role": "builder",
             "released": "cursor",
         }),
         granted["id"]: ("task.grant", {"path": "docs/extra.md"}),

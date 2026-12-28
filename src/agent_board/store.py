@@ -354,10 +354,11 @@ class Store(ClaimStore):
     def task_assign(self, actor: str, task_id: str, *, builder: str | None = None,
                     reviewer: str | None = None, team: str | None = None, claim_id: str | None = None,
                     cause: str | None = None, restart: bool = False, expected_state: str | None = None,
-                    expected_claim: str | None = None) -> Event:
+                    expected_claim: str | None = None, release_coordinator: bool = False) -> Event:
         """Assign or route a task under its current binding."""
         return store_tasks.assign(self, actor, task_id, builder, reviewer, team, claim_id, cause=cause,
-                                  restart=restart, expected_state=expected_state, expected_claim=expected_claim)
+                                  restart=restart, expected_state=expected_state, expected_claim=expected_claim,
+                                  release_coordinator=release_coordinator)
 
     def move_snapshot(self, actor: str, task_id: str) -> MoveSnapshot:
         """Observe the state, claim and team a lead proposes to move."""

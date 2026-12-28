@@ -257,7 +257,7 @@ class _Handler(BaseHTTPRequestHandler):
                 scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
                 result = server_attachments.upload(self, path, self._body_size(attachment_envelope.MAX_BODY))
                 self.board.notify_waiters()
-                sent = self._send(HTTPStatus.OK, result)
+                sent = self._send(HTTPStatus.OK, server_presence.decorate_post(self.board, path, result))
                 return
             size = self._body_size(limit)
             if not write and size:
@@ -390,7 +390,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not sent:
                 if path in {"/wait", "/wait/stream", "/pending", "/inbox"}:
                     server_attachments.decorate_page(self.board.store, session.name, result)
-                self._send(HTTPStatus.OK, result)
+                self._send(HTTPStatus.OK, server_presence.decorate_post(self.board, path, result) if write else result)
                 sent = True
         except BoardError as error:
             # A refused decision can still commit lease expiry and its inbox entries.

@@ -293,6 +293,7 @@ _NOT_CHAT_ACTS = {
     "claim.stale": "system: a quiet claim went stale",
     "claim.lost": "system: a claim was replaced or ended",
     "pickup.nudge": "system: a pickup reminder",
+    "review.withdraw": "a chat's own act that is not in CHAT_EVENT_KINDS yet; the hold is kept, which is the safe side",
 }
 _WRITER = "_write_event"  # Store._write_event holds the package's only INSERT INTO events.
 _EVENT_INSERT = re.compile(r"\b(insert|replace)\b.*?\binto\s+events\b", re.IGNORECASE | re.DOTALL)

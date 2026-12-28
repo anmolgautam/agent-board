@@ -272,7 +272,7 @@ def test_invalid_poll_preserves_ticket_and_replaced_wait_records_no_report(windo
                 assert release.wait(5)
 
         monkeypatch.setattr(_Handler, "_wait_seen", wait_for_replacement)
-        first = pool.submit(poll_once, board, session, seen=[action])
+        first = pool.submit(poll_once, board, session, seen=[action], timeout=1)
         try:
             assert admitted.wait(5)
             with board._changed:
@@ -280,7 +280,7 @@ def test_invalid_poll_preserves_ticket_and_replaced_wait_records_no_report(windo
             request(board, session, "POST", "/wait", {"mode": "invalid"}, status=400)
             with board._changed:
                 assert board._waits[session.name] is ticket
-            assert action in ids(request(board, session, "GET", "/wait?timeout=0"))
+            assert action in ids(request(board, session, "GET", "/wait?timeout=1"))
         finally:
             release.set()
         assert first.result(timeout=5) == {"replaced": True}
@@ -463,8 +463,34 @@ def test_shutdown_timeout_opt_in_counts_without_consuming_info(windows, monkeypa
         with monkeypatch.context() as patch:
             patch.setattr(board, "_closing", True)
             assert poll(board, session, mode="all") == {"timeout": True}
-            assert poll(board, session, mode="all", show_once=True) == {"timeout": True, "backlog": 1}
+            assert poll(board, session, mode="all", show_once=True) == {"timeout": True, "backlog": 1, "closing": True}
         assert note in board.store.inbox(session.name)
+
+
+@pytest.mark.parametrize("mode", ["all", "directed"])
+def test_a_stopping_service_hands_over_what_the_window_was_shown(windows, monkeypatch, mode):
+    """The history ends with the service. The next one hides the same actions once the client reports them."""
+    start, session, _, task = windows
+    with start() as board:
+        action = mention(board, task)
+        first = poll_once(board, session, mode=mode)
+        assert action in ids(first)
+        actions = {entry["id"] for entry in first["entries"] if entry["delivery"] == "action"}
+        waiting, wait = Event(), board._changed.wait
+        monkeypatch.setattr(board._changed, "wait", lambda timeout: (waiting.set(), wait(timeout)))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            parked = pool.submit(poll, board, session, mode=mode, timeout=20, show_once=True)
+            assert waiting.wait(5)
+            with board._changed:  # What a stop does first. This request bypasses the drain that keeps the store open.
+                board._closing = True
+                board._shown.clear()
+                board._changed.notify_all()
+            goodbye = parked.result(timeout=5)
+            board._closing = False
+    assert goodbye.pop("backlog", 1) == 1
+    assert goodbye == {"timeout": True, "closing": True, "shown": sorted(actions)}
+    with start() as board:
+        assert poll_once(board, session, mode=mode, seen=goodbye["shown"])["timeout"] is True
 
 
 @pytest.mark.parametrize("legacy_options", [{}, {"show_once": False}])

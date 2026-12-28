@@ -173,6 +173,13 @@ def findings_rounds(record: dict[str, object]) -> int | None:
     return count
 
 
+def open_review_line(handoff: dict[str, object]) -> str | None:
+    """Name the review request that still waits for a verdict."""
+    request = handoff.get("review_request_id")
+    waiting = handoff.get("current_verdict") is None and handoff.get("state") in {"in_review", "blocked_owner"}
+    return f"Open review request {request}" if waiting and isinstance(request, str) else None
+
+
 def move_line(data: dict[str, object]) -> str:
     """Show the destination and continuation in one line."""
     from .cli import _line, _text

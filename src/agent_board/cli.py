@@ -30,7 +30,7 @@ from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
     cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
-    cli_wait, cli_worktrees,
+    cli_wait, cli_worktrees, post_notice,
 )
 from .store_identity import Session, canonical_name, window
 from .store_signoff import blocking_reviewer
@@ -364,6 +364,8 @@ def _handoff(result: dict[str, object]) -> str:
         lines.append(f"Claim {_line(result['claim_id'])}")
     if result.get("close_basis") == "owner_signoff" and isinstance(recorder := result.get("signoff_recorded_by"), str):
         lines.append(f"Owner sign-off recorded by {_line(recorder)}")
+    if (request := cli_tasks.open_review_line(result)) is not None:
+        lines.append(request)
     if merged := _field(result, "merged_commit"):
         lines.append(f"Merged {_line(merged)}")
     lines.extend(_event(finding) for finding in _records(_field(result, "open_findings")))
@@ -897,7 +899,7 @@ def _undelivered(reply: dict[str, object]) -> str:
     unmatched = reply.get("unmatched_mentions", [])
     if not isinstance(unmatched, list):
         raise InvalidResponse()
-    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched)
+    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched) + post_notice.line(reply)
 
 
 def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:

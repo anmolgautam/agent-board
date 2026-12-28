@@ -64,6 +64,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("task promote", "move a Backlog task to Ready"),
         ("task grant", "give a task one more file"),
         ("review accept", "accept a delta a pool member reviewed"),
+        ("review withdraw", "take an open review back (--cause, --reason, --park)"),
         ("task pr", "record the pull request for the passing review"),
         ("task merged", "close after a verified merge (--merge-sha)"),
         ("task done", "close with the passing review or owner answer (--merged, --cause)"),
@@ -211,6 +212,8 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     assign.add_argument("--reviewer", metavar="NAME or A,B,...",
                         help="a comma list sets a pool: any eligible member may give the verdict; the first is assigned")
     assign.add_argument("--restart", action="store_true", help="stale task: the same builder starts a new checkout")
+    assign.add_argument("--release-coordinator", action="store_true",
+                        help="let a builder from another team leave the coordinator seat it holds there")
     assign.add_argument("--cause", help="event on this task that prompted a stale or team change")
     move = _command(task, "move", _HIDDEN)
     move.add_argument("task")
@@ -289,6 +292,11 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     accept.add_argument("task")
     accept.add_argument("--commit", required=True, help="the current review request's commit")
     accept.add_argument("--reason", required=True)
+    withdraw = _command(review, "withdraw", "take back your open review request, or any as lead")
+    withdraw.add_argument("task")
+    withdraw.add_argument("--cause", required=True, help="the review request to take back; board handoff T shows the open one")
+    withdraw.add_argument("--reason", required=True)
+    withdraw.add_argument("--park", action="store_true", help="as lead, also end the claim and move the task to Backlog")
 
     decision = _group(commands, "decision", "ask the owner and record the answer")
     ask = _command(decision, "ask", "ask the owner to choose an option")
@@ -567,6 +575,8 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.command == "task" and args.action == "assign":
         if args.builder is None and args.team is None and args.reviewer is None and not args.restart:
             refuse("Name --builder, --team or --reviewer.")
+        if args.release_coordinator and args.builder is None:
+            refuse("--release-coordinator needs --builder.")
         if args.reviewer is not None and "," in args.reviewer and (
             args.builder is not None or args.team is not None or args.restart
         ):

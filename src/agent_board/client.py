@@ -17,14 +17,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote_to_bytes, urlencode
 from urllib.request import HTTPHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from . import BUILD_HEADER, attachment_envelope, build_id
+from . import BUILD_HEADER, attachment_envelope, build_id, wrong_folder
 from .attachment_types import MAX_ATTACHMENT_BYTES, normalize_filename
 from .auth import RotationFailed, RotationPending, Unauthorized
 from .errors import (
     AttachmentQuotaExceeded, AttachmentsScopeUnsupported, AttachmentTooLarge, AttachmentTypeRefused, AttachmentUnavailable,
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot, TooManyWaiters,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
-    NoRoute, NoTeam, NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, error_reason, error_why, recovery_fields,
+    NoRoute, NoTeam, NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, error_reason, error_why, open_request, recovery_fields,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
     InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound, SandboxDenied, SessionReplaced, IdentityConflict,
     StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
@@ -546,7 +546,12 @@ class Client:
                         return _decode_object(reply.read())
                     except IncompleteRead:
                         raise Unreachable() from None
-                return _json_object(reply)
+                try:
+                    return _json_object(reply)
+                except InvalidResponse:
+                    if request.selector == "/wait" and reply.length:
+                        raise Unreachable() from None  # The service stopped in the middle of its reply.
+                    raise
         except HTTPError as error:
             with error:
                 if 300 <= error.code < 400:
@@ -615,6 +620,10 @@ class Client:
             })
         if code == FilesOverlap.code and isinstance(task_id := payload.get("task_id"), str) and re.fullmatch(r"T[1-9][0-9]{0,18}", task_id):
             return FilesOverlap(task_id=task_id)
+        if code == WrongRepo.code:
+            wrong_repo = WrongRepo()
+            wrong_repo.details.update(wrong_folder.public(payload))
+            return wrong_repo
         if code == NotInTeam.code:
             from .store_roles import public_refusal, public_refusal_text
 
@@ -629,5 +638,6 @@ class Client:
             error.details["reason"] = reason
         if (why := error_why(code, payload.get("why"))) is not None:
             error.details["why"] = why
+            error.details.update(open_request(payload))
         error.details.update(recovery_fields(code, payload))
         return error

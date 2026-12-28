@@ -12,6 +12,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from .errors import BranchRequired, ClaimChanged, NotGitRoot, WrongRepo, WorktreeMismatch, InvalidInput, WrongBranch, NotAllowed
+from . import wrong_folder
 from .agent_kinds import JoinName
 from .path_policy import forbidden_path_part
 
@@ -283,7 +284,7 @@ def up(store: "Store", name: str | None, kind: str | None, channel: str, reposit
     with store._write() as now:
         row = store._db.execute("SELECT * FROM channels WHERE channel=?", (channel,)).fetchone()
         if row and row["git_dir"] is not None and row["git_dir"] != repository.git_dir:
-            raise WrongRepo()
+            raise wrong_folder.refusal(store._db, channel, repository.root)
         if row and row["branch"] is not None:
             chosen = str(row["branch"])
             if branch is not None and branch != chosen:
