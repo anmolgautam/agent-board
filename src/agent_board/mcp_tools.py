@@ -57,6 +57,14 @@ _PENDING_NEXT = (
     "For a request addressed to you, call board_pickup with its event ID: it records receipt and returns the "
     "text. board_read only reads, for extra context."
 )
+_PENDING_HELPERS = (
+    " An item with own_duty false is a helper's: have the helper named in helper_duties do it. board_ack ends only your "
+    "copy of an answer or a verdict; a request stays until the helper finishes it or it is reassigned."
+)
+_PENDING_REVIEWER = (
+    " If a review.pool or task.assign item makes you the reviewer, find the review.request event with board_read "
+    "on the task, then record your verdict with board_review."
+)
 _TASK_READ = "Read the task with board_handoff {task} and board_read {task}"
 _CLAIM = (
     "If this task is assigned to you, claim {task} with the board CLI before working and do the work; "
@@ -132,7 +140,10 @@ _TOOLS = {
         ("as", "event"), ("commit",),
     ),
     "board_answer": _Tool("Answer an open question addressed to this agent.", ("as", "question", "text"), ("cause",)),
-    "board_ack": _Tool("Acknowledge selected deliveries in this agent's inbox.", ("as", "ids")),
+    "board_ack": _Tool(
+        "Acknowledge selected deliveries in this agent's inbox. helper_open in the reply names helpers who still owe a request.",
+        ("as", "ids"),
+    ),
     "board_read": _Tool(
         "Read a task thread using a task ID, or read one event using an event ID. "
         "Use limit and before only for task threads.",
@@ -274,7 +285,10 @@ def _wake_entry(row: _Row) -> _Row:
         if not isinstance(agent, str) or not _AGENT.fullmatch(agent) or type(unavailable) is not bool:
             raise InvalidResponse()
         labels.append({"agent": agent, "helper_unavailable": unavailable})
-    return {**entry, "helper_duties": labels, "helper_duties_more": more}
+    own = _only(row, "own_duty")
+    if any(type(value) is not bool for value in own.values()):
+        raise InvalidResponse()
+    return {**entry, "helper_duties": labels, "helper_duties_more": more, **own}
 
 
 def _count(rows: list[_Row]) -> str:
@@ -598,7 +612,10 @@ def _dispatch(
 def _next_step(tool: str, data: _Row, board_text: list[_Row]) -> str | None:
     """Name the follow-up for a pending page, pickup or verdict from validated IDs and fixed text only."""
     if tool == "board_pending":
-        return _PENDING_NEXT if data.get("entries") else None
+        entries = _rows(data.get("entries"))
+        helpers = _PENDING_HELPERS if any("helper_duties" in entry for entry in entries) else ""
+        reviewer = _PENDING_REVIEWER if any(entry.get("type") in ("review.pool", "task.assign") for entry in entries) else ""
+        return _PENDING_NEXT + helpers + reviewer if entries else None
     if tool == "board_review":
         reviewed = data.get("task_id")
         return _REVIEW_NEXT.format(task=reviewed) if isinstance(reviewed, str) and _TASK.fullmatch(reviewed) else None
