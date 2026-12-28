@@ -1,15 +1,20 @@
-"""The wake limits: what they allow, and how a held wake is shown."""
+"""The wake limits: what they allow, how a held wake is shown, and the one message about the daily limit."""
 
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import datetime
 import time
 
 import pytest
 
-from agent_board import api_wake, cli_pickup, store_wake_dispatch as dispatch
+from agent_board import api_wake, cli_pickup, pickup_runtime, store_wake_dispatch as dispatch, store_wake_limit
 from agent_board.board_policy import BoardPolicy
+from agent_board.clock import FakeClock
+from agent_board.store import Store
 from agent_board.wake_channel_registry import ChannelRegistry
+from _sqlite_procs import SPAWN, spawn_worker
 from _wake_recovery import RecoveryBoard, _RECOVERY_CHANNEL, _RECOVERY_THREAD
+from waits import MUST_HAPPEN
 
 METHODS = ("codex_queue", "claude_channel")
 DAY, HOUR = 86400.0, 3600.0
@@ -76,6 +81,15 @@ class Desk:
         shown = self.show()
         return shown.get("wake_limit"), shown.get("next_wake_at")
 
+    def told(self) -> list[tuple[str, int, list[str]]]:
+        """The board's own posts about the limit: text, thread and recipients."""
+        with self.store._read():
+            rows = self.store._db.execute(
+                """SELECT json_extract(e.data,'$.text') AS text,e.thread_id,(SELECT json_group_array(agent) FROM inbox WHERE event_id=e.id) AS who
+                   FROM events e WHERE e.author IS NULL AND e.type='post' AND json_extract(e.data,'$.text') LIKE '%daily limit%' ORDER BY e.id""",
+            ).fetchall()
+        return [(row["text"], row["thread_id"], row["who"]) for row in rows]
+
 
 def spend(db, agent: str, times) -> None:
     for at in times:
@@ -131,7 +145,7 @@ def test_the_eleventh_wake_of_an_hour_waits(desk: Desk) -> None:
     desk.step(opens - 1 - desk.clock.now())
     assert desk.sent() == 1 and desk.limit() == ("hour", opens)
     desk.step(1)
-    assert desk.sent() == 2
+    assert desk.sent() == 2 and desk.told() == []
 
 
 @every_method
@@ -204,7 +218,7 @@ def test_the_limit_that_opens_last_is_named_with_the_time_of_the_wake(desk: Desk
     desk.spend([HOUR - 500 - 60 * index for index in range(HOURLY)])
     desk.ask()
     desk.step(3)
-    assert desk.limit() == ("hour", START + 500)
+    assert desk.limit() == ("hour", START + 500) and desk.told() == []
 
 
 def test_the_minute_limit_can_still_move_the_shown_time(desk: Desk) -> None:
@@ -266,3 +280,199 @@ def test_the_text_names_the_limit_and_the_local_time(desk: Desk, in_kolkata) -> 
     desk.ask()
     desk.step(3)
     assert "| daily wake limit reached, next wake possible at 20:40" in cli_pickup._wake_format("show", desk.show())[0]
+
+
+# The one message.
+
+def test_the_coordinator_hears_once_what_waits_and_until_when(desk: Desk, in_kolkata) -> None:
+    opens = desk.full_day()
+    first, *_ = desk.ask(4)
+    desk.step(3)
+    assert desk.told() == [(
+        f"Wake for {desk.agent} is at its daily limit of 200. 4 requests wait. The next wake is possible at {_local(opens)}. "
+        "The owner can write in its chat to continue now.",
+        _thread(desk, first), f'["{desk.sender}"]',
+    )]
+    with desk.store._read():
+        cause = desk.store._db.execute("SELECT cause FROM events WHERE author IS NULL AND type='post'").fetchone()[0]
+    assert cause == int(first.id[2:])
+
+
+def _thread(desk: Desk, event) -> int:
+    with desk.store._read():
+        return desk.store._db.execute("SELECT thread_id FROM events WHERE id=?", (int(event.id[2:]),)).fetchone()[0]
+
+
+def test_one_request_is_named_in_the_singular(desk: Desk) -> None:
+    desk.full_day()
+    desk.ask()
+    desk.step(3)
+    assert "1 request waits." in desk.told()[0][0]
+
+
+@every_method
+def test_a_hold_is_told_once_through_scans_new_work_restarts_and_single_slots(desk: Desk) -> None:
+    opens = desk.full_day()
+    desk.ask()
+    desk.step(3)
+    for _ in range(5):
+        desk.step(15)
+    assert len(desk.told()) == 1
+    desk.restart()
+    desk.ask()
+    for _ in range(3):
+        desk.step(15)
+    assert len(desk.told()) == 1
+    desk.step(opens - desk.clock.now())
+    assert desk.sent() == 1
+    for _ in range(4):
+        desk.reads()
+        desk.ask()
+        desk.step(10)
+    assert desk.sent() < 5 and desk.limit()[0] == "day", "The day's limit must be reached again at once"
+    assert len(desk.told()) == 1
+
+
+def test_a_new_hold_a_day_later_is_told_again(desk: Desk) -> None:
+    desk.full_day()
+    question, = desk.ask()
+    desk.step(3)
+    desk.board.resolve(question)
+    told_at = desk.clock.now()
+    desk.step(DAY - 10)
+    desk.full_day()
+    desk.ask()
+    desk.step(3)
+    assert desk.limit()[0] == "day" and len(desk.told()) == 1
+    desk.step(told_at + DAY - desk.clock.now())
+    desk.step(15)
+    assert len(desk.told()) == 2
+
+
+def test_the_lead_of_the_channel_gets_no_message_about_itself(desk: Desk) -> None:
+    with desk.store._write():
+        desk.store._db.execute("UPDATE channels SET lead=? WHERE channel=?", (desk.agent, desk.channel))
+    desk.full_day()
+    desk.ask()
+    desk.step(3)
+    assert desk.limit()[0] == "day" and desk.told() == []
+
+
+def test_a_message_waits_until_somebody_can_get_it(desk: Desk, monkeypatch) -> None:
+    desk.full_day()
+    desk.ask()
+    monkeypatch.setattr(store_wake_limit, "recipient", lambda *_: None)
+    desk.step(3)
+    assert desk.told() == []
+    monkeypatch.undo()
+    desk.step(15)
+    assert len(desk.told()) == 1
+
+
+def test_the_search_for_an_earlier_message_reads_only_one_day(desk: Desk) -> None:
+    db = desk.store._db
+    with desk.store._write() as now:
+        db.execute("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000)
+                      INSERT INTO events(thread_id,type,author,state,created_at,data)
+                      SELECT (SELECT min(id) FROM threads),'post',NULL,'',?,json_object('text','Old') FROM n""", (now - 2 * DAY,))
+    desk.ask()
+    steps = [0]
+
+    def count() -> int:
+        steps[0] += 1
+        return 0
+
+    db.set_progress_handler(count, 100)
+    try:
+        assert store_wake_limit.told_at(db, desk.agent, desk.clock.now()) is None
+    finally:
+        db.set_progress_handler(None, 0)
+    assert steps[0] < 50
+
+
+def test_a_listening_agent_needs_no_wake_and_no_message(desk: Desk, monkeypatch) -> None:
+    desk.full_day()
+    listening = [True]
+    monkeypatch.setattr(desk.doorbells.limits, "_listener_live", lambda *_: listening[0])
+    desk.ask()
+    desk.step(3)
+    assert desk.told() == [] and desk.doorbells.limits.hold(desk.agent, desk.board.key.generation) is None
+    listening[0] = False
+    desk.step(15)
+    assert len(desk.told()) == 1
+
+
+def _scan_together(pipe, path, now, barrier) -> None:
+    from agent_board import store_actions
+
+    with closing(Store(path, clock=FakeClock(now))) as store:
+        doorbells = pickup_runtime._Doorbells(store, store_actions.wake_duty_ids, store_actions.wake_duty_count,
+                                              lambda *_: False, lambda *_: True, lambda *_: "sent")
+        barrier.wait(timeout=MUST_HAPPEN)
+        doorbells._scan()
+        pipe.send(doorbells.limits.hold("recovery-window", 2) is not None)
+
+
+def test_four_processes_write_one_message(desk: Desk) -> None:
+    from contextlib import ExitStack
+
+    desk.full_day()
+    desk.ask()
+    desk.clock.advance(3)
+    barrier = SPAWN.Barrier(5)
+    with ExitStack() as cleanup:
+        children = [cleanup.enter_context(spawn_worker(_scan_together, desk.board.path, desk.clock.now(), barrier)) for _ in range(4)]
+        barrier.wait(timeout=MUST_HAPPEN)
+        assert [child.receive() for child in children] == [True] * 4
+        for child in children:
+            child.wait()
+    assert len(desk.told()) == 1
+
+
+# What the running server remembers for the page.
+
+def test_the_scan_keeps_the_hold_for_the_page_and_lets_it_go(desk: Desk) -> None:
+    opens = desk.full_day()
+    question, = desk.ask()
+    generation = desk.board.key.generation
+    limits = desk.doorbells.limits
+    assert limits.hold(desk.agent, generation) is None
+    desk.step(3)
+    found = limits.hold(desk.agent, generation)
+    assert (found.limit, found.opens_at, found.waiting) == ("day", opens, 1)
+    assert limits.hold(desk.agent, generation + 1) is None
+    desk.board.resolve(question)
+    desk.step(15)
+    assert limits.hold(desk.agent, generation) is None
+
+
+def test_a_scan_without_a_hold_reads_nothing_about_limits(desk: Desk) -> None:
+    desk.ask()
+    desk.step(3)
+    desk.step(3)
+    ran: list[str] = []
+    desk.store._db.set_trace_callback(ran.append)
+    try:
+        desk.doorbells.limits.look([])
+    finally:
+        desk.store._db.set_trace_callback(None)
+    assert ran == []
+
+
+def test_a_held_binding_is_looked_at_again_only_after_a_while(desk: Desk) -> None:
+    desk.full_day()
+    desk.ask()
+    desk.step(3)
+
+    def statements(seconds: float) -> int:
+        ran: list[str] = []
+        desk.clock.advance(seconds)
+        desk.store._db.set_trace_callback(ran.append)
+        try:
+            desk.doorbells.limits.look([desk.board.key])
+        finally:
+            desk.store._db.set_trace_callback(None)
+        return len(ran)
+
+    assert statements(2) == 0
+    assert 0 < statements(10) < 20
