@@ -158,7 +158,7 @@ it("hides the page heading visually but keeps it in the document", () => {
   expect(screen.getByText("agent-board")).toBeTruthy();
 });
 
-it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred only by the shared data frame", () => {
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, moved only by the shared page edge", () => {
   const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "dashboard.css"), "utf8");
   const base = /\.dashboard-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(base).toMatch(/padding-inline:\s*48px/);

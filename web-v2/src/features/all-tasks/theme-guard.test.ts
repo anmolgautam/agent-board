@@ -77,7 +77,8 @@ it("keeps Activity on the feed measure and puts All tasks in the shared data fra
   const activity = readFileSync(new URL("../activity/activity.css", dir), "utf8");
   expect(styles).toMatch(/--feed-list-width:\s*776px/);
   expect(styles).toMatch(/\.ab-main:has\(> \.act\)\s*\{[^}]*--frame:\s*var\(--feed-list-width\)/);
-  expect(activity).toMatch(/\.act\s*\{[^}]*max-width:\s*var\(--feed-list-width\)[^}]*margin-inline:\s*auto/);
+  expect(activity).toMatch(/\.act\s*\{[^}]*max-width:\s*var\(--feed-list-width\)/);
+  expect(activity).not.toMatch(/margin-inline:\s*auto/);
   expect(styles).toMatch(/\.ab-main:has\(> :is\([^)]*\.at-page[^)]*\)\)\s*\{[^}]*--frame:\s*var\(--page-max-data\)/);
   expect(files["./all-tasks.css"]).not.toMatch(/max-width:\s*var\(--feed-list-width\)/);
 });

@@ -316,7 +316,7 @@ it("insets the filter chevron: native select, own arrow, room on the right", () 
   expect(css).toMatch(/\.agents-controls select:focus-visible/);
 });
 
-it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred only by the shared data frame", () => {
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, moved only by the shared page edge", () => {
   const base = /\.agents-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(base).toMatch(/padding-inline:\s*48px/);
   expect(base).not.toMatch(/margin-inline:\s*auto/);

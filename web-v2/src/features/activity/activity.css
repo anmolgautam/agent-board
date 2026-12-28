@@ -1,7 +1,6 @@
 /* Activity, built to the approved mock's #activity state. Colours, radii and sizes come from tokens only. */
 .act {
   max-width: var(--feed-list-width);
-  margin-inline: auto;
   padding: 32px 48px 120px;
   color: var(--t1);
   font-size: var(--fs-13);
@@ -66,7 +65,7 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 .a-skel-line { width: 64%; height: 12px; margin: 12px 0 0 60px; }
 
 @media (max-width: 1023px) {
-  .act { margin-inline: 0; padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
+  .act { padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
   .a-head { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .a-head .a-id { display: none; }
   .a-ev { margin-left: 0; }

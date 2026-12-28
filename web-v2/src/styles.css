@@ -249,10 +249,12 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
   background: color-mix(in srgb, var(--owner) 30%, var(--s3));
   box-shadow: inset 0 0 0 1px var(--owner-line);
 }
-/* Page frame (owner 2026-12-21): on desktop every route's root sits in one centred frame and the header lines up
-   with it. --frame is the page's width: --page-max for documents, --page-max-data for All tasks, Agents and
-   Dashboard, --feed-list-width for Activity, the full pane for Docs. Phone and tablet (1023 px and below) keep
-   their own rules. */
+/* Page frame: on desktop every page starts at one left edge, so nothing jumps sideways when the owner switches
+   pages. --page-edge is where the widest page (--page-max-data) starts; the header, the notices and every route's
+   root start there, and the header ends at the same distance on the right. --frame is only the width of the page:
+   --page-max for documents, --page-max-data for All tasks, Agents and Dashboard, --feed-list-width for Activity.
+   The gutter for a scroll bar is always kept, so a long page and a short one start at the same place. Docs fills
+   the rest of the pane with its columns. Phone and tablet (1023 px and below) keep their own rules. */
 @media (min-width: 1024px) {
   .ab-shell {
     --page-gutter: 48px;
@@ -261,17 +263,23 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
     --side-w: 256px;
     --feed-list-width: 880px;
   }
-  .ab-main { --frame: var(--page-max); }
+  .ab-main {
+    --page-edge: max(var(--page-gutter), calc((100% - var(--page-max-data)) / 2 + var(--page-gutter)));
+    --frame: var(--page-max);
+    scrollbar-gutter: stable;
+  }
   .ab-main:has(> .act) { --frame: var(--feed-list-width); }
   .ab-main:has(> :is(.at-page, .agents-tab, .dashboard-tab)) { --frame: var(--page-max-data); }
-  .ab-main:has(> :is(.docs-view, [data-stub])) { --frame: 100%; }
-  .ab-main > .ab-ctx { padding-inline: max(var(--page-gutter), calc((100% - var(--frame)) / 2 + var(--page-gutter))); }
-  .ab-main > :is(.ab-page, .ab-skeleton, .act, .at-page, .agents-tab, .dashboard-tab) {
-    max-width: var(--frame);
-    margin-inline: auto;
-    padding-inline: var(--page-gutter);
+  .ab-main > :is(.ab-ctx, .ab-stale, .ab-note, .ab-note[data-compact]) { padding-inline: var(--page-edge); }
+  .ab-main > :is(.ab-page, .ab-skeleton, .act, .at-page, .agents-tab, .dashboard-tab), .ab-main > .task-view > .task-page {
+    max-width: calc(var(--page-edge) + var(--frame) - var(--page-gutter));
+    margin-inline: 0;
+    padding-inline: var(--page-edge) var(--page-gutter);
   }
-  .ab-main > .task-view > .task-page { max-width: var(--frame); margin-inline: auto; padding-inline: var(--page-gutter); }
+  .ab-main > [data-stub] { margin-inline: var(--page-edge); }
+  .ab-main > .docs-view { padding-inline-start: var(--page-edge); }
+  .ab-main > .docs-view > .docs-list { padding-inline-start: 0; }
+  .ab-main > .docs-view > .docs-list :focus-visible { outline-offset: -2px; }
 }
 @media (min-width: 1600px) {
   .ab-shell {
