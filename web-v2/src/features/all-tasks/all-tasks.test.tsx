@@ -358,11 +358,11 @@ describe("states", () => {
   });
 
   it("keeps the rows when a refresh fails, says so in the footer, and Retry asks again", () => {
-    const { onRetry } = setup({ refreshFailed: true });
+    const { onRetry } = setup({ refreshFailed: true, updatedAt: new Date().setHours(9, 5) });
     expect(rowLinks()).toHaveLength(14);
     const status = screen.getByRole("status");
     expect(status.textContent).toContain("14 of 16");
-    expect(status.textContent).toContain("Could not refresh.");
+    expect(status.textContent).toContain("Could not refresh. Last updated 09:05.");
     fireEvent.click(within(status).getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });

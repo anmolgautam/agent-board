@@ -22,7 +22,7 @@ const REFOLLOW_GAP_MS = 1000;
 function OlderPage({ board, query, cursor, gen, requireFresh, report }: {
   board: string; query: AllTasksQuery; cursor: string; gen: number; requireFresh: boolean; report: Report;
 }): null {
-  const { data, status, error, refresh } = useTasks(tasksRead(board, query, cursor));
+  const { data, status, error, refresh, updatedAt } = useTasks(tasksRead(board, query, cursor));
   const baseline = useRef(requireFresh ? data : undefined);
   const fresh = data === baseline.current ? undefined : data;
   useEffect(() => {
@@ -33,8 +33,8 @@ function OlderPage({ board, query, cursor, gen, requireFresh, report }: {
     return () => clearTimeout(timer);
   }, [data, status, refresh]);
   useEffect(() => {
-    report(cursor, { data: fresh, status, error, refresh }, gen);
-  }, [report, cursor, fresh, status, error, refresh, gen]);
+    report(cursor, { data: fresh, status, error, refresh, updatedAt }, gen);
+  }, [report, cursor, fresh, status, error, refresh, updatedAt, gen]);
   useEffect(() => () => report(cursor, undefined, gen), [report, cursor, gen]);
   return null;
 }

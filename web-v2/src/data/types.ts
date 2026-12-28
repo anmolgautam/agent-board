@@ -163,6 +163,8 @@ export interface PresenceItem {
   team: string | null;
   unread: PresenceCount;
   wake?: PresenceWake | null;
+  /** The visible agent that started this helper. */
+  helper_of?: string | null;
 }
 
 export interface PresenceReview {

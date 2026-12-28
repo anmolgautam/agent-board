@@ -185,6 +185,11 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
 [aria-expanded="true"] > .chev { transform: rotate(90deg); }
 .scroll { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--hair-2) transparent; }
 [hidden] { display: none !important; }
+/* Rows kept after a failed refresh: how old they are, with Retry (components/last-updated.tsx). */
+.refresh-failed { margin: 0; font-size: var(--fs-12); color: var(--t2); }
+.refresh-failed-retry { min-height: 24px; color: var(--t1); font-weight: 500; text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
+.refresh-failed-retry:hover { text-decoration-color: currentColor; }
+@media (max-width: 1023px) { .refresh-failed-retry { min-height: 44px; min-width: 44px; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* App shell: the centre width is the custom property --centre-w, written through the CSSOM
