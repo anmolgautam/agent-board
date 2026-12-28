@@ -9,6 +9,7 @@ from . import cli_owner
 from .client import Client, InvalidResponse
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed
 from .paths import Paths
+from .store_common import _id_number
 from .store_identity import canonical_name
 
 CHANNEL_NOT_CONNECTED = (
@@ -245,6 +246,16 @@ def _owner_question(shown: dict[str, object]) -> str:
     if codex:
         lines.append("Wake messages can appear in that chat as if you typed them.")
     return "\n".join([*lines, f"Type {agent} to approve: "])
+
+
+def resume_as_owner(args: argparse.Namespace, paths: Paths, selected: str | None) -> tuple[dict[str, object], str]:
+    """Resume wake delivery for a paused pair on one task."""
+    _id_number(args.task, "T")
+    result = cli_owner.owner_operation(paths, selected, lambda client: client.request(
+        "POST", "/owner/wake/resume", task=args.task, first=args.first, second=args.second,
+    ))
+    task, first, second = (_line(_text(result, field)) for field in ("task", "first", "second"))
+    return result, f"Resumed wake delivery on {task} for {first} and {second}."
 
 
 def approve_as_owner(paths: Paths, name: str) -> tuple[dict[str, object], str]:

@@ -1,5 +1,6 @@
-"""Terminal-only owner access to the local browser page."""
+"""Terminal-only owner commands."""
 
+import argparse
 from collections.abc import Callable
 import re
 import subprocess
@@ -60,6 +61,33 @@ def owner_operation(
             except Unauthorized:
                 pass
         raise OwnerRefused() from None
+
+
+def run(args: argparse.Namespace, paths: Paths, selected: str | None) -> tuple[dict[str, object], str] | None:
+    """Run a command sent with the owner's credential and return its reply and text; None for any other command."""
+    match args.command:
+        case "wake" if args.action == "resume" or (args.action == "approve" and selected is None):
+            from . import cli_pickup  # It imports this module for the terminal check and the question.
+
+            if args.action == "resume":
+                return cli_pickup.resume_as_owner(args, paths, selected)
+            return cli_pickup.approve_as_owner(paths, args.name)
+        case "slot" if args.action == "who" and selected is None and cli_lifecycle.owner_terminal():
+            from . import cli_slots
+
+            page = owner_operation(paths, selected, lambda client: cli_slots.who(args, client))
+            return page, cli_slots.render_page(page)
+        case "slot" if args.action == "release" and args.force:
+            result = owner_operation(paths, selected, lambda client: client.request("POST", "/slots/force-release", name=args.name))
+            return result, f"Released {args.name}."
+        case "attachments":
+            from . import cli_show
+
+            result = owner_operation(paths, selected, lambda client: client.request(
+                "POST", "/attachments/prune", task=args.task, cursor=args.cursor, confirm=args.confirm,
+            ))
+            return result, cli_show.prune_plan(result, task=args.task, confirmed=args.confirm is not None, cursor=args.cursor)
+    return None
 
 
 def typed_answer(text: str) -> str | None:
