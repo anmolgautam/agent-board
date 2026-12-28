@@ -60,6 +60,14 @@
 .ln-commit { position: absolute; left: 34px; bottom: 10px; color: var(--t3); }
 /* The link to the task is right above: the touch area grows only away from it. */
 .ln-rows .ln-commit :is(a, button)::after, .ab-day-labs .ab-day-lab .commit-ref::after { inset: -2px -8px -10px; }
+@media (max-width: 1023px) {
+  .ab-day-labs .ab-day-lab .commit-ref::after { inset: -2px -8px -30px; }
+  /* A finger needs 44 px for the commit, and the title above stays part of the task's link. */
+  .ln-rows > li:has(> .ln-commit) > .ln-row { padding-bottom: 20px; }
+  .ln-rows > li:has(> .ln-commit) .ln-sub { margin-top: 6px; }
+  .ln-rows .ln-commit { bottom: 22px; }
+  .ln-rows .ln-commit :is(a, button)::after { inset: -10px -8px -22px; }
+}
 .ln-empty { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px; color: var(--t2); }
 .ln-empty .ln-ico { color: var(--t3); }
 
