@@ -6,7 +6,7 @@ import re
 from . import wrong_folder
 from .auth import Unauthorized
 from .store_signoff import blocking_reviewer
-from .errors import recovery_fields
+from .errors import open_request, recovery_fields
 from .errors import (
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
@@ -71,6 +71,7 @@ def refusal(error: BoardError, path: str) -> tuple[HTTPStatus, dict[str, object]
             details["suggestion"] = suggestion
     if (why := error_why(error.code, error.details.get("why"))) is not None:
         details["why"] = why
+        details.update(open_request(error.details))
         if reviewer := blocking_reviewer(error.code, error.details):
             details["reviewer"] = reviewer
     if isinstance(error, ClaimLost):

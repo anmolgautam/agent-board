@@ -24,7 +24,7 @@ from .errors import (
     AttachmentQuotaExceeded, AttachmentsScopeUnsupported, AttachmentTooLarge, AttachmentTypeRefused, AttachmentUnavailable,
     WrongRepo, WrongBranch, BranchRequired, NotGitRoot, TooManyWaiters,
     LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
-    NoRoute, NoTeam, NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, error_reason, error_why, recovery_fields,
+    NoRoute, NoTeam, NotATask, UseDocCommand, SlotExpired, SlotFull, SlotLost, error_reason, error_why, open_request, recovery_fields,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
     InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound, SandboxDenied, SessionReplaced, IdentityConflict,
     StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
@@ -638,5 +638,6 @@ class Client:
             error.details["reason"] = reason
         if (why := error_why(code, payload.get("why"))) is not None:
             error.details["why"] = why
+            error.details.update(open_request(payload))
         error.details.update(recovery_fields(code, payload))
         return error

@@ -57,7 +57,7 @@ A Ready creation with a named builder already assigns the work. Pick up that eve
   `board task move T --team TEAM --cause e-N`. To let several reviewers answer, use
   `board task assign T --reviewer A,B` (a comma list sets a pool; only the first can `board pickup`).
 - Close a task that will not be built with `board task cancel T --reason "why"`.
-- Work in review that goes on hold: `board review withdraw T --reason "why" --park`. The reviewer is told, the claim ends and the task waits in Backlog. Without `--park` it goes back to building.
+- Work in review that goes on hold: `board review withdraw T --cause e-N --reason "why" --park`, with the open review request from `board handoff T`. A repeat returns the first result and leaves a newer review alone. The reviewer is told, the claim ends and the task waits in Backlog. Without `--park` it goes back to building.
 
 ## Owner decisions
 

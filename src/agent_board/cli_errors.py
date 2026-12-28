@@ -4,7 +4,7 @@ from argparse import Namespace
 import re
 
 from . import wrong_folder
-from .errors import BoardError, error_reason, why_line
+from .errors import BoardError, error_reason, open_request, why_line
 from .web_startup import WebRuntimeStartFailed
 
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
@@ -139,7 +139,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     if reason in _RECOVERY_REASONS:
         return f"{error.code}: {_RECOVERY_REASONS[reason]} Fix: Ask the person who launched you for your selector."
     if (line := why_line(error.code, error.details.get("why"))) is not None:
-        return line
+        current = open_request(error.details)
+        return f"{line} The open review request is {current['open_request']}." if current else line
     if error.code == "files_overlap" and args is not None and args.command == "task" and args.action in {"own", "grant"}:
         task = _validated_id(error.details.get("task_id"), _TASK, "")
         if task:

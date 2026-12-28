@@ -64,7 +64,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("task promote", "move a Backlog task to Ready"),
         ("task grant", "give a task one more file"),
         ("review accept", "accept a delta a pool member reviewed"),
-        ("review withdraw", "take an open review back (--reason, --park)"),
+        ("review withdraw", "take an open review back (--cause, --reason, --park)"),
         ("task pr", "record the pull request for the passing review"),
         ("task merged", "close after a verified merge (--merge-sha)"),
         ("task done", "close with the passing review or owner answer (--merged, --cause)"),
@@ -294,6 +294,7 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     accept.add_argument("--reason", required=True)
     withdraw = _command(review, "withdraw", "take back your open review request, or any as lead")
     withdraw.add_argument("task")
+    withdraw.add_argument("--cause", required=True, help="the review request to take back; board handoff T shows the open one")
     withdraw.add_argument("--reason", required=True)
     withdraw.add_argument("--park", action="store_true", help="as lead, also end the claim and move the task to Backlog")
 

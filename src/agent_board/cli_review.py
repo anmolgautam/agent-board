@@ -13,7 +13,8 @@ def review(session: _Session, args: argparse.Namespace) -> dict[str, object]:
     if args.action == "accept":
         return session.task_request("POST", args.task, "review/accept", commit=args.commit, reason=args.reason)
     if args.action == "withdraw":
-        return session.task_request("POST", args.task, "review/withdraw", reason=args.reason, park=args.park)
+        return session.task_request("POST", args.task, "review/withdraw", cause=args.cause, reason=args.reason,
+                                    park=args.park)
     return session.task_request("POST", args.task, "review/verdict", commit=args.commit, result=args.result,
                                 text=args.text, cause=args.cause, attach=args.attach)
 

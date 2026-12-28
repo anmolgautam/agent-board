@@ -464,8 +464,8 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             return asdict(store_review.accept(store, actor, task, fields.text("commit"), fields.text("reason")))
         case ("POST", "tasks", task, "review", "withdraw"):
             park, rest = _flag(values, "park")
-            reason = _Fields(rest, required=("reason",)).text("reason")
-            return asdict(store_review_withdraw.withdraw(store, actor, task, reason, park=park))
+            fields = _Fields(rest, required=("cause", "reason"))
+            return asdict(store_review_withdraw.withdraw(store, actor, task, fields.text("cause"), fields.text("reason"), park=park))
         case ("POST", "ack"):
             if values.get("all") is True:
                 filters = {k: v for k, v in values.items() if k != "all"}

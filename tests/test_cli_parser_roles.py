@@ -194,3 +194,9 @@ def test_wait_follow_keeps_its_own_timeout_rules(capsys):
     assert args.timeout == 3.0
     assert _fails(["wait", "--follow", "--timeout", "0"], capsys)
     assert "60m" in _fails(["wait", "--follow", "--timeout", "61m"], capsys)
+
+
+def test_a_withdrawal_names_the_request_it_takes_back(capsys):
+    assert "--cause" in _fails(["review", "withdraw", "T1", "--reason", "On hold"], capsys)
+    args = parser().parse_args(["review", "withdraw", "T1", "--cause", "e-3", "--reason", "On hold", "--park"])
+    assert (args.cause, args.reason, args.park) == ("e-3", "On hold", True)

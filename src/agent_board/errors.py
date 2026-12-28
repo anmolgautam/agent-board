@@ -1,6 +1,6 @@
 """Stable errors shared by the store and its callers."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 import re
 from typing import Any
@@ -148,10 +148,16 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Run board decision ask T \"Sign off on commit SHA?\" --rec yes --option yes --option no --cause e-N."
             " Record the owner's yes, then run board task done T --merged SHA --cause e-N with the event of that answer.",
         ),
-        "no_open_review": ("No review is open on this task.", "Read its state with board handoff T."),
+        "withdraw_settled": (
+            "That review request is no longer open: it has a verdict, a newer request replaced it, or the task closed.",
+            "Read the task with board handoff T.",
+        ),
+        "withdraw_not_request": (
+            "That event is not a review request on this task.", "Name the open review request from board handoff T.",
+        ),
         "park_in_review": (
             "Only a Ready task that nobody has claimed can be parked, and this one is in review.",
-            "The lead runs board review withdraw T --reason TEXT --park.",
+            "The lead runs board review withdraw T --cause e-N --reason TEXT --park with the review request from board handoff T.",
         ),
         "park_claimed": (
             "Only a Ready task that nobody has claimed can be parked.",
@@ -281,6 +287,10 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "cause_payload_differs": (
             "This cause already produced a result with different content.",
             "Retry with the original arguments, or use a new cause event.",
+        ),
+        "withdraw_recorded": (
+            "This review request was already withdrawn, by someone else or with another --reason or --park.",
+            "Nothing changed. Read the first withdrawal with board read T.",
         ),
         "verdict_recorded": (
             "Your verdict is already recorded.",
@@ -716,6 +726,12 @@ class StartCommitUnavailable(BoardError):
     """The commit a takeover starts from could not be fetched."""
 
     code = "start_commit_unavailable"
+
+
+def open_request(details: Mapping[str, object]) -> dict[str, str]:
+    """Return the validated id of the review request that is open now, when a refusal names one."""
+    value = details.get("open_request")
+    return {"open_request": value} if isinstance(value, str) and re.fullmatch(r"e-[1-9][0-9]{0,18}", value) else {}
 
 
 def recovery_fields(code: str, details: dict[str, object]) -> dict[str, str]:

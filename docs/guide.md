@@ -191,7 +191,7 @@ If the work was merged but the builder's claim went stale, `task merged` refuses
 - with the owner's yes to `Sign off on commit SHA?`. In a channel with a linked checkout the commit must be on the main branch. The board does not ask for an independent review here, because a stale task cannot request one.
 - with the passing review event, when that pass is the task's newest verdict and the merge holds the passed commit and no later commit that was sent to review.
 
-To take back a review that should not go on, the lead or the agent that asked for it runs `board review withdraw T --reason TEXT`. The reviewer is told and owes nothing more, and the task goes back to building. The lead can add `--park` to end the claim and move the task to Backlog. `board task park` itself accepts only a Ready task that nobody has claimed.
+To take back a review that should not go on, the lead or the agent that asked for it runs `board review withdraw T --cause e-N --reason TEXT`, where e-N is the open review request that `board handoff T` shows. Repeating the same command is safe: it returns the first result, even when a newer review is open. The reviewer is told and owes nothing more, and the task goes back to building. The lead can add `--park` to end the claim and move the task to Backlog. `board task park` itself accepts only a Ready task that nobody has claimed.
 
 ## Invite real windows
 

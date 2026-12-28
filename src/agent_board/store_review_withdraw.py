@@ -4,7 +4,7 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 from . import store_eligibility as eligibility
-from .errors import InvalidTransition, NotAllowed
+from .errors import CauseReused, InvalidTransition, NotAllowed
 from .states import transition
 from .store_common import _id_number
 from .store_records import Event, EventValue
@@ -20,13 +20,23 @@ def _open_request(task: sqlite3.Row) -> int | None:
     return task["review_request_id"] if reviewing else None
 
 
-def _repeated(store: "Store", actor: str, task: sqlite3.Row, payload: dict[str, EventValue]) -> Event | None:
-    """Return this caller's withdrawal when it is the newest one and says the same."""
+def _recorded(store: "Store", task: sqlite3.Row, request_id: int) -> Event | None:
+    """Return the one withdrawal of this request, however many events followed it."""
     row = store._db.execute(
-        "SELECT id FROM events WHERE thread_id=? AND type='review.withdraw' ORDER BY id DESC LIMIT 1", (task["id"],),
+        "SELECT id FROM events WHERE thread_id=? AND id>? AND type='review.withdraw' AND cause=? LIMIT 1",
+        (task["id"], request_id, request_id),
     ).fetchone()
-    event = store._event(row["id"]) if row is not None else None
-    return event if event is not None and event.author == actor and event.data == payload else None
+    return store._event(row["id"]) if row is not None else None
+
+
+def _not_open(store: "Store", task: sqlite3.Row, request_id: int, current: dict[str, str]) -> InvalidTransition:
+    """Explain why this event is not the open request. An event outside this task looks like a missing one."""
+    known = store._db.execute(
+        "SELECT 1 FROM events WHERE id=? AND thread_id=? AND type='review.request'", (request_id, task["id"]),
+    ).fetchone()
+    if known:
+        return InvalidTransition(why="withdraw_settled", **current)
+    return InvalidTransition(why="withdraw_not_request", **current)
 
 
 def _check_parking(store: "Store", task: sqlite3.Row, *, lead: bool) -> None:
@@ -38,8 +48,10 @@ def _check_parking(store: "Store", task: sqlite3.Row, *, lead: bool) -> None:
         raise InvalidTransition(why="park_open_questions")
 
 
-def withdraw(store: "Store", actor: str, task_id: str, reason: str, *, park: bool = False) -> Event:
-    """End the open review as the lead or its requester.
+def withdraw(store: "Store", actor: str, task_id: str, cause: str, reason: str, *, park: bool = False) -> Event:
+    """End the review that request ``cause`` opened, as the lead or its requester.
+
+    A repeat by the same caller returns the first result, so a lost reply never ends a newer review.
 
     The task goes back to building with the grace period a findings verdict gives. With ``park``
     the lead retires the claim as well and moves the task to Backlog.
@@ -47,13 +59,17 @@ def withdraw(store: "Store", actor: str, task_id: str, reason: str, *, park: boo
     from .store import FINDINGS_GRACE_SECONDS
 
     payload: dict[str, EventValue] = {"reason": one_line_reason(reason, "Withdrawal"), "parked": park}
+    request_id = _id_number(cause, "e-")
     with store._thread_write(actor, task_id) as (task, now):
-        request_id = _open_request(task)
-        if request_id is None:
-            saved = _repeated(store, actor, task, payload)
-            if saved is None:
-                raise InvalidTransition(why="no_open_review")
+        open_id = _open_request(task)
+        current = {} if open_id is None else {"open_request": f"e-{open_id}"}
+        saved = _recorded(store, task, request_id)
+        if saved is not None:
+            if saved.author != actor or saved.data != payload:
+                raise CauseReused(why="withdraw_recorded", **current)
             return saved
+        if request_id != open_id:
+            raise _not_open(store, task, request_id, current)
         lead = store._coordinator(task["channel"])
         if actor not in {lead, store._event(request_id).author}:
             raise NotAllowed(why="withdraw_role")

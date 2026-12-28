@@ -32,9 +32,9 @@ class Bench:
         return self.store.verdict(REVIEWER, self.task, commit, result, "Read it", cause=request.id)
 
     def withdrawn(self, commit):
-        self.store.review_request(BUILDER, self.task, self.claim.id, commit)
+        request = self.store.review_request(BUILDER, self.task, self.claim.id, commit)
         api.dispatch(self.store, self.store._agent(BUILDER), "POST", f"/tasks/{self.task}/review/withdraw",
-                     {"reason": "Taken back"})
+                     {"cause": request.id, "reason": "Taken back"})
 
     def go_stale(self):
         self.store._clock.advance(LATE)

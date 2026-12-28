@@ -364,6 +364,8 @@ def _handoff(result: dict[str, object]) -> str:
         lines.append(f"Claim {_line(result['claim_id'])}")
     if result.get("close_basis") == "owner_signoff" and isinstance(recorder := result.get("signoff_recorded_by"), str):
         lines.append(f"Owner sign-off recorded by {_line(recorder)}")
+    if (request := cli_tasks.open_review_line(result)) is not None:
+        lines.append(request)
     if merged := _field(result, "merged_commit"):
         lines.append(f"Merged {_line(merged)}")
     lines.extend(_event(finding) for finding in _records(_field(result, "open_findings")))
