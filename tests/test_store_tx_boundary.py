@@ -46,6 +46,7 @@ OTHER_OPENERS = {
     # Opens a connection.
     ("store.py", "Store.__init__", "connect"): 1,
     ("store.py", "open_read_connection", "connect"): 1,
+    ("store_layout.py", "_expected", "connect"): 1,
     ("store_migrate.py", "_audit_v4", "connect"): 1,
     ("store_migrate.py", "_publish", "connect"): 2,
     # Uses the read connection helper or a pool.

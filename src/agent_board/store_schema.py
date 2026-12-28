@@ -4,7 +4,7 @@ from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
 from .store_wake_drains import WAKE_READ_DRAINS_DDL
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -190,6 +190,10 @@ WAKE_TARGET_V5 = WAKE_TARGET_TABLE.format(
 WAKE_TARGET_V12 = WAKE_TARGET_TABLE.format(
     methods="'codex_queue','claude_channel','parent','none'",
     bound_method="method IN ('codex_queue','claude_channel')",
+)
+WAKE_TARGET_V19 = WAKE_TARGET_TABLE.format(
+    methods="'codex_queue','claude_channel','opencode_session','parent','none'",
+    bound_method="method IN ('codex_queue','claude_channel','opencode_session')",
 )
 
 V5_TABLES = (
@@ -677,4 +681,6 @@ V18_COLUMNS = (
     "ALTER TABLE wake_dispatch ADD COLUMN permission_reported_at REAL "
     "CHECK (permission_reported_at IS NULL OR (typeof(permission_reported_at) = 'real' AND permission_reported_at >= 0))",
 )
-SCHEMA = (*SCHEMA_V17, *V18_COLUMNS)
+SCHEMA_V18 = (*SCHEMA_V17, *V18_COLUMNS)
+SCHEMA_V19 = tuple(WAKE_TARGET_V19 if ddl == WAKE_TARGET_V12 else ddl for ddl in SCHEMA_V18)
+SCHEMA = SCHEMA_V19

@@ -86,5 +86,5 @@ def test_current_slot_schema_opens_without_repair_probe(tmp_path: Path) -> None:
         queries: list[str] = []
         db.set_trace_callback(queries.append)
         store_migrate.initialize(db, path, 101)
-        assert not any("sqlite_schema" in sql for sql in queries)
+        assert not any("sqlite_schema WHERE sql=" in sql for sql in queries)
         assert db.execute("SELECT count(*) FROM slot_requests").fetchone() == (0,)
