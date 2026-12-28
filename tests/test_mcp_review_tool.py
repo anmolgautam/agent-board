@@ -277,6 +277,17 @@ def test_a_process_that_holds_the_builder_does_not_send_the_verdict(desk):
     _refused_here(desk, desk.request())
 
 
+def test_a_post_from_that_process_is_not_recorded_as_separate_when_accepted(desk):
+    """The builder wrote only through the CLI, so the board cannot see that the process is shared."""
+    desk.bind(REVIEWER, BUILDER)
+    request = desk.request()
+    _refused_here(desk, request)
+    assert desk.call("board_post", **{"as": REVIEWER, "task": desk.task, "text": TEXT})["ok"]
+    accepted = desk.http.ok("POST", f"/tasks/{desk.task}/review/accept", as_agent=COORDINATOR,
+                            body={"commit": request["data"]["commit"], "reason": "Reviewed in the thread"})
+    assert accepted["data"]["connection_evidence"] == "unknown"
+
+
 def test_the_builder_is_still_known_after_the_connection_was_reopened(desk):
     desk.bind(REVIEWER, BUILDER)
     request = desk.request()
@@ -376,7 +387,7 @@ def test_a_child_picks_up_reviews_and_repeats_a_request_made_from_the_cli(mcp_bo
     assert (reworded.error, reworded.reason) == ("cause_reused", None)
 
     (row,) = _recorded(mcp_board)
-    assert (f"e-{row['id']}", row["author"], row["via"], row["evidence"]) == (first.data["id"], REVIEWER, "mcp", "none_shared")
+    assert (f"e-{row['id']}", row["author"], row["via"], row["evidence"]) == (first.data["id"], REVIEWER, "mcp", "unknown")
     assert child.close() == 0
     private = {"home": str(Path.home()), "state": str(Paths().state), "repository": str(mcp_board.repo),
                "owner token": mcp_board.http.tokens[OWNER]}
