@@ -103,7 +103,7 @@ def dispatch(legacy: ASGIApp, api: ASGIApp) -> ASGIApp:
 
 def create_api_app(state: ApiState | None = None) -> FastAPI:
     """Build the public API, with its schema available to the offline generator."""
-    from . import attachments, boards, docs, live, task_catalog, tasks
+    from . import attachments, boards, commit_links, docs, live, task_catalog, tasks
 
     app = FastAPI(
         telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
@@ -137,5 +137,6 @@ def create_api_app(state: ApiState | None = None) -> FastAPI:
     router.include_router(task_catalog.router)
     router.include_router(docs.router)
     router.include_router(attachments.router)
+    router.include_router(commit_links.router)
     app.include_router(router)
     return app

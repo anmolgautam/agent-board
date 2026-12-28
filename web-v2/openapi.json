@@ -339,6 +339,49 @@
         "title": "Code",
         "type": "object"
       },
+      "CommitLink": {
+        "description": "The web address of a commit, or null when no remote branch is known to hold it.",
+        "properties": {
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "commit",
+          "url"
+        ],
+        "title": "CommitLink",
+        "type": "object"
+      },
+      "CommitLinkList": {
+        "description": "One answer for each commit in the question, in the same order.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CommitLink"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "CommitLinkList",
+        "type": "object"
+      },
       "CommitPayload": {
         "additionalProperties": false,
         "description": "Commit submitted for review.",
@@ -6608,6 +6651,138 @@
           }
         },
         "summary": "List Boards"
+      }
+    },
+    "/api/v1/commit-links": {
+      "get": {
+        "description": "Look up many commits at once. A missing repository, a slow Git and a missing commit all read as null.",
+        "operationId": "listCommitLinks",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "board",
+            "required": true,
+            "schema": {
+              "maxLength": 16384,
+              "title": "Board",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "commits",
+            "required": true,
+            "schema": {
+              "maxLength": 2600,
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})(?:,(?:[0-9a-f]{40}|[0-9a-f]{64})){0,39}$",
+              "title": "Commits",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitLinkList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Method Not Allowed"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "List Commit Links"
       }
     },
     "/api/v1/docs": {
