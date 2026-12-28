@@ -83,6 +83,7 @@ AGENT: dict[str, object] = {
 }
 HELPER = AGENT | {"principal_kind": "helper"}
 PERSON = AGENT | {"principal_kind": "person", "principal_id": "u-1", "device_id": None, "agent": None, "via": "web"}
+DEVICE = AGENT | {"principal_kind": "device", "principal_id": "d-1", "agent": None}
 SYSTEM = AGENT | {"principal_kind": "system", "principal_id": "system", "person_id": None, "device_id": None,
                   "agent": None, "role": "none", "via": "system"}
 MCP = AGENT | {"via": "mcp", "connection_id": "c-0123456789ab"}
@@ -188,6 +189,25 @@ def test_a_device_is_named_away_from_the_page_and_the_system(values: dict[str, o
 def test_a_missing_or_surplus_device_is_refused(values: dict[str, object]) -> None:
     with pytest.raises(InvalidInput) as refused:
         _context(values)
+    assert refused.value.details == {}
+
+
+@pytest.mark.parametrize("values", [DEVICE, DEVICE | {"op_key": "retry-01", "tool_kind": "codex", "declared_model": "model-x"}])
+def test_a_device_login_acts_as_itself(values: dict[str, object]) -> None:
+    context = _context(values)
+    assert (context.principal_kind, context.principal_id, context.device_id, context.person_id) == ("device", "d-1", "d-1", "u-1")
+
+
+@pytest.mark.parametrize("change", [
+    {"role": "admin"}, {"role": "none"},
+    {"agent": "builder-1"},
+    {"via": "web"}, {"via": "web", "device_id": None},
+    {"principal_id": "d-2"}, {"principal_id": "u-1"},
+    {"person_id": None},
+])
+def test_a_device_login_is_only_a_member_with_its_own_id_and_person(change: dict[str, object]) -> None:
+    with pytest.raises(InvalidInput) as refused:
+        _context(DEVICE | change)
     assert refused.value.details == {}
 
 

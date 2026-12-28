@@ -7,7 +7,7 @@ from typing import Literal, get_args
 from .errors import InvalidInput
 from .store_records import _CONNECTION_ID
 
-PrincipalKind = Literal["person", "agent", "helper", "system"]
+PrincipalKind = Literal["person", "device", "agent", "helper", "system"]
 Role = Literal["member", "admin", "none"]
 Via = Literal["cli", "mcp", "web", "system", "unknown"]
 
@@ -58,6 +58,7 @@ class RequestContext:
             and (self.agent is not None) == by_agent
             and (self.device_id is None) == (self.via == "web" or kind == "system")
             and (self.device_id is not None or not by_agent)
+            and (kind != "device" or self.principal_id == self.device_id)
             and (self.role != "admin" or kind == "person")
             and (self.role == "none") == (kind == "system")
             and (self.connection_id is None or (self.via == "mcp" and _CONNECTION_ID.fullmatch(self.connection_id)))
