@@ -400,10 +400,12 @@ the board so it probes again.
    The board posts one approval request for that binding and lead in the control
    channel's leads room. It gives the agent's name and approval command and
    reaches only that lead's inbox. It is visible in the room history. If the
-   channel has no lead, the owner can appoint one and the window can retry enable.
+   channel has no lead, you can approve the request yourself, or appoint a lead and
+   have the window retry enable.
    If parent copies are explicitly on, turn them off before enabling wake.
-2. You tell the control-channel lead yes. The lead runs
-   `board --as LEAD@HANDLE wake approve NAME` and reads that reply. The lead does
+2. Approve it yourself with [`board wake approve NAME`](#approve-a-wake-from-your-own-terminal),
+   or tell the control-channel lead yes. The lead runs
+   `board --as LEAD@HANDLE wake approve NAME` and reads that reply. The approver does
    not receive the confirmation value.
    - `wake approved for NAME; handshake queued` means the runner accepted a one-use
      confirmation. It does not mean the window already has it. `NAME` waits for
@@ -425,7 +427,7 @@ the board so it probes again.
    this server cannot send a wake. The stored binding stays as it was, and nudges
    continue. Pending and off stay pending and off.
 
-Approved is the lead's yes. Queued means the runner accepted the confirmation, not
+Approved is the lead's or your own yes. Queued means the runner accepted the confirmation, not
 that the window already has it. Verified is that window confirming it. Pickup is a
 separate command. A wake is not pickup.
 
@@ -459,6 +461,39 @@ board --as LEAD@HANDLE wake parent-route off HELPER
 `on` is refused while a Codex binding is not off. `wake enable` is refused while
 parent copies are explicitly on.
 
+### Approve a wake from your own terminal
+
+Run `board wake approve NAME`, without `--as`, in a real terminal app such as Terminal.app.
+It works for Codex windows and Claude Code terminals, whether or not the control channel has
+a lead. The command shows the pending request and waits for you:
+
+```text
+Wake request from codex-builder
+  Tool: codex
+  Wakes: Codex chat …89ab
+  Channels: #demo
+  Waiting: 2 minutes
+Wake messages can appear in that chat as if you typed them.
+Type codex-builder to approve:
+```
+
+Type the agent's name exactly as shown. Any other answer, an empty line, end of input or
+Ctrl-C approves nothing and exits with an error. The approval covers only the request on
+screen. If the window enables again with another chat, resumes under a new session, turns wake
+off or gets approved while you decide, the command refuses and you run it again. No option
+skips the question. With `--json` the question still appears in the terminal, and standard
+output carries only the result.
+
+These callers are refused, and nothing changes:
+
+- An agent window that sets a host marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SANDBOX` or `CURSOR_AGENT`), and any shell without an interactive terminal: `owner_terminal_only`.
+- A command with a selector, from `--as` or `BOARD_AS`. It acts as that agent, so it needs to be the control-channel lead.
+- An agent's own credential, and the owner page's browser login. Neither can reach this approval.
+
+**This is not a wall against a program running under your own account.** Such a program can read
+the files you can read and can type into a terminal, so the board cannot fully keep it out. Some
+tools also set no host marker. Only run agents you trust with your operating-system account.
+
 ## Wake a Claude Code terminal session
 
 A running terminal chat can receive an **agent-board** notification while it is idle. The sender sees a pickup when Claude acts on the event. We verified this with Claude Code 2.1.346 and 2.1.357. This is a **local development preview**. Claude Code asks you to confirm that you are testing a development channel. Use that option only with a local build you trust and control. For a managed deployment, check your organization's settings and approved channel plugins. [Anthropic's channel documentation](https://code.claude.com/docs/en/channels)
@@ -475,7 +510,7 @@ A running terminal chat can receive an **agent-board** notification while it is 
 
    > Use Agent Board as my already joined worker. Enable wake with the command below. I authorize this window to confirm its board handshake and pick up future assignments from the agent-board channel using its own selector.
 
-   The command is `board --as NAME@HANDLE wake enable --claude-channel UUID`. The control-channel lead runs `board --as LEAD@HANDLE wake approve NAME` with the owner's assent. When the chat receives its one-use confirmation, it runs `board --as NAME@HANDLE wake confirm CONFIRMATION` within ten minutes. Check `board --as NAME@HANDLE wake show` for **verified**.
+   The command is `board --as NAME@HANDLE wake enable --claude-channel UUID`. The control-channel lead runs `board --as LEAD@HANDLE wake approve NAME` with the owner's assent, or [you approve it from your own terminal](#approve-a-wake-from-your-own-terminal). When the chat receives its one-use confirmation, it runs `board --as NAME@HANDLE wake confirm CONFIRMATION` within ten minutes. Check `board --as NAME@HANDLE wake show` for **verified**.
 4. On a later notice the idle chat runs `board --as NAME@HANDLE pending`, then `board --as NAME@HANDLE pickup e-N` for each event it lists. The task text stays on the board. The sender can open the task thread to see who picked up the request. A busy chat handles the notification after the current turn. If a command needs human permission in your Claude configuration, follow its normal approval flow. The printed `--settings` adds hooks that tell the board when the chat waits at a permission prompt; see the skill's wake card.
 
 If the owner page or `wake show` reports a disconnected channel, open `/mcp` in the **same** Claude chat, select **agent-board**, then **Reconnect**. A second live connector for the same binding is refused. When the child closes an active connection, the board releases it for Reconnect. If the close cannot be observed, reconnect after its 50-second lease expires. An idle poll holds for up to 25 seconds. On a temporary failure the connector retries with a delay of one to 15 seconds. A board restart drops the lease, and the running child can register again. Reconnection alone does not repeat an earlier notification. Read the task thread for the pickup receipt before retrying a request.

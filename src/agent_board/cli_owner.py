@@ -3,6 +3,7 @@
 from collections.abc import Callable
 import re
 import subprocess
+import termios
 from urllib.parse import urlsplit
 
 from . import cli_lifecycle
@@ -13,6 +14,7 @@ from .paths import Paths
 
 _ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?")
 _CODE = re.compile(r"[A-Za-z0-9_-]{16,128}")
+_MAX_ANSWER = 256
 
 
 class OwnerTerminalOnly(BoardError):
@@ -58,6 +60,30 @@ def owner_operation(
             except Unauthorized:
                 pass
         raise OwnerRefused() from None
+
+
+def typed_answer(text: str) -> str | None:
+    """Show ``text`` on the controlling terminal and return the line typed after it.
+
+    Standard input, output and arguments are never used, so neither a pipe nor keys typed before
+    the question can answer it. End of input, an overlong line or Ctrl-C returns None.
+    """
+    try:
+        with open("/dev/tty", "w", encoding="utf-8", errors="replace") as screen, \
+                open("/dev/tty", encoding="utf-8", errors="replace") as keys:
+            termios.tcflush(keys, termios.TCIFLUSH)
+            screen.write(text)
+            screen.flush()
+            try:
+                line = keys.readline(_MAX_ANSWER)
+            except KeyboardInterrupt:
+                line = ""
+            if line.endswith("\n"):
+                return line[:-1]
+            screen.write("\n")
+            return None
+    except (OSError, termios.error):
+        raise OwnerTerminalOnly() from None
 
 
 def format_attachment_quota(quota: int) -> str:

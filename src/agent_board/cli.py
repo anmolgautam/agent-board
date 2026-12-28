@@ -770,6 +770,9 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
         task, first, second = (_line(_text(result, field)) for field in ("task", "first", "second"))
         output.show(result, f"Resumed wake delivery on {task} for {first} and {second}.")
         return 0
+    if command == "wake" and args.action == "approve" and selected is None:
+        output.show(*cli_pickup.approve_as_owner(paths, args.name))
+        return 0
     if command == "wake" and args.action in {"channel", "channel-setup"}:
         if flag is None or selected is None:
             raise cli_identity.ExplicitIdentity()
