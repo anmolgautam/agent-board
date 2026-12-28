@@ -1,5 +1,6 @@
 """``board mcp --host opencode``: one process serves every chat of a project, and each chat only its own agents."""
 
+from contextlib import closing
 from dataclasses import replace
 import json
 import os
@@ -10,13 +11,15 @@ import pytest
 
 from agent_board import mcp_chats, mcp_stdio, window_files
 from agent_board.client import Client
+from agent_board.errors import WorktreeMismatch
 from agent_board.mcp_context import Binding, ToolContext
 from agent_board.mcp_tools import _TOOLS, call_tool
 from agent_board.paths import Paths
+from agent_board.store import Store
 from agent_board.store_identity import Session
 from agent_board.store_repo import Repository
 from agent_board.window import detect_window
-from conftest import BUILDER, OWNER
+from conftest import BUILDER, COORDINATOR, OWNER
 from helpers_server import CHANNEL, http_board  # noqa: F401
 from mcp_harness import McpProcess, child_env
 from test_mcp_tools import Fake
@@ -24,7 +27,6 @@ from test_wake_opencode_binding import CHAT, NAME, OTHER_CHAT, _all, _owner, _ro
 from test_wake_opencode_cli import shell  # noqa: F401
 
 SUB_AGENT = "ses_helperchat0000Eef78"
-NEW_CHAT = "ses_anotherchat000Ggh90"
 KEY = "ai.opencode/sessionID"
 ARGUMENTS = {
     "board_join": {"mode": "new", "kind": "opencode", "role": "builder", "channel": CHANNEL},
@@ -312,13 +314,14 @@ def test_a_resume_also_moves_the_selection_of_the_chats_shell(tools, desk):  # n
 # The pool forgets a chat, and a restart forgets them all. The wake binding still names the agent's chat.
 
 def _evicted(tools, monkeypatch):
-    """Let another chat push every joined chat out of the pool."""
+    """Let other chats push every joined chat out of the pool."""
     later = tools.contexts._clock() + mcp_chats.SILENT_SECONDS
     with monkeypatch.context() as patch:
         patch.setattr(mcp_chats, "MAX_CHATS", 1)
         patch.setattr(tools.contexts, "_clock", lambda: later)
-        _resume(tools, NEW_CHAT, "nobody", "123456789abc")
-    assert set(tools.contexts._chats) == {NEW_CHAT}
+        for index in range(len(tools.contexts._chats)):
+            _resume(tools, f"ses_anotherchat{index:03d}Ggh90", "nobody", "123456789abc")
+    assert not {CHAT, OTHER_CHAT} & set(tools.contexts._chats)
     return tools
 
 
@@ -357,6 +360,14 @@ def _resume(tools, chat, name, handle, **more):
     return tools.call(chat, "join", mode="resume", kind="opencode", name=name, handle=handle, **more)
 
 
+def _shell_resume(desk, name, handle):  # noqa: F811
+    """Resume as the board command does, and return the new handle."""
+    moved = Client(Paths().socket, Paths().read_session(f"{name}@{handle}")).request(
+        "POST", "/join", name=name, kind="opencode", resume=handle, cwd=str(desk.board.repo))
+    Paths().save_session(Session(moved["name"], moved["handle"], moved["secret"]))
+    return moved["handle"]
+
+
 def _states(desk, name):  # noqa: F811
     return _sql(desk.board, "SELECT handle,ended_at IS NULL FROM sessions WHERE name=? ORDER BY rowid", name), _row(desk.board, name)
 
@@ -374,22 +385,80 @@ def test_another_chat_cannot_resume_an_enrolled_agent_the_process_forgot(tools, 
 
 
 @pytest.mark.parametrize("state", ["pending", "approved", "verified"])
-def test_its_own_chat_resumes_an_agent_the_process_forgot(tools, desk, forget, state):  # noqa: F811
+def test_its_own_chat_keeps_its_session_and_its_wake_through_two_restarts(tools, desk, forget, state):  # noqa: F811
     name, handle = _enrolled(tools, desk, state)
+    before = _states(desk, name)
+    for _ in range(2):
+        process = forget()
+        _refused(_resume(process, OTHER_CHAT, name, handle), "not_bound_here")
+        reply = _resume(process, CHAT, name, handle)
+        assert reply["ok"], reply
+        assert (reply["data"]["as"], reply["data"]["resume"]["handle"]) == (name, handle)
+        assert process.call(CHAT, "status", **{"as": name})["ok"]
+        assert _states(desk, name) == before
+
+
+def test_a_wake_that_waits_for_its_confirmation_can_be_confirmed_after_a_restart(tools, desk, forget):  # noqa: F811
+    name, handle = _enrolled(tools, desk, "approved")
+    process = forget()
+    assert _resume(process, CHAT, name, handle)["ok"]
+    assert process.call(CHAT, "wake_confirm", **{"as": name, "nonce": desk.queued[-1].nonce})["ok"]
+    assert process.call(CHAT, "wake_show", **{"as": name})["data"]["wake"] == "verified"
+
+
+@pytest.mark.parametrize("forget", ["restarted"], indirect=True)
+def test_two_chats_come_back_each_to_their_own_agent(tools, desk, forget):  # noqa: F811
+    first, handle = _enrolled(tools, desk)
+    joined = tools.join(OTHER_CHAT)
+    second, other = joined["as"], joined["resume"]["handle"]
+    assert tools.call(OTHER_CHAT, "wake_enable", **{"as": second})["data"]["state"] == "pending"
+    before = _states(desk, first), _states(desk, second)
+    process = forget()
+    _refused(_resume(process, CHAT, second, other), "not_bound_here")
+    _refused(_resume(process, OTHER_CHAT, first, handle), "not_bound_here")
+    assert _resume(process, CHAT, first, handle)["ok"] and _resume(process, OTHER_CHAT, second, other)["ok"]
+    assert (_states(desk, first), _states(desk, second)) == before
+
+
+@pytest.mark.parametrize("end", ["disabled", "revoked", "expired"])
+def test_its_own_chat_gets_a_new_session_once_its_wake_has_ended(tools, desk, forget, end):  # noqa: F811
+    name, handle = _enrolled(tools, desk)
+    if end == "expired":
+        _sql(desk.board, "UPDATE wake_targets SET expires_at=? WHERE agent=?", desk.board.clock.now(), name)
+    elif end == "disabled":
+        assert tools.call(CHAT, "wake_disable", **{"as": name})["ok"]
+    else:
+        assert desk.board.call("POST", "/wake/disable", as_agent=COORDINATOR, body={"agent": name}).status == 200
     process = forget()
     reply = _resume(process, CHAT, name, handle)
-    assert reply["ok"] and reply["data"]["as"] == name, reply
-    assert process.call(CHAT, "status", **{"as": name})["ok"]
+    assert reply["ok"] and reply["data"]["resume"]["handle"] != handle, reply
+    assert process.call(CHAT, "wake_show", **{"as": name})["data"]["wake"] != "verified"
+
+
+def test_its_own_chat_must_still_come_from_the_checkout_it_claimed(tools, desk, tmp_path):  # noqa: F811
+    name, handle = _enrolled(tools, desk)
+    with closing(Store(desk.board.database, clock=desk.board.clock)) as store:
+        (team,), = _sql(desk.board, "SELECT team FROM team_members WHERE agent=?", name)
+        task = store.create_task(COORDINATOR, CHANNEL, "Work in one checkout", team=team, builder=name).task_id
+        store.claim(name, task, worktree=desk.board.repo)
+    before, session = _states(desk, name), Paths().read_session(f"{name}@{handle}")
+    with pytest.raises(WorktreeMismatch):
+        Client(Paths().socket, session).request(
+            "POST", "/join", name=name, kind="opencode", resume=handle, cwd=str(tmp_path), opencode_chat=CHAT)
+    assert _states(desk, name) == before
+
+
+def test_a_shell_resume_names_no_chat_and_ends_the_wake(tools, desk):  # noqa: F811
+    name, handle = _enrolled(tools, desk)
+    moved = _shell_resume(desk, name, handle)
+    assert moved != handle and _sql(desk.board, "SELECT state FROM wake_targets WHERE agent=?", name) == [("stale",)]
 
 
 @pytest.mark.parametrize("end", ["rotated", "rotated while pending", "disabled", "expired"])
 def test_an_agent_whose_binding_ended_can_move_to_another_chat(tools, desk, forget, end):  # noqa: F811
     name, handle = _enrolled(tools, desk, "pending" if end.endswith("pending") else "verified")
     if end.startswith("rotated"):
-        moved = Client(Paths().socket, Paths().read_session(f"{name}@{handle}")).request(
-            "POST", "/join", name=name, kind="opencode", resume=handle, cwd=str(desk.board.repo))
-        Paths().save_session(Session(moved["name"], moved["handle"], moved["secret"]))
-        handle = moved["handle"]
+        handle = _shell_resume(desk, name, handle)
     elif end == "disabled":
         assert tools.call(CHAT, "wake_disable", **{"as": name})["ok"]
     else:

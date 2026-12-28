@@ -377,7 +377,7 @@ class IdentityStore(ABC):
         self, session: Session, kind: str, *, cwd: str | Path, codex_thread: str | None,
         opencode_chat: str | None = None, recover: bool = False, observed: float | None = None,
     ) -> Session:
-        """Reattach a pinned wake window or resume an ordinary authenticated join."""
+        """Return the live session to the chat that its wake names, or resume an ordinary authenticated join."""
         if opencode_chat is not None and (kind != "opencode" or not OPENCODE_CHAT.fullmatch(opencode_chat)):
             raise InvalidInput()
         with self._write() as now:
@@ -388,8 +388,14 @@ class IdentityStore(ABC):
             if agent.kind == kind:
                 # Before activity, a live connector is the clearer refusal; a mismatched kind never learns of it.
                 self._refuse_live_channel(agent, session)
-                if opencode_chat is not None and owner_chat(self._db, agent.name, session.handle, now) not in (None, opencode_chat):
-                    raise IdentityConflict(reason="pinned")
+                if opencode_chat is not None:
+                    owner = owner_chat(self._db, agent.name, session.handle, now)
+                    if owner == opencode_chat:
+                        # A new session would end the wake of the very chat that comes back.
+                        self._verify_resume_worktree(agent.name, cwd, now)
+                        return session
+                    if owner is not None:
+                        raise IdentityConflict(reason="pinned")
             if recover:
                 self._require_quiet_window(agent, session, now, observed)
             if agent.kind != kind:
