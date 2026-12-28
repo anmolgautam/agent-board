@@ -611,6 +611,16 @@ export interface components {
             recommendation: string;
         };
         /**
+         * DecisionList
+         * @description The exact number of open owner decisions and the latest of them.
+         */
+        DecisionList: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: components["schemas"]["OwnerDecision"][];
+        };
+        /**
          * DiffLine
          * @description One exact LF field with its role in the edit stream.
          */
@@ -974,6 +984,7 @@ export interface components {
         LaneView: {
             /** Groups */
             groups: components["schemas"]["LaneGroup"][];
+            needs_you: components["schemas"]["NeedsYou"];
         };
         /**
          * Limit
@@ -1046,6 +1057,29 @@ export interface components {
             source: "slot" | "review" | "run" | "claim";
         };
         /**
+         * MergeList
+         * @description The exact number of tasks ready to merge and the latest of them.
+         */
+        MergeList: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: components["schemas"]["TaskSummary"][];
+        };
+        /**
+         * NeedsYou
+         * @description Everything that waits for the owner. A capped count is a lower bound.
+         */
+        NeedsYou: {
+            /** Capped */
+            capped: boolean;
+            /** Count */
+            count: number;
+            decisions: components["schemas"]["DecisionList"];
+            merges: components["schemas"]["MergeList"];
+            wake_requests: components["schemas"]["WakeRequestList"];
+        };
+        /**
          * NotListeningItem
          * @description A live agent with pending actions and no open wait past the threshold.
          */
@@ -1106,6 +1140,22 @@ export interface components {
              */
             snapshot_event_id: string | null;
             tasks: components["schemas"]["TaskPage"];
+        };
+        /**
+         * OwnerDecision
+         * @description An open owner decision, its task and a bounded start of its question.
+         */
+        OwnerDecision: {
+            /**
+             * Asked At
+             * Format: date-time
+             */
+            asked_at: string;
+            /** Decision Id */
+            decision_id: string;
+            /** Question */
+            question: string;
+            task: components["schemas"]["TaskSummary"];
         };
         /**
          * PendingItem
@@ -1178,6 +1228,11 @@ export interface components {
             /** Claims More */
             claims_more: boolean;
             /**
+             * Helper Of
+             * @description The visible agent that started this helper.
+             */
+            helper_of?: string | null;
+            /**
              * Kind
              * @enum {string}
              */
@@ -1230,9 +1285,11 @@ export interface components {
         };
         /**
          * PresenceWake
-         * @description An agent's public direct wake state and optional recovery reason.
+         * @description An agent's public direct wake state, optional recovery reason and the end of a wake that works.
          */
         PresenceWake: {
+            /** Expires At */
+            expires_at?: string | null;
             /**
              * State
              * @enum {string}
@@ -2165,6 +2222,31 @@ export interface components {
             result: "findings" | "pass";
             /** Text */
             text: string;
+        };
+        /**
+         * WakeRequest
+         * @description An agent that waits for the owner's approval, and the command that gives it.
+         */
+        WakeRequest: {
+            /** Agent */
+            agent: string;
+            /**
+             * Asked At
+             * Format: date-time
+             */
+            asked_at: string;
+            /** Command */
+            command: string;
+        };
+        /**
+         * WakeRequestList
+         * @description The wake requests an approval can still finish, newest first.
+         */
+        WakeRequestList: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: components["schemas"]["WakeRequest"][];
         };
     };
     responses: never;

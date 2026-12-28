@@ -11,7 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..store_threads import BoardScope
 from .context import OwnerContext
+from .boards import WakeRuntime
 from .errors import ApiError
+from .needs_you import ITEM_LIMIT, NeedsYou, read_needs_you
 from .pagination import BoardFilter, BoardPageQuery, RESPONSE_BYTE_BUDGET, fit_page, visibility_fingerprint
 from .scope import board_scope_clause, require_board
 from .tasks import (
@@ -37,6 +39,10 @@ TaskSort = Literal["updated", "created", "id"]
 LaneKey = Literal["needs_you", "stuck", "in_motion", "discussions", "ready", "merged_today"]
 _LANE_LIMITS: dict[LaneKey, int] = {
     "needs_you": 5, "stuck": 3, "in_motion": 5, "discussions": 3, "ready": 5, "merged_today": 5,
+}
+# The two kinds of owner tasks are ranked apart, so a long run of one never hides the other.
+_ROW_LIMITS: dict[str, int] = {"decide": ITEM_LIMIT, "merge": ITEM_LIMIT} | {
+    key: limit for key, limit in _LANE_LIMITS.items() if key != "needs_you"
 }
 
 
@@ -69,6 +75,7 @@ class LaneView(BaseModel):
     """The ordered sidebar groups from one read snapshot."""
 
     groups: list[LaneGroup]
+    needs_you: NeedsYou
 
 
 router = APIRouter()
@@ -106,7 +113,9 @@ async def get_lane(context: OwnerContext, query: Annotated[LaneQuery, Query()]) 
 
     def project(db: sqlite3.Connection) -> LaneView:
         require_board(db, context.scope, query.board)
-        return read_lane(db, context.scope, query.board, context.now, day.timestamp(), next_day.timestamp())
+        return read_lane(
+            db, context.scope, query.board, context.now, day.timestamp(), next_day.timestamp(), wake=context.wake_runtime(),
+        )
 
     result = await context.read(project)
     if len(result.model_dump_json().encode("utf-8")) > RESPONSE_BYTE_BUDGET:
@@ -167,9 +176,10 @@ def _catalog(scope: BoardScope, board: str | None, now: float) -> tuple[str, tup
             SELECT *, CASE
                 WHEN visible_state='backlog' THEN NULL
                 WHEN owner_next THEN 'needs_you'
+                WHEN visible_state='passed_review' THEN 'needs_you'
                 WHEN visible_state='stale' THEN 'stuck'
                 WHEN visible_state NOT IN ('done','cancelled') AND task_group='discussion' THEN 'discussions'
-                WHEN visible_state IN ('building','fixing','in_review','passed_review','blocked_owner') THEN 'in_motion'
+                WHEN visible_state IN ('building','fixing','in_review','blocked_owner') THEN 'in_motion'
                 WHEN visible_state='ready' THEN 'ready'
             END AS lane
             FROM inventory
@@ -264,15 +274,18 @@ async def catalog_page(context: OwnerContext, query: TaskQuery) -> TaskPage:
 
 def read_lane(
     db: sqlite3.Connection, scope: BoardScope, board: str | None, now: float, day_start: float, day_end: float,
+    *, wake: WakeRuntime = (False, None),
 ) -> LaneView:
     """Rank up to the configured number of rows in each lane from a single snapshot."""
     sql, params = _catalog(scope, board, now)
-    limits = ", ".join("(?, ?)" for _ in _LANE_LIMITS)
-    limit_params = tuple(value for pair in _LANE_LIMITS.items() for value in pair)
+    limits = ", ".join("(?, ?)" for _ in _ROW_LIMITS)
+    limit_params = tuple(value for pair in _ROW_LIMITS.items() for value in pair)
     rows = db.execute(
         f"""
         {sql}, lanes AS (
-            SELECT *, CASE WHEN merged_at >= ? AND merged_at < ? THEN 'merged_today' ELSE lane END AS lane_key
+            SELECT *, CASE WHEN merged_at >= ? AND merged_at < ? THEN 'merged_today'
+                           WHEN lane='needs_you' THEN CASE WHEN owner_next THEN 'decide' ELSE 'merge' END
+                           ELSE lane END AS lane_key
             FROM catalog
         ), ranked AS (
             SELECT *, COUNT(*) OVER (PARTITION BY lane_key) AS lane_count,
@@ -284,10 +297,16 @@ def read_lane(
         """,  # noqa: S608 - Trusted projections and bound values.
         (*params, day_start, day_end, *limit_params),
     )
-    groups = {key: LaneGroup(key=key, count=0, preview=[]) for key in _LANE_LIMITS}
+    counts = dict.fromkeys(_ROW_LIMITS, 0)
+    shown: dict[str, list[TaskSummary]] = {key: [] for key in _ROW_LIMITS}
     for row in rows:
-        group = groups[row["lane_key"]]
-        group.count = row["lane_count"]
-        group.preview.append(_task_fields(row, title_limit=240))
-    attach_activity(db, [task for group in groups.values() for task in group.preview], now)
-    return LaneView(groups=list(groups.values()))
+        counts[row["lane_key"]] = row["lane_count"]
+        shown[row["lane_key"]].append(_task_fields(row, title_limit=240))
+    needs = read_needs_you(
+        db, scope, board, now, wake, (counts["decide"], shown["decide"]), (counts["merge"], shown["merge"]),
+    )
+    counts["needs_you"] = needs.count
+    shown["needs_you"] = [*shown["decide"], *shown["merge"]][:_LANE_LIMITS["needs_you"]]
+    groups = [LaneGroup(key=key, count=counts[key], preview=shown[key]) for key in _LANE_LIMITS]
+    attach_activity(db, [task for group in groups for task in group.preview], now)
+    return LaneView(groups=groups, needs_you=needs)
