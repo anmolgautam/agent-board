@@ -196,6 +196,8 @@ def test_a_reminder_that_is_due_is_held_too(desk: Desk) -> None:
     assert desk.limit() == (None, None)
     desk.step(120)
     assert desk.sent() == 1 and desk.limit() == ("day", opens)
+    assert desk.doorbells.limits.hold(desk.agent, desk.board.key.generation).waiting == 1
+    assert len(desk.told()) == 1
 
 
 def test_the_hour_limit_has_its_own_words(desk: Desk) -> None:
@@ -213,12 +215,16 @@ def test_the_minute_limit_is_not_shown(desk: Desk) -> None:
     assert "limit" not in str(desk.show()["delivery_state"])
 
 
-def test_the_limit_that_opens_last_is_named_with_the_time_of_the_wake(desk: Desk) -> None:
-    desk.full_day(oldest=DAY - 100, count=DAILY - HOURLY)
+@pytest.mark.parametrize(("day_opens", "named"), [(100, "hour"), (900, "day")])
+def test_the_limit_that_opens_last_is_named_with_the_time_of_the_wake(desk: Desk, day_opens: float, named: str) -> None:
+    desk.full_day(oldest=DAY - day_opens, count=DAILY - HOURLY)
     desk.spend([HOUR - 500 - 60 * index for index in range(HOURLY)])
     desk.ask()
     desk.step(3)
-    assert desk.limit() == ("hour", START + 500) and desk.told() == []
+    assert desk.limit() == (named, START + max(500, day_opens))
+    assert len(desk.told()) == int(named == "day")
+    with desk.store._write() as now:
+        assert (store_wake_limit.tell(desk.store, desk.board.key, now) is None) is (named == "hour")
 
 
 def test_the_minute_limit_can_still_move_the_shown_time(desk: Desk) -> None:
@@ -301,6 +307,16 @@ def test_the_coordinator_hears_once_what_waits_and_until_when(desk: Desk, in_kol
 def _thread(desk: Desk, event) -> int:
     with desk.store._read():
         return desk.store._db.execute("SELECT thread_id FROM events WHERE id=?", (int(event.id[2:]),)).fetchone()[0]
+
+
+def test_requests_that_the_agent_has_read_do_not_wait_for_the_wake(desk: Desk) -> None:
+    desk.full_day()
+    desk.ask(2)
+    desk.reads()
+    newer, = desk.ask()
+    desk.step(3)
+    (text, thread, _), = desk.told()
+    assert "1 request waits." in text and thread == _thread(desk, newer)
 
 
 def test_one_request_is_named_in_the_singular(desk: Desk) -> None:
@@ -441,9 +457,15 @@ def test_the_scan_keeps_the_hold_for_the_page_and_lets_it_go(desk: Desk) -> None
     found = limits.hold(desk.agent, generation)
     assert (found.limit, found.opens_at, found.waiting) == ("day", opens, 1)
     assert limits.hold(desk.agent, generation + 1) is None
-    desk.board.resolve(question)
+    desk.reads()
+    desk.done(question)
     desk.step(15)
     assert limits.hold(desk.agent, generation) is None
+    desk.ask()
+    desk.step(15)
+    assert limits.hold(desk.agent, generation) is not None
+    desk.clock.advance(opens - desk.clock.now())
+    assert limits.hold(desk.agent, generation) is None, "The time has come, although no scan ran yet"
 
 
 def test_a_scan_without_a_hold_reads_nothing_about_limits(desk: Desk) -> None:
