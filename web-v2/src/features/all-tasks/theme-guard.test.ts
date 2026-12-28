@@ -82,3 +82,9 @@ it("keeps Activity on the feed measure and puts All tasks in the shared data fra
   expect(styles).toMatch(/\.ab-main:has\(> :is\([^)]*\.at-page[^)]*\)\)\s*\{[^}]*--frame:\s*var\(--page-max-data\)/);
   expect(files["./all-tasks.css"]).not.toMatch(/max-width:\s*var\(--feed-list-width\)/);
 });
+
+it("keeps every state on one text line, with or without an icon", () => {
+  const css = files["./all-tasks.css"].replace(/\/\*[\s\S]*?\*\//g, "");
+  // A flex cell places the word itself. In a text line, a word that starts with an icon sits on the icon's bottom edge.
+  expect(/(?:^|\})\s*\.at-state\s*\{([^}]*)\}/.exec(css)?.[1]).toMatch(/display:\s*flex/);
+});

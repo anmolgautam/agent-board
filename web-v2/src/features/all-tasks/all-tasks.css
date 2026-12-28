@@ -91,7 +91,7 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 .at-id { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); }
 .at-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.at-state { min-width: 0; overflow: hidden; white-space: nowrap; color: var(--t2); }
+.at-state { display: flex; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--t2); }
 .at-word { display: inline-flex; align-items: center; gap: 6px; }
 .at-word[data-tone="owner"] { color: var(--owner); font-weight: 500; }
 .at-word[data-tone="stuck"] { color: var(--stuck); font-weight: 500; }
