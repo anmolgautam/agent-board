@@ -3,6 +3,7 @@ import { useMemo, type ReactElement, type ReactNode } from "react";
 import "./review-trail.css";
 import type { LandingStatus, ReviewOutcome, ReviewTrail, ReviewTrailLanding, ReviewTrailRound } from "./api-types";
 import { useMilestoneHref } from "./entries";
+import { excerptLabel } from "./from-api";
 import type { Entry, Story } from "./story-model";
 import type { BoardEvent } from "./types";
 
@@ -110,7 +111,7 @@ function Round({ round, number, link }: { round: ReviewTrailRound; number: numbe
           </span>
           {round.reviewer !== null && <AgentName name={round.reviewer} className="task-trail-who" />}
         </div>
-        {findings && round.findings_excerpt !== null && <p className="task-trail-excerpt">{round.findings_excerpt}</p>}
+        {findings && round.findings_excerpt !== null && <p className="task-trail-excerpt">{excerptLabel(round.findings_excerpt)}</p>}
         {findings && <Fix round={round} link={link} />}
       </div>
     </li>

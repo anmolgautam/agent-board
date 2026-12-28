@@ -1,3 +1,4 @@
+import { markdownLabel } from "../../components/markdown";
 import type { LandingStatus, PublicEvent, ReviewOutcome, ReviewTrail, ReviewTrailLanding, ReviewTrailRound, TaskDetail } from "./api-types";
 import type { BoardEvent, TaskSummary } from "./types";
 
@@ -107,6 +108,9 @@ function record(value: unknown): Record<string, unknown> | null {
 function text(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
+
+/** A findings excerpt as readable words. One of full length was cut on the board, perhaps inside a mark. */
+export const excerptLabel = (excerpt: string): string => markdownLabel(excerpt, { cut: [...excerpt].length >= MAX_EXCERPT });
 
 /** At most 240 code points, so a clipped excerpt never ends in half an emoji. */
 function clip(excerpt: string | null): string | null {

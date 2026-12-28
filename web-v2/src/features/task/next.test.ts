@@ -14,7 +14,7 @@ const verdict = (result: "findings" | "pass", text: string, commit = "d8646bc"):
   payload: { commit, result, text },
 });
 
-const decision: OpenDecision = { decision_id: "D-4", event_id: "e-40", options: ["a", "b"], question: "Ship the banner copy?", recommendation: "a" };
+const decision: OpenDecision = { decision_id: "D-4", event_id: "e-40", options: ["a", "b"], question: "Ship the **banner** copy?", recommendation: "a" };
 
 const detail = (patch: Partial<TaskDetail>): TaskDetail => ({
   board: "web",

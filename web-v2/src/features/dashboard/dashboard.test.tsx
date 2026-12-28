@@ -44,7 +44,7 @@ vi.mock("../../data", () => ({
     status: "success",
     data: { needs_you: {
       count: 1 + lane.merges + lane.requests.length, capped: lane.capped,
-      decisions: { count: 1, items: [{ decision_id: "D-3", question: "<b>Release now?</b>", asked_at: "2026-12-06T08:00:00Z", task: { id: "T8", title: "Ship the board" } }] },
+      decisions: { count: 1, items: [{ decision_id: "D-3", question: "<b>Release **now**?</b>", asked_at: "2026-12-06T08:00:00Z", task: { id: "T8", title: "Ship the board" } }] },
       merges: { count: lane.merges, items: [{ id: "T9", title: "Approve package" }] },
       wake_requests: { count: lane.requests.length, items: lane.requests },
     } },

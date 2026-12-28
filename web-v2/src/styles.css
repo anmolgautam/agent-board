@@ -311,6 +311,7 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
 .markdown ul { list-style: disc; }
 .markdown ol { list-style: decimal; }
 .markdown blockquote { padding-inline-start: 12px; border-inline-start: 1px solid var(--hair); color: var(--t2); }
+.markdown strong { font-weight: 600; }
 .markdown code { font-family: var(--font-mono); font-size: var(--fs-13); font-weight: 400; }
 .markdown :where(pre, code) { background: var(--s3); border-radius: var(--radius-ctl); }
 .markdown :not(pre) > code { padding-inline: 4px; }

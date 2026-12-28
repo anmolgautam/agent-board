@@ -139,9 +139,20 @@ it("shows commits short in mono with the full value on hover, legacy short ids i
   expect(within(second).getByText("abc12").getAttribute("title")).toBe("abc12");
 });
 
+it("shows no loose stars when the excerpt was cut inside a bold passage", async () => {
+  await open(trail({ rounds: [{ ...findings, findings_excerpt: `Two points. **${"x".repeat(240 - 14)}` }] }));
+  expect(rows()[0].textContent).toContain("Two points. xxx");
+  expect(rows()[0].textContent).not.toContain("*");
+});
+
+it("keeps a file pattern at the end of a short excerpt", async () => {
+  await open(trail({ rounds: [{ ...findings, findings_excerpt: "Look at src/**" }] }));
+  expect(rows()[0].textContent).toContain("Look at src/**");
+});
+
 it("renders a hostile excerpt as text", async () => {
   await open(trail({ rounds: [{ ...findings, findings_excerpt: "<img src=x onerror=alert(1)> **bold**" }] }));
-  expect(rows()[0].textContent).toContain("<img src=x onerror=alert(1)> **bold**");
+  expect(rows()[0].textContent).toContain("<img src=x onerror=alert(1)> bold");
   expect(block().querySelector("img, strong")).toBeNull();
 });
 
