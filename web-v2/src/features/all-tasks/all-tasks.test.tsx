@@ -237,7 +237,7 @@ describe("rows", () => {
     expect(within(merged).getByText("9b31e06")).toBeTruthy();
     expect(within(merged).getByText("52m")).toBeTruthy();
     expect(within(merged).getByText("GB")).toBeTruthy();
-    expect(within(merged).getByText("CC")).toBeTruthy();
+    expect(within(merged).getByText("XC")).toBeTruthy();
     expect(within(merged).getByText("with grok-builder and codex-coordinator")).toBeTruthy();
   });
 

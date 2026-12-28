@@ -149,6 +149,8 @@ html { background: var(--canvas); }
   width: var(--feed-avatar-size); height: var(--feed-avatar-size);
   font: 600 var(--feed-avatar-font-size)/1 var(--font-sans); letter-spacing: normal;
 }
+/* Three signs, such as C30, are set smaller so that they stay inside the circle. */
+.av[data-long] > .av-mark { font-size: .78em; letter-spacing: -.02em; }
 .stack .av { box-shadow: var(--inset-hairline), 0 0 0 1.5px var(--s1); }
 .adot { width: 6px; height: 6px; border-radius: 9999px; flex: none; background: color-mix(in oklab, var(--c, var(--neutral)) var(--dot-sat), var(--neutral)); }
 .pres { position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 9999px; box-shadow: 0 0 0 1.5px var(--canvas); }

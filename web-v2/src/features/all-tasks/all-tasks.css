@@ -103,6 +103,7 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
   font: 600 var(--fs-12)/1 var(--font-sans); letter-spacing: -0.04em;
   box-shadow: none;
 }
+.at-stack .at-av[data-long] > .av-mark { font-size: .72em; }
 
 .at-sha { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t2); }
 .at-age { justify-self: end; font: 400 var(--fs-12)/16px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); white-space: nowrap; }
