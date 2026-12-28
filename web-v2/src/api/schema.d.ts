@@ -1068,7 +1068,7 @@ export interface components {
         };
         /**
          * NeedsYou
-         * @description Everything that waits for the owner. A capped count is a lower bound.
+         * @description Everything that waits for the owner. A capped count is a lower bound, also when it is zero.
          */
         NeedsYou: {
             /** Capped */

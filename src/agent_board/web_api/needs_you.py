@@ -14,7 +14,8 @@ from .tasks import TaskSummary
 
 ITEM_LIMIT = 10
 QUESTION_LIMIT = 1_000
-WAKE_SCAN_LIMIT = 100
+WAKE_PAGE = 100
+WAKE_PAGES = 20
 
 
 class OwnerDecision(BaseModel):
@@ -56,7 +57,7 @@ class WakeRequestList(BaseModel):
 
 
 class NeedsYou(BaseModel):
-    """Everything that waits for the owner. A capped count is a lower bound."""
+    """Everything that waits for the owner. A capped count is a lower bound, also when it is zero."""
 
     count: int
     capped: bool
@@ -107,23 +108,44 @@ def _clip(question: str) -> str:
 def _wake_requests(
     db: sqlite3.Connection, scope: BoardScope, board: str | None, now: float, wake: WakeRuntime,
 ) -> tuple[list[WakeRequest], bool]:
-    """Read pending bindings of this board's members and keep those that read as waiting for approval."""
+    """List the requests an approval can still finish. True: the read stopped before the last candidate."""
+    requests: list[WakeRequest] = []
+    after: tuple[float, str] | None = None
+    for _ in range(WAKE_PAGES):
+        rows = _wake_page(db, scope, board, wake[0], after)
+        requests += [
+            WakeRequest(
+                agent=row["agent"], command=f"board wake approve {row['agent']}",
+                asked_at=datetime.fromtimestamp(row["set_at"], UTC),
+            )
+            for row in rows[:WAKE_PAGE]
+            if (state := presence_wake(row, wake, now)) is not None and state.state == "pending"
+        ]
+        if len(rows) <= WAKE_PAGE:
+            return requests, False
+        after = (rows[WAKE_PAGE - 1]["set_at"], rows[WAKE_PAGE - 1]["agent"])
+    return requests, True
+
+
+def _wake_page(
+    db: sqlite3.Connection, scope: BoardScope, board: str | None, codex_available: bool, after: tuple[float, str] | None,
+) -> list[sqlite3.Row]:
+    """Read pending bindings of this board's members, newest first, and one row more than a page.
+
+    The query leaves out what presence_wake never calls pending, except a disconnected channel:
+    only the running server knows that.
+    """
     visible, params = board_scope_clause(scope, "m.channel", board)
-    rows = db.execute(
+    earlier = "AND (w.set_at < ? OR (w.set_at = ? AND w.agent > ?))" if after else ""
+    position = (after[0], *after) if after else ()
+    return db.execute(
         f"""
         SELECT a.name AS agent, w.set_at, {WAKE_COLUMNS}
         FROM wake_targets AS w JOIN agents AS a ON a.name=w.agent {WAKE_JOINS}
-        WHERE w.state='pending' AND EXISTS (SELECT 1 FROM team_members AS m WHERE m.agent=w.agent AND {visible})
+        WHERE w.state='pending' AND w.session_handle IS s.handle
+          AND ((a.kind='claude' AND w.method='claude_channel') OR (? AND a.kind='codex' AND w.method='codex_queue'))
+          AND EXISTS (SELECT 1 FROM team_members AS m WHERE m.agent=w.agent AND {visible}) {earlier}
         ORDER BY w.set_at DESC, w.agent LIMIT ?
         """,  # noqa: S608 - Trusted columns and a bound board filter.
-        (*params, WAKE_SCAN_LIMIT + 1),
+        (codex_available, *params, *position, WAKE_PAGE + 1),
     ).fetchall()
-    requests = [
-        WakeRequest(
-            agent=row["agent"], command=f"board wake approve {row['agent']}",
-            asked_at=datetime.fromtimestamp(row["set_at"], UTC),
-        )
-        for row in rows[:WAKE_SCAN_LIMIT]
-        if (state := presence_wake(row, wake, now)) is not None and state.state == "pending"
-    ]
-    return requests, len(rows) > WAKE_SCAN_LIMIT

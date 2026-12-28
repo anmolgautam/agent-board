@@ -149,13 +149,60 @@ def test_the_lists_are_bounded_while_the_counts_stay_exact(board):
     assert len(lane.model_dump_json()) < 64 * 1024
 
 
-def test_a_long_run_of_wake_requests_is_capped_and_says_so(board, monkeypatch):
-    monkeypatch.setattr(needs_you, "WAKE_SCAN_LIMIT", 1)
+def test_newer_requests_that_no_approval_can_finish_never_hide_an_older_one(board, monkeypatch):
+    monkeypatch.setattr(needs_you, "WAKE_PAGE", 1)
+    _wake(board, BUILDER, "codex_queue", at=50)
+    _wake(board, REVIEWER, "claude_channel", at=60)  # Its channel is disconnected.
+    _wake(board, COORDINATOR, "codex_queue", at=70)  # The method does not match the tool.
+    _wake(board, REPLACEMENT, "codex_queue", window="replacedwindow", at=80)
+    needs = _lane(board, wake=(True, lambda agent, handle, binding: False)).needs_you
+    assert [item.agent for item in needs.wake_requests.items] == [BUILDER]
+    assert (needs.count, needs.capped) == (1, False)
+
+
+def _crowd(board, number, *, kind="claude", method="claude_channel", at=1000):
+    """Newer pending bindings of `number` more members, each in its own live window."""
+    with board.store._write():
+        db = board.store._db
+        team = db.execute("SELECT name FROM teams WHERE channel=? LIMIT 1", (BOARD,)).fetchone()[0]
+        for i in range(number):
+            name = f"crowd-{i:04}"
+            db.execute("INSERT INTO agents(name, kind, channels) VALUES (?, ?, ?)", (name, kind, json.dumps([BOARD])))
+            db.execute("INSERT INTO sessions(name, handle, secret_hash, last_seen) VALUES (?, ?, ?, 0)", (name, f"window{i:04}", f"hash{i}"))
+            db.execute("INSERT INTO team_members(channel, agent, team) VALUES (?, ?, ?)", (BOARD, name, team))
+            db.execute(
+                "INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at) VALUES (?,?,?,'pending',?,?)",
+                (name, method, str(uuid4()), f"window{i:04}", at + i),
+            )
+
+
+def test_a_hundred_newer_disconnected_windows_leave_the_older_request_in_reach(board):
+    _crowd(board, 100)
+    _wake(board, BUILDER, "codex_queue", at=50)
+    needs = _lane(board, wake=(True, lambda agent, handle, binding: False)).needs_you
+    assert [item.agent for item in needs.wake_requests.items] == [BUILDER]
+    assert (needs.count, needs.capped) == (1, False)
+
+
+def test_the_count_stays_exact_past_one_page_of_wake_requests(board):
+    _crowd(board, 130)
+    needs = _lane(board).needs_you
+    assert (needs.wake_requests.count, needs.capped) == (130, False)
+    assert len(needs.wake_requests.items) == needs_you.ITEM_LIMIT
+    assert needs.wake_requests.items[0].agent == "crowd-0129"
+
+
+def test_the_read_stops_at_its_limit_and_then_the_count_is_a_lower_bound(board, monkeypatch):
+    monkeypatch.setattr(needs_you, "WAKE_PAGE", 1)
+    monkeypatch.setattr(needs_you, "WAKE_PAGES", 1)
     _wake(board, BUILDER, "codex_queue", at=50)
     _wake(board, REPLACEMENT, "codex_queue", at=60)
     needs = _lane(board).needs_you
     assert (needs.wake_requests.count, needs.capped) == (1, True)
     assert [item.agent for item in needs.wake_requests.items] == [REPLACEMENT]
+    _wake(board, REVIEWER, "claude_channel", at=70)
+    needs = _lane(board, wake=(True, lambda agent, handle, binding: False)).needs_you
+    assert (needs.count, needs.capped) == (0, True)
 
 
 def test_nothing_waiting_is_an_empty_list_not_a_missing_one(board):
