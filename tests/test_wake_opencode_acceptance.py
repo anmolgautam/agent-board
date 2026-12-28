@@ -107,7 +107,7 @@ class Room:
         for number, event in _sql(self.board, "SELECT id,ask_event_id FROM questions WHERE target=? AND answer_event_id IS NULL", name):
             asked = json.dumps(self.command(name, "show", f"e-{event}"))
             self.command(name, "pickup", f"e-{event}")
-            word = next(iter(re.findall(r"\b[0-9a-f]{12}(?:-back)?\b", asked)), "later")
+            word = next(iter(re.findall(r"(?:value: |word )([0-9a-f]{12}(?:-back)?)", asked)), "later")
             self.command(name, "answer", f"Q-{number}", word)
             if "Then ask" in asked:
                 self.command(name, "ask", self.task, SECOND, f"Please ask {name} for the word {word}-back")
@@ -127,11 +127,15 @@ class Room:
         assert said.startswith(start)
         return self.board.ok("POST", "/wake/confirm", as_agent=name, body={"nonce": said.removeprefix(start), "opencode_session": chat})
 
+    def commands(self) -> acceptance.Commands:
+        """The same record by board commands alone. The asker here is the lead, who may see it."""
+        return acceptance.Commands([sys.executable, "-m", "agent_board.cli"], self.selector(COORDINATOR), NAME)
+
     def setup(self, **changes: object) -> acceptance.Setup:
         host = OpenCode(Paths().opencode_path_file, self.board.database.parent)
         return acceptance.Setup(
             **{"board": [sys.executable, "-m", "agent_board.cli"], "asker": self.selector(COORDINATOR), "task": self.task, "target": NAME,
-               "database": self.board.database, "host": host, "chat": CHAT, "silent": OTHER_CHAT, "relay": SECOND, "patience": 600,
+               "records": acceptance.Database(self.board.database, NAME), "host": host, "chat": CHAT, "silent": OTHER_CHAT, "relay": SECOND, "patience": 600,
                "now": self.board.clock.now, "sleep": self.sleep, **changes})
 
 
@@ -160,6 +164,26 @@ def test_one_question_wakes_the_idle_chat_once_and_nothing_follows(room):
     assert len(report.lines) == 11
     # What the script concludes is also what the stand-in counted: the confirmation and one notice.
     assert (standin.inside(room.program, CHAT)["turns"], standin.inside(room.program, OTHER_CHAT)["turns"]) == (2, 0)
+
+
+def test_board_commands_alone_come_to_the_same_result(room):
+    room.enable(NAME, CHAT)
+    report = acceptance.wake(room.setup(records=room.commands()), "wake")
+    _pass(report)
+    assert (len(report.lines), len(report.lost)) == (10, 4)
+
+
+def test_board_commands_alone_see_a_second_submission_and_a_changed_window(room, monkeypatch):
+    room.enable(NAME, CHAT)
+    records = room.commands()
+    before = records.binding(CHAT)[2]
+    # The model never reads its work, so the reminders follow.
+    monkeypatch.setattr(room, "_work", lambda _name: None)
+    report = acceptance.wake(room.setup(records=records, patience=30, tail=300), "wake")
+    failed = " ".join(text for passed, text in report.lines if not passed)
+    assert "submissions ['sent', 'sent']" in failed and "pickups" in failed
+    room.command(NAME, "wake", "disable")
+    assert records.binding(CHAT)[2] != before and not records.binding(CHAT)[0]
 
 
 def test_work_that_was_open_before_wake_was_enabled_wakes_the_chat_once(room):
@@ -207,7 +231,7 @@ def test_nothing_enters_the_chat_when_it_must_not(room, case):
         standin.update(room.program, service="stopped")
     else:
         room.command(NAME, "wake", "disable")
-    _pass(acceptance.quiet(room.setup(tail=300)))
+    _pass(acceptance.quiet(room.setup(tail=300, **({"records": room.commands()} if case == "disabled" else {}))))
     if case == "stopped":
         standin.update(room.program, service="running")
         assert acceptance._until(room.setup(), lambda: standin.inside(room.program, CHAT)["turns"] == 2, 60)

@@ -500,6 +500,18 @@ def test_a_hold_that_is_looked_at_all_the_time_is_told_once(board):
     assert (board.sends(), len(board.told())) == (0, 1)
 
 
+def test_a_look_in_between_does_not_delay_the_notice(board):
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.run(500)
+    looked = board.commands()
+    board.calls_board()
+    board.run(40)
+    assert board.commands() > looked and board.told() == []
+    board.run(120)
+    assert len(board.told()) == 1
+
+
 def test_a_hold_that_ends_in_its_tenth_minute_is_not_told(board):
     _change_chat(board, outcome="interrupted")
     board.ask()
