@@ -22,6 +22,7 @@ const seed = ([id, title, state, minutes, builder, reviewer, extra = {}]: Seed):
   task_group: null,
   merged_commit: null,
   ...extra,
+  commit: extra.commit ?? (extra.merged_commit ? { sha: extra.merged_commit, kind: "merged" } : null),
 });
 
 /** The fourteen rows of the mock, newest first. */

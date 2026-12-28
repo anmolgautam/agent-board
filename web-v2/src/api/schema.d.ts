@@ -1853,6 +1853,19 @@ export interface components {
             type: "task.cancel";
         };
         /**
+         * TaskCommit
+         * @description A commit and what the board knows about it.
+         */
+        TaskCommit: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "under_review" | "reviewed" | "merged";
+            /** Sha */
+            sha: string;
+        };
+        /**
          * TaskCounts
          * @description Exact counts for every public task state, including zero counts.
          */
@@ -1883,6 +1896,7 @@ export interface components {
             builder: string | null;
             /** Close Basis */
             close_basis: ("merge_verified" | "lead_recorded" | "owner_signoff" | "closed_unmerged") | null;
+            commit?: components["schemas"]["TaskCommit"] | null;
             /** Coordinator */
             coordinator: string | null;
             current_verdict: components["schemas"]["VerdictEvent"] | null;
@@ -2029,6 +2043,7 @@ export interface components {
             board: string;
             /** Builder */
             builder: string | null;
+            commit?: components["schemas"]["TaskCommit"] | null;
             /** Id */
             id: string;
             /** Latest Event At */

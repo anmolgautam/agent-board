@@ -4084,6 +4084,30 @@
         "title": "TaskCancelEvent",
         "type": "object"
       },
+      "TaskCommit": {
+        "description": "A commit and what the board knows about it.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "under_review",
+              "reviewed",
+              "merged"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "sha": {
+            "title": "Sha",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha",
+          "kind"
+        ],
+        "title": "TaskCommit",
+        "type": "object"
+      },
       "TaskCounts": {
         "additionalProperties": false,
         "description": "Exact counts for every public task state, including zero counts.",
@@ -4180,6 +4204,16 @@
               }
             ],
             "title": "Close Basis"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskCommit"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "coordinator": {
             "anyOf": [
@@ -4728,6 +4762,16 @@
               }
             ],
             "title": "Builder"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskCommit"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id": {
             "title": "Id",

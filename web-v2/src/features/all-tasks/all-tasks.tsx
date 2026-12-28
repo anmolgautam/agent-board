@@ -4,13 +4,14 @@
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { lastUpdated } from "../../components/last-updated";
 import { Link } from "../../app/router";
+import { CommitId } from "../../components/ui/commit-id";
 import { Avatar } from "../../components/ui/avatar";
 import { Glyph, type GlyphName } from "../lane/glyphs";
 import { AtIcon } from "./icons";
 import { footerLabel, formatCount } from "./paging";
 import { DEFAULT_QUERY, MAX_QUERY_LENGTH, SCOPES, SCOPE_GROUP, SORTS, STATUS_GROUPS, catalogGroup, cleanQ, scopeForGroup, type AllTasksQuery, type GroupFilter, type TaskScope } from "./query";
 import type { TaskSort, TaskSummary } from "../../data";
-import { ageLabel, isDiscussion, people, rowKind, rowTitle, shortSha, stateWord } from "./rows";
+import { ageLabel, isDiscussion, people, rowKind, rowTitle, stateWord } from "./rows";
 import "./all-tasks.css";
 
 export type QueryChange = "push" | "replace";
@@ -376,7 +377,7 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
           </span>
           {names.length > 0 ? <span className="sr-only">{withNames(names)}</span> : null}
         </span>
-        <span className="at-sha">{shortSha(task.merged_commit)}</span>
+        <span className="at-commit">{task.commit ? <CommitId {...task.commit} /> : null}</span>
         {task.latest_event_at === null ? (
           <span className="at-age" />
         ) : (

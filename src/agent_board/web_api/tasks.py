@@ -24,6 +24,7 @@ from .pagination import BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, f
 from .review_landing import LandingEvidence, prove_landing
 from .review_trail import ReviewTrail, read_review_trail
 from .scope import board_scope_clause, require_board
+from .task_commits import TaskCommit
 from .titles import shown_title
 
 TaskState = Literal[
@@ -73,6 +74,8 @@ class TaskSummary(BaseModel):
     merged_commit: str | None = None
     owner_next: bool = False
     activity: list[LiveActivity] = Field(default_factory=list, max_length=2)
+    # Only the task list fills this in; everywhere else, and for a task without such a commit, it is left out.
+    commit: TaskCommit | None = Field(default=None, exclude_if=lambda commit: commit is None)
 
 
 class PublicPayload(BaseModel):

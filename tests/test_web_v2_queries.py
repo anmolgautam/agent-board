@@ -333,14 +333,16 @@ def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_b
     # The catalog read, the lane read, and the two batched live-activity reads for the lane's preview rows,
     # plus one holder-history lookup per held slot ticket on the page (none on this board).
     # The needs-you list adds two: the questions of its shown tasks and the open wake requests.
+    # The catalog page adds one: the commit of each of its rows.
     held = 0
-    assert len(statements) == 7 + held
+    assert len(statements) == 8 + held
+    commits, = [sql for sql in statements if "FROM json_each" in sql and "verdicts" in sql]
     questions, = [sql for sql in statements if "INDEXED BY decisions_open ON" in sql]
     requests, = [sql for sql in statements if "FROM wake_targets AS w" in sql]
     live = [sql for sql in statements if "slot_tickets" in sql or "FROM tasks t LEFT JOIN claims" in sql]
     assert len(live) == 2
     plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))]
-             for sql in statements if sql not in (*live, questions, requests)]
+             for sql in statements if sql not in (*live, questions, requests, commits)]
     for plan in plans:
         assert any("tasks_by_channel" in step for step in plan)
         assert any("events_by_thread" in step for step in plan)
@@ -348,6 +350,9 @@ def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_b
     question_plan, request_plan = ([row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql)] for sql in (questions, requests))
     assert [step for step in question_plan if step.startswith("SCAN")] == ["SCAN page VIRTUAL TABLE INDEX 1:"], question_plan
     assert any("SEARCH d USING INDEX decisions_open" in step for step in question_plan), question_plan
+    commit_plan = [row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + commits)]
+    assert [step for step in commit_plan if step.startswith("SCAN")] == ["SCAN wanted VIRTUAL TABLE INDEX 1:"], commit_plan
+    assert any("SEARCH e USING" in step and "events_by_thread" in step for step in commit_plan), commit_plan
     # A wake target is one row per agent, so its scan grows with the agents, never with tasks or events.
     assert [step for step in request_plan if step.startswith("SCAN")] == ["SCAN w"], request_plan
     live_plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))] for sql in live]

@@ -233,12 +233,22 @@ describe("rows", () => {
     const merged = rowLinks()[7]!;
     expect(within(merged).getByText("T250")).toBeTruthy();
     expect(within(merged).getByText("Keyboard shortcuts in the search palette")).toBeTruthy();
-    expect(within(merged).getByText("Merged")).toBeTruthy();
+    expect(merged.querySelector(".at-word")?.textContent).toBe("Merged");
     expect(within(merged).getByText("9b31e06")).toBeTruthy();
+    expect(within(merged).getByText("Merged: commit 9b31e06c2f")).toBeTruthy();
     expect(within(merged).getByText("52m")).toBeTruthy();
     expect(within(merged).getByText("GB")).toBeTruthy();
     expect(within(merged).getByText("XC")).toBeTruthy();
     expect(within(merged).getByText("with grok-builder and codex-coordinator")).toBeTruthy();
+  });
+
+  it("says which commit an open task shows, and shows none for a task without one", () => {
+    const commit = { sha: "410715bcafe0", kind: "under_review" } as const;
+    setup({ rows: [{ ...MOCK_ROWS[0]!, commit }, { ...MOCK_ROWS[1]!, commit: null }] });
+    const [open, none] = rowLinks();
+    expect(within(open!).getByText("410715b")).toBeTruthy();
+    expect(within(open!).getByText("Under review: commit 410715bcafe0")).toBeTruthy();
+    expect(none!.querySelector(".at-commit")?.textContent).toBe("");
   });
 
   it("gives the age its full time", () => {

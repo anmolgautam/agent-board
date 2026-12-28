@@ -311,6 +311,13 @@ export interface TaskSummary {
   owner_next?: boolean;
   /** At most one entry for the builder and one for the reviewer; empty when nothing is live. */
   activity?: LiveActivity[];
+  /** The one commit to show for the task. Only the task list serves it, and only for a task that has one. */
+  commit?: TaskCommit | null;
+}
+
+export interface TaskCommit {
+  sha: string;
+  kind: "under_review" | "reviewed" | "merged";
 }
 
 export interface TextEvent {
