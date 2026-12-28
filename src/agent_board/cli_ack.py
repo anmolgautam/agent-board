@@ -34,6 +34,8 @@ _REQUESTS = frozenset({
 # A pickup is only a receipt; these duties stay pending (and listed by whoami) until done.
 _STILL_OWED = {"review.request": "verdict", "doc.review.request": "doc verdict", "question.ask": "answer"}
 _STALE = frozenset({"state.stale", "claim.stale"})
+# Nothing is left to do for these ids. An "unchanged" id was acked before, or never in the inbox.
+_CLEARED = frozenset({"picked_up", "acked", "unchanged"})
 # Markers `_clear` leaves for `_settle`; none of them reaches the output.
 _CHECKS = frozenset({"owed", "stale", "skipped"})
 
@@ -53,7 +55,7 @@ def run(args: argparse.Namespace, client: Client, output: _Output) -> int:
     results = [_clear(client, value, position) for value, position in first.items()]
     _settle(client, [result for result in results if _CHECKS & result.keys()])
     output.show({"results": results}, "\n".join(str(result["line"]) for result in results))
-    return 0 if all(result["result"] in {"picked_up", "acked"} for result in results) else 1
+    return 0 if all(result["result"] in _CLEARED for result in results) else 1
 
 
 def _clear(client: Client, event_id: str, position: int) -> dict[str, object]:
@@ -81,7 +83,7 @@ def _clear(client: Client, event_id: str, position: int) -> dict[str, object]:
             return _refused(event_id, error.code)
     try:
         reply = client.request("POST", "/ack", event_ids=[event_id])
-        acked, skipped = _count(reply), _skipped(reply)
+        acked, skipped, owing = _count(reply), _skipped(reply), _helpers(reply, event_id)
     except BoardError as error:
         if receipt is None:
             return _refused(event_id, error.code)
@@ -95,7 +97,17 @@ def _clear(client: Client, event_id: str, position: int) -> dict[str, object]:
         if kind in _STILL_OWED:
             result["owed"] = _STILL_OWED[kind]
         return result
+    if owing:
+        if acked:
+            line = f"{event_id} acked for your copy; {owing} still owes it"
+            return {"id": event_id, "result": "acked", "acked": acked, "line": line}
+        line = (f"{event_id} not cleared: {owing} owes it, not you. "
+                f"Fix: give it to {owing}; it leaves your list when it is done or reassigned")
+        return {"id": event_id, "result": "not_cleared", "acked": acked, "line": line}
     result = {"id": event_id, "result": "acked", "acked": acked, "line": f"{event_id} acked{note}"}
+    if not acked:
+        change = "not in your inbox; nothing to ack" if skipped else "was already acked"
+        result.update(result="unchanged", line=f"{event_id} {change}{note}")
     subject = event.get("subject")
     if kind in _STALE and isinstance(subject, str) and _TASK.fullmatch(subject):
         result["stale"] = subject
@@ -120,7 +132,7 @@ def _settle(client: Client, results: list[dict[str, object]]) -> None:
             result.pop("owed", None)
             if result.pop("stale", None) or result.pop("skipped", None):
                 result.update(result="not_cleared", code=error.code, line=(
-                    f"{result['id']} acked; pending check refused: {error.code}. "
+                    f"{result['line']}; pending check refused: {error.code}. "
                     "Fix: board whoami lists it if it is still pending"))
         return
     for result in results:
@@ -136,8 +148,6 @@ def _settle(client: Client, results: list[dict[str, object]]) -> None:
             result.update(result="not_cleared", line=(
                 f"{event_id} not cleared: it is not in your inbox yet. "
                 f"Fix: run board wait to receive it, then board ack {event_id}"))
-        elif skipped:
-            result["line"] = f"{event_id} acked; not in your inbox"
 
 
 def _pending_ids(client: Client) -> set[str]:
@@ -162,6 +172,16 @@ def _skipped(result: dict[str, object]) -> int:
     if type(skipped) is not int or skipped < 0:
         raise InvalidResponse()
     return skipped
+
+
+def _helpers(result: dict[str, object], event_id: str) -> str:
+    """Name the caller's helpers who still owe this request; an older server never sends them."""
+    from .cli import _line, _record
+
+    names = _record(result.get("helper_open", {})).get(event_id, [])
+    if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+        raise InvalidResponse()
+    return ", ".join(_line(name) for name in names)
 
 
 def _refused(event_id: str, code: str) -> dict[str, object]:

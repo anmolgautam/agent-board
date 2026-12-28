@@ -313,6 +313,23 @@ def test_presence_reports_live_wake_without_binding_details(http_board, monkeypa
     assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required"}
     assert checks == [(COORDINATOR, claude_handle, claude_binding)]
 
+    def lasts_until(expires_at):
+        with closing(sqlite3.connect(http_board.database)) as db, db:
+            db.execute(
+                """UPDATE wake_targets SET state='verified', generation=1, generation_floor=1, expires_at=?,
+                   channel=(SELECT channel FROM team_members WHERE agent=wake_targets.agent),
+                   repo_id='0123456789abcdef0123456789abcdef' WHERE agent IN (?, ?)""",
+                (expires_at, COORDINATOR, BUILDER),
+            )
+
+    lasts_until(4_000_000_000.0)
+    assert read()[BUILDER] == {"state": "verified", "unavailable_reason": None}
+    lasts_until(100.0)
+    connected = codex_available = False  # A passed date outranks a runtime that is down: renewing comes first.
+    rows = read()
+    assert rows[BUILDER] == {"state": "expired", "unavailable_reason": None}
+    assert rows[COORDINATOR] == {"state": "expired", "unavailable_reason": None}
+
     monkeypatch.setattr(ApiState, "_visibility", lambda _: Boards(frozenset()))
     checks.clear()
     assert read() == {}

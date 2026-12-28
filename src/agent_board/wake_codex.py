@@ -14,12 +14,13 @@ import subprocess
 from time import monotonic
 from typing import Literal
 
-from .errors import InvalidInput
+from .errors import BoardError, InvalidInput
+from .store_identity import window
 
 _THREAD_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _QUEUE_RECEIPT = re.compile(rf"Queued message ({_THREAD_ID.pattern}) for thread ({_THREAD_ID.pattern})\.?\n?")
 _NONCE = re.compile(r"w-[0-9a-f]{16}")
-_HANDSHAKE = "Agent Board: to confirm wake for this window run: board wake confirm {nonce}"
+_HANDSHAKE = "Agent Board: to confirm wake for this window run: board --as {selector} wake confirm {nonce}"
 _MESSAGE = "Agent Board: pick up e-{number}. Run: board pickup e-{number}"
 _DOORBELL = "[Agent Board] {count} items waiting."
 _MAX_SQLITE_INTEGER = (1 << 63) - 1
@@ -55,12 +56,16 @@ class DoorbellJob:
 
 @dataclass(frozen=True, slots=True)
 class HandshakeJob:
-    """An approved handshake whose message is assembled from a fixed template."""
+    """An approved handshake whose message is assembled from a fixed template.
+
+    ``selector`` is the approved binding's own session, so the message is a complete command.
+    """
 
     thread_id: str = field(repr=False)
     nonce: str = field(repr=False)
     codex_path_file: Path = field(repr=False)
     cwd: Path = field(repr=False)
+    selector: str = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +262,17 @@ def probe_codex_version(
     return "supported"
 
 
+def _canonical_selector(value: str) -> str:
+    """Return a value only in the exact form the board prints, so no other text reaches the chat."""
+    try:
+        name, handle = window(value)
+    except (BoardError, TypeError):
+        raise InvalidInput("Expected a canonical selector") from None
+    if value != f"{name}@{handle}":
+        raise InvalidInput("Expected a canonical selector")
+    return value
+
+
 def run_wake(
     job: WakeJob | HandshakeJob | DoorbellJob, *, runner: Callable[..., subprocess.CompletedProcess[bytes]] = _run_group,
     clock: Callable[[], float] = monotonic, timeout: float = 20.0,
@@ -265,7 +281,7 @@ def run_wake(
     if isinstance(job, HandshakeJob):
         if not isinstance(job.nonce, str) or not _NONCE.fullmatch(job.nonce):
             raise InvalidInput("Expected a canonical handshake code")
-        message = _HANDSHAKE.format(nonce=job.nonce)
+        message = _HANDSHAKE.format(selector=_canonical_selector(job.selector), nonce=job.nonce)
     elif isinstance(job, DoorbellJob):
         if type(job.item_count) is not int or not 1 <= job.item_count <= _MAX_SQLITE_INTEGER:
             raise InvalidInput("Expected a positive item count")

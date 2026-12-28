@@ -115,7 +115,7 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "builder_paused": ("The task is in review or waiting on the owner.", "Change the reviewer, or cancel."),
         "restart_not_stale": ("Only a stale task can restart.", "Check board handoff T."),
         "has_reviewed_commit": ("A reviewed commit is waiting.",
-                                "Merge it and run board task close T --merge-sha SHA, or board task cancel T --reason R."),
+                                "Merge it and run board task merged T --merge-sha SHA, or board task cancel T --reason R."),
     },
     "claim_changed": {
         "source_unreadable": ("The stale checkout has no readable commit.",

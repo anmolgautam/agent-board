@@ -25,7 +25,9 @@ def test_cli_pool_line_and_refusals(cli, http_board):
     line = cli.ok(COORDINATOR, "task", "assign", task, "--reviewer", f"{REVIEWER},{OBSERVER}")
     assert line.startswith("assigned e-") and f"reviewer pool {REVIEWER}, {OBSERVER}" in line
     mixed = cli.call(COORDINATOR, "task", "assign", task, "--reviewer", f"{REVIEWER},{OBSERVER}", "--builder", BUILDER)
-    assert mixed.returncode == 2 and "board --help" in mixed.stderr  # the parser hides argument values
+    assert mixed.returncode == 2 and mixed.stderr.startswith("usage: board task assign ")
+    assert "A reviewer list is set on its own. Change the builder or team in a second command." in mixed.stderr
+    assert REVIEWER not in mixed.stderr and BUILDER not in mixed.stderr  # the parser hides argument values
     refused = cli.call(OBSERVER, "task", "assign", task, "--reviewer", f"{REVIEWER},{OBSERVER}")
     assert refused.returncode != 0 and "not_allowed" in refused.stderr
 

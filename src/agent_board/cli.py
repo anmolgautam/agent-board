@@ -58,7 +58,7 @@ _HINTS = {
     "run_timeout": "The guarded command reached its runtime limit.",
     "invalid_input": "Check the command syntax and values.",
     "invalid_response": "Check the board server.",
-    "invalid_transition": "Check the current task state with board handoff.",
+    "invalid_transition": "Check the current task state with board handoff T.",
     "local_files": "Check board home, claim state, and file permissions.",
     "no_claim": "Claim the task or restore its saved claim before resuming.",
     "no_session": "Run board join to start a window.",
@@ -97,13 +97,13 @@ _HINTS = {
     "stale_pass": "Use the current passing verdict as --cause.",
     "too_many_questions": "Close an open question before asking another.",
     "worktree_in_use": "Choose a checkout outside other live or paused worktrees.",
-    "use_doc_command": "Use board doc comment DOC-N for document discussion.",
+    "use_doc_command": "Use board doc comment DOC-N --text TEXT for document discussion.",
     "not_a_task": "Use a task ID for workflow commands.",
     "no_route": "Check the channel lead and team coordinator.",
     "no_team": "Run board who --channel CHANNEL to find an existing team.",
     "not_allowed": "Check your board identity and role.",
     "not_found": "Check the task, event, or agent identifier.",
-    "port_in_use": "Choose another port with board serve --port.",
+    "port_in_use": "Choose another port with board serve --port N.",
     "sandbox_denied": "Your sandbox blocks the board's socket or state folder; ask the owner to allow it (see docs/guide.md)",
     "stale_verdict": "Read the thread and review the current request.",
     "slot_reap_failed": "Job cleanup could not be confirmed. The slot is retained until lease expiry.",
@@ -198,7 +198,7 @@ class _Output:
                 text = public_refusal_text(fields)
                 self._refuse(error, f"not_in_team: {text}")
                 return
-        hint = cli_tasks.merge_error_hint(error, args) or _HINTS.get(error.code, "Check the board and try again.")
+        hint = cli_tasks.merge_error_hint(error, args) or cli_tasks.claim_error_hint(error) or _HINTS.get(error.code, "Check the board and try again.")
         if error.details.get("join_lost") is True:
             hint = "The join may have succeeded. If the handle is unavailable, join under a new name."
         elif error.code == "not_allowed" and isinstance(channel := error.details.get("control_channel"), str):
@@ -426,23 +426,36 @@ class _Session:
     def _forget(self, task: str, claim_id: str) -> None:
         self.paths.delete_claim(_text(self.identity(), "name"), task, claim_id)
 
-    def save(self, claim: dict[str, object]) -> None:
+    def save(self, claim: dict[str, object]) -> bool:
+        """Record a claim. False: another saved claim was kept, because the board did not say which is live."""
         agent = _text(self.identity(), "name")
         if _text(claim, "agent") != agent:
             raise InvalidResponse()
         task = _text(claim, "task_id")
         saved = SavedClaim(_text(claim, "id"), _text(claim, "worktree"))
 
-        def is_live() -> bool:
+        def status() -> bool | None:
+            """Whether the board says this claim is live; None when it gave no usable answer."""
             try:
                 live = self.task_request("POST", task, "claim/status", claim_id=saved.claim_id)
+                return _text(live, "worktree") == saved.worktree
             except ClaimLost:
                 return False
-            return _text(live, "worktree") == saved.worktree
+            except BoardError:
+                return None
 
-        self.paths.save_claim(agent, task, saved, is_live=is_live)
-        if not is_live():
+        answers: list[bool | None] = []
+
+        def may_replace() -> bool:
+            answers.append(status())
+            return answers[-1] is True  # A failed request is never proof that a claim is live.
+
+        self.paths.save_claim(agent, task, saved, is_live=may_replace)
+        if answers == [None]:
+            return False
+        if status() is False:
             self._forget(task, saved.claim_id)
+        return True
 
     def check_claim(self, task: str, *, action: str = "claim/check") -> dict[str, object]:
         saved = self.saved_claim(task)
@@ -855,8 +868,10 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             return _task(args, session, output)
         case "takeover":
             claim = cli_worktrees.acquire(args, session)
-            session.save(claim)
+            recorded = session.save(claim)
             output.show(claim, _claim_line(claim))
+            if not recorded:
+                cli_claim.warn_unrecorded(output, args.task)
         case "claim" | "renew":
             claim = session.check_claim(args.task) if command == "claim" else session.task_request(
                 "POST", args.task, "renew", claim_id=session.require_claim_id(args.task),

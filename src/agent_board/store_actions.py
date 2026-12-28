@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from functools import cache
 import json
 import re
 import sqlite3
@@ -15,6 +16,7 @@ from .store_common import MAX_PAGE_SIZE, _id_number, _limit
 from . import store_wake_recovery
 from .store_pickup_read import TOP_PARENT_SQL, _RESOLVE_TARGETS, top_parent
 from .store_records import Event
+from .states import CLOSED_STATES
 
 if TYPE_CHECKING:
     from .store import Store
@@ -266,7 +268,10 @@ _DIRECTED_NOTICES = f"""
         WHERE child.name=json_extract(e.data,'$.target') AND child.joined_by=:actor)
 """
 
-_PARENT_DUTIES = f"""
+# A result (an answer or a verdict) leaves the parent's list when the parent acknowledges its own copy
+# or the task closes. A request leaves only when the helper is done with it or it is reassigned.
+_CLOSED = "('" + "','".join(CLOSED_STATES) + "')"
+_PARENT_HELPERS = """
 parent_helpers AS MATERIALIZED (
     SELECT candidate.agent,w.channel FROM wake_targets w
     CROSS JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
@@ -276,9 +281,35 @@ parent_helpers AS MATERIALIZED (
     WHERE :include_parent_duties AND w.agent=:actor AND w.generation>0 AND w.state='verified' AND candidate.agent<>:actor
       AND w.channel IN (SELECT channel FROM visible)
       AND NOT EXISTS (SELECT 1 FROM wake_targets pref WHERE pref.agent=candidate.agent AND pref.method='none')
-      AND :actor=({{top_parent}})
+      AND :actor=({top_parent})
 ),
-parent_candidates(id, helper, channel) AS (
+"""
+_PARENT_VERDICTS = f"""
+    SELECT e.id,t.builder,t.channel FROM visible
+    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=visible.channel
+    CROSS JOIN verdicts v ON v.request_id=t.review_request_id
+    CROSS JOIN events e ON e.id=v.event_id AND e.thread_id=t.id AND e.type='verdict'
+    WHERE t.state IN {_VERDICT_STATES} {{event_filter}}
+      AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.agent=t.builder AND i.event_id=e.id AND i.acked_at IS NOT NULL)
+"""
+_PARENT_ANSWERS = f"""
+    SELECT e.id,h.agent,h.channel FROM {{answer_source}}
+    CROSS JOIN threads th ON th.id=e.thread_id AND th.channel=h.channel
+    CROSS JOIN questions q ON q.id=CAST(substr(json_extract(e.data,'$.question_id'),3) AS INTEGER)
+                          AND q.thread_id=th.id AND q.answer_event_id=e.id AND q.asker=h.agent
+    LEFT JOIN tasks t ON t.id=th.id
+    WHERE e.type='question.answer' AND e.author IS NOT h.agent AND (t.state IS NULL OR t.state NOT IN {_CLOSED}) {{answer_filter}}
+"""
+_PARENT_OPEN = """
+parent_duties AS (
+    SELECT c.id,c.helper FROM parent_candidates c JOIN parent_helpers h ON h.agent=c.helper AND h.channel=c.channel
+    CROSS JOIN events e ON e.id=c.id
+    WHERE e.author IS NOT :actor AND e.type NOT IN ('post','pickup.nudge')
+      AND NOT (e.type IN ('question.answer','verdict') AND EXISTS (
+          SELECT 1 FROM inbox own WHERE own.agent=:actor AND own.event_id=e.id AND own.acked_at IS NOT NULL))
+)
+"""
+_PARENT_DUTIES = _PARENT_HELPERS + f"""parent_candidates(id, helper, channel) AS (
     SELECT request_id,current_target,channel FROM open_targets
     UNION ALL
     SELECT e.id,{_QUESTION_TARGET},th.channel
@@ -296,27 +327,14 @@ parent_candidates(id, helper, channel) AS (
     CROSS JOIN events e ON e.id=d.review_request_id AND e.thread_id=d.thread_id AND e.type='doc.review.request'
     WHERE d.current_version=d.review_version {{event_filter}}
     UNION ALL
-    SELECT e.id,t.builder,t.channel FROM visible
-    CROSS JOIN tasks t INDEXED BY tasks_by_channel_state ON t.channel=visible.channel
-    CROSS JOIN verdicts v ON v.request_id=t.review_request_id
-    CROSS JOIN events e ON e.id=v.event_id AND e.thread_id=t.id AND e.type='verdict'
-    WHERE t.state IN {_VERDICT_STATES} {{event_filter}}
-      AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.agent=t.builder AND i.event_id=e.id AND i.acked_at IS NOT NULL)
-    UNION ALL
-    SELECT e.id,h.agent,h.channel FROM parent_helpers h
+""" + _PARENT_VERDICTS + "    UNION ALL" + _PARENT_ANSWERS + ")," + _PARENT_OPEN
+# Read a helper's unread entries, or start from one task's events when only that task is wanted.
+_ANSWERS_BY_HELPER = """parent_helpers h
     CROSS JOIN inbox i INDEXED BY inbox_unacked ON i.agent=h.agent AND i.acked_at IS NULL
-    CROSS JOIN events e ON e.id=i.event_id AND e.type='question.answer'
-    CROSS JOIN threads th ON th.id=e.thread_id AND th.channel=h.channel
-    CROSS JOIN questions q ON q.id=CAST(substr(json_extract(e.data,'$.question_id'),3) AS INTEGER)
-                          AND q.thread_id=th.id AND q.answer_event_id=e.id AND q.asker=h.agent
-    WHERE e.author IS NOT h.agent {{event_filter}}
-),
-parent_duties AS (
-    SELECT c.id,c.helper FROM parent_candidates c JOIN parent_helpers h ON h.agent=c.helper AND h.channel=c.channel
-    CROSS JOIN events e ON e.id=c.id
-    WHERE e.author IS NOT :actor AND e.type NOT IN ('post','pickup.nudge')
-)
-"""
+    CROSS JOIN events e ON e.id=i.event_id"""
+_ANSWERS_BY_TASK = """events e INDEXED BY events_by_thread
+    CROSS JOIN inbox i INDEXED BY inbox_recipients ON i.event_id=e.id AND i.acked_at IS NULL
+    CROSS JOIN parent_helpers h ON h.agent=i.agent"""
 
 _PARENT_TOP = TOP_PARENT_SQL.format(helper="candidate.agent", channel="w.channel")
 
@@ -356,6 +374,7 @@ def _pending_query(predicate: str = "", *, directed: bool = False, wake: bool = 
         )
     """ if wake else ""
     parent_ctes = ", " + _PARENT_DUTIES.format(top_parent=_PARENT_TOP, event_filter=restrict("e.id"),
+                                              answer_source=_ANSWERS_BY_HELPER, answer_filter=restrict("i.event_id"),
                                               question_filter=restrict("q.ask_event_id"),
                                               wake_review_filter=restrict("w.id")) if wake else ""
     task_review = (_WAKE_REVIEW_ITEMS + ", " + _WAKE_TASK_REVIEW).format(
@@ -380,11 +399,14 @@ _COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after") + ")"
 _WAKE_RANGE = _pending_query("BETWEEN :first AND :through", directed=True, wake=True)
 _WAKE_COUNT = "SELECT count(*) FROM (" + _WAKE_RANGE + ")"
 _WAKE_PAGE = _pending_query("> :after", directed=True, wake=True)
+_WAKE_LISTED = _pending_query("IN (SELECT value FROM json_each(:ids))", directed=True, wake=True)
 _WAKE_LATEST = "SELECT max(id) FROM (" + _pending_query("> :after", directed=True, wake=True, newest=True) + ")"
 _PARENT_PAGE_META = (
     "WITH " + ",\n".join((_VISIBLE, _WAKE_REVIEW_ITEMS,
                          _PICKUPS.format(order="ASC", pickup_filter="AND p.request_id IN (SELECT value FROM json_each(:ids))"),
                          _PARENT_DUTIES.format(top_parent=_PARENT_TOP, event_filter="AND e.id IN (SELECT value FROM json_each(:ids))",
+                                              answer_source=_ANSWERS_BY_HELPER,
+                                              answer_filter="AND i.event_id IN (SELECT value FROM json_each(:ids))",
                                               question_filter="AND q.ask_event_id IN (SELECT value FROM json_each(:ids))",
                                               wake_review_filter="AND w.id IN (SELECT value FROM json_each(:ids))")))
     + """
@@ -402,6 +424,25 @@ _PARENT_PAGE_META = (
     FROM ranked WHERE position<=:helper_limit ORDER BY id,position
     """
 )
+
+
+@cache
+def _result_receipts(answers: bool, verdicts: bool, one_task: bool) -> str:
+    """Build the insert for the wanted kinds of result, seeking one task's rows when only it is wanted."""
+    branches = [sql for wanted, sql in ((verdicts, _PARENT_VERDICTS), (answers, _PARENT_ANSWERS)) if wanted]
+    parts = (_VISIBLE, _PARENT_HELPERS + "parent_candidates(id, helper, channel) AS (" + "    UNION ALL".join(branches) + ")", _PARENT_OPEN)
+    return ("WITH " + ",\n".join(parts)).format(
+        top_parent=_PARENT_TOP,
+        event_filter="AND t.id=:task" if one_task else "",
+        answer_source=_ANSWERS_BY_TASK if one_task else _ANSWERS_BY_HELPER,
+        answer_filter="AND e.thread_id=:task AND t.id=:task" if one_task else "",
+    ) + """
+    INSERT INTO inbox(agent,event_id,handover)
+    SELECT DISTINCT :actor,d.id,1 FROM parent_duties d
+    WHERE NOT EXISTS(SELECT 1 FROM inbox own WHERE own.agent=:actor AND own.event_id=d.id)
+    """
+
+
 _DIRECTED_PENDING = _pending_query(directed=True)
 _DIRECTED_REPORTED = _pending_query("IN (SELECT value FROM json_each(:reports))", directed=True)
 _DIRECTED_COUNT_AFTER = "SELECT count(*) FROM (" + _pending_query("> :after", directed=True) + ")"
@@ -521,6 +562,13 @@ def wake_duty_ids(
     return [row[0] for row in db.execute(_WAKE_PAGE, params)]
 
 
+def own_wake_duties(db: sqlite3.Connection, actor: str, channel: str, event_ids: Sequence[int]) -> set[int]:
+    """Pick the listed events the actor owes itself, leaving out those listed only for its helpers."""
+    params = {"actor": actor, "channels": json.dumps([channel]), "size": len(event_ids), "ids": json.dumps(list(event_ids)),
+              "include_answered": 0, "include_parent_duties": 0}
+    return {row[0] for row in db.execute(_WAKE_LISTED, params)}
+
+
 def wake_duty_latest(db: sqlite3.Connection, actor: str, channel: str, *, after: int) -> int | None:
     """Return the newest current wake duty above the mark in one projection query."""
     params = {"actor": actor, "channels": json.dumps([channel]), "size": 1, "include_answered": 0,
@@ -559,6 +607,27 @@ def wake_parent_duties(
         summary = labels.setdefault(row["id"], {"helper_duties": [], "helper_duties_more": row["more"]})
         summary["helper_duties"].append({"agent": row["helper"], "helper_unavailable": bool(row["unavailable"])})
     return labels
+
+
+def add_result_receipts(
+    db: sqlite3.Connection, actor: str, channel: str, *, types: Collection[str] | None, task: int | None,
+) -> None:
+    """Add a verified parent's missing inbox entries for its helpers' listed answers and verdicts.
+
+    ``types`` holds stored event types, at least one of them a result, and ``task`` one task number.
+    Either narrows the rows read.
+    """
+    answers, verdicts = (types is None or kind in types for kind in ("question.answer", "verdict"))
+    db.execute(_result_receipts(answers, verdicts, task is not None), {
+        "actor": actor, "channels": json.dumps([channel]), "include_parent_duties": 1, "task": task,
+    })
+
+
+def add_receipts(db: sqlite3.Connection, actor: str, ids: Collection[int]) -> int:
+    """Add missing inbox entries for listed events and count them, leaving each event's original recipients unchanged."""
+    if not ids:
+        return 0
+    return db.execute(_RECEIPTS, {"actor": actor, "ids": json.dumps(sorted(ids))}).rowcount
 
 
 def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | None = None, limit: int = MAX_PAGE_SIZE) -> list[Event]:
@@ -695,8 +764,7 @@ def classified_page(
         events = store._events(actions + info)
         # A successor can acknowledge the current verdict without changing its original recipients.
         verdicts = [number for number, event in zip(actions, events, strict=False) if event.type == "verdict"]
-        if verdicts:
-            db.execute(_RECEIPTS, {"actor": actor, "ids": json.dumps(verdicts)})
+        add_receipts(db, actor, verdicts)
         if info:
             db.execute(_ACK, {"actor": actor, "ids": json.dumps(info), "now": now})
         entries = [Delivery(event, "action" if i < len(actions) else "info") for i, event in enumerate(events)]

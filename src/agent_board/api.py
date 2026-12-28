@@ -467,8 +467,9 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
                 fields = _Fields(filters, optional=("type", "task"))
                 return {"acked": store.ack_all(actor, event_types=inbox_types(fields.optional("type")), task_id=fields.optional("task"))}
             fields = _Fields(values, required=("event_ids",), arrays=("event_ids",))
-            acked, skipped = store.ack_counts(actor, fields.array("event_ids"))
-            return {"acked": acked, "skipped": skipped} if skipped else {"acked": acked}
+            report = store.ack_report(actor, fields.array("event_ids"))
+            extra = {"skipped": report.absent, "helper_open": report.helper_open}
+            return {"acked": report.acked, **{key: value for key, value in extra.items() if value}}
         case _:
             raise NotFound()
 

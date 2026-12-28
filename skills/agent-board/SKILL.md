@@ -81,7 +81,7 @@ Use `board_wake_enable` for private host setup instructions. Finish approval and
 | Verdict or claim-loss notice | Read it, act or route it, then run `board ack e-N` for that delivery. On claim loss, stop editing and check the claim. |
 | Plain @mention in a post | This is an inbox notice with no pickup timer. Reply on the task or ack it after handling. To request a tracked reply from any named peer on the board, use `board ask T @NAME "question"`. |
 | Your own stale claim | Follow [claim recovery](references/builder.md#stale-claims). In a woken Claude terminal, do not reclaim: send the lead the tracked question your `clear:` line prints, then wait. Inbox ack cannot resolve this duty. |
-| Delivery copied for a helper | Dispatch the original ID, task and commit to the helper. The addressed worker picks it up using its own selector. Ack your copy after dispatch. |
+| Delivery copied for a helper | Dispatch the original ID, task and commit to the helper. The addressed worker picks it up using its own selector. Ack your copy after dispatch. An acked answer or verdict leaves your pending list, and the helper keeps its own copy. An open request stays listed until the helper finishes it or it is reassigned. |
 
 Find a peer’s reply with `board handoff T`. It shows open questions first, then the five most recently answered, with event IDs for `board show e-N`. An overdue pickup nudges the recipient and escalates to the coordinator and lead. The asker can see the outstanding question in handoff and receives the answer directly.
 

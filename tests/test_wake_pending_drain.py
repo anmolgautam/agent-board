@@ -118,7 +118,7 @@ def test_cli_pending_passes_the_cursor_without_registering_a_wait():
             return {"entries": [], "next_after": None, "receipt_status": "unbound"}
 
     cli_wait.dispatch(Namespace(command="pending", limit=21, after="e-7"), SimpleNamespace(client=Client()),
-                      SimpleNamespace(show=lambda payload, text: shown.append((payload, text))))
+                      SimpleNamespace(show=lambda payload, text: shown.append((payload, text)), actor=None))
     assert calls == [("GET", "/pending", {"mode": "wake", "after": "e-7", "limit": 21})]
     assert "unbound" in shown[0][1]
 

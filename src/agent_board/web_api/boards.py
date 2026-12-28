@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..board_policy import BoardPolicyContext, resolve_board_policy
 from .. import store_archive
 from ..states import STATES
+from ..store_wake_binding import binding_status
 from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOPE
 from ..store_pickup_read import _RESOLVE_TARGETS
 from ..store_presence import ISSUED_AT_SQL, NotListening, PresenceActivity, _status, flag_not_listening, idle_agents
@@ -88,7 +89,7 @@ class NotListeningItem(_Projection):
 class PresenceWake(_Projection):
     """An agent's public direct wake state and optional recovery reason."""
 
-    state: Literal["pending", "approved", "verified", "off", "stale", "failed", "unavailable"]
+    state: Literal["pending", "approved", "verified", "off", "stale", "expired", "failed", "unavailable"]
     unavailable_reason: Literal[
         "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable",
     ] | None = None
@@ -337,7 +338,7 @@ def _presence_members(
             GROUP BY m.agent ORDER BY m.agent COLLATE BINARY DESC LIMIT :limit
         )
         SELECT page.*, a.kind, a.tool_name, a.joined_by IS NOT NULL AS helper, s.handle, s.last_seen,
-               w.method AS wake_method, w.state AS wake_state,
+               w.method AS wake_method, w.state AS wake_state, w.generation AS wake_generation, w.expires_at AS wake_expires_at,
                CASE WHEN a.kind='claude' AND w.method='claude_channel'
                          AND w.state IN ('pending','approved','verified') AND w.session_handle=s.handle
                     THEN w.thread_uuid END AS wake_binding,
@@ -470,7 +471,7 @@ def _utc(value: float | None) -> datetime | None:
 
 
 def _presence_wake(
-    row: sqlite3.Row, codex_available: bool, channel_connected: ChannelConnected | None,
+    row: sqlite3.Row, codex_available: bool, channel_connected: ChannelConnected | None, now: float,
 ) -> PresenceWake | None:
     method, state, kind = row["wake_method"], row["wake_state"], row["kind"]
     if method == "parent":
@@ -479,6 +480,8 @@ def _presence_wake(
         return PresenceWake(state=state)
     if kind not in ("claude", "codex"):
         return PresenceWake(state="unavailable", unavailable_reason="unsupported_tool")
+    if state == "verified" and binding_status(state, row["wake_generation"], row["wake_expires_at"], now) == "expired":
+        return PresenceWake(state="expired")
     if kind == "claude":
         binding = row["wake_binding"]
         if binding is None:
@@ -530,7 +533,7 @@ def read_presence(
                 idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
                 oldest_at=cast(datetime, _utc(alert.oldest_at)), reason=alert.reason,
             ),
-            wake=_presence_wake(row, codex_available, channel_connected),
+            wake=_presence_wake(row, codex_available, channel_connected, now),
         ))
     return result
 

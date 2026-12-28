@@ -177,13 +177,13 @@ def test_handshake_runner_uses_fixed_template_and_a_silent_fake_process(tmp_path
         return CompletedProcess(argv, 0)
 
     nonce = "w-0123456789abcdef"
-    task = HandshakeJob(_THREAD_ID, nonce, tmp_path / "codex-path", tmp_path)
+    task = HandshakeJob(_THREAD_ID, nonce, tmp_path / "codex-path", tmp_path, "wake-agent@abc123")
     result = run_wake(task, runner=fake_process, timeout=15)
     assert result.outcome == "sent"
     argv, options = calls[0]
     assert argv == [
         str(executable), "queue", "--thread", _THREAD_ID, "--resume", "--message",
-        f"Agent Board: to confirm wake for this window run: board wake confirm {nonce}",
+        f"Agent Board: to confirm wake for this window run: board --as wake-agent@abc123 wake confirm {nonce}",
     ]
     assert options["shell"] is False and options["timeout"] == 15
     assert options["stdout"] == options["stderr"]
@@ -192,7 +192,7 @@ def test_handshake_runner_uses_fixed_template_and_a_silent_fake_process(tmp_path
     from agent_board.errors import InvalidInput
 
     with pytest.raises(InvalidInput):
-        run_wake(HandshakeJob(_THREAD_ID, "wrong-proof-shape", tmp_path / "codex-path", tmp_path), runner=fake_process)
+        run_wake(HandshakeJob(_THREAD_ID, "wrong-proof-shape", tmp_path / "codex-path", tmp_path, "wake-agent@abc123"), runner=fake_process)
     assert len(calls) == 1
 
 

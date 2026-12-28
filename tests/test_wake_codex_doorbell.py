@@ -119,7 +119,7 @@ def test_doorbell_reports_confirmed_spawn_failure_separately(doorbell, monkeypat
     monkeypatch.setattr(subprocess, "Popen", popen)
     assert run_wake(doorbell, clock=iter((1.0, 2.0)).__next__) == WakeResult("spawn_failed", None, 1.0)
     legacy = WakeJob(3, doorbell.thread_id, doorbell.codex_path_file, doorbell.cwd)
-    handshake = HandshakeJob(doorbell.thread_id, "w-0123456789abcdef", doorbell.codex_path_file, doorbell.cwd)
+    handshake = HandshakeJob(doorbell.thread_id, "w-0123456789abcdef", doorbell.codex_path_file, doorbell.cwd, "wake-agent@abc123")
     assert run_wake(legacy).outcome == run_wake(handshake).outcome == "unavailable"
 
 

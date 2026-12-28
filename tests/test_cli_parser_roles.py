@@ -15,13 +15,12 @@ SECTIONS = [
     "Every agent:", "Builder:", "Reviewer:", "Team coordinator (the lead too):", "Lead:", "Helper:",
     "Codex window (owner opt-in):", "Owner only (agents never run these):", "Documents (not in the agent skill):",
 ]
-EVERY_AGENT = ["join", "whoami", "who", "wait", "pending", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
-BUILDER = ["task claim", "task own", "run", "review request", "slot run", "slot who"]
-COORDINATOR = ["role take", "task create", "task assign", "task cancel"]
-LEAD = ["team create", "task park", "task promote", "review accept", "task pr", "task close", "wake approve"]
-LEGACY_WORDS = ["listen", "pickup", "takeover", "renew", "show", "decision", "coordinator", "claim check",
-                "task next", "task move", "task grant", "task reclaim", "task done", "task merged",
-                "lead take", "team take", "slot take"]
+EVERY_AGENT = ["join", "whoami", "who", "wait", "listen", "pending", "pickup", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
+BUILDER = ["task next", "task claim", "claim check", "task own", "run", "review request", "slot run", "slot who"]
+COORDINATOR = ["lead take", "team take", "task create", "task assign", "task cancel", "decision ask", "decision answer"]
+LEAD = ["team create", "task park", "task promote", "task grant", "review accept", "task pr", "task merged", "task done",
+        "wake approve"]
+LEGACY_WORDS = ["takeover", "renew", "show", "coordinator", "task move", "task reclaim", "slot take"]
 LEGACY_FORMS = [
     ["listen"], ["pickup", "e-1"], ["takeover", "T1", "--new-worktree", "--cause", "e-1"], ["renew", "T1"],
     ["show", "e-1"], ["decision", "ask", "T1", "q", "--rec", "r", "--option", "a", "--cause", "e-1"],
@@ -132,7 +131,7 @@ def test_help_does_not_expand_every_subcommand():
 
 
 @pytest.mark.parametrize("group, hidden", [
-    ("task", ["next", "move", "grant", "reclaim", "done", "merged"]), ("slot", ["take"]), ("team", ["take"]),
+    ("task", ["move", "reclaim"]), ("slot", ["take"]),
 ])
 def test_group_help_hides_removed_subcommands(group, hidden, capsys):
     with pytest.raises(SystemExit) as error:
