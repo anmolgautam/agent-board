@@ -191,11 +191,8 @@ export function LaneShell({ lane, header, content, tabBar }: LaneShellProps): Re
     const scroller = main.current;
     if (root === null || scroller === null) return;
     const measure = () => {
-      let height = 0;
-      for (const node of scroller.querySelectorAll<HTMLElement>(":scope > .ab-stale, :scope > .ab-note")) {
-        height += node.getBoundingClientRect().height;
-      }
-      root.style.setProperty("--notice-h", `${height}px`);
+      const box = scroller.querySelector<HTMLElement>(":scope > .ab-notices");
+      root.style.setProperty("--notice-h", `${box === null ? 0 : box.getBoundingClientRect().height}px`);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;

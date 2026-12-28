@@ -144,7 +144,8 @@
 .ab-copied { min-height: 20px; margin: 8px 0 0; color: var(--t2); font-size: var(--fs-13); }
 .ab-copied + .ab-retry { margin-top: 4px; }
 .ab-stale { display: flex; align-items: center; gap: 12px; padding: 8px 48px; border-bottom: 1px solid var(--hair); color: var(--t2); font-size: var(--fs-12); background: var(--s1); }
-.ab-main > .ab-stale, .ab-main > .ab-note { position: sticky; top: var(--head-h); z-index: 4; }
+.ab-main > .ab-notices { position: sticky; top: var(--head-h); z-index: 4; background: var(--canvas); }
+.ab-notices > .ab-stale, .ab-notices > .ab-note { background: var(--canvas); }
 .ab-stale .ln-mono { color: var(--t3); }
 .ab-stale .ab-retry { height: 24px; margin-left: auto; font-size: var(--fs-12); }
 .ln .ab-stale { margin: 8px 0 0; padding: 8px; border: 0; border-radius: var(--radius-ctl); background: var(--s3); }
@@ -216,7 +217,7 @@
     border-top: 1px solid var(--hair);
   }
   .ab-tabcell { display: grid; }
-  .ab-tab { position: relative; display: grid; justify-items: center; align-content: center; gap: 4px; font-size: var(--fs-12); color: var(--t3); }
+  .ab-tab { position: relative; display: grid; justify-items: center; align-content: center; gap: 4px; font-size: var(--fs-12); color: var(--t3); white-space: nowrap; }
   .ab-tab[aria-current="page"], .ab-tab[aria-expanded="true"] { color: var(--t1); }
   .ab-tab .ln-ico { width: 20px; height: 20px; }
   .ab-badge { position: absolute; top: 8px; left: calc(50% + 6px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--owner); color: var(--canvas); font: 600 var(--fs-12)/16px var(--font-mono); text-align: center; }
@@ -237,9 +238,13 @@
   .ln-all::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
 }
 
+@media (min-width: 1024px) {
+  .ab-notices > .ab-stale, .ab-notices > .ab-note { padding-inline: var(--page-edge); }
+}
+
 @media (max-width: 360px) {
   .ab-tabbar { column-gap: 4px; padding-inline: 2px; }
-  .ab-tab { min-width: 0; padding-inline: 1px; }
+  .ab-tab { min-width: 0; padding-inline: 1px; font-size: 11px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

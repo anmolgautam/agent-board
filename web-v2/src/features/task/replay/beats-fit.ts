@@ -12,7 +12,11 @@ export interface BeatPlace {
  */
 export function beatsThatFit(beats: readonly BeatPlace[], track: number): Set<string> {
   if (track <= 0 || beats.length === 0) return new Set(beats.map((beat) => beat.key));
-  const ranked = [...beats].sort((a, b) => Number(b.current) - Number(a.current) || a.at - b.at);
+  const last = beats.length - 1;
+  const ranked = [...beats].sort((a, b) => {
+    const rank = (beat: BeatPlace) => (beat.current ? 0 : beat === beats[0] || beat === beats[last] ? 1 : 2);
+    return rank(a) - rank(b) || a.at - b.at;
+  });
   const kept: BeatPlace[] = [];
   const box = (beat: BeatPlace): [number, number] => {
     const mid = beat.at * track;

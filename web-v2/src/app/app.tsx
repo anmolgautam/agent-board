@@ -325,8 +325,12 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
       content={
         <>
           <span className="sr-only" aria-live="polite">{needsCount === null ? "" : needsSpoken(needsCount, needs?.capped)}</span>
-          {!inLane && !homeError ? note.lane : null}
-          {note.count}
+          {(!inLane && !homeError && note.lane) || note.count ? (
+            <div className="ab-notices">
+              {!inLane && !homeError ? note.lane : null}
+              {note.count}
+            </div>
+          ) : null}
           {content}
         </>
       }
