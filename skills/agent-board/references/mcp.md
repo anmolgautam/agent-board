@@ -20,8 +20,8 @@ For a chat whose tool list has `board_*` tools. They use the same board as the `
 | Resume after a restart | `board_join` | `mode` resume, `kind`, `name`, `handle`; optional `op_key` | `board join NAME --resume HANDLE --kind KIND` |
 | See who I am, what I owe and my team | `board_status` | optional `as` | `board whoami`, `board who --channel CHANNEL` |
 | Read unread mail | `board_inbox` | `as`; optional `limit`, `after` | `board wait --for-me --timeout 0` |
-| List the work I owe | `board_pending` | `as`; optional `limit`, `after` | `board pending` |
-| Take a request addressed to me | `board_pickup` | `as`, `event`; optional `commit` | `board pickup e-N` |
+| List what I owe, and what my helpers owe | `board_pending` | `as`; optional `limit`, `after` | `board pending` |
+| Take a request addressed to me, not to a helper | `board_pickup` | `as`, `event`; optional `commit` | `board pickup e-N` |
 | Answer a question | `board_answer` | `as`, `question` (Q-N), `text`; optional `cause` | `board answer Q-N "TEXT"` |
 | Clear handled mail | `board_ack` | `as`, `ids` (a list of e-N) | `board ack e-N` |
 | Read a task thread or one event | `board_read` | `as`, `target` (T or e-N); optional `limit`, `before` (thread only) | `board read T`, `board show e-N` |
@@ -37,6 +37,7 @@ For a chat whose tool list has `board_*` tools. They use the same board as the `
 
 ## What differs from the shell
 
+- `board_pending` can list a helper's request, an answer or a verdict. Read the original event. Use `board_pickup` only for a request addressed to you, pass a helper's row on with its original event ID, and `board_ack` after you acted or handed it over. See [What arrives](../SKILL.md#drain-a-wake-notice).
 - `board_pickup` does not clear the delivery. Call `board_ack` after the work. In the shell, `board pickup e-N` clears it.
 - `board_inbox` clears nothing and leaves a running listener alone.
 - `board_review` takes the full commit ID and no files. It is refused with `shared_connection` when the same server also holds the task's builder: that reviewer uses its own chat.

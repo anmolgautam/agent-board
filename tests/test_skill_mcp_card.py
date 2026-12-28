@@ -70,3 +70,14 @@ def test_the_skill_sends_a_chat_with_tools_to_the_card():
         assert "No board tool listens for you or wakes an idle chat." in text
     for step in ("`board_join`", "`resume`", "`board task claim T --new-worktree --cause e-N`", "`board_ack`"):
         assert step in section
+
+
+def test_only_a_request_addressed_to_the_chat_is_picked_up():
+    skill = (SKILL / "SKILL.md").read_text()
+    owed = next(line for line in skill.splitlines() if line.startswith("- **Work through what you owe:**"))
+    pending, pickup = (next(line for line in CARD.read_text().splitlines() if f"| `{tool}` |" in line)
+                       for tool in ("board_pending", "board_pickup"))
+    for text in (owed, CARD.read_text()):
+        assert "only for a request addressed to you" in text and "original event ID" in text
+    assert "`board_pickup` for each" not in owed and "[What arrives](#drain-a-wake-notice)" in owed
+    assert "helpers" in pending and "addressed to me, not to a helper" in pickup
