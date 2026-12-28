@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent_board import api_wake, server_wait, store_wake, store_wake_dispatch as dispatch, wake_lane
-from agent_board.clock import FakeClock
+from agent_board.clock import Clock, FakeClock
 from agent_board.paths import Paths
 from agent_board.pickup_runtime import PickupRuntime
 from agent_board.store import Event, Store
@@ -41,6 +41,26 @@ class StillThread:
         return self._alive
 
 
+def wire(store: Store, paths: Paths, clock: Clock) -> PickupRuntime:
+    """Connect a runtime as the server does, without starting it."""
+    runtime = PickupRuntime(store, paths, lambda: None, version_probe=lambda *_: "unavailable")
+    runtime.configure_host_wake(SimpleNamespace(  # type: ignore[arg-type]
+        _changed=Condition(), _waits={}, _last_wait={}, _episode_clock=clock.now))
+    assert runtime.lane is not None
+    if wake_lane.Thread is StillThread:
+        runtime.lane.start()
+    return runtime
+
+
+def work(runtime: PickupRuntime) -> None:
+    """Scan once, and let the lane work until it has nothing more to do."""
+    assert runtime._doorbells is not None and runtime.lane is not None
+    for key in runtime._doorbells._scan():
+        runtime._doorbells.deliver(key)
+    while runtime.lane._has_work():
+        runtime.lane.round()
+
+
 class ChatBoard:
     """Real dispatch, lane and adapter. Only the host program and the clock are stand-ins."""
 
@@ -63,7 +83,7 @@ class ChatBoard:
         self.chats: dict[str, str] = {}
         for index in range(agents):
             self.add_agent(AGENT if index == 0 else f"{AGENT}-{index}", CHAT if index == 0 else f"ses_chatnumber{index:08d}")
-        self.runtime = self.wire(self.store)
+        self.runtime = wire(self.store, self.paths, self.clock)
 
     @property
     def agent(self) -> Session:
@@ -95,20 +115,11 @@ class ChatBoard:
                 (name, method, thread or self.chats[name], session.handle, now, self.lead, now + store_wake.BINDING_LEASE_SECONDS, CHANNEL),
             )
 
-    def wire(self, store: Store) -> PickupRuntime:
-        """Connect a runtime as the server does, without its threads."""
-        runtime = PickupRuntime(store, self.paths, lambda: None, version_probe=lambda *_: "unavailable")
-        runtime.configure_host_wake(SimpleNamespace(  # type: ignore[arg-type]
-            _changed=Condition(), _waits={}, _last_wait={}, _episode_clock=self.clock.now))
-        assert runtime.lane is not None
-        runtime.lane.start()
-        return runtime
-
     def restart(self) -> None:
         """End the board's process as a crash does, and start the next one."""
         self.store.close()
         self.store = Store(self.path, clock=self.clock)
-        self.runtime = self.wire(self.store)
+        self.runtime = wire(self.store, self.paths, self.clock)
         with self.store._write() as now:
             dispatch.recover(self.store._db, now)
 
@@ -137,11 +148,7 @@ class ChatBoard:
         """Advance the clock, scan once, and let the lane work until it has nothing more to do."""
         self.clock.advance(seconds)
         current = self.runtime if runtime is None else runtime
-        assert current._doorbells is not None and current.lane is not None
-        for key in current._doorbells._scan():
-            current._doorbells.deliver(key)
-        while current.lane._has_work():
-            current.lane.round()
+        work(current)
 
     def run(self, seconds: float, every: float = 10.0) -> None:
         """Let time pass in small steps, as the scheduler does."""
@@ -204,4 +211,4 @@ def chat_board(folder: Path, monkeypatch: pytest.MonkeyPatch, *, agents: int = 1
         board.store.close()
 
 
-__all__ = ["AGENT", "CHAT", "ChatBoard", "chat_board"]
+__all__ = ["AGENT", "CHAT", "ChatBoard", "StillThread", "chat_board", "wire", "work"]
