@@ -192,7 +192,19 @@ New worktrees start from the channel's working branch, not from `main`. After a 
 git fetch . main:demo-work
 ```
 
-After a pull request, first bring the merge to your computer with `git switch main` and `git pull`. The command only moves the branch forward. Git refuses it when `demo-work` has commits of its own (`non-fast-forward`) or is checked out. In both cases merge instead, in the checkout that has the branch, or after `git switch demo-work`: `git merge main`. Then go back with `git switch main`.
+After a pull request, first bring the merge to your computer with `git switch main` and `git pull`. The command only moves the branch forward. Git refuses it when `demo-work` is checked out or has commits of its own (`non-fast-forward`). Then run `git worktree list`. It shows each folder with its branch.
+
+- If a folder has `[demo-work]`, run `git merge main` in that folder. `git switch demo-work` is refused everywhere else.
+- If no folder has it, run `git switch demo-work`, `git merge main` and `git switch main`.
+
+## Continue on the next day
+
+Run `board up` if you restarted the computer, then continue the same lead chat. A new chat cannot take the lead of the board's first channel while the earlier lead still counts as active. If the earlier chat is gone, it depends on wake:
+
+- **The chat was not set up for wake.** Open a new chat in the same tool. Give it the earlier lead's name and handle from its private notes, and tell it to resume with `board join NAME --resume HANDLE --kind KIND`. It is then the same agent and still the lead. The earlier chat can no longer act on the board.
+- **The board can wake the chat.** This is a Claude Code terminal started from `board wake channel-setup`, or a Codex chat with approved wake. The board refuses a resume from any other chat (`pinned`). Continue that chat, or use a new channel. After you close such a Claude terminal, the first way works again in about a minute, but wake must then be set up again.
+
+`board lead take CHANNEL` says which of the two applies.
 
 ## Invite real windows
 

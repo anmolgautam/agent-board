@@ -359,6 +359,19 @@ class IdentityStore(ABC):
         with self._lock:
             self._channel_pin = holds
 
+    def wake_pinned(self, name: str, now: float) -> bool:
+        """Report, inside the caller's transaction, whether live wake keeps a new chat from resuming this agent."""
+        row = self._db.execute(
+            "SELECT s.handle,a.kind FROM sessions s JOIN agents a ON a.name=s.name WHERE s.name=? AND s.ended_at IS NULL", (name,),
+        ).fetchone()
+        if row is None:
+            return False
+        if row["kind"] == "claude":
+            return self._channel_pin is not None and self._channel_pin(name, row["handle"])
+        return self._db.execute(
+            _LIVE_CODEX_PINS + " AND w.agent=? AND w.session_handle=?", (now, now, name, row["handle"]),
+        ).fetchone() is not None
+
     def _refuse_live_channel(self, agent: Agent, session: Session) -> None:
         # Runs under the store lock that connector registration also takes, so no connector is
         # admitted between this check and the rotation's commit. A lapsed lease no longer pins.

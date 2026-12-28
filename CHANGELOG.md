@@ -34,7 +34,7 @@ Read “Upgrade note” and the two “Behaviour change” entries below before 
 
 - **Taken port.** `board up` says that another program uses the port, names it, and gives the way out: `board serve --port N`, then `board open`. The log says the same.
 - **Failed start.** `board up` gives the reason when the board cannot start, for example `schema_new` for a database from a later version. For an unknown reason it names the log file to read.
-- **A new lead chat.** When the earlier lead of the board's first channel still counts as active, `board lead take` says how to go on, and no longer names a handover that is refused.
+- **A new lead chat.** When the earlier lead of the board's first channel still counts as active, `board lead take` says how to go on: continue that chat. It names a resume from a new chat only when the board would accept it, and no longer names a handover that is refused.
 - **Stopped board.** In the owner's terminal, a command that finds no running board says to run `board up`.
 - **Overlapping files.** `files_overlap` names the unfinished task that owns the file, for every command.
 - **Owner page: true first steps.** Before the first project the page shows the command that attaches one, and before the first task the instruction to give Claude Code. Both can be copied. Advice on the Agents page no longer names wake commands that only an agent can run.

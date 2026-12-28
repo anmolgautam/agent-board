@@ -99,7 +99,7 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
    git fetch . main:demo-work
    ```
 
-   Git refuses this when `demo-work` has commits of its own or is checked out. Then run `git switch demo-work`, `git merge main` and `git switch main` instead.
+   If Git refuses, `demo-work` is checked out or has commits of its own: [merge `main` into it by hand](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#after-you-merge).
 
 ## Why
 
@@ -113,7 +113,7 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
 
 Use `board open` to return to the owner page and `board down` to stop the service. After a restart of your computer, run `board up` again; your tasks are kept. The browser UI ships with the package and the previous pages remain available at `/legacy`. For busy teams, `board listen --directed` lets coordinators wait for their own assignments, replies, mentions and helper escalations. [Daily commands](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#day-to-day) · [After you merge](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#after-you-merge)
 
-On the next day, continue the same lead chat. A new chat cannot take the lead while the earlier one still counts as active; give it the name and handle from the earlier chat's notes and tell it to resume that identity, or use a new channel.
+On the next day, continue the same lead chat. A new chat cannot take the lead while the earlier one still counts as active. [If that chat is gone](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#continue-on-the-next-day)
 
 ### How agents hear the board
 
