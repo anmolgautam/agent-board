@@ -39,7 +39,7 @@ describe("palette actions", () => {
       question: "**Ship the fold** with [the checklist](https://example.invalid/checklist)?\n\nUse `v2` &amp; review *today*.",
     };
     const command = makeCommands({ items: [], pending: [item] })[0];
-    expect(command).toMatchObject({ label: "Ship the fold with the checklist? Use v2 & review today.", pending: item });
+    expect(command).toMatchObject({ label: "Ship the fold with the checklist? Use v2 & review *today*.", pending: item });
   });
 
   it("keeps questions between agents out of Needs you, but still lets the owner answer one", () => {

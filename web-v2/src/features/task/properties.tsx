@@ -1,6 +1,7 @@
 import { SafeLink } from "../../components/markdown";
 import { LivePill, type LiveActivity } from "../../components/live-pill";
 import { AgentName } from "../../components/ui/agent-name";
+import { CommitId } from "../../components/ui/commit-id";
 import type { ReactElement } from "react";
 import type { EventAttachment } from "../../data/types";
 import type { TaskDetail } from "./api-types";
@@ -81,8 +82,8 @@ function People({ detail }: { detail: TaskDetail & WithActivity }): ReactElement
   ].filter((person): person is { role: string; name: string } => person.name !== null);
   if (people.length === 0) return null;
   return (
-    <section className="task-prop" aria-label="People">
-      <h4>People</h4>
+    <section className="task-prop" aria-label="Agents">
+      <h4>Agents</h4>
       <ul>
         {people.map((person) => (
           <PersonRow key={person.role} name={person.name} role={person.role} live={personActivity(detail.activity, person.name)} />
@@ -103,7 +104,7 @@ function Review({ detail, requestedCommit }: Pick<PropertiesProps, "detail" | "r
       <ul>
         <li className="task-prop-row">
           <CommitIcon className="task-icon task-prop-icon" />
-          <span className="task-mono">{commit.slice(0, 7)}</span>
+          <CommitId sha={commit} />
           <span className="task-prop-note" data-tone={note === "passed" ? "pass" : undefined}>
             {note}
           </span>
@@ -125,7 +126,7 @@ function PullRequest({ pr }: { pr?: BoardEvent }): ReactElement | null {
           <span className="task-mono">
             <SafeLink href={pr.text}>{number === undefined ? "Opened" : `#${number}`}</SafeLink>
           </span>
-          {pr.sha !== undefined && <span className="task-prop-note task-mono">{pr.sha.slice(0, 7)}</span>}
+          {pr.sha !== undefined && <CommitId sha={pr.sha} className="task-prop-note" />}
         </li>
       </ul>
     </section>
@@ -164,7 +165,7 @@ function Files({ taskId, files, onOpenFile }: Pick<PropertiesProps, "taskId" | "
 }
 
 /**
- * The properties rail, at 1280 px and wider. Only facts with a real source: the people from the task
+ * The properties rail, at 1280 px and wider. Only facts with a real source: the agents from the task
  * detail, the reviewed commit, the pull request and the files in the loaded history. Branch names and
  * diff counts are not served, so they are not shown.
  */

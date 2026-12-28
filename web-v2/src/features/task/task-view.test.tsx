@@ -964,7 +964,7 @@ describe("the next step follows the task detail, not the events", () => {
     expect(screen.queryByRole("region", { name: "Your decision" })).toBeNull();
   });
 
-  it("shows a verdict's commit as seven characters, the full SHA on hover", async () => {
+  it("shows a verdict's commit as seven characters, and copies the full id", async () => {
     const sha = "0000000000000000000000000000000000000004";
     const events = eventsFromApi([
       ev(1, { type: "task.create", author: "lead", cause_id: null, payload: { text: "Brief." } }),
@@ -973,7 +973,7 @@ describe("the next step follows the task detail, not the events", () => {
     await open({ events, detail: detail({ state: "passed_review", next_to_act: "lead", review_request_id: null, current_verdict: null, open_findings: [], open_decisions: [] }) });
     const tag = document.querySelector("[data-event=e-4] .task-sha") as HTMLElement;
     expect(tag.textContent).toBe("0000000");
-    expect(tag.getAttribute("title")).toBe(sha);
+    expect(await within(tag).findByRole("button", { name: "Copy full commit id 0000000" })).toBeTruthy();
   });
 
   it("says nothing in the byline once a task is merged: the replay's last step says it", async () => {

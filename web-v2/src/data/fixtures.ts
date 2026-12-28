@@ -211,6 +211,7 @@ export function createFixtureAdapter(): ReadAdapter {
       const visible = agents.filter((agent) => query?.board === undefined || agent.boards.includes(query.board));
       return page(visible.map((agent) => agent.item), JSON.stringify(["presence", query?.board]), query);
     },
+    commitLinks: async (_, commits) => ({ items: commits.map((commit) => ({ commit, url: null })) }),
     session: async () => ({ authenticated: true, generation }),
     bootstrap: async () => overview(undefined, true),
   };

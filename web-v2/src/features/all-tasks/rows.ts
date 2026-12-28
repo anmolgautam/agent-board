@@ -59,10 +59,6 @@ export function people(task: TaskSummary): string[] {
   return names;
 }
 
-export function shortSha(sha: string | null | undefined): string {
-  return sha ? sha.slice(0, 7) : "";
-}
-
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

@@ -81,10 +81,17 @@
   text-underline-offset: .15em;
 }
 
-.dashboard-list > li {
+/* The rows share the list's columns: its longest id sets where every title starts. */
+.dashboard-list {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: .75rem;
+  column-gap: .75rem;
+}
+
+.dashboard-list > li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   padding-block: .65rem;
   border-block-end: 1px solid var(--hair);
 }

@@ -179,7 +179,7 @@ def test_event_fallback_preserves_legacy_public_type_with_empty_payload(scope_fi
     _insert_event(db, visible, "claim.taken_over", {})
     newest, prior = tasks.read_task_events(db, scope, f"T{visible}", limit=2)
     assert [newest[1].type, prior[1].type] == ["takeover", "state.stale"]
-    assert [newest[1].payload.model_dump(), prior[1].payload.model_dump()] == [{}, {}]
+    assert [newest[1].payload.model_dump(), prior[1].payload.model_dump()] == [{}, {"agent": None, "replacement_agent": None}]
 
 
 def test_activity_interleaves_visible_board_ranges(scope_fixture):
@@ -203,6 +203,67 @@ def test_activity_interleaves_visible_board_ranges(scope_fixture):
     assert rows[1][1].board == "#extra"
     rows = tasks.read_activity(db, scope, before=middle, limit=2, now=100)
     assert rows[0][0] == recent
+
+
+_SLOT_KINDS = ("slot.take", "slot.release", "slot.expire")
+
+
+@pytest.mark.parametrize("scope, channel", [
+    (AllBoards(), None), (AllBoards(), "#ctx-fix"), (Boards(frozenset({"#ctx-fix"})), None),
+    (Boards(frozenset({"#ctx-fix", "#extra"})), None),
+], ids=["all", "one-board", "one-visible", "two-visible"])
+def test_activity_leaves_out_test_slots_and_fills_its_page(scope_fixture, scope, channel):
+    db, _, visible, _, _, _ = scope_fixture
+    ensure_channel(db, "#extra")
+    room = db.execute("SELECT id FROM threads WHERE channel='#ctx-fix' AND kind='room' ORDER BY id LIMIT 1").fetchone()[0]
+    first = _insert_event(db, visible, "post", {"text": "First"})
+    for kind in _SLOT_KINDS * 4:
+        _insert_event(db, room, kind, {"slot": "suite", "ticket": 1, "holder": "someone"})
+    future = _insert_event(db, room, "future.kind", {})
+    last = _insert_event(db, visible, "post", {"text": "Last"})
+    rows = tasks.read_activity(db, scope, board=channel, limit=3, now=100)
+    assert [key for key, _ in rows] == [last, future, first]
+    assert rows[1][1].type == "unknown"
+    older = tasks.read_activity(db, scope, board=channel, before=future, limit=1, now=100)
+    assert [key for key, _ in older] == [first]
+
+
+def test_activity_passes_a_long_run_of_test_slots_quickly(scope_fixture):
+    db, _, visible, _, _, _ = scope_fixture
+    room = db.execute("SELECT id FROM threads WHERE channel='#ctx-fix' AND kind='room' ORDER BY id LIMIT 1").fetchone()[0]
+    db.executemany(
+        "INSERT INTO events(thread_id, type, created_at, data, state) VALUES (?, 'slot.take', 100, '{}', '')", [(room,)] * 10_000,
+    )
+    scope = Boards(frozenset({"#ctx-fix"}))
+    rows, sql = _traced(db, lambda: tasks.read_activity(db, scope, limit=3, now=100))
+    assert len(rows) == 3 and rows[0][1].task_id == f"T{visible}"
+    assert not any(step.startswith("SCAN events") or (step.startswith("SCAN event_boards") and "USING" not in step) for step in _plan(db, sql))
+    _, steps = _vm_steps(db, lambda: tasks.read_activity(db, scope, limit=3, now=100))
+    assert steps < 250_000
+
+
+@pytest.mark.parametrize(("stored", "public", "data", "payload"), [
+    ("pickup.nudge", "pickup.nudge", {"target": "builder-a", "request": "e-1", "stage": 1}, {"target": "builder-a"}),
+    ("pickup.nudge", "pickup.nudge", {"target": None, "stage": 2}, {"target": None}),
+    ("claim.stale", "state.stale", {"agent": "builder-a", "worktree": "/private/wt", "claim_id": "c-1"},
+     {"agent": "builder-a", "replacement_agent": None}),
+    ("claim.lost", "claim.lost", {"claim_id": "c-1", "replacement_agent": "builder-b", "replacement_worktree": "/private/wt"},
+     {"agent": None, "replacement_agent": "builder-b"}),
+    ("task.move", "task.move", {"builder": "builder-b", "old_builder": "builder-a", "head": "abc"}, {"builder": "builder-b"}),
+    ("doc.review.request", "doc.review.request", {"version": 1, "reviewer": "builder-b"}, {"reviewer": "builder-b"}),
+])
+def test_system_event_names_only_the_agent_it_is_about(scope_fixture, stored, public, data, payload):
+    db, scope, task, *_ = scope_fixture
+    _insert_event(db, task, stored, data)
+    [(_, event)] = tasks.read_activity(db, scope, limit=1, now=100)
+    assert event.type == public and event.payload.model_dump() == payload
+
+
+def test_system_event_without_a_name_still_shows(scope_fixture):
+    db, scope, task, *_ = scope_fixture
+    _insert_event(db, task, "claim.stale", {})
+    [(_, event)] = tasks.read_activity(db, scope, limit=1, now=100)
+    assert event.type == "state.stale" and event.payload.agent is None
 
 
 def test_unrecognized_event_uses_closed_unknown_variant(scope_fixture):

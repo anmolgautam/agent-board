@@ -67,7 +67,7 @@ function laneOrder(groups: readonly LaneGroup[] | null): string[] {
 function mergesOf(groups: readonly LaneGroup[] | null): { merges: Merge[]; total: number } {
   const merged = groups?.find((group) => group.key === "merged_today");
   // The preview is newest first; the day line reads oldest to latest.
-  const merges = (merged?.preview ?? []).map((task) => ({ id: task.id, title: task.title, sha: task.merged_commit ?? null, at: null })).reverse();
+  const merges = (merged?.preview ?? []).map((task) => ({ id: task.id, title: task.title, sha: task.merged_commit ?? null, at: null, board: task.board })).reverse();
   return { merges, total: merged?.count ?? 0 };
 }
 

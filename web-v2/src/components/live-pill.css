@@ -157,5 +157,5 @@
 .live-pill-row {
   display: flex;
   min-inline-size: 0;
-  padding-inline-start: 34px;
+  padding-inline-start: calc(var(--feed-avatar-width) + 10px);
 }

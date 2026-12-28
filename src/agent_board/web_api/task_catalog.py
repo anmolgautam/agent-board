@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..store_common import _id_number
 from ..store_threads import BoardScope
 from .context import OwnerContext
 from .boards import WakeRuntime
@@ -16,6 +17,7 @@ from .errors import ApiError
 from .needs_you import ITEM_LIMIT, NeedsYou, read_needs_you
 from .pagination import BoardFilter, BoardPageQuery, RESPONSE_BYTE_BUDGET, fit_page, visibility_fingerprint
 from .scope import board_scope_clause, require_board
+from .task_commits import read_commits
 from .tasks import (
     TaskPage,
     TaskState,
@@ -81,6 +83,14 @@ class LaneView(BaseModel):
 router = APIRouter()
 
 
+def _with_commits[Key](db: sqlite3.Connection, rows: list[tuple[Key, TaskSummary]]) -> list[tuple[Key, TaskSummary]]:
+    """Fill in the commit of each row of one page with a single read."""
+    found = read_commits(db, [_id_number(task.id, "T") for _, task in rows])
+    for _, task in rows:
+        task.commit = found.get(_id_number(task.id, "T"))
+    return rows
+
+
 @router.get("/tasks", operation_id="listTasks")
 async def list_tasks(context: OwnerContext, query: Annotated[TaskQuery, Query()]) -> TaskPage:
     """Return visible tasks, using ID order for calls with no new options."""
@@ -95,7 +105,9 @@ async def list_tasks(context: OwnerContext, query: Annotated[TaskQuery, Query()]
 
     def project(db: sqlite3.Connection) -> list[tuple[int, TaskSummary]]:
         require_board(db, context.scope, query.board)
-        return read_tasks(db, context.scope, board=query.board, state=query.state, before=key, limit=query.limit + 1, now=context.now)
+        return _with_commits(db, read_tasks(
+            db, context.scope, board=query.board, state=query.state, before=key, limit=query.limit + 1, now=context.now,
+        ))
 
     rows = await context.read(project)
     return fit_page(rows, limit=query.limit, cursor_for=lambda item: sign(item[0]), build=TaskPage.from_rows)
@@ -241,7 +253,7 @@ def _read_catalog(
         """,  # noqa: S608 - Query fragments are fixed and values are bound.
         (*params, *q_params, *state_params, *(before or ()), query.limit + 1),
     )
-    return [((row["sort_value"], row["id"]), _task_fields(row)) for row in rows], dict(counts)
+    return _with_commits(db, [((row["sort_value"], row["id"]), _task_fields(row)) for row in rows]), dict(counts)
 
 
 async def catalog_page(context: OwnerContext, query: TaskQuery) -> TaskPage:

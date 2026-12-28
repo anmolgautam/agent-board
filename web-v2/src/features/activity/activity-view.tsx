@@ -4,6 +4,7 @@ import {
 import { Link } from "../../app/router";
 import { Markdown } from "../../components/markdown";
 import { Avatar } from "../../components/ui/avatar";
+import { CommitId } from "../../components/ui/commit-id";
 import type { PublicEvent } from "../../data";
 import { ActivityRegion } from "./activity-region";
 import { ActivityIcon, type ActivityIconName } from "./icons";
@@ -79,18 +80,19 @@ interface EventRowProps {
 function EventRow({ event, now, discussion }: EventRowProps): ReactElement {
   const line = eventLine(event, { discussion });
   const timestamp = activityTimestamp(event.created_at, now);
-  const verb = event.author === null ? line.verb.charAt(0).toUpperCase() + line.verb.slice(1) : line.verb;
+  const agent = event.author ?? line.about ?? null;
+  const verb = agent === null ? line.verb.charAt(0).toUpperCase() + line.verb.slice(1) : line.verb;
   return (
     <li className="a-ev" data-anchor={event.id} tabIndex={-1}>
-      {event.author === null ? (
+      {agent === null ? (
         <span className="av a-av a-av-sys" aria-hidden="true"><ActivityIcon name="board" /></span>
       ) : (
-        <Avatar name={event.author} className="a-av" />
+        <Avatar name={agent} className="a-av" />
       )}
       <span className="a-line">
-        {event.author === null ? null : <><b>{event.author}</b> </>}
-        {verb}
-        {line.sha === null ? null : <> <span className="a-sha mono">{line.sha}</span></>}
+        {agent === null ? null : <b>{agent}</b>}
+        {agent === null || verb.startsWith("'") ? verb : ` ${verb}`}
+        {line.sha === null ? null : <> <CommitId sha={line.sha} board={event.board} className="a-sha" /></>}
       </span>
       {timestamp === null ? null : (
         <time className="a-age mono" dateTime={event.created_at} title={timestamp.title}>{timestamp.label}</time>

@@ -1,7 +1,9 @@
 import { useId, useState, type ReactElement, type ReactNode } from "react";
 import { Link, type View } from "../../app/router";
+import { useTip } from "../../lib/use-tip";
 import { LivePill } from "../../components/live-pill";
 import { Avatar } from "../../components/ui/avatar";
+import { CommitId } from "../../components/ui/commit-id";
 import type { NeedsYou, TaskSummary, WakeRequest } from "../../data";
 import { readStored, storeChoice } from "../../shell-size";
 import { allTasksSearch, DEFAULT_QUERY } from "../all-tasks/query";
@@ -84,6 +86,7 @@ function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSumma
           {facts.age && !live ? <span className="ln-mono ln-age">{facts.age}</span> : null}
         </span>
       </Link>
+      {facts.commit === undefined ? null : <CommitId sha={facts.commit} board={task.board} className="ln-commit" />}
     </li>
   );
 }
@@ -213,6 +216,19 @@ export function LaneSkeleton({ rows = 6 }: { rows?: number }): ReactElement {
   );
 }
 
+/** The first agents at work. A mark is short, so hover, focus and a screen reader give the full names. */
+function WorkingMarks({ names }: { names: readonly string[] }): ReactElement {
+  const list = names.join(", ");
+  return (
+    <span className="ln-marks" {...useTip()}>
+      <button type="button" className="ln-stack" aria-label={`Working: ${list}`}>
+        {names.map((name) => <Avatar key={name} name={name} named className="ln-av" />)}
+      </button>
+      <span className="name-tip" aria-hidden="true">{list}</span>
+    </span>
+  );
+}
+
 function Working({ names, more, retry }: { names: readonly string[] | null; more: boolean; retry?: () => void }): ReactElement {
   // Unknown is never "No one working": blank while the read is out, "Working unknown" with Retry once it failed.
   if (names === null) {
@@ -232,11 +248,7 @@ function Working({ names, more, retry }: { names: readonly string[] | null; more
   return (
     <span className="ln-working">
       {names.length > 0 ? (
-        <span className="ln-stack" aria-hidden="true">
-          {names.slice(0, 3).map((name) => (
-            <Avatar key={name} name={name} className="ln-av" />
-          ))}
-        </span>
+        <WorkingMarks names={names.slice(0, 3)} />
       ) : null}
       {names.length > 0 ? `${names.length}${more ? "+" : ""} working` : more ? "None working on this page" : "No one working"}
       {/* A roster kept after a failed refresh: say it may be out of date, and offer the retry. */}

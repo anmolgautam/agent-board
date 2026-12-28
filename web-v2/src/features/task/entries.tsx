@@ -1,7 +1,8 @@
 import { useClampEnd } from "../../components/clamp-end";
-import { SafeLink } from "../../components/markdown";
+import { markdownLabel, SafeLink } from "../../components/markdown";
 import { AgentName } from "../../components/ui/agent-name";
 import { BoardText } from "../../components/ui/board-text";
+import { CommitId } from "../../components/ui/commit-id";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import { WordReveal } from "../../components/word-reveal";
 import { ellipsize } from "../../lib/utils";
@@ -164,7 +165,7 @@ function Verdict({ entry, ctx }: { entry: Extract<Entry, { type: "finding" | "ve
         {pass ? "Passed" : "Findings"}
       </span>
       {event.counts !== undefined && <CountsLine counts={event.counts} />}
-      {event.sha !== undefined && <span className="task-sha" title={event.sha}>{event.sha.slice(0, 7)}</span>}
+      {event.sha !== undefined && <CommitId sha={event.sha} className="task-sha" />}
     </>
   );
   return (
@@ -174,14 +175,15 @@ function Verdict({ entry, ctx }: { entry: Extract<Entry, { type: "finding" | "ve
         {links !== undefined && (links.fix !== undefined || links.verdict !== undefined) && (
           <p className="task-links">
             {links.fix !== undefined && (
-              <a href={milestoneHref(ctx.taskId, links.fix.anchor)}>
-                Fix round {links.fix.round} <span className="task-sha">{links.fix.sha}</span>
-              </a>
+              <span>
+                <a href={milestoneHref(ctx.taskId, links.fix.anchor)}>Fix round {links.fix.round}</a> <CommitId sha={links.fix.sha} className="task-sha" />
+              </span>
             )}
             {links.verdict !== undefined && (
-              <a href={milestoneHref(ctx.taskId, links.verdict.anchor)}>
-                {links.verdict.event.verdict === "findings" ? "Findings on" : "Passed on"} <span className="task-sha">{links.verdict.event.sha}</span>
-              </a>
+              <span>
+                <a href={milestoneHref(ctx.taskId, links.verdict.anchor)} aria-label={links.verdict.event.sha === undefined ? undefined : `${links.verdict.event.verdict === "findings" ? "Findings on" : "Passed on"} ${links.verdict.event.sha.slice(0, 7)}`}>{links.verdict.event.verdict === "findings" ? "Findings on" : "Passed on"}</a>
+                {links.verdict.event.sha === undefined ? null : <> <CommitId sha={links.verdict.event.sha} className="task-sha" /></>}
+              </span>
             )}
           </p>
         )}
@@ -216,7 +218,7 @@ function Question({ entry, ctx }: { entry: Extract<Entry, { type: "question" }>;
 
 /** The first line of a parent's text, for a reply shown without it. */
 function contextOf(text: string): string {
-  const line = text.split("\n").find((part) => part.trim() !== "") ?? "";
+  const line = markdownLabel(text.split("\n").find((part) => part.trim() !== "") ?? "");
   return line.length > 140 ? ellipsize(line.slice(0, 139)) : line;
 }
 
@@ -290,7 +292,7 @@ function Reason({ text }: { text?: string }): ReactElement | null {
 }
 
 function SystemText({ event }: { event: BoardEvent }): ReactElement {
-  const sha = event.sha === undefined ? null : <span className="task-sha">{event.sha.slice(0, 7)}</span>;
+  const sha = event.sha === undefined ? null : <CommitId sha={event.sha} className="task-sha" />;
   switch (event.type) {
     case "claim": {
       if (event.namedAgents === undefined) return <>claimed it</>;

@@ -1,3 +1,4 @@
+import { markdownLabel } from "../../components/markdown";
 import { ellipsize } from "../../lib/utils";
 import type { TaskDetail } from "./api-types";
 import { isCloseWithoutMerge } from "./story-model";
@@ -82,8 +83,8 @@ function ownerDecision(detail: TaskDetail): Next | null {
   const [first, ...rest] = detail.open_decisions;
   if (first === undefined || !ownerNext(detail)) return null;
   const more = rest.length === 0 ? "" : ` and ${rest.length} more`;
-  const recommended = first.recommendation === "" ? "" : ` Recommended: ${first.recommendation}`;
-  return { lead: `Next: your answer to ${first.decision_id}${more}.`, detail: clamp(`${first.question}${recommended}`), needsOwner: true };
+  const recommended = first.recommendation === "" ? "" : ` Recommended: ${markdownLabel(first.recommendation)}`;
+  return { lead: `Next: your answer to ${first.decision_id}${more}.`, detail: clamp(`${markdownLabel(first.question)}${recommended}`), needsOwner: true };
 }
 
 function stateStep(detail: TaskDetail, facts: HistoryFacts): { lead: string; detail?: string } {

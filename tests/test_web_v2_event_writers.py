@@ -81,7 +81,8 @@ def test_store_writes_preserve_every_typed_event_payload(http_board):
         cancelled["id"]: ("task.cancel", {"reason": reason}),
     }
     pooled, pooled_events = _pool_accept_grant_and_team_events(http_board, post)
-    all_events = completed_events | cancelled_events | pooled_events
+    ended_events = _reminder_end_of_claim_move_and_doc_events(http_board, post)
+    all_events = completed_events | cancelled_events | pooled_events | ended_events
     event_schema = create_api_app().openapi()["components"]["schemas"]["EventItem"]
     typed_kinds = {
         kind for kind, model in event_schema["discriminator"]["mapping"].items()
@@ -138,4 +139,31 @@ def _pool_accept_grant_and_team_events(http_board, post):
             "commit": commit, "reason": reason, "result": "pass",
             "review_post": accepted["data"]["review_post"], "reviewer": OBSERVER,
         }),
+    }
+
+
+def _reminder_end_of_claim_move_and_doc_events(http_board, post):
+    """Write a reminder, a claim that runs out, a handover and a document sent to a reviewer."""
+    doc = post("/docs/create", BUILDER, board=CHANNEL, title="Guide", body="Draft", reason="Start")
+    asked = post("/docs/review/request", BUILDER, doc_id=doc["subject"], reviewer=REVIEWER, version="1")
+    created = post("/tasks", COORDINATOR, **http_board.task_body() | {"builder": BUILDER})
+    task = created["task_id"]
+    with closing(Store(http_board.database, clock=http_board.clock)) as store:
+        http_board.clock.advance(3600)
+        store.pickup_due()
+    claim = post("/claim", BUILDER, **http_board.claim_body(task))
+    http_board.clock.advance(3600)
+    with closing(Store(http_board.database, clock=http_board.clock)) as store:
+        store.expire_due()
+    moved = post(f"/tasks/{task}/move", COORDINATOR, team="claude", builder=REPLACEMENT, cause=created["id"],
+                 expected_team="claude", expected_state="stale", expected_claim=claim["id"])
+    with closing(Store(http_board.database, clock=http_board.clock)) as store:
+        rows = store._db.execute("SELECT id, type FROM events WHERE thread_id=?", (int(task[1:]),)).fetchall()
+    ids = {row["type"]: f"e-{row['id']}" for row in rows}
+    return {
+        asked["id"]: ("doc.review.request", {"reviewer": REVIEWER}),
+        ids["pickup.nudge"]: ("pickup.nudge", {"target": BUILDER}),
+        ids["claim.stale"]: ("state.stale", {"agent": BUILDER, "replacement_agent": None}),
+        ids["claim.lost"]: ("claim.lost", {"agent": BUILDER, "replacement_agent": None}),
+        moved["id"]: ("task.move", {"builder": REPLACEMENT}),
     }

@@ -38,20 +38,20 @@ describe("buildReplay", () => {
   it("rebuilds the rail counters as of each step, with no commit counts", () => {
     const steps = buildReplay(story(), null).steps;
     expect(steps[2]).toMatchObject({ head: null, round: 0, found: 0, fixed: 0, main: null });
-    expect(steps[3]).toMatchObject({ head: "3f9a0c1", round: 1 });
+    expect(steps[3]).toMatchObject({ head: "3f9a0c1aaaa", round: 1 });
     expect(steps[4]).toMatchObject({ found: 1, fixed: 0, outcomes: ["find"] });
-    expect(steps[5]).toMatchObject({ head: "8be21d4", round: 2, found: 1, fixed: 1 });
+    expect(steps[5]).toMatchObject({ head: "8be21d4bbbb", round: 2, found: 1, fixed: 1 });
     expect(steps[8]).toMatchObject({ round: 3, found: 2, fixed: 2, outcomes: ["find", "find", "pass"] });
-    expect(steps[11]).toMatchObject({ main: "9d1e6a0", head: "5c77e02" });
+    expect(steps[11]).toMatchObject({ main: "9d1e6a0dddd", head: "5c77e02cccc" });
     expect("commits" in steps[0]).toBe(false);
   });
 
-  it("says in one line what happened, with commits kept apart as mono segments", () => {
+  it("says in one line what happened, with commits kept apart as whole ids", () => {
     const steps = buildReplay(story(), null).steps;
     expect(steps[0].line).toEqual([{ text: "claude-lead opened the task" }]);
-    expect(steps[3].line).toEqual([{ text: "Review requested on " }, { text: "3f9a0c1", mono: true }]);
-    expect(steps[8].line).toEqual([{ text: "claude-reviewer passed " }, { text: "5c77e02", mono: true }]);
-    expect(steps[11].line).toEqual([{ text: "claude-lead merged it as " }, { text: "9d1e6a0", mono: true }]);
+    expect(steps[3].line).toEqual([{ text: "Review requested on " }, { text: "3f9a0c1", sha: "3f9a0c1aaaa" }]);
+    expect(steps[8].line).toEqual([{ text: "claude-reviewer passed " }, { text: "5c77e02", sha: "5c77e02cccc" }]);
+    expect(steps[11].line).toEqual([{ text: "claude-lead merged it as " }, { text: "9d1e6a0", sha: "9d1e6a0dddd" }]);
   });
 
   it("adds the reviewer and the findings excerpt from the review trail", () => {

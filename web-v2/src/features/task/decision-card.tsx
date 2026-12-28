@@ -2,6 +2,7 @@ import { useId, useRef, type ReactElement, type ReactNode } from "react";
 import { useClampEnd } from "../../components/clamp-end";
 import { useCopy } from "../../components/use-copy";
 import { AgentName } from "../../components/ui/agent-name";
+import { CommitId } from "../../components/ui/commit-id";
 import type { OpenDecision } from "./api-types";
 import { useClipped } from "./clip";
 import { formatClock } from "./format";
@@ -43,7 +44,7 @@ function Details({ decision, verdict, timeZone }: Pick<DecisionCardProps, "decis
           <p className="task-dec-fact">
             {verdict.result === "pass" ? <Tick className="task-icon task-pass" /> : <span className="task-dot task-dot-find" aria-hidden="true" />}
             <span>
-              {verdict.result === "pass" ? "Review passed" : "Findings"} by {verdict.author} on <span className="task-mono">{verdict.commit.slice(0, 7)}</span>
+              {verdict.result === "pass" ? "Review passed" : "Findings"} by {verdict.author} on <CommitId sha={verdict.commit} />
             </span>
             <time className="task-mono" dateTime={verdict.at}>
               {formatClock(verdict.at, timeZone)}

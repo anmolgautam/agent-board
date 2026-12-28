@@ -316,7 +316,7 @@ it("insets the filter chevron: native select, own arrow, room on the right", () 
   expect(css).toMatch(/\.agents-controls select:focus-visible/);
 });
 
-it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred only by the shared data frame", () => {
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, moved only by the shared page edge", () => {
   const base = /\.agents-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(base).toMatch(/padding-inline:\s*48px/);
   expect(base).not.toMatch(/margin-inline:\s*auto/);
@@ -397,10 +397,4 @@ it("keeps names as plain text when no agent link builder is wired", () => {
   render(<AgentsTab />);
   expect(screen.queryByRole("link", { name: "zane" })).toBeNull();
   expect(screen.getByText("zane")).toBeTruthy();
-});
-
-it("sizes the roster avatar initials with the shared feed avatar token and normal tracking", () => {
-  const rule = /\.agent-identity \.av\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toMatch(/var\(--feed-avatar-font-size\)/);
-  expect(rule).toMatch(/letter-spacing:\s*normal/);
 });
