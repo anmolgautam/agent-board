@@ -68,15 +68,24 @@ def is_used(db: sqlite3.Connection) -> bool:
     ).fetchone() is not None
 
 
-def unsettled(db: sqlite3.Connection, now: float) -> list[tuple[BindingKey, str]]:
+def unsettled(db: sqlite3.Connection, now: float) -> list[BindingKey]:
     """Return the bindings that wait on a hold or on a send whose result is not known."""
     rows = db.execute(
-        f"""SELECT d.agent,d.generation,d.state FROM wake_targets w JOIN wake_dispatch d USING(agent,generation)
+        f"""SELECT d.agent,d.generation FROM wake_targets w JOIN wake_dispatch d USING(agent,generation)
             WHERE w.method{_LOOKED_AT} AND w.state='verified' AND w.expires_at>? AND d.state IN ('deferred','uncertain')
             ORDER BY d.newest_event_id,d.agent LIMIT ?""",
         (now, READY_CAPACITY),
     )
-    return [(BindingKey(row["agent"], row["generation"]), str(row["state"])) for row in rows]
+    return [BindingKey(row["agent"], row["generation"]) for row in rows]
+
+
+def is_over(db: sqlite3.Connection, key: BindingKey) -> bool:
+    """Whether nothing waits on a hold of this binding any more. New work only queues a held binding again."""
+    if key.generation == 0:
+        # A confirmation has no dispatch row. Its reason is shown until the next request.
+        return False
+    row = _state(db, key)
+    return row is None or row["state"] not in ("queued", "deferred", "uncertain", "dispatching")
 
 
 def _state(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
@@ -209,15 +218,18 @@ def end_gone(db: sqlite3.Connection, target: Binding) -> bool:
     return ended
 
 
-def tell_coordinator(store: "Store", key: BindingKey, reason: str, now: float) -> None:
-    """Tell the coordinator once about work that a long hold keeps back. The caller holds a write transaction."""
+def tell_coordinator(store: "Store", key: BindingKey, reason: str, now: float) -> bool:
+    """Tell the coordinator once about work that a long hold keeps back, and say whether such a notice exists.
+
+    The caller holds a write transaction. False means that nobody could be told, or that no work waits.
+    """
     # The duty projection imports the wake modules.
     from .store_actions import wake_duty_ids
 
     db, target = store._db, binding(store._db, key, now)
     oldest = wake_duty_ids(db, key.agent, target.channel, after=0, limit=1) if target is not None else []
     if target is None or not oldest or (recipient := coordinator_for(store, key.agent, target.channel)) is None:
-        return
+        return False
     covering = db.execute(
         """SELECT id,coordinator_notice_id FROM wake_dispatch_attempts WHERE agent=? AND generation=? AND event_id>=?
            AND state IN ('sent','uncertain') ORDER BY coordinator_notice_id IS NULL,id LIMIT 1""",
@@ -232,13 +244,14 @@ def tell_coordinator(store: "Store", key: BindingKey, reason: str, now: float) -
            AND substr(json_extract(data,'$.text'),1,?)=? LIMIT 1""", (thread_id, oldest[0], len(start), start),
     ).fetchone() is not None
     if told:
-        return
+        return True
     event = store._write_event(
         thread_id, "post", None, state, now, {"text": f"{start}{TOLD[reason]}. Its work from e-{oldest[0]} waits."},
         {recipient}, cause=oldest[0],
     )
     if covering is not None:
         db.execute("UPDATE wake_dispatch_attempts SET coordinator_notice_id=? WHERE id=?", (int(event.id[2:]), covering["id"]))
+    return True
 
 
 def coordinator_for(store: "Store", agent: str, channel: str) -> str | None:

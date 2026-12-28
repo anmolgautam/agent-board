@@ -143,7 +143,8 @@ class _Doorbells:
 
     def _scan(self) -> list[store_wake_dispatch.BindingKey]:
         with self._store._read() as now:
-            maintenance = now >= self._next_maintenance
+            # A clock that was set back must not stop the maintenance until it has caught up.
+            maintenance = not 0 < self._next_maintenance - now <= _WAKE_MAINTENANCE_SECONDS
             notify_due = now >= self._next_codex_notice
             repair = maintenance or notify_due or store_wake_dispatch.timers_due(self._store._db, now)
         if repair:

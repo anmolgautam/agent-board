@@ -2,12 +2,15 @@
 
 import logging
 import sys
+import time
 
 import pytest
 
-from agent_board import cli_opencode, cli_pickup, store_wake_dispatch as dispatch, wake_lane
+from agent_board import cli_opencode, cli_pickup, store_wake_dispatch as dispatch, store_wake_hold as holds, wake_lane
+from agent_board.clock import FakeClock
+from agent_board.pickup_scheduler import WakeScheduler
 from agent_board.wake_opencode import OpenCode
-from chat_board import AGENT, CHAT, chat_board
+from chat_board import AGENT, CHAT, StillThread, chat_board
 import opencode_standin as standin
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="the guard exists on macOS only")
@@ -480,6 +483,157 @@ def test_a_hold_that_ends_soon_is_not_told(board):
     board.run(700)
     assert board.sends() >= 1
     assert not any("on hold" in text for text in board.told())
+
+
+def test_a_hold_that_is_looked_at_all_the_time_is_told_once(board):
+    # The person's next turn runs for a long time, so every pass looks again and finds the old outcome.
+    _change_chat(board, outcome="interrupted", time={"created": 1, "idle": 90, "busy": 100})
+    question = board.ask()
+    board.step(3)
+    board.run(570, every=30)
+    assert board.told() == []
+    board.run(120, every=30)
+    assert (board.sends(), len(board.told())) == (0, 1) and question.id in board.told()[0]
+    board.run(1800, every=30)
+    board.restart()
+    board.run(1800, every=30)
+    assert (board.sends(), len(board.told())) == (0, 1)
+
+
+def test_a_hold_that_ends_in_its_tenth_minute_is_not_told(board):
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.step(3)
+    board.run(590)
+    _change_chat(board, outcome="succeeded")
+    board.run(60)
+    assert (board.sends(), board.told()) == (1, [])
+
+
+def test_a_later_hold_has_its_own_ten_minutes_and_its_own_notice(board):
+    _change_chat(board, outcome="interrupted")
+    first = board.ask()
+    board.run(660)
+    assert len(board.told()) == 1
+    # The work is done elsewhere, so nothing looks at the chat until there is new work.
+    board.reads_pending()
+    board.answer(first)
+    board.run(300)
+    second = board.ask("later work")
+    board.run(590)
+    assert len(board.told()) == 1
+    board.run(60)
+    assert len(board.told()) == 2 and second.id in board.told()[1]
+
+
+def test_a_hold_counts_on_while_opencode_is_closed(board):
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.run(500)
+    standin.update(board.program, service="stopped")
+    board.calls_board()
+    board.run(300)
+    assert (_said(board)[2], board.told()) == ("opencode_stopped", [])
+    standin.update(board.program, service="running")
+    board.run(60)
+    assert len(board.told()) == 1
+
+
+def test_a_notice_without_a_recipient_is_tried_again(board, monkeypatch):
+    asked = []
+    monkeypatch.setattr(holds, "coordinator_for", lambda *_: asked.append(board.clock.now()))
+    _change_chat(board, outcome="interrupted", time={"created": 1, "idle": 90, "busy": 100})
+    board.ask()
+    board.run(3000, every=30)
+    # Every ten minutes, although the chat is looked at every thirty seconds.
+    assert board.told() == [] and len(asked) == 4
+    monkeypatch.undo()
+    monkeypatch.setattr(wake_lane, "Thread", StillThread)
+    board.run(1500, every=30)
+    assert len(board.told()) == 1
+
+
+def test_a_notice_without_a_recipient_is_given_up_in_the_end(board, monkeypatch):
+    asked = []
+    monkeypatch.setattr(wake_lane, "_TELL_TRIES", 3)
+    monkeypatch.setattr(holds, "coordinator_for", lambda *_: asked.append(1))
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.run(7200, every=30)
+    assert len(asked) == 3
+
+
+# The computer's clock is set back.
+
+@pytest.mark.parametrize(("case", "undo"), [
+    ("stopped", lambda b: standin.update(b.program, service="running")), ("archived", lambda b: _change_chat(b, time={"created": 1})),
+])
+def test_a_clock_set_back_does_not_prolong_a_hold(board, case, undo):
+    _HELD[case][0](board)
+    board.ask()
+    board.step(3)
+    board.clock.timestamp -= 700
+    undo(board)
+    board.run(90)
+    assert board.sends() == 1
+
+
+def test_a_clock_set_back_does_not_prolong_a_rest(board):
+    standin.update(board.program, lost_answer="{")
+    board.ask()
+    board.step(3)
+    assert board.attempts()[0]["state"] == "uncertain"
+    standin.update(board.program, lost_answer=None)
+    board.clock.timestamp -= 700
+    board.run(90)
+    assert board.attempts()[0]["state"] == "sent"
+
+
+def test_a_clock_set_back_does_not_stop_the_scheduler():
+    clock, offered = FakeClock(1000), []
+    key = dispatch.BindingKey(AGENT, 1)
+    scheduler = WakeScheduler(lambda: [key], lambda _: offered.append(1) or False, clock=clock.now)
+    assert scheduler._pool.start()
+    try:
+        for expected in (1, 2):
+            scheduler.tick()
+            until = time.monotonic() + 10
+            while len(offered) < expected or key in scheduler._ready:
+                assert time.monotonic() < until
+                time.sleep(0.01)
+            clock.timestamp -= 700
+    finally:
+        assert scheduler._pool.stop()
+
+
+# A gap that stays open.
+
+@pytest.mark.parametrize("was_busy", [False, True])
+def test_a_stop_between_the_look_and_the_send_lets_one_notice_through(board, monkeypatch, was_busy):
+    standin.update(board.program, long_turns=True)
+    if was_busy:
+        standin.start_turn(board.program, CHAT)
+    look, pressed = OpenCode.look, []
+
+    def stopped_after(host, *arguments, **options):
+        found = look(host, *arguments, **options)
+        if not pressed:
+            pressed.append(1)
+            if was_busy:
+                standin.press_stop(board.program, CHAT)
+        return found
+
+    monkeypatch.setattr(OpenCode, "look", stopped_after)
+    board.ask()
+    board.step(3)
+    # The notice starts one turn in the stopped chat, with one charge.
+    assert (board.sends(), board.charges(), board.inside()["turns"], board.inside()["busy"]) == (1, 1, 1, True)
+    # A second Stop, now in the woken turn, is seen. Nothing more comes.
+    standin.press_stop(board.program, CHAT)
+    board.ask("new work")
+    board.run(3600)
+    assert (board.sends(), board.charges(), board.inside()["turns"]) == (1, 1, 1)
+    assert _said(board)[::2] == ("held", "interrupted")
 
 
 def test_logs_name_no_chat_notice_or_text(board, caplog):

@@ -546,6 +546,49 @@ def test_a_confirmation_that_cannot_go_out_is_not_charged(desk, monkeypatch, cha
     assert view.get("unavailable_reason") == reason
 
 
+@pytest.mark.parametrize(("where", "attempt", "charges"), [("look", "failed", 0), ("send", "ambiguous", 1)])
+def test_a_confirmation_is_closed_after_a_crash_and_the_next_one_works(desk, monkeypatch, caplog, where, attempt, charges):
+    crash = [False]
+
+    def crashing(result):
+        if crash[0]:
+            crash[0] = False
+            raise RuntimeError(f"private words about {CHAT}")
+        return result
+
+    sent = Queue()
+    monkeypatch.setattr(PickupRuntime, "enqueue_handshake", _ENQUEUE)
+    monkeypatch.setattr(OpenCode, "send", lambda _self, chat, _notice, text: crashing("accepted") if where == "send" and crash[0]
+                        else sent.put(text) or "accepted")
+    _enable(desk)
+    shown = _owner(desk, agent=NAME)[1]
+    look, looks = desk.host.look, len(desk.host.looks)
+
+    def looked(chat):
+        found = look(chat)
+        # The approval looks first, and the lane after it.
+        if len(desk.host.looks) == looks + 2:
+            crash[0] = True
+            if where == "look":
+                crashing(None)
+        return found
+
+    monkeypatch.setattr(desk.host, "look", looked)
+    assert _owner(desk, agent=NAME, request=shown["request"])[1]["handshake"] == "queued"
+    until = time.monotonic() + 10
+    while (found := _sql(desk.board, "SELECT state FROM wake_attempts")) != [(attempt,)]:
+        assert time.monotonic() < until, found
+        time.sleep(0.02)
+    assert _sql(desk.board, "SELECT count(*) FROM wake_budget_charges") == [(charges,)] and sent.empty()
+    # The worker is still there: the approved chat asks again and gets its code.
+    desk.board.clock.advance(3700)
+    assert _enable(desk)[1]["handshake"] == "queued"
+    text = sent.get(timeout=10)
+    assert _confirm(desk, text.rsplit(" ", 1)[1])[1]["state"] == "verified"
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert "wake_confirmation_crashed" in logged and CHAT not in logged
+
+
 # Nothing private stays behind.
 
 def test_title_and_folder_reach_only_the_owner(desk, caplog):

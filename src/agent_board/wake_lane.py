@@ -34,6 +34,10 @@ _OUTCOMES: dict[SendResult, dispatch.Outcome] = {"accepted": "sent", "refused": 
 _CONFIRMED: dict[SendResult, DeliveryOutcome] = {"accepted": "sent", "refused": "unavailable", "unknown": "ambiguous"}
 # These can pass by themselves within seconds, so the second look comes soon.
 _MAY_PASS = frozenset({holds.UNKNOWN, "opencode_unclear"})
+# These say nothing about the chat, so a hold that was found in it goes on behind them.
+_SAYS_NOTHING = HOST_REASONS | {"opencode_unclear"}
+# A notice that finds no recipient is tried again every ten minutes for a day.
+_TELL_TRIES = 144
 _LOG = logging.getLogger(__name__)
 Ready = Callable[[sqlite3.Connection, float], bool]
 
@@ -52,10 +56,11 @@ class Hold:
 
     generation: int
     reason: str
-    since: float
     looked: float
     look_at: float
-    told: bool = False
+    # When the coordinator hears about it, for a hold that only a person or the chat can end.
+    tell_at: float | None = None
+    tries_left: int = _TELL_TRIES
     # The agent called the board after this hold began.
     used_since: bool = False
 
@@ -180,7 +185,8 @@ class ChatLane:
             self.round()
 
     def _resting(self) -> bool:
-        return self._store._clock.now() < self._rest_until
+        # The clock can be set back. A rest never lasts longer than it was meant to.
+        return 0 < self._rest_until - self._store._clock.now() <= REST_SECONDS
 
     def _has_work(self) -> bool:
         return bool(self._confirmations or self._maintenance or (self._due and (self._down or not self._resting())))
@@ -247,8 +253,10 @@ class ChatLane:
             return found[0].next == "send"
 
         self._deliver(key, ready)
-        if found and found[0].reason is not None:
-            self._remember(key, found[0].reason, soon=look.is_busy and found[0].reason == holds.INTERRUPTED)
+        if found and (reason := found[0].reason) is not None:
+            self._remember(key, reason, soon=look.is_busy and reason == holds.INTERRUPTED)
+            if reason in holds.TOLD:
+                self._tell_late(key)
         elif found:
             self._forget(key)
 
@@ -281,12 +289,17 @@ class ChatLane:
             old = self._holds.pop(key.agent, None)
             if old is not None and old.generation != key.generation:
                 old = None
-            same_kind = old is not None and (old.reason in holds.TOLD) == (reason in holds.TOLD)
             soon = soon or reason == "opencode_stopped" or (reason in _MAY_PASS and (old is None or old.reason != reason))
-            self._holds[key.agent] = Hold(
-                key.generation, reason, old.since if old is not None and same_kind else now, now,
-                now + (REST_SECONDS if soon else LOOK_AGAIN_SECONDS), told=old is not None and same_kind and old.told,
-            )
+            look_at, tell_at, tries_left = now + (REST_SECONDS if soon else LOOK_AGAIN_SECONDS), None, _TELL_TRIES
+            if old is not None and old.tell_at is not None and (reason in holds.TOLD or reason in _SAYS_NOTHING):
+                # Never later than a full wait from now, also when the clock was set back.
+                tell_at, tries_left = min(old.tell_at, now + holds.TOLD_AFTER_SECONDS), old.tries_left
+            elif reason in holds.TOLD:
+                tell_at = now + holds.TOLD_AFTER_SECONDS
+            if reason in holds.TOLD and tries_left and tell_at is not None:
+                # Only a look can confirm the hold, so there is one when the notice is due.
+                look_at = min(look_at, max(tell_at, now + REST_SECONDS))
+            self._holds[key.agent] = Hold(key.generation, reason, now, look_at, tell_at, tries_left)
             if len(self._holds) > dispatch.READY_CAPACITY:
                 self._holds.popitem(last=False)
         _LOG.info("wake_hold agent=%s generation=%d reason=%s", key.agent, key.generation, reason)
@@ -296,22 +309,35 @@ class ChatLane:
             self._holds.pop(key.agent, None)
 
     def _maintain(self) -> None:
+        with self._changed:
+            held = [dispatch.BindingKey(agent, hold.generation) for agent, hold in self._holds.items() if hold.reason != "opencode_gone"]
         with self._store._read() as now:
             waiting = holds.unsettled(self._store._db, now)
-        late: list[tuple[dispatch.BindingKey, str]] = []
+            over = [key for key in held if holds.is_over(self._store._db, key)]
+        for key in over:
+            # The work was done another way. A later hold of this chat starts anew.
+            self._forget(key)
         with self._changed:
-            for key, _ in waiting:
+            for key in waiting:
                 hold = self._holds.get(key.agent)
-                if hold is None or hold.generation != key.generation or hold.look_at <= now:
+                # A clock that was set back must not keep a chat waiting.
+                if hold is None or hold.generation != key.generation or not 0 < hold.look_at - now <= LOOK_AGAIN_SECONDS:
                     self._due[key] = True
-                elif hold.reason in holds.TOLD and not hold.told and now - hold.since >= holds.TOLD_AFTER_SECONDS:
-                    late.append((key, hold.reason))
-        for key, reason in late:
-            with self._store._write() as now:
-                holds.tell_coordinator(self._store, key, reason, now)
-            with self._changed:
-                if (hold := self._holds.get(key.agent)) is not None and hold.generation == key.generation:
-                    self._holds[key.agent] = replace(hold, told=True)
+
+    def _tell_late(self, key: dispatch.BindingKey) -> None:
+        """Tell the coordinator about a hold that a look has just confirmed, once it has lasted long enough."""
+        with self._changed:
+            hold = self._holds[key.agent]
+        now = self._store._clock.now()
+        if hold.tell_at is None or not hold.tries_left or now < hold.tell_at:
+            return
+        with self._store._write() as now:
+            is_told = holds.tell_coordinator(self._store, key, hold.reason, now)
+        left = 0 if is_told else hold.tries_left - 1
+        with self._changed:
+            current = self._holds.get(key.agent)
+            if current is not None and current.generation == key.generation:
+                self._holds[key.agent] = replace(current, tries_left=left, tell_at=now + holds.TOLD_AFTER_SECONDS)
 
     # Confirmations.
 
