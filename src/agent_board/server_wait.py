@@ -286,12 +286,14 @@ def _wake_positions(db: sqlite3.Connection, binding: drains.Binding) -> tuple[dr
 
 def _wake_rows(store: Store, agent: str, channel: str, ids: list[int], *, bound: bool) -> list[dict[str, object]]:
     helpers = store_actions.wake_parent_duties(store._db, agent, channel, ids) if bound else {}
+    own = store_actions.own_wake_duties(store._db, agent, channel, list(helpers)) if helpers else set()
     rows = []
     for number, event in zip(ids, store._events(ids), strict=True):
         row = asdict(event)
         row["delivery"] = "action"
         if number in helpers:
             row.update(helpers[number])
+            row["own_duty"] = number in own
         rows.append(row)
     return rows
 

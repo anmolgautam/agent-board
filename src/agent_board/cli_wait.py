@@ -50,6 +50,7 @@ _QUESTION = re.compile(r"Q-[1-9][0-9]{0,18}")
 _COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
 _ASSIGNMENTS = frozenset({"task.create", "task.assign", "task.move"})
 _STALE = frozenset({"state.stale", "claim.stale"})
+_RESULTS = frozenset({"question.answer", "verdict"})
 
 
 def dispatch(args: Namespace, session: _Session, output: _Output) -> int:
@@ -58,7 +59,7 @@ def dispatch(args: Namespace, session: _Session, output: _Output) -> int:
         return cli_ack.run(args, session.client, output)
     if args.command == "pending":
         page = session.client.request("GET", "/pending", mode="wake", after=args.after, limit=args.limit)
-        text, _ = render(page, directed=True, restart_for=_woken_claude_name(session.client, page))
+        text, _ = render(page, directed=True, restart_for=_woken_claude_name(session.client, page), actor=output.actor)
         lines = [text or "No pending actions."]
         if page.get("next_after"):
             lines.append(f"Continue with board pending --after {page['next_after']}")
@@ -103,7 +104,7 @@ def wait(client: Client, output: _Output, *, total: float, mode: str) -> int:
             output.show(result, _REPLACED_LINE)
             return EXIT_REPLACED
         if result.get("timeout") is not True:
-            text, _ = render(result, directed=mode == "directed", restart_for=_woken_claude_name(client, result))
+            text, _ = render(result, directed=mode == "directed", restart_for=_woken_claude_name(client, result), actor=output.actor)
             output.show(result, text)
             return 0
         # A server that ends a poll early must not cause a busy retry loop.
@@ -142,7 +143,7 @@ def whoami(session: _Session, output: _Output) -> int:
 
     agent = session.with_saved_claims()
     pending = session.client.request("GET", "/pending")
-    text, _ = render(pending, restart_for=_woken_claude_name(session.client, pending))
+    text, _ = render(pending, restart_for=_woken_claude_name(session.client, pending), actor=output.actor)
     output.show({**agent, "pending": pending.get("entries")}, f"{_identity_line(agent)}\n{text or 'no pending actions'}")
     return 0
 
@@ -173,13 +174,14 @@ def _woken_claude_name(client: Client, page: dict[str, object]) -> str | None:
 
 
 def render(
-    result: dict[str, object], *, directed: bool = False, restart_for: str | None = None,
+    result: dict[str, object], *, directed: bool = False, restart_for: str | None = None, actor: str | None = None,
 ) -> tuple[str, list[str]]:
     """Render a page and return its text and the action ids it shows.
 
     Every event line starts with its id, and each action is followed by its clear line. Each
     action entry also gains a ``clear`` field, so the JSON form carries the same command.
     ``restart_for`` names a woken Claude chat whose stale claim line asks the lead for a restart.
+    ``actor`` is the caller's name, which tells a reviewer's handoff from a builder's assignment.
     """
     from .cli import _event, _record, _records, _routed_helpers
 
@@ -195,10 +197,13 @@ def render(
             line = f"{event_id} {delivery}{line.removeprefix(event_id)}"
         lines.append(line)
         if delivery == "action":
-            event["clear"] = (
-                f"dispatch the original request to the named helper, then board ack {event_id} for your copy"
-                if directed and helpers else clear_line(event, restart_for=restart_for)
-            )
+            owing = _owing_helpers(event)
+            if owing:
+                event["clear"] = _helper_line(event, owing)
+            elif directed and helpers:
+                event["clear"] = f"dispatch the original request to the named helper, then board ack {event_id} for your copy"
+            else:
+                event["clear"] = clear_line(event, restart_for=restart_for, actor=actor)
             lines.append(f"{_event_id(event)} clear: {event['clear']}")
             actions.append(_event_id(event))
     if "roster" in result:
@@ -223,7 +228,31 @@ def _agent_name(value: object) -> str:
         raise InvalidResponse() from error
 
 
-def clear_line(event: dict[str, object], *, restart_for: str | None = None) -> str:
+def _owing_helpers(event: dict[str, object]) -> str:
+    """Name the helpers a wake page lists this event for, or nothing when the caller owes it too."""
+    duties, more = event.get("helper_duties"), event.get("helper_duties_more", 0)
+    if duties is None or event.get("own_duty") is True:
+        return ""
+    if not isinstance(duties, list) or type(more) is not int or more < 0:
+        raise InvalidResponse()
+    names = []
+    for duty in duties:
+        if not isinstance(duty, dict):
+            raise InvalidResponse()
+        names.append(_agent_name(duty.get("agent")))
+    return ", ".join(names) + (f" and {more} more" if more else "")
+
+
+def _helper_line(event: dict[str, object], helpers: str) -> str:
+    """Return a step the parent itself may run: the helper alone can answer, review or claim."""
+    event_id = _event_id(event)
+    if event.get("type") in _RESULTS:
+        return f"board ack {event_id} for your copy, after telling {helpers} if the work goes on"
+    return (f"board show {event_id}, then have {helpers} do it: only they can. "
+            "It leaves this list when it is done or the lead reassigns it")
+
+
+def clear_line(event: dict[str, object], *, restart_for: str | None = None, actor: str | None = None) -> str:
     """Return the command that clears one action, from fixed text and validated ids only.
 
     With ``restart_for`` (a validated agent name) a stale claim names the lead's restart, which keeps
@@ -254,6 +283,10 @@ def clear_line(event: dict[str, object], *, restart_for: str | None = None) -> s
             return f"act with --cause {event_id}, or {fallback}"
         case kind if task is None:
             return fallback
+        case kind if kind == "review.pool" or (
+                kind == "task.assign" and actor is not None and values.get("reviewer") == actor != values.get("builder")):
+            return (f"board read {task} for the review request e-N and its commit, "
+                    f'then board review verdict {task} --commit SHA --cause e-N pass|findings "..."')
         case kind if kind in _ASSIGNMENTS:
             return f"board task claim {task} --new-worktree --cause {event_id}, or {fallback}"
         case "verdict":

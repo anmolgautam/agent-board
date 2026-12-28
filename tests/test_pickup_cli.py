@@ -76,8 +76,8 @@ def test_command_uses_approved_route_and_keeps_json(command, args, method, path,
 
 
 @pytest.mark.parametrize(("state", "expected"), [
-    ("failed", "wake confirm failed; run board wake enable again"),
-    ("expired", "wake handshake expired; run board wake enable again"),
+    ("failed", "wake confirm failed; request wake again with board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID)"),
+    ("expired", "wake handshake expired; request wake again with board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID)"),
 ])
 def test_confirm_negative_outcomes_have_exit_one(command, state, expected):
     status, output, _ = command(["wake", "confirm", NONCE], {"agent": AGENT, "state": state})
@@ -390,9 +390,9 @@ def test_an_id_missing_from_the_inbox_that_is_still_pending_is_not_cleared(acker
                           "Fix: run board wait to receive it, then board ack e-110\n")
 
 
-def test_an_id_missing_from_the_inbox_and_not_pending_is_acked(acker):
+def test_an_id_missing_from_the_inbox_and_not_pending_is_never_called_acked(acker):
     status, output, _ = acker(["ack", "e-110"], acks=[{"acked": 0, "skipped": 1}], pending=[])
-    assert (status, output.out) == (0, "e-110 acked; not in your inbox\n")
+    assert (status, output.out) == (0, "e-110 not in your inbox; nothing to ack\n")
 
 
 def test_fifty_one_copies_of_one_id_are_refused_before_any_request(acker):

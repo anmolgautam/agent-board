@@ -17,6 +17,7 @@ from .window_files import board_entry_owner, bind_primary, boards_for, owner_key
 
 _LOG = logging.getLogger(__name__)
 _MAX_JOIN_WHO_PAGES = 3
+_REBIND_CHECK_SECONDS = 2.0
 
 
 class NoWindow(BoardError):
@@ -152,17 +153,36 @@ def recover_selector(env: Mapping[str, str], paths: Paths, name: str, kind: str 
     return found
 
 
-def rebind_window(env: Mapping[str, str], paths: Paths, old: str, new: Session) -> str | None:
-    """Move this window's entry from ``old`` to ``new`` after a resume or a reclaim replaced it.
+def _catch_up(paths: Paths, key: str, new: Session) -> None:
+    """Move this window's stale entry for the agent, once the board confirms ``new`` is the live session.
 
-    Returns None when moved or when nothing here was bound to ``old``, else a stable skip code for
-    the caller to warn with. The new session is already live, so this never raises a board error.
+    Without that check, a delayed update from an older resume would undo a newer one.
+    """
+    selector = f"{new.name}@{new.handle}"
+    current = window_files.selector_for_name(paths, key, new.name)
+    if current is None or current == selector:
+        return
+    identity = Client(paths.socket, new).request("GET", "/whoami", deadline=monotonic() + _REBIND_CHECK_SECONDS)
+    if (identity.get("name"), identity.get("handle")) != (new.name, new.handle):
+        raise InvalidResponse()
+    window_files.rebind(paths, key, current, selector)
+
+
+def rebind_window(env: Mapping[str, str], paths: Paths, old: str, new: Session) -> str | None:
+    """Move this window's entry for the agent to ``new`` after a resume or a reclaim replaced ``old``.
+
+    An entry left behind by an earlier replacement catches up too. Returns None when moved or when
+    this window has no entry for the agent, else a stable skip code for the caller to warn with.
+    The new session is already live, so this never raises a board error.
     """
     key = detect_window(env).key
     if key is None:
         return None
     try:
-        window_files.rebind(paths, key, old, f"{new.name}@{new.handle}")
+        selector = f"{new.name}@{new.handle}"
+        # A chat with a live wake gets its own session back: nothing was replaced, but an older entry may remain.
+        if old == selector or not window_files.rebind(paths, key, old, selector):
+            _catch_up(paths, key, new)
     except BoardError as error:
         code = error.code
     except (OSError, UnicodeError):

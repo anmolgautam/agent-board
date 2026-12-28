@@ -538,7 +538,7 @@ class PickupRuntime:
                 if binding["method"] == "claude_channel":
                     return _TerminalJob(binding["session_handle"], thread_id,
                                         ChannelNotice(reservation.attempt_id, nonce=reservation.nonce))
-            return HandshakeJob(thread_id, reservation.nonce, config, cwd)
+            return HandshakeJob(thread_id, reservation.nonce, config, cwd, f"{reservation.agent}@{binding['session_handle']}")
         delivery = self._begin_reminder(reservation)
         if delivery is None:
             return None

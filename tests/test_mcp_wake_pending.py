@@ -66,10 +66,29 @@ def test_only_explicit_pending_tool_requests_wake_receipt(bound_context):
     {"helper_duties": [{"agent": "claude-helper", "helper_unavailable": "true"}], "helper_duties_more": 0},
     {"helper_duties": [{"agent": "claude-helper", "helper_unavailable": True}] * 9, "helper_duties_more": 0},
     {"helper_duties": [{"agent": "claude-helper", "helper_unavailable": True}], "helper_duties_more": -1},
+    {"helper_duties": [{"agent": "claude-helper", "helper_unavailable": True}], "helper_duties_more": 0, "own_duty": "no"},
 ])
 def test_pending_rejects_out_of_contract_helper_metadata(bound_context, metadata):
     bound_context.client.helper_fields = metadata
     assert run(bound_context, "pending", **{"as": "codex-builder"})["error"] == "invalid_response"
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_pending_says_what_an_ack_does_to_a_helpers_item(bound_context, own):
+    bound_context.client.helper_fields["own_duty"] = own
+    result = run(bound_context, "pending", **{"as": "codex-builder"})
+    assert result["data"]["entries"][0]["own_duty"] is own
+    said = "ends only your copy of an answer or a verdict" in result["next"]
+    assert said and "stays until the helper finishes it or it is reassigned" in result["next"]
+    bound_context.client.helper_fields = {}
+    assert "helper" not in run(bound_context, "pending", **{"as": "codex-builder"})["next"]
+
+
+@pytest.mark.parametrize("kind", ["review.pool", "task.assign"])
+def test_pending_points_a_newly_named_reviewer_at_the_review_request(bound_context, kind):
+    bound_context.client.helper_fields = {"type": kind}
+    step = run(bound_context, "pending", **{"as": "codex-builder"})["next"]
+    assert "board_read" in step and "review.request" in step and "board_review" in step
 
 
 @pytest.mark.parametrize("args", [{"after": "bad"}, {"limit": True}, {"limit": 51}, {"mode": "wake"}])

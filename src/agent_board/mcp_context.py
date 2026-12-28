@@ -11,6 +11,7 @@ from threading import RLock
 from time import monotonic
 from typing import Protocol
 
+from . import cli_identity
 from .client import Client, InvalidResponse, Unreachable, whole_deadline
 from .paths import Paths
 from .errors import BoardError, Busy, IdentityConflict, InvalidInput
@@ -27,6 +28,7 @@ class BoardClient(Protocol):
                 *, op_key: str | None = None) -> dict[str, object]: ...
     def load(self, name: str, handle: str) -> Session: ...
     def save(self, session: Session) -> None: ...
+    def rebind(self, old: str, new: Session, codex_thread: str | None) -> None: ...
 
 
 _MCP_JOIN_SECONDS = 30
@@ -176,6 +178,15 @@ class StdioClient:
 
     def save(self, session: Session) -> None:
         self._paths.save_session(session)
+
+    def rebind(self, old: str, new: Session, codex_thread: str | None) -> None:
+        """Move the host window's saved entry to a resumed session; a skip is logged with its code.
+
+        ``codex_thread`` is the thread the Codex host reported for this call, since the server
+        process has no such marker of its own. Other hosts put theirs in the environment.
+        """
+        env = os.environ if codex_thread is None else {"CODEX_THREAD_ID": codex_thread}
+        cli_identity.rebind_window(env, self._paths, old, new)
 
     def _release(self, proof: str) -> None:
         # The call is refused either way; a row this misses is deleted by the board after an hour idle.
