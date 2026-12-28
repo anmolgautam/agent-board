@@ -23,6 +23,7 @@ from agent_board.errors import BoardError, BoardRunning
 from agent_board.paths import Paths
 from agent_board.pickup_runtime import PickupRuntime
 from agent_board.wake_codex import HandshakeJob, WakeResult
+from waits import MUST_HAPPEN
 
 
 @pytest.fixture
@@ -53,7 +54,7 @@ def _web_factory(monkeypatch, *, lifespan=None, with_streams=False):
     monkeypatch.setattr(server, "_make_web", make_web)
 
 
-def _wait_for(predicate, timeout=5):
+def _wait_for(predicate, timeout=MUST_HAPPEN):
     deadline = monotonic() + timeout
     while not predicate():
         if monotonic() >= deadline:
@@ -113,19 +114,19 @@ def test_slow_migration_outlives_cli_probe_and_unix_waits_for_web_and_worker(asg
 
     def slow_migration(*args):
         migrating.set()
-        assert release_migration.wait(10)
+        assert release_migration.wait(MUST_HAPPEN)
         return initialize(*args)
 
     @asynccontextmanager
     async def lifespan(_app):
         starting_web.set()
-        assert await asyncio.to_thread(release_web.wait, 5)
+        assert await asyncio.to_thread(release_web.wait, MUST_HAPPEN)
         yield
 
     class StartingWorker(PickupRuntime):
         def start(self):
             starting_worker.set()
-            assert release_worker.wait(5)
+            assert release_worker.wait(MUST_HAPPEN)
             return super().start()
 
     servers = []
@@ -150,7 +151,7 @@ def test_slow_migration_outlives_cli_probe_and_unix_waits_for_web_and_worker(asg
 
         monkeypatch.setattr(cli_lifecycle, "_spawn", lambda *_: Child())
         try:
-            assert migrating.wait(5)
+            assert migrating.wait(MUST_HAPPEN)
             assert not paths.socket.exists()
             with pytest.raises(BoardRunning):
                 create(paths.db, port=0)
@@ -160,7 +161,7 @@ def test_slow_migration_outlives_cli_probe_and_unix_waits_for_web_and_worker(asg
             assert not ready.is_set()
 
             release_migration.set()
-            assert starting_web.wait(5)
+            assert starting_web.wait(MUST_HAPPEN)
             assert paths.socket.is_socket()
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as queued:
                 queued.settimeout(0.1)
@@ -170,14 +171,14 @@ def test_slow_migration_outlives_cli_probe_and_unix_waits_for_web_and_worker(asg
                     queued.recv(4096)
                 assert not ready.is_set()
                 release_web.set()
-                assert starting_worker.wait(5)
+                assert starting_worker.wait(MUST_HAPPEN)
                 with ExitStack() as connections:
                     _http(connections, servers[0].port, "/health", status=503).read()
                 with pytest.raises(TimeoutError):
                     queued.recv(4096)
                 assert not ready.is_set()
                 release_worker.set()
-                assert ready.wait(5)
+                assert ready.wait(MUST_HAPPEN)
                 queued.settimeout(5)
                 with queued.makefile("rb") as reply:
                     assert reply.readline().startswith(b"HTTP/1.0 401")
@@ -194,9 +195,9 @@ def test_slow_migration_outlives_cli_probe_and_unix_waits_for_web_and_worker(asg
             release_migration.set()
             release_web.set()
             release_worker.set()
-            if servers or ready.wait(5):
+            if servers or ready.wait(MUST_HAPPEN):
                 servers[0].request_stop()
-            serving.result(timeout=8)
+            serving.result(timeout=MUST_HAPPEN)
 
 
 def test_pickup_start_failure_does_not_report_ready(asgi_paths, monkeypatch):
@@ -276,12 +277,12 @@ def test_down_replies_and_releases_four_streams_and_unix_wait_before_wake_drain(
 
         serving = executor.submit(serve)
         try:
-            assert ready.wait(5)
+            assert ready.wait(MUST_HAPPEN)
             with board.store._write() as now:
                 reservation = store_wake_delivery.prepare_handshake(board.store._db, member.name, now)
             assert reservation is not None
             assert board.pickup_runtime.enqueue_handshake(reservation)
-            assert entered.wait(5)
+            assert entered.wait(MUST_HAPPEN)
 
             def unix_wait_is_blocked():
                 with board._changed:
@@ -308,7 +309,7 @@ def test_down_replies_and_releases_four_streams_and_unix_wait_before_wake_drain(
                 assert monotonic() - started < 1
 
             # Returning from the serving context may defer the live worker's final settlement.
-            serving.result(timeout=5)
+            serving.result(timeout=MUST_HAPPEN)
             attempt = board.store._db.execute("SELECT state FROM wake_attempts WHERE stage='H'").fetchone()
             assert attempt[0] == "dispatching"
             with pytest.raises(BoardRunning):
@@ -317,9 +318,9 @@ def test_down_replies_and_releases_four_streams_and_unix_wait_before_wake_drain(
             release.set()
             if not serving.done() and ready.is_set():
                 board.request_stop()
-            serving.result(timeout=5)
+            serving.result(timeout=MUST_HAPPEN)
             if board._drain is not None:
-                board._drain.join(timeout=5)
+                board._drain.join(timeout=MUST_HAPPEN)
                 assert not board._drain.is_alive()
 
     with paths.server_lock(paths.db), ExitStack() as resources:
@@ -337,7 +338,7 @@ def test_asgi_and_unix_admission_are_independent(asgi_paths, monkeypatch):
     with server.create_server(paths.db, port=0) as board, ThreadPoolExecutor(max_workers=1) as executor:
         serving = executor.submit(board.serve_forever, poll_interval=0.01, on_ready=ready.set)
         try:
-            assert ready.wait(5)
+            assert ready.wait(MUST_HAPPEN)
             with ExitStack() as web_connections:
                 # uvicorn counts the probe's own connection toward its cap of 80.
                 for _ in range(79):
@@ -361,7 +362,7 @@ def test_asgi_and_unix_admission_are_independent(asgi_paths, monkeypatch):
                     _http(web_connections, board.port, "/health").read()
         finally:
             board.request_stop()
-            serving.result(timeout=5)
+            serving.result(timeout=MUST_HAPPEN)
 
 
 _FORCE_SIGNAL_SERVICE = """
@@ -409,7 +410,7 @@ def test_second_signal_forces_remaining_web_connections_closed(asgi_paths, tmp_p
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(child.stdout, selectors.EVENT_READ)
-                assert selector.select(timeout=5), log.read_text()
+                assert selector.select(timeout=MUST_HAPPEN), log.read_text()
                 announcement = child.stdout.readline()
                 assert announcement, log.read_text()
                 port = int(announcement)
@@ -427,7 +428,7 @@ def test_second_signal_forces_remaining_web_connections_closed(asgi_paths, tmp_p
         finally:
             if child.poll() is None:
                 child.kill()
-                child.wait(timeout=5)
+                child.wait(timeout=MUST_HAPPEN)
 
 
 def test_unix_handler_retains_store_after_listener_unlink(monkeypatch):
@@ -438,7 +439,7 @@ def test_unix_handler_retains_store_after_listener_unlink(monkeypatch):
 
     def late_handler(handler):
         handling.set()
-        assert release.wait(5)
+        assert release.wait(MUST_HAPPEN)
         assert handler.board.store._db.execute("SELECT 1").fetchone()[0] == 1
         finished.set()
 
@@ -447,12 +448,12 @@ def test_unix_handler_retains_store_after_listener_unlink(monkeypatch):
         ready = Event()
         serving = pool.submit(board.serve_forever, poll_interval=0.01, on_ready=ready.set)
         try:
-            assert ready.wait(3)
+            assert ready.wait(MUST_HAPPEN)
             with socket.socket(socket.AF_UNIX) as client:
                 client.connect(str(paths.socket))
-                assert handling.wait(3)
+                assert handling.wait(MUST_HAPPEN)
                 board.shutdown()
-                serving.result(timeout=3)
+                serving.result(timeout=MUST_HAPPEN)
                 board.server_close()
                 assert not paths.socket.exists()
                 with pytest.raises(BoardRunning), paths.server_lock(paths.db):
@@ -460,8 +461,8 @@ def test_unix_handler_retains_store_after_listener_unlink(monkeypatch):
         finally:
             release.set()
             board.shutdown()
-        assert finished.wait(3)
-        board._drain.join(timeout=3)
+        assert finished.wait(MUST_HAPPEN)
+        board._drain.join(timeout=MUST_HAPPEN)
         assert not board._drain.is_alive()
     with paths.server_lock(paths.db):
         pass
@@ -475,7 +476,7 @@ def test_idle_tcp_bound_preserves_unix_service(asgi_paths, monkeypatch):
         ready = Event()
         serving = pool.submit(board.serve_forever, poll_interval=0.01, on_ready=ready.set)
         try:
-            assert ready.wait(3)
+            assert ready.wait(MUST_HAPPEN)
             with ExitStack() as connections:
                 address = ("127.0.0.1", board.port)
                 for _ in range(8):
@@ -490,7 +491,7 @@ def test_idle_tcp_bound_preserves_unix_service(asgi_paths, monkeypatch):
                     Client(asgi_paths.socket).request("GET", "/whoami")
         finally:
             board.request_stop()
-            serving.result(timeout=5)
+            serving.result(timeout=MUST_HAPPEN)
 
 
 def test_worker_exit_after_readiness_is_distinct(asgi_paths):
@@ -519,18 +520,18 @@ def test_sigterm_cleans_listener(adapter):
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(child.stdout, selectors.EVENT_READ)
-                assert selector.select(timeout=5)
+                assert selector.select(timeout=MUST_HAPPEN)
                 assert child.stdout.readline() == b"ready\n"
             assert paths.socket.exists()
             child.send_signal(signal.SIGTERM)
-            assert child.wait(timeout=5) == 0
+            assert child.wait(timeout=MUST_HAPPEN) == 0
             assert not paths.socket.exists()
             with paths.server_lock(paths.db):
                 pass
         finally:
             if child.poll() is None:
                 child.kill()
-                child.wait(timeout=5)
+                child.wait(timeout=MUST_HAPPEN)
 
 
 def test_default_listener_uses_asgi_adapter():
@@ -551,7 +552,7 @@ def test_slow_page_returns_busy_and_keeps_store_until_worker_finishes(monkeypatc
     with server.create_server(paths.db, port=0) as board, ThreadPoolExecutor(max_workers=1) as pool:
         def slow_page():
             started.set()
-            assert release.wait(5)
+            assert release.wait(MUST_HAPPEN)
             assert board.store._db.execute("SELECT 1").fetchone()[0] == 1
             finished.set()
             return "late"
@@ -560,23 +561,23 @@ def test_slow_page_returns_busy_and_keeps_store_until_worker_finishes(monkeypatc
         ready = Event()
         serving = pool.submit(board.serve_forever, poll_interval=0.01, on_ready=ready.set)
         try:
-            assert ready.wait(3)
+            assert ready.wait(MUST_HAPPEN)
             with ExitStack() as stack:
                 response = _http(stack, board.port, "/login-required", status=503)
                 assert response.getheader("Retry-After") == "2"
                 assert response.read() == b'{"error":{"code":"busy","message":"Try again shortly."}}'
             assert started.is_set()
             board.request_stop()
-            serving.result(timeout=3)
+            serving.result(timeout=MUST_HAPPEN)
             assert not paths.socket.exists()
             with pytest.raises(BoardRunning), paths.server_lock(paths.db):
                 pass
         finally:
             release.set()
             board.request_stop()
-            serving.result(timeout=5)
+            serving.result(timeout=MUST_HAPPEN)
             if board._drain is not None:
-                board._drain.join(timeout=3)
+                board._drain.join(timeout=MUST_HAPPEN)
         assert finished.is_set()
     with paths.server_lock(paths.db):
         pass
@@ -598,7 +599,7 @@ def test_default_listener_enforces_policy_before_legacy_routes(monkeypatch):
         ready = Event()
         serving = pool.submit(board.serve_forever, poll_interval=0.01, on_ready=ready.set)
         try:
-            assert ready.wait(3)
+            assert ready.wait(MUST_HAPPEN)
             client = HTTPConnection("127.0.0.1", board.port, timeout=2)
             try:
                 client.request("GET", "/login-required", headers={"Origin": "null"})
@@ -610,7 +611,7 @@ def test_default_listener_enforces_policy_before_legacy_routes(monkeypatch):
                 client.close()
         finally:
             board.request_stop()
-            serving.result(timeout=5)
+            serving.result(timeout=MUST_HAPPEN)
 
 
 def test_stdlib_fixture_uses_the_shared_owner_renderer(monkeypatch):
@@ -626,9 +627,9 @@ def test_stdlib_fixture_uses_the_shared_owner_renderer(monkeypatch):
         ready = Event()
         serving = pool.submit(board.serve_forever, poll_interval=0.01, on_ready=ready.set)
         try:
-            assert ready.wait(3)
+            assert ready.wait(MUST_HAPPEN)
             with ExitStack() as stack:
                 assert _http(stack, board.port, "/login-required").read() == b"shared page"
         finally:
             board.request_stop()
-            serving.result(timeout=5)
+            serving.result(timeout=MUST_HAPPEN)

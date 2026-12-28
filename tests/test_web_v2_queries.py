@@ -16,6 +16,7 @@ from agent_board.web_api.boards import _pending_page
 from agent_board.web_api.errors import ApiError
 from agent_board.web_api.reader import ReadPool
 from agent_board.web_api.tasks import read_tasks
+from waits import MUST_HAPPEN
 
 
 @pytest.fixture
@@ -111,13 +112,13 @@ def test_queue_limit_and_timeout(pool, monkeypatch):
 
     def blocked(i):
         events[i].set()
-        assert release.wait(2)
+        assert release.wait(MUST_HAPPEN)
 
     async def exercise():
         active = [asyncio.create_task(pool.run(lambda db, i=i: blocked(i))) for i in range(4)]
         try:
             for event in events:
-                assert await asyncio.to_thread(event.wait, 1)
+                assert await asyncio.to_thread(event.wait, MUST_HAPPEN)
             queued = [asyncio.create_task(pool.run(lambda db: ran.append(1))) for _ in range(8)]
             await asyncio.sleep(0)
             with pytest.raises(ApiError) as busy:
@@ -149,7 +150,7 @@ def test_deadline_interrupts_sql(pool, monkeypatch):
     with pytest.raises(ApiError) as busy:
         asyncio.run(pool.run(read))
     assert busy.value.code == "busy"
-    assert interrupted.wait(1)
+    assert interrupted.wait(MUST_HAPPEN)
 
 
 def test_cancelled_job_retains_its_connection_through_cleanup(pool):
@@ -157,14 +158,14 @@ def test_cancelled_job_retains_its_connection_through_cleanup(pool):
 
     def read(db):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(MUST_HAPPEN)
         assert db.in_transaction
         done.set()
 
     async def exercise():
         job = asyncio.create_task(pool.run(read))
         try:
-            assert await asyncio.to_thread(entered.wait, 1)
+            assert await asyncio.to_thread(entered.wait, MUST_HAPPEN)
             job.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await job

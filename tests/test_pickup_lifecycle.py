@@ -8,6 +8,7 @@ import pytest
 from agent_board import server, store_wake
 from agent_board.errors import BoardError, BoardRunning
 from agent_board.paths import Paths
+from waits import MUST_HAPPEN
 
 
 class Runtime:
@@ -30,7 +31,7 @@ class Runtime:
 
     def wait_closed(self):
         self.waiting.set()
-        if not self.release.wait(10):
+        if not self.release.wait(MUST_HAPPEN):
             raise RuntimeError("test synchronization expired")
 
 
@@ -52,7 +53,7 @@ def test_runtime_lifetime_keeps_store_locked_until_callbacks_drain(tmp_path, mon
     thread = Thread(target=board.serve_forever, kwargs={"poll_interval": 0.01, "on_ready": ready.set})
     thread.start()
     try:
-        assert ready.wait(5)
+        assert ready.wait(MUST_HAPPEN)
         assert runtime.starts == 1
     finally:
         if ready.is_set():
@@ -64,7 +65,7 @@ def test_runtime_lifetime_keeps_store_locked_until_callbacks_drain(tmp_path, mon
     assert runtime.stops == 1
     if slow:
         try:
-            assert runtime.waiting.wait(5)
+            assert runtime.waiting.wait(MUST_HAPPEN)
             assert board.store._db.execute("SELECT 1").fetchone()[0] == 1
             with pytest.raises(BoardRunning), paths.server_lock(path):
                 pass

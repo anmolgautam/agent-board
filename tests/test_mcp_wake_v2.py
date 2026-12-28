@@ -16,6 +16,7 @@ from agent_board.store_common import MAX_PAGE_SIZE, MAX_QUESTION_BYTES
 from agent_board.store_identity import Session
 from agent_board.window import WindowInfo
 from test_mcp_tools import Fake, run
+from waits import MUST_HAPPEN
 
 ACTOR = "codex-builder"
 PEER = "codex-peer"
@@ -285,7 +286,7 @@ def test_stdio_pins_in_receive_order_even_when_worker_order_differs(trusted, mon
 
     def delayed_first(request, ctx):
         if request.id == 1:
-            assert second_finished.wait(timeout=3)
+            assert second_finished.wait(timeout=MUST_HAPPEN)
         try:
             return dispatch(request, ctx)
         finally:

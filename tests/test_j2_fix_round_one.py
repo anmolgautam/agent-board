@@ -16,6 +16,7 @@ from helpers_server import http_board
 from test_j2_cli import command, create_task
 from test_j2_store import REVIEW_COMMIT, building, collab, create, decision, refused
 from test_join_cli import invoke, join, join_as
+from waits import MUST_HAPPEN
 
 
 @pytest.mark.parametrize("action", ["post", "ask-text", "ask-target", "answer-text", "answer-id",
@@ -232,7 +233,7 @@ def test_self_close_notifies_target(collab, alias):
 
 def _race_worker(path, method, args, kwargs, barrier, outcomes):
     with closing(Store(path, clock=FakeClock(100))) as store:
-        barrier.wait(timeout=15)
+        barrier.wait(timeout=MUST_HAPPEN)
         try:
             result = getattr(store, method)(*args, **kwargs)
         except BoardError as error:

@@ -7,6 +7,7 @@ from conftest import BUILDER, REVIEWER
 from helpers_server import http_board  # noqa: F401
 from test_cli import cli  # noqa: F401
 from test_wake_join_claude import _reviewer_task, _seed, board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 def test_reclaim_cli_keeps_dirty_work_and_returns_usable_selector(cli, http_board):
@@ -210,11 +211,11 @@ def test_open_wait_remains_active_after_durable_seen_time_ages(http_board, monke
     monkeypatch.setattr(BoardService, "record_seen", signal)
     pending = http_board.background_wait(BUILDER, timeout=10)
     try:
-        assert registered.wait(3)
+        assert registered.wait(MUST_HAPPEN)
         http_board.clock.advance(200)
         body = _recover_body(http_board)
         reply = http_board.call("POST", "/join", as_agent=BUILDER, body=body)
         assert (reply.status, reply.data) == (409, {"error": "identity_conflict", "reason": "active_elsewhere"})
     finally:
         http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": f"@{BUILDER} finish"})
-        assert isinstance(pending.get(timeout=3), dict)
+        assert isinstance(pending.get(timeout=MUST_HAPPEN), dict)

@@ -11,6 +11,7 @@ from helpers_server import CHANNEL, http_board
 from test_join_cli import invoke
 from test_j2_cli import command
 from test_store_migrate import seed_v4
+from waits import MUST_HAPPEN
 
 
 def room(store, channel=CHANNEL):
@@ -307,7 +308,7 @@ def test_room_url_dispatches_only_its_typed_subject(http_board, monkeypatch):
 
 def _join_worker(path, gate, name):
     with closing(Store(path)) as s:
-        gate.wait(timeout=15)
+        gate.wait(timeout=MUST_HAPPEN)
         s.join(name, "codex", channels=[CHANNEL])
 
 

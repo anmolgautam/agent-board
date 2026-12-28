@@ -16,6 +16,7 @@ from agent_board.web_api.context import ApiState
 from conftest import BUILDER
 from helpers_server import http_board
 from test_attachment_types import _gif, _jpeg, _pdf, _png, _vp8l, _webp
+from waits import MUST_HAPPEN
 
 _CSP = "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 _MARKDOWN = b"# Attachment fixture\n\nA normal Markdown document.\n"
@@ -201,8 +202,8 @@ def test_owner_download_lane_refuses_fifth_request_without_holding_page_reads(ht
     original = attachments._read_file
 
     def hold(*args):
-        entered.wait(4)
-        if not release.wait(4):
+        entered.wait(MUST_HAPPEN)
+        if not release.wait(MUST_HAPPEN):
             raise TimeoutError
         return original(*args)
 
@@ -212,13 +213,13 @@ def test_owner_download_lane_refuses_fifth_request_without_holding_page_reads(ht
     with ThreadPoolExecutor(max_workers=4) as workers:
         pending = [workers.submit(_request, http_board, path, owner) for _ in range(4)]
         try:
-            entered.wait(4)
+            entered.wait(MUST_HAPPEN)
             busy = http_board.call("GET", path, headers=owner)
             assert busy.status == 503 and busy.data["error"]["code"] == "busy"
             assert http_board.ok("GET", "/api/v1/session", headers=owner)["authenticated"]
         finally:
             release.set()
-        assert all(item.result(5)[2] == _MARKDOWN for item in pending)
+        assert all(item.result(MUST_HAPPEN)[2] == _MARKDOWN for item in pending)
 
 
 def test_pre_response_deadline_refuses_without_starting_a_byte_response(http_board, attached, monkeypatch):
@@ -227,7 +228,7 @@ def test_pre_response_deadline_refuses_without_starting_a_byte_response(http_boa
     original = attachments._read_file
 
     def hold(*args):
-        if not release.wait(4):
+        if not release.wait(MUST_HAPPEN):
             raise TimeoutError
         return original(*args)
 

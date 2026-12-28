@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from agent_board import cli, cli_identity, window, window_files as files
+from agent_board import cli, cli_identity, reachability, window, window_files as files
 from agent_board.client import Unreachable
 from agent_board.errors import Busy, IdentityConflict, InvalidInput
 from agent_board.paths import Paths, Session
@@ -65,7 +65,10 @@ def run(monkeypatch, capsys, *args):
     output = capsys.readouterr()
     for sentinel in (_RAW_ID, _SECRET):
         assert sentinel not in output.out + output.err
-    return status, output.out.strip(), output.err.strip()
+    err = output.err
+    for kind in ("claude", "codex"):  # Every join ends with this; test_join_reachability.py checks it.
+        err = err.replace(reachability.note(kind, ""), "")
+    return status, output.out.strip(), err.strip()
 
 
 def assert_binding_warning(stderr, caplog, code):

@@ -14,6 +14,7 @@ from agent_board import store_migrate, store_repo, store_schema
 from agent_board.errors import MigrationFailed
 from agent_board.store import Store
 from conftest import init_committed_git
+from waits import MUST_HAPPEN
 
 
 _V14 = (*store_schema.SCHEMA_V13, *store_schema.PROVENANCE_COLUMNS, *store_schema.V14_TABLES)
@@ -166,7 +167,7 @@ def test_concurrent_activation_has_one_winner(tmp_path: Path) -> None:
     def activate() -> int:
         with closing(sqlite3.connect(path, timeout=5)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")
-            starting.wait(timeout=5)
+            starting.wait(timeout=MUST_HAPPEN)
             db.execute("BEGIN IMMEDIATE")
             return _activate(db)
 

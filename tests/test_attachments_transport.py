@@ -14,6 +14,7 @@ from conftest import BUILDER, COORDINATOR, REVIEWER
 from helpers_server import http_board
 from test_attachment_types import _png
 from test_store_rooms import room
+from waits import MUST_HAPPEN
 
 
 _MEDIA_TYPE = "application/vnd.agent-board.attachments.v1"
@@ -146,7 +147,7 @@ def test_transfer_leaves_the_only_short_slot_free(transfer, request, monkeypatch
         @contextmanager
         def slow_stage(store, files):
             entered.set()
-            assert release.wait(4)
+            assert release.wait(MUST_HAPPEN)
             with original_stage(store, files) as result:
                 yield result
 
@@ -158,7 +159,7 @@ def test_transfer_leaves_the_only_short_slot_free(transfer, request, monkeypatch
         original_verify = BlobFiles.verify
         def slow_verify(blobs, stream, digest):
             entered.set()
-            assert release.wait(4)
+            assert release.wait(MUST_HAPPEN)
             return original_verify(blobs, stream, digest)
 
         monkeypatch.setattr(BlobFiles, "verify", slow_verify)
@@ -172,7 +173,7 @@ def test_transfer_leaves_the_only_short_slot_free(transfer, request, monkeypatch
     with ThreadPoolExecutor(max_workers=1) as executor:
         transfer_result = executor.submit(perform)
         try:
-            assert entered.wait(3)
+            assert entered.wait(MUST_HAPPEN)
             short = board.call("GET", "/whoami", as_agent=COORDINATOR)
         finally:
             release.set()
@@ -258,7 +259,7 @@ def test_cancelled_transfer_releases_permit(http_board, monkeypatch, transfer):
 
         def read_files(stream, entries):
             entered.set()
-            assert finish.wait(3)
+            assert finish.wait(MUST_HAPPEN)
             return original_read(stream, entries)
 
         monkeypatch.setattr(attachment_envelope, "read_files", read_files)
@@ -267,7 +268,7 @@ def test_cancelled_transfer_releases_permit(http_board, monkeypatch, transfer):
 
         def verify(blobs, stream, digest):
             entered.set()
-            assert finish.wait(3)
+            assert finish.wait(MUST_HAPPEN)
             return original_verify(blobs, stream, digest)
 
         monkeypatch.setattr(BlobFiles, "verify", verify)
@@ -281,7 +282,7 @@ def test_cancelled_transfer_releases_permit(http_board, monkeypatch, transfer):
                 conn.request("POST", f"/tasks/{task}/post", body=bundle[:-len(png)], headers=headers)
             else:
                 conn.request("GET", f"/attachments/{attachment}", headers=headers)
-            assert entered.wait(3)
+            assert entered.wait(MUST_HAPPEN)
     finally:
         finish.set()
 
@@ -362,7 +363,7 @@ def test_completed_download_updates_presence(http_board, monkeypatch):
     with closing(UnixConnection(Paths().socket, timeout=4)) as conn:
         conn.request("GET", f"/attachments/{attachment}", headers={"Authorization": "Bearer " + http_board.tokens[REVIEWER]})
         assert conn.getresponse().read() == png
-    assert flushed.wait(3)
+    assert flushed.wait(MUST_HAPPEN)
 
 
 def test_revoked_attachment_access_returns_the_usual_missing_file_reply(http_board, monkeypatch):

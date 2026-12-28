@@ -6,6 +6,7 @@ import json
 from urllib.parse import urlencode, urlsplit
 
 from helpers_server import CHANNEL, http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 @contextmanager
@@ -217,7 +218,7 @@ def test_restart_wakes_idle_stream_and_rejects_previous_bootstrap(tmp_path):
             worker = Thread(target=service.serve_forever, kwargs={"on_ready": ready.set})
             worker.start()
             try:
-                assert ready.wait(3)
+                assert ready.wait(MUST_HAPPEN)
                 board = BoardHTTP(service.origin, {"owner": owner}, clock, tmp_path, db, tmp_path)
                 headers = board.owner_headers()
                 fresh = bootstrap(board, headers)
@@ -232,5 +233,5 @@ def test_restart_wakes_idle_stream_and_rejects_previous_bootstrap(tmp_path):
                 prior = fresh
             finally:
                 service.request_stop()
-                worker.join(3)
+                worker.join(MUST_HAPPEN)
                 assert not worker.is_alive()

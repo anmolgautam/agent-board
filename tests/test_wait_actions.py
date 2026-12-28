@@ -2,6 +2,7 @@
 
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
 from test_store_rooms import room
+from waits import MUST_HAPPEN
 
 CHANNEL = "#ctx-fix"
 REVIEW_COMMIT = "a" * 40
@@ -353,7 +354,7 @@ def test_two_connections_ack_one_delivery_once_and_both_return_the_action(board)
     barrier = Barrier(2)
 
     def read(store):
-        barrier.wait(timeout=5)
+        barrier.wait(timeout=MUST_HAPPEN)
         return page(store, REVIEWER)
 
     with closing(Store(board.path, clock=board.clock)) as other, ThreadPoolExecutor(2) as pool:
@@ -374,10 +375,10 @@ def _race(board, agent, write):
     def trace(query):
         if "visible AS MATERIALIZED" in query and not inside.is_set():
             inside.set()
-            attempted.wait(5)
+            attempted.wait(MUST_HAPPEN)
 
     def race(other):
-        assert inside.wait(5)
+        assert inside.wait(MUST_HAPPEN)
         other._db.set_trace_callback(lambda q: attempted.set() if q == "BEGIN IMMEDIATE" else None)
         return write(other)
 

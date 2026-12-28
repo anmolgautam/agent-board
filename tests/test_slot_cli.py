@@ -20,6 +20,7 @@ from agent_board.client import Client
 from agent_board.clock import FakeClock
 from conftest import BUILDER, COORDINATOR, OWNER, REVIEWER
 from helpers_server import Response, http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 class HttpBoard(Protocol):
@@ -208,7 +209,7 @@ signal.pause()
             with selectors.DefaultSelector() as ready:
                 assert parent.stdout is not None
                 ready.register(parent.stdout, selectors.EVENT_READ)
-                assert ready.select(8)
+                assert ready.select(MUST_HAPPEN)
                 child_pid = int(parent.stdout.readline())
             os.kill(parent.pid, getattr(signal, sent))
             assert parent.wait(timeout=8) == observed
@@ -317,7 +318,7 @@ signal.pause()
             with selectors.DefaultSelector() as ready:
                 assert wrapper.stdout is not None
                 ready.register(wrapper.stdout, selectors.EVENT_READ)
-                assert ready.select(5)
+                assert ready.select(MUST_HAPPEN)
                 pid, pgid = map(int, wrapper.stdout.readline().split())
                 assert pgid != os.getpgrp()
                 (os.killpg if whole_group else os.kill)(wrapper.pid, signal.SIGKILL)

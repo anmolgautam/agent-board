@@ -12,6 +12,7 @@ import pytest
 from agent_board import window_files as files
 from agent_board.errors import BoardError, Busy, IdentityConflict, InvalidInput, NotAllowed
 from agent_board.paths import LocalFiles, Paths
+from waits import MUST_HAPPEN
 
 KEY = "a" * 32
 OTHER = "b" * 32
@@ -222,7 +223,7 @@ def _writer(root, start, queue, key, board, selector, adopting):
 
     os.environ["BOARD_STATE"] = root
     os.environ["BOARD_HOME"] = root + "-home"
-    start.wait(20)
+    start.wait(MUST_HAPPEN)
     publish = window_files.adopt_handoff if adopting else window_files.bind_primary
     try:
         publish(Paths(), key, board, selector)
@@ -241,7 +242,7 @@ def _race(paths, rows, *, adopting=False):
             worker = context.Process(target=_writer, args=(str(paths.state), start, queue, key, board, selector, adopting))
             worker.start()
             workers.append(worker)
-        start.wait(20)
+        start.wait(MUST_HAPPEN)
         deadline = monotonic() + 30
         results = [queue.get(timeout=max(0, deadline - monotonic())) for _ in rows]
         for worker in workers:
@@ -494,7 +495,7 @@ def test_marker_and_helper_binding_publications_cannot_both_win(paths, monkeypat
     def pause_marker(source, dest, **kwargs):
         if Path(dest) == marker(paths):
             started.set()
-            if not resume.wait(5):
+            if not resume.wait(MUST_HAPPEN):
                 raise TimeoutError
         return link(source, dest, **kwargs)
 
@@ -502,7 +503,7 @@ def test_marker_and_helper_binding_publications_cannot_both_win(paths, monkeypat
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(files.mark_handoff, paths, "board", HELPER)
         try:
-            assert started.wait(5)
+            assert started.wait(MUST_HAPPEN)
             with pytest.raises(IdentityConflict):
                 files.bind_helper(paths, KEY, HELPER)
         finally:

@@ -11,6 +11,7 @@ from agent_board.store_repo import head
 from helpers_server import CHANNEL
 from conftest import OWNER, REVIEWER, add_worktree, init_committed_git
 from test_cli import BOARD, CLI, _env
+from waits import MUST_HAPPEN
 
 BUILDER, COORDINATOR, REPLACEMENT = "codex-builder", "claude-lead", "codex-builder-next"
 
@@ -18,7 +19,7 @@ BUILDER, COORDINATOR, REPLACEMENT = "codex-builder", "claude-lead", "codex-build
 def _stdout_ready(process):
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
-        return bool(selector.select(timeout=5))
+        return bool(selector.select(timeout=MUST_HAPPEN))
 
 
 @contextmanager

@@ -17,6 +17,7 @@ from agent_board.errors import SessionReplaced
 from agent_board.paths import Paths
 from agent_board.server import create_server
 from conftest import COORDINATOR
+from waits import MUST_HAPPEN
 
 
 @contextmanager
@@ -26,7 +27,7 @@ def running(db):
         thread = Thread(target=service.serve_forever, kwargs={"poll_interval": 0.01, "on_ready": ready.set})
         thread.start()
         try:
-            assert ready.wait(5)
+            assert ready.wait(MUST_HAPPEN)
             yield service
         finally:
             service.shutdown()
@@ -37,7 +38,7 @@ def running(db):
 def read_event(proc):
     with selectors.DefaultSelector() as ready:
         ready.register(proc.stdout, selectors.EVENT_READ)
-        assert ready.select(8), "no flushed stream event"
+        assert ready.select(MUST_HAPPEN), "no flushed stream event"
     line = proc.stdout.readline()
     assert line, "stream exited before the next event"
     return json.loads(line)
@@ -99,7 +100,7 @@ def test_cli_survives_truncated_page_and_server_restart(stream_store, monkeypatc
                 cut.set()
                 second = post("second")
                 server.notify_waiters()
-                assert truncated.wait(timeout=5)
+                assert truncated.wait(timeout=MUST_HAPPEN)
             third = post("during downtime")
             cut.clear()
             with running(db):

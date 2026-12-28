@@ -5,6 +5,7 @@ import threading
 from threading import Event, get_ident
 
 from agent_board.pickup_worker import PickupWorker
+from waits import MUST_HAPPEN
 
 
 def test_one_worker_handles_at_most_eight_waiting_jobs_and_reports_overflow():
@@ -19,7 +20,7 @@ def test_one_worker_handles_at_most_eight_waiting_jobs_and_reports_overflow():
         seen.append((job, get_ident()))
         if job == 0:
             entered.set()
-            assert release.wait(5)
+            assert release.wait(MUST_HAPPEN)
         if job == 8:
             drained.set()
 
@@ -28,13 +29,13 @@ def test_one_worker_handles_at_most_eight_waiting_jobs_and_reports_overflow():
         worker.start()
         worker.start()
         assert worker.submit(0)
-        assert entered.wait(5)
+        assert entered.wait(MUST_HAPPEN)
         assert all(worker.submit(job) for job in range(1, 9))
         assert not worker.submit(9)
         assert overflows == [9]
         assert [job for job, _ in seen] == [0]
         release.set()
-        assert drained.wait(5)
+        assert drained.wait(MUST_HAPPEN)
         assert [job for job, _ in seen] == list(range(9))
         assert len({thread for _, thread in seen}) == 1
         assert not cancelled
@@ -57,13 +58,13 @@ def test_stop_bounds_join_and_cancels_pending_jobs_without_dispatch(monkeypatch)
     def dispatch(job):
         dispatched.append(job)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(MUST_HAPPEN)
 
     worker = PickupWorker(dispatch, cancelled.append, overflows.append)
     try:
         worker.start()
         assert worker.submit("active")
-        assert entered.wait(5)
+        assert entered.wait(MUST_HAPPEN)
         assert worker.submit("first pending")
         assert worker.submit("second pending")
         with monkeypatch.context() as patch:
@@ -115,7 +116,7 @@ def test_dispatch_error_is_logged_without_detail_and_never_retried(caplog):
             worker.start()
             assert worker.submit("first")
             assert worker.submit("second")
-            assert complete.wait(5)
+            assert complete.wait(MUST_HAPPEN)
         finally:
             assert worker.stop()
     assert attempted == ["first", "second"]
@@ -136,7 +137,7 @@ def test_worker_closes_intake_if_a_base_exception_ends_its_thread(monkeypatch):
 
     def dispatch(_job):
         entered.set()
-        assert release.wait(5)
+        assert release.wait(MUST_HAPPEN)
         raise AbortWorker()
 
     def thread_failed(args):
@@ -148,10 +149,10 @@ def test_worker_closes_intake_if_a_base_exception_ends_its_thread(monkeypatch):
     try:
         worker.start()
         assert worker.submit("active")
-        assert entered.wait(5)
+        assert entered.wait(MUST_HAPPEN)
         assert worker.submit("pending")
         release.set()
-        assert aborted.wait(5)
+        assert aborted.wait(MUST_HAPPEN)
         assert not worker.submit("after exit")
         assert worker.stop()
         assert cancelled == ["after exit", "pending"]
@@ -166,7 +167,7 @@ def test_cancel_and_overflow_failures_log_only_their_own_codes(caplog):
 
     def dispatch(_job):
         entered.set()
-        assert release.wait(5)
+        assert release.wait(MUST_HAPPEN)
 
     def fail(_job):
         raise RuntimeError("synthetic callback detail")
@@ -177,7 +178,7 @@ def test_cancel_and_overflow_failures_log_only_their_own_codes(caplog):
         try:
             worker.start()
             assert worker.submit("active")
-            assert entered.wait(5)
+            assert entered.wait(MUST_HAPPEN)
             assert all(worker.submit(job) for job in range(8))
             assert not worker.submit("overflow")
         finally:
@@ -200,7 +201,7 @@ def test_stop_from_dispatch_does_not_join_the_current_thread():
     try:
         worker.start()
         assert worker.submit("active")
-        assert complete.wait(5)
+        assert complete.wait(MUST_HAPPEN)
     finally:
         assert worker.stop()
     assert result == [False]

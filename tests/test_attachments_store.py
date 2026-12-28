@@ -8,6 +8,7 @@ import pytest
 
 from agent_board import attachment_files
 from agent_board.errors import BoardError
+from waits import MUST_HAPPEN
 
 
 def test_file_custody_publishes_immutable_bytes_and_reuses_digest(tmp_path):
@@ -334,7 +335,7 @@ def test_concurrent_writers_cannot_both_spend_the_last_quota(board):
         with closing(Store(board.path)) as store:
             store.attachment_quota_bytes = 7
             with store.blobs.stage(b"example") as file:
-                ready.wait(timeout=5)
+                ready.wait(timeout=MUST_HAPPEN)
                 try:
                     store.post(BUILDER, task, f"post {index}", attachments=[Prepared("a.txt", "text/plain", file)])
                 except AttachmentQuotaExceeded:

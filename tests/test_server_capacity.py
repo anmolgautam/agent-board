@@ -10,6 +10,7 @@ from agent_board import client, server
 from agent_board.cli_errors import fix_line
 from agent_board.errors import Busy
 from helpers_server import http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 def test_listener_backlog_absorbs_a_hundred_normal_joins():
@@ -181,6 +182,6 @@ def test_short_burst_waits_for_next_released_request_slot(request, monkeypatch):
     with ThreadPoolExecutor(max_workers=1) as executor:
         with pool:
             response = executor.submit(board.call, "GET", "/whoami", as_agent=BUILDER)
-            assert at_capacity.wait(2)
+            assert at_capacity.wait(MUST_HAPPEN)
         reply = response.result(timeout=3)
     assert reply.status == 200
