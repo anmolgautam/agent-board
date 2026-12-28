@@ -308,7 +308,7 @@ describe("paging", () => {
     expect(gaps(seen)).toEqual([]);
     expect(ids()).toContain("T30");
     expect(await settled(server)).toBe(0);
-  }, 20_000);
+  });
 
   it("re-reads the older pages when the newest head says a task left, then stops reading", async () => {
     const { server } = mount(readyBoard(100), "group=ready&sort=id");
@@ -329,7 +329,7 @@ describe("paging", () => {
     expect(gaps(seen)).toEqual([]);
     expect(ids()).not.toContain("T30");
     expect(await settled(server)).toBe(0);
-  }, 20_000);
+  });
 
   it("shows a change on a deep page soon after the head answers, reading the pages back to back", async () => {
     const { server } = mount(readyBoard(300), "sort=id");
@@ -351,7 +351,7 @@ describe("paging", () => {
     expect(server.calls.slice(calls).map((call) => call.before ?? "head")).toHaveLength(6);
     expect(screen.getByText("Renamed deep task")).toBeTruthy();
     expect(ids()).toHaveLength(300);
-  }, 15_000);
+  });
 
   it("says Could not refresh when the reads keep disagreeing, stops reading, and Retry reads again", async () => {
     const { server } = mount(readyBoard(100), "sort=id");
@@ -370,7 +370,7 @@ describe("paging", () => {
     fireEvent.click(within(screen.getByRole("status")).getByRole("button", { name: "Retry" }));
     await screen.findByText("Not shown while the counts disagree", undefined, { timeout: 4000 });
     expect(footer()).toBe("100 of 100");
-  }, 20_000);
+  });
 
   it("says when the first page failed, and Retry reads it again", async () => {
     const { adapter, server } = taskServer(board(2));

@@ -286,18 +286,18 @@ def test_presence_reports_live_wake_without_binding_details(http_board, monkeypa
         return {item["name"]: item["wake"] for item in response.data["items"]}
 
     rows = read()
-    assert rows[COORDINATOR] == {"state": "verified", "unavailable_reason": None}
-    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required"}
-    assert rows[OBSERVER] == {"state": "unavailable", "unavailable_reason": "unsupported_tool"}
-    assert rows[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable"}
-    assert rows[REPLACEMENT] == {"state": "off", "unavailable_reason": None}
+    assert rows[COORDINATOR] == {"state": "verified", "unavailable_reason": None, "expires_at": None}
+    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required", "expires_at": None}
+    assert rows[OBSERVER] == {"state": "unavailable", "unavailable_reason": "unsupported_tool", "expires_at": None}
+    assert rows[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable", "expires_at": None}
+    assert rows[REPLACEMENT] == {"state": "off", "unavailable_reason": None, "expires_at": None}
     assert checks == [(COORDINATOR, claude_handle, claude_binding)]
 
     connected = False
     codex_available = True
     rows = read()
-    assert rows[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected"}
-    assert rows[BUILDER] == {"state": "verified", "unavailable_reason": None}
+    assert rows[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None}
+    assert rows[BUILDER] == {"state": "verified", "unavailable_reason": None, "expires_at": None}
 
     with closing(sqlite3.connect(http_board.database)) as db, db:
         db.execute(
@@ -309,8 +309,8 @@ def test_presence_reports_live_wake_without_binding_details(http_board, monkeypa
     connected = True
     checks.clear()
     rows = read()
-    assert rows[COORDINATOR] == {"state": "pending", "unavailable_reason": None}
-    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required"}
+    assert rows[COORDINATOR] == {"state": "pending", "unavailable_reason": None, "expires_at": None}
+    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required", "expires_at": None}
     assert checks == [(COORDINATOR, claude_handle, claude_binding)]
 
     def lasts_until(expires_at):
@@ -323,12 +323,12 @@ def test_presence_reports_live_wake_without_binding_details(http_board, monkeypa
             )
 
     lasts_until(4_000_000_000.0)
-    assert read()[BUILDER] == {"state": "verified", "unavailable_reason": None}
+    assert read()[BUILDER] == {"state": "verified", "unavailable_reason": None, "expires_at": "2096-10-02T07:06:40Z"}
     lasts_until(100.0)
     connected = codex_available = False  # A passed date outranks a runtime that is down: renewing comes first.
     rows = read()
-    assert rows[BUILDER] == {"state": "expired", "unavailable_reason": None}
-    assert rows[COORDINATOR] == {"state": "expired", "unavailable_reason": None}
+    assert rows[BUILDER] == {"state": "expired", "unavailable_reason": None, "expires_at": None}
+    assert rows[COORDINATOR] == {"state": "expired", "unavailable_reason": None, "expires_at": None}
 
     monkeypatch.setattr(ApiState, "_visibility", lambda _: Boards(frozenset()))
     checks.clear()
@@ -372,10 +372,10 @@ def test_presence_wake_falls_back_without_live_runtime(board):
         pool.close()
         pool.wait_closed()
     wakes = {item.name: item.wake.model_dump() if item.wake is not None else None for item in page.items}
-    assert wakes[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable"}
-    assert wakes[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected"}
-    assert wakes[REVIEWER] == {"state": "unavailable", "unavailable_reason": "channel_disconnected"}
-    assert wakes[OBSERVER] == {"state": "stale", "unavailable_reason": None}
+    assert wakes[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable", "expires_at": None}
+    assert wakes[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None}
+    assert wakes[REVIEWER] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None}
+    assert wakes[OBSERVER] == {"state": "stale", "unavailable_reason": None, "expires_at": None}
     assert wakes[REPLACEMENT] is None
 
 

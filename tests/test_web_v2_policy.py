@@ -10,6 +10,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from agent_board.errors import Busy
 from agent_board.web_legacy import create_legacy_app
 from agent_board.web_policy import RequestPolicy
+from waits import MUST_HAPPEN
 
 
 _PORT = 7400
@@ -209,7 +210,7 @@ def test_admission_has_a_retry_response_and_restores_capacity() -> None:
             await asyncio.gather(*admitted)
         assert (await request())["status"] == 204
 
-    asyncio.run(asyncio.wait_for(run(), timeout=1))
+    asyncio.run(asyncio.wait_for(run(), timeout=MUST_HAPPEN))
 
 
 @pytest.mark.parametrize("path", ["/whoami", "/tasks/T1/post", "/admin/agents"])

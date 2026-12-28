@@ -15,6 +15,7 @@ from agent_board.pickup_scheduler import WakeScheduler
 from agent_board.presence import WaitEpisode, WaitTicket
 from agent_board.store import Store
 from agent_board.wake_codex import DoorbellJob, WakeResult
+from waits import MUST_HAPPEN
 
 
 _THREAD = "13131313-1313-4313-8313-131313131313"
@@ -207,7 +208,7 @@ def test_real_scheduler_bounds_ready_jobs_and_reoffers_durable_overflow():
             seen.add(key)
             if len(seen) == 4:
                 workers_blocked.set()
-        assert release.wait(5)
+        assert release.wait(MUST_HAPPEN)
         with lock:
             pending.remove(key)
             if len(pending) == 2:
@@ -220,15 +221,15 @@ def test_real_scheduler_bounds_ready_jobs_and_reoffers_durable_overflow():
     assert scheduler._pool.start()
     try:
         scheduler.tick()
-        assert workers_blocked.wait(3)
+        assert workers_blocked.wait(MUST_HAPPEN)
         batch = keys
         scheduler.tick()
         assert scheduler._ready == set(keys[:68])
         assert pending == set(keys)
         release.set()
-        assert first_batch_finished.wait(5)
+        assert first_batch_finished.wait(MUST_HAPPEN)
         scheduler.tick()
-        assert done.wait(5)
+        assert done.wait(MUST_HAPPEN)
         assert seen == set(keys)
     finally:
         release.set()

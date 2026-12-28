@@ -15,6 +15,7 @@ from agent_board.paths import Paths
 from agent_board.store_repo import git
 from conftest import OWNER
 from helpers_server import http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 @pytest.fixture
@@ -229,7 +230,7 @@ def test_readme_quickstart_reaches_builder_claim_on_fresh_board(tmp_path, monkey
         thread = Thread(target=service.serve_forever, kwargs={"poll_interval": 0.01, "on_ready": ready.set})
         thread.start()
         try:
-            assert ready.wait(timeout=5)
+            assert ready.wait(timeout=MUST_HAPPEN)
             board_cmd("up")
             assert opened == [True]
             for line in recipe.strip().splitlines():

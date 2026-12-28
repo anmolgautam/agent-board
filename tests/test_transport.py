@@ -7,6 +7,7 @@ from agent_board.errors import BoardError
 from agent_board.server import create_server
 from helpers_server import http_board
 from conftest import BUILDER
+from waits import MUST_HAPPEN
 
 
 @pytest.mark.parametrize("method,path", [
@@ -109,7 +110,7 @@ def test_admitted_login_delivers_cookie_after_render_deadline(http_board, monkey
     def slow_exchange(self, code, *, port):
         cookie = exchange(self, code, port=port)
         exchanged.set()
-        assert release.wait(4)
+        assert release.wait(MUST_HAPPEN)
         return cookie
 
     path = http_board.owner_login_path()
@@ -118,7 +119,7 @@ def test_admitted_login_delivers_cookie_after_render_deadline(http_board, monkey
     with ThreadPoolExecutor(max_workers=1) as client:
         pending = client.submit(http_board.call, "GET", path)
         try:
-            assert exchanged.wait(3)
+            assert exchanged.wait(MUST_HAPPEN)
         finally:
             release.set()
         reply = pending.result(timeout=4)

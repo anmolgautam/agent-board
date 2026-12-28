@@ -9,6 +9,7 @@ import pytest
 from agent_board import mcp_stdio, mcp_tools
 from agent_board.mcp_context import Binding, ToolContext
 from agent_board.store_identity import Session
+from waits import MUST_HAPPEN
 
 
 _CONTEXT = cast(ToolContext, object())
@@ -231,7 +232,7 @@ def test_full_queue_returns_busy_but_ping_still_answers_without_waiting(monkeypa
     class GatedInput(BytesIO):
         def readline(self, size: int = -1) -> bytes:
             if self.tell() == len(first):
-                workers_ready.wait(5)
+                workers_ready.wait(MUST_HAPPEN)
             return super().readline(size)
 
     class ObservedOutput(BytesIO):
@@ -246,7 +247,7 @@ def test_full_queue_returns_busy_but_ping_still_answers_without_waiting(monkeypa
             started.append(arguments["number"])
             if len(started) == 4:
                 workers_ready.set()
-        if not release_workers.wait(5):
+        if not release_workers.wait(MUST_HAPPEN):
             raise TimeoutError()
         return {"content": []}
 
@@ -260,8 +261,8 @@ def test_full_queue_returns_busy_but_ping_still_answers_without_waiting(monkeypa
     )
     service.start()
     try:
-        assert workers_ready.wait(5)
-        assert ping_written.wait(5)
+        assert workers_ready.wait(MUST_HAPPEN)
+        assert ping_written.wait(MUST_HAPPEN)
         assert sorted(started) == list(range(4))
         assert not closed.is_set()
     finally:

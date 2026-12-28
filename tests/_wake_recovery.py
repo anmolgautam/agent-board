@@ -19,6 +19,7 @@ from agent_board.store import Claim, Event, Store
 from agent_board.store_discussion import MAX_OPEN_QUESTIONS
 from agent_board.store_repo import Repository
 from agent_board.wake_channel_registry import ChannelRegistry
+from waits import MUST_HAPPEN
 
 
 def begin_emitting(db: sqlite3.Connection, key: dispatch.BindingKey, now: float) -> dispatch.Dispatch:
@@ -205,7 +206,7 @@ class RecoveryBoard:
         gate = Barrier(2)
         with closing(Store(self.path, clock=self.clock)) as peer, ThreadPoolExecutor(max_workers=2) as pool:
             def request(store: Store) -> dispatch.Dispatch | None:
-                gate.wait(timeout=3)
+                gate.wait(timeout=MUST_HAPPEN)
                 return self.reserve(store)
 
             contenders = [pool.submit(request, store) for store in (self.store, peer)]

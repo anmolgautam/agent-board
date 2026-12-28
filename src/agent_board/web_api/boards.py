@@ -23,8 +23,10 @@ from .errors import ApiError
 from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
 from .scope import board_scope_clause, require_board
 from .tasks import EventPage, TaskPage, TaskState, read_activity, read_tasks
+from .titles import shown_title
 
 router = APIRouter()
+type WakeRuntime = tuple[bool, ChannelConnected | None]
 
 Role = Literal["lead", "coordinator", "helper"]
 Status = Literal["active", "waiting", "quiet", "ended", "not seen"]
@@ -87,12 +89,13 @@ class NotListeningItem(_Projection):
 
 
 class PresenceWake(_Projection):
-    """An agent's public direct wake state and optional recovery reason."""
+    """An agent's public direct wake state, optional recovery reason and the end of a wake that works."""
 
     state: Literal["pending", "approved", "verified", "off", "stale", "expired", "failed", "unavailable"]
     unavailable_reason: Literal[
         "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable",
     ] | None = None
+    expires_at: datetime | None = None
 
 
 class PresenceItem(_Projection):
@@ -114,6 +117,7 @@ class PresenceItem(_Projection):
     pickup: PresenceCount
     not_listening: NotListeningItem | None = None
     wake: PresenceWake | None = None
+    helper_of: str | None = Field(default=None, description="The visible agent that started this helper.")
 
 
 class TaskCounts(_Projection):
@@ -191,10 +195,9 @@ async def list_presence(context: OwnerContext, query: Annotated[BoardPageQuery, 
         scope=context.scope, endpoint="presence", filters={"board": query.board},
         direction="desc", before=query.before, key_type=str,
     )
-    codex_available, channel_connected = context.wake_runtime()
     items = await context.read(lambda db: read_presence(
         db, context.scope, board=query.board, before=key, limit=query.limit + 1, now=context.now, activity=context.activity(),
-        codex_available=codex_available, channel_connected=channel_connected,
+        wake=context.wake_runtime(),
     ))
     return _page([(item.name, item) for item in items], query.limit, sign, PresencePage.from_rows)
 
@@ -316,6 +319,15 @@ def read_pending(
     return _pending_page(db, scope, board=board, before=before, limit=limit)
 
 
+# One agent's wake facts, for a statement that names the agent `a` and joins WAKE_JOINS.
+WAKE_COLUMNS = """
+    a.kind, s.handle, w.method AS wake_method, w.state AS wake_state, w.generation AS wake_generation,
+    w.expires_at AS wake_expires_at, w.session_handle IS NOT s.handle AS wake_replaced,
+    CASE WHEN a.kind='claude' AND w.method='claude_channel'
+              AND w.state IN ('pending','approved','verified') AND w.session_handle=s.handle
+         THEN w.thread_uuid END AS wake_binding
+"""
+WAKE_JOINS = "LEFT JOIN sessions s ON s.name=a.name AND s.ended_at IS NULL"
 _PRESENCE_WORK_CAP = 5
 _PRESENCE_COUNT_CAP = 50
 
@@ -337,15 +349,15 @@ def _presence_members(
             " AND m.agent < :before COLLATE BINARY" if before is not None else "") + """
             GROUP BY m.agent ORDER BY m.agent COLLATE BINARY DESC LIMIT :limit
         )
-        SELECT page.*, a.kind, a.tool_name, a.joined_by IS NOT NULL AS helper, s.handle, s.last_seen,
-               w.method AS wake_method, w.state AS wake_state, w.generation AS wake_generation, w.expires_at AS wake_expires_at,
-               CASE WHEN a.kind='claude' AND w.method='claude_channel'
-                         AND w.state IN ('pending','approved','verified') AND w.session_handle=s.handle
-                    THEN w.thread_uuid END AS wake_binding,
+        SELECT page.*, a.tool_name, a.joined_by IS NOT NULL AS helper, s.last_seen,
+        """ + WAKE_COLUMNS + """,
+               CASE WHEN a.joined_by IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM visible CROSS JOIN team_members p ON p.channel=visible.channel AND p.agent=a.joined_by
+               ) THEN a.joined_by END AS helper_of,
                CASE WHEN s.handle IS NULL THEN (SELECT max(ended_at) FROM sessions WHERE name=page.agent) END AS ended_at,
                CASE WHEN s.handle IS NOT NULL THEN """ + ISSUED_AT_SQL.format(name="page.agent") + """ END AS issued_at
         FROM page JOIN agents a ON a.name=page.agent
-        LEFT JOIN sessions s ON s.name=page.agent AND s.ended_at IS NULL
+        """ + WAKE_JOINS + """
         LEFT JOIN wake_targets w ON w.agent=page.agent
         ORDER BY page.agent COLLATE BINARY DESC
         """,
@@ -358,7 +370,7 @@ def _presence_claims(
 ) -> dict[str, list[PresenceClaim]]:
     return {
         row["name"]: [
-            PresenceClaim(task=f"T{task}", state=state, title=title.splitlines()[0] if title.splitlines() else "")
+            PresenceClaim(task=f"T{task}", state=state, title=shown_title(title))
             for task, state, title in json.loads(row["items"])
         ]
         for row in db.execute(
@@ -470,9 +482,9 @@ def _utc(value: float | None) -> datetime | None:
     return datetime.fromtimestamp(value, UTC) if value is not None else None
 
 
-def _presence_wake(
-    row: sqlite3.Row, codex_available: bool, channel_connected: ChannelConnected | None, now: float,
-) -> PresenceWake | None:
+def presence_wake(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> PresenceWake | None:
+    """Read one agent's wake state from WAKE_COLUMNS and what this server can wake now."""
+    codex_available, channel_connected = runtime
     method, state, kind = row["wake_method"], row["wake_state"], row["kind"]
     if method == "parent":
         return None
@@ -480,7 +492,8 @@ def _presence_wake(
         return PresenceWake(state=state)
     if kind not in ("claude", "codex"):
         return PresenceWake(state="unavailable", unavailable_reason="unsupported_tool")
-    if state == "verified" and binding_status(state, row["wake_generation"], row["wake_expires_at"], now) == "expired":
+    readiness = binding_status(state, row["wake_generation"], row["wake_expires_at"], now) if state == "verified" else None
+    if readiness == "expired":
         return PresenceWake(state="expired")
     if kind == "claude":
         binding = row["wake_binding"]
@@ -488,15 +501,18 @@ def _presence_wake(
             return PresenceWake(state="unavailable", unavailable_reason="terminal_channel_required")
         if channel_connected is None or not channel_connected(row["agent"], row["handle"], binding):
             return PresenceWake(state="unavailable", unavailable_reason="channel_disconnected")
-    elif not codex_available and state in ("approved", "verified"):
+    elif state is not None and not codex_available:
         return PresenceWake(state="unavailable", unavailable_reason="codex_unavailable")
-    return PresenceWake(state=state or "off")
+    elif state is not None and (method != "codex_queue" or row["wake_replaced"]):
+        # Another window holds the name now, so neither an approval nor a wake can reach the bound one.
+        return PresenceWake(state="stale")
+    return PresenceWake(state=state or "off", expires_at=_utc(row["wake_expires_at"]) if readiness == "ready" else None)
 
 
 def read_presence(
     db: sqlite3.Connection, scope: BoardScope, *, board: str | None, before: str | None, limit: int,
     now: float, activity: PresenceActivity | None = None,
-    codex_available: bool = False, channel_connected: ChannelConnected | None = None,
+    wake: WakeRuntime = (False, None),
 ) -> list[PresenceItem]:
     """Page authorized agent names and read their bounded visible work and status."""
     require_board(db, scope, board)
@@ -533,7 +549,7 @@ def read_presence(
                 idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
                 oldest_at=cast(datetime, _utc(alert.oldest_at)), reason=alert.reason,
             ),
-            wake=_presence_wake(row, codex_available, channel_connected, now),
+            wake=presence_wake(row, wake, now), helper_of=row["helper_of"],
         ))
     return result
 

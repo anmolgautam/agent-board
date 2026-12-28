@@ -20,6 +20,7 @@ from agent_board.store import Store
 from agent_board.store_repo import Repository
 from agent_board.web_startup import OWNER_READY_SECONDS
 from conftest import BUILDER, COORDINATOR, OBSERVER, OWNER, REPLACEMENT, REVIEWER, add_worktree, init_committed_git, legacy_channels
+from waits import MUST_HAPPEN
 
 
 CHANNEL = "#ctx-fix"
@@ -231,5 +232,5 @@ def http_board(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Board
             yield BoardHTTP(server.origin, tokens, clock, replacement, db, repo)
         finally:
             server.request_stop()
-            worker.join(timeout=5)
+            worker.join(timeout=MUST_HAPPEN)
             assert not worker.is_alive(), "test board did not stop within 5 seconds"

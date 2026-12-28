@@ -11,6 +11,7 @@ from helpers_server import http_board
 from test_cli import cli
 from test_store_rooms import room
 from test_wait import watch_inbox
+from waits import MUST_HAPPEN
 
 
 def test_task_filter_is_applied_before_page_limit_and_combines_with_type(board):
@@ -74,7 +75,7 @@ def test_invalid_task_filter_does_not_replace_existing_wait(http_board, monkeypa
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         waiting = pool.submit(http_board.ok, "GET", f"/wait?timeout=3&task={target}", as_agent=OBSERVER)
-        assert checks.get(timeout=1) == []
+        assert checks.get(timeout=MUST_HAPPEN) == []
         assert http_board.call("GET", "/wait?timeout=0&task=bad", as_agent=OBSERVER).status == 400
         skip = post(other)
         selected = post(target)

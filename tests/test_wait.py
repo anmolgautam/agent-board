@@ -17,6 +17,7 @@ from agent_board.store import Store
 from agent_board.store_common import MAX_PAGE_SIZE
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER, init_git
 from helpers_server import CHANNEL, BoardHTTP, http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 def watch_inbox(monkeypatch, actor):
@@ -67,11 +68,11 @@ def test_client_crash_replays_delivery_and_action_until_acked(http_board, monkey
     client.start()
     writer.close()
     try:
-        assert checks.get(timeout=2) == []
+        assert checks.get(timeout=MUST_HAPPEN) == []
         verdict = http_board.ok("POST", f"/tasks/{task}/review/verdict", as_agent=REVIEWER, body={
             "commit": commit, "cause": request["id"], "text": "Fix clear", "result": "findings",
         })
-        assert reader.poll(5)
+        assert reader.poll(MUST_HAPPEN)
         assert reader.recv() == {"entries": [verdict]}
         client.kill()
         client.join(timeout=5)
@@ -102,15 +103,15 @@ def test_committed_post_wakes_only_with_deliveries(http_board, monkeypatch):
     checks = watch_inbox(monkeypatch, OBSERVER)
     monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 10.0)
     waiting = http_board.background_wait(OBSERVER)
-    assert checks.get(timeout=1) == []
+    assert checks.get(timeout=MUST_HAPPEN) == []
 
     route = f"/tasks/{task}/post"
     http_board.ok("POST", route, as_agent=COORDINATOR, body={"text": "Unrelated"})
-    assert checks.get(timeout=1) == []
+    assert checks.get(timeout=MUST_HAPPEN) == []
     assert waiting.empty()
     before = monotonic()
     post = http_board.ok("POST", route, as_agent=COORDINATOR, body={"text": f"@{OBSERVER} heads up"})
-    assert waiting.get(timeout=1) == {"entries": [post]}
+    assert waiting.get(timeout=MUST_HAPPEN) == {"entries": [post]}
     assert monotonic() - before < 1
 
 
@@ -123,11 +124,11 @@ def test_filtered_wait_rechecks_after_unrelated_delivery_and_wakes_for_match(htt
     with ThreadPoolExecutor(max_workers=1) as pool:
         waiting = pool.submit(http_board.ok, "GET", "/wait?timeout=3&type=question.ask,review.request",
                               as_agent=OBSERVER)
-        assert checks.get(timeout=1) == []
+        assert checks.get(timeout=MUST_HAPPEN) == []
 
         post = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR,
                              body={"text": f"@{OBSERVER} progress update"})
-        assert checks.get(timeout=1) == []
+        assert checks.get(timeout=MUST_HAPPEN) == []
         assert not waiting.done()
 
         question = http_board.ok("POST", f"/tasks/{task}/ask", as_agent=COORDINATOR,
@@ -165,7 +166,7 @@ def test_invalid_filter_keeps_the_callers_open_wait(http_board, monkeypatch, typ
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         waiting = pool.submit(http_board.ok, "GET", "/wait?timeout=3&type=question.ask", as_agent=OBSERVER)
-        assert checks.get(timeout=1) == []
+        assert checks.get(timeout=MUST_HAPPEN) == []
 
         rejected = http_board.call("GET", f"/wait?timeout=0&type={types}", as_agent=OBSERVER)
         assert (rejected.status, rejected.data) == (status, {"error": code})
@@ -182,7 +183,7 @@ def test_idle_expiry_reaches_waiter(http_board, monkeypatch, query):
     checks = watch_inbox(monkeypatch, COORDINATOR)
     with ThreadPoolExecutor(max_workers=1) as pool:
         waiting = pool.submit(http_board.ok, "GET", f"/wait?timeout=3{query}", as_agent=COORDINATOR)
-        assert checks.get(timeout=1) == []
+        assert checks.get(timeout=MUST_HAPPEN) == []
         http_board.clock.advance(601)
         entries = waiting.result(timeout=2)["entries"]
     assert [(event["task_id"], event["type"], event["state"]) for event in entries] == [
@@ -200,14 +201,14 @@ def test_refused_decision_still_wakes_waiters_on_expiry(http_board, monkeypatch)
     checks = watch_inbox(monkeypatch, BUILDER)
     monkeypatch.setattr(server, "_WAIT_RECHECK_SECONDS", 10.0)
     waiting = http_board.background_wait(BUILDER)
-    assert checks.get(timeout=1) == []
+    assert checks.get(timeout=MUST_HAPPEN) == []
 
     http_board.clock.advance(600)
     response = http_board.call("POST", f"/tasks/{task}/decision/ask", as_agent=COORDINATOR, body={
         "cause": created["id"], "question": "Choose?", "recommendation": "A", "options": ["A", "B"],
     })
     assert (response.status, response.data) == (409, {"error": "invalid_transition"})
-    entries = waiting.get(timeout=1)["entries"]
+    entries = waiting.get(timeout=MUST_HAPPEN)["entries"]
     assert [(event["task_id"], event["type"], event["state"]) for event in entries] == [
         (task, "state.stale", "stale"),
     ]
@@ -216,11 +217,11 @@ def test_refused_decision_still_wakes_waiters_on_expiry(http_board, monkeypatch)
 def test_second_wait_replaces_first_and_empty_wait_times_out(http_board, monkeypatch):
     checks = watch_inbox(monkeypatch, OBSERVER)
     first = http_board.background_wait(OBSERVER)
-    assert checks.get(timeout=1) == []
+    assert checks.get(timeout=MUST_HAPPEN) == []
     before = monotonic()
     second = http_board.background_wait(OBSERVER, timeout=0.2)
-    assert first.get(timeout=1) == {"replaced": True}
-    assert second.get(timeout=1) == {"timeout": True}
+    assert first.get(timeout=MUST_HAPPEN) == {"replaced": True}
+    assert second.get(timeout=MUST_HAPPEN) == {"timeout": True}
     assert monotonic() - before >= 0.18
 
 
@@ -433,7 +434,7 @@ def test_second_wait_for_one_identity_replaces_the_first_and_shares_seen(waits, 
     monkeypatch.setattr(waits.service._changed, "wait", mark_parked)
     with ThreadPoolExecutor(1) as pool:
         first = pool.submit(waits.page, timeout=5, seen=[ask.id])
-        assert parked.wait(2)
+        assert parked.wait(MUST_HAPPEN)
         assert waits.page() == {"timeout": True, "backlog": 1}
         assert first.result(timeout=3) == {"replaced": True}
     later = waits.ask(task, "Later?")
@@ -466,7 +467,7 @@ def test_seen_over_http_hides_the_action_and_bad_lists_keep_the_open_wait(http_b
     monkeypatch.setattr(server_wait, "action_page", track)
     with ThreadPoolExecutor(1) as pool:
         pending = pool.submit(lambda: wait(timeout=3, seen=[mention]).data)
-        assert checked.wait(2)
+        assert checked.wait(MUST_HAPPEN)
         for bad in ("e-1", ["T1"], [1], [None], [f"e-{n}" for n in range(1, 52)]):
             reply = wait(seen=bad)
             assert (reply.status, reply.data["error"]) == (400, "invalid_input")

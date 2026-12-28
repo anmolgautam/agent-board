@@ -141,7 +141,7 @@ it.each([
   expect(reads - initialReads).toBeLessThanOrEqual((seconds + 2) * (Math.min(20, size / 50 + 1) + 1));
   await advance(30_000);
   expect(server.calls).toHaveLength(reads);
-}, 30_000);
+});
 
 async function loadReadyList(pageDelay: number) {
   const { adapter, server, mount, invalidate } = setup(300, "group=ready&sort=id");

@@ -6,6 +6,7 @@ import pytest
 
 from agent_board.errors import InvalidInput, InvalidTransition, NotAllowed
 from agent_board.wake_channel_registry import ChannelNotice, ChannelRegistry
+from waits import MUST_HAPPEN
 
 BINDING = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 INSTANCE = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
@@ -46,7 +47,7 @@ def test_waiting_connector_takes_only_one_typed_notification():
 
     reader = Thread(target=take)
     reader.start()
-    assert entered.wait(1)
+    assert entered.wait(MUST_HAPPEN)
     notice = ChannelNotice(attempt_id=5, event_number=123)
     assert channels.send("first", "handle", BINDING, notice, timeout=2) == "sent"
     reader.join(2)

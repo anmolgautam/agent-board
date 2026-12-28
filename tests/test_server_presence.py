@@ -17,6 +17,7 @@ from agent_board.errors import Busy
 from agent_board.presence import WaitEpisode, WaitTicket
 from agent_board.server import _AsgiServer, _Handler, create_server
 from agent_board.store import Store
+from waits import MUST_HAPPEN
 
 
 def _session_seen(store, session):
@@ -82,7 +83,7 @@ def presence_board(tmp_path):
         worker = Thread(target=board.serve_forever, kwargs={"poll_interval": 0.01, "on_ready": ready.set})
         worker.start()
         try:
-            assert ready.wait(5)
+            assert ready.wait(MUST_HAPPEN)
             assert isinstance(board, _AsgiServer)
             yield board, board.store, clock, session
         finally:
@@ -105,7 +106,7 @@ def _request(board, verb, path, session=None, *, owner=False):
         result = (response.status, json.loads(response.read()))
     if not owner:
         with board._requests:
-            assert board._requests.wait_for(lambda: board._active == 0, timeout=5)
+            assert board._requests.wait_for(lambda: board._active == 0, timeout=MUST_HAPPEN)
     return result
 
 

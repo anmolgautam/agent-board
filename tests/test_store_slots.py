@@ -20,6 +20,7 @@ from agent_board.clock import FakeClock
 from agent_board.errors import AlreadyExists, InvalidInput, InvalidSlotConfig, NotAllowed, SlotExpired, SlotFull
 from agent_board.store import Store
 from conftest import Board, BUILDER, COORDINATOR, OBSERVER, OWNER, REVIEWER
+from waits import MUST_HAPPEN
 
 
 def require_ticket(row: slots.Ticket | None) -> slots.Ticket:
@@ -165,7 +166,7 @@ def race_results[T](workers: Sequence[BaseProcess], results: Queue[T]) -> list[T
         for worker in workers:
             worker.join(20)
             assert worker.exitcode == 0
-        outcomes = [results.get(timeout=2) for _ in workers]
+        outcomes = [results.get(timeout=MUST_HAPPEN) for _ in workers]
         with pytest.raises(Empty):
             results.get_nowait()
         return outcomes
@@ -179,7 +180,7 @@ def race_results[T](workers: Sequence[BaseProcess], results: Queue[T]) -> list[T
 
 def race_worker(path: Path, name: str, barrier: Barrier, results: Queue[bool]) -> None:
     with closing(Store(path, clock=FakeClock(200))) as store:
-        barrier.wait(15)
+        barrier.wait(MUST_HAPPEN)
         grant = slots.take(store, name, "suite", wait=0)
         results.put(grant is not None)
 
@@ -241,7 +242,7 @@ def crashed_holder(path: Path) -> None:
 
 def poll_worker(path: Path, name: str, ticket: int, barrier: Barrier, results: Queue[tuple[str, str]]) -> None:
     with closing(Store(path, clock=FakeClock(110))) as store:
-        barrier.wait(15)
+        barrier.wait(MUST_HAPPEN)
         row = require_ticket(slots.poll(store, name, "suite", ticket))
         results.put((name, row.status))
 
@@ -386,7 +387,7 @@ def test_resumed_wait_cannot_launch_or_withdraw_from_replaced_attempt(board: Boa
 def resume_worker(path: Path, attempt: str, barrier: Barrier, results: Queue[tuple[int, bool]]) -> None:
     with closing(Store(path, clock=FakeClock(101))) as store:
         req = require_ticket(slots.take(store, REVIEWER, "suite", attempt=attempt))
-        barrier.wait(15)
+        barrier.wait(MUST_HAPPEN)
         grant = slots.poll(store, REVIEWER, "suite", req.ticket, attempt=attempt)
         if grant is None:
             slots.withdraw(store, REVIEWER, "suite", attempt=attempt)

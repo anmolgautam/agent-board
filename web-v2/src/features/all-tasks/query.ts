@@ -40,7 +40,7 @@ const isGroup = (value: string | null): value is GroupFilter => value === "close
 const isScope = (value: string | null): value is TaskScope => value !== null && (SCOPES as readonly string[]).includes(value);
 const LEGACY_STATE_GROUP = new Map<string, GroupFilter>([
   ["building", "in_motion"], ["fixing", "in_motion"], ["in_review", "in_motion"],
-  ["passed_review", "in_motion"], ["stale", "stuck"], ["blocked_owner", "needs_you"],
+  ["passed_review", "needs_you"], ["stale", "stuck"], ["blocked_owner", "needs_you"],
 ]);
 const isSort = (value: string | null): value is TaskSort => value !== null && (SORTS as readonly string[]).includes(value);
 

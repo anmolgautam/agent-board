@@ -7,6 +7,7 @@ import pytest
 
 from conftest import BUILDER, COORDINATOR, REVIEWER
 from helpers_server import CHANNEL, http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 _THREAD = "11111111-2222-3333-4444-5555555589ab"
 _PENDING = {"agent": BUILDER, "state": "pending", "thread": "…89ab", "handshake": None}
@@ -160,7 +161,7 @@ def stepped_board(monkeypatch, request):
 
     monkeypatch.setattr(PickupScheduler, "start", start)
     board = request.getfixturevalue("http_board")
-    assert ready.wait(5) and len(schedulers) == 1
+    assert ready.wait(MUST_HAPPEN) and len(schedulers) == 1
     return board, schedulers[0]
 
 
@@ -231,7 +232,7 @@ def test_legacy_verified_assignment_wakes_at_deadline_and_pickup_stops_retry(mon
     board.clock.advance(1)
     scheduler.tick()
     assert attempts() == [("W",)]
-    job = deliveries.get(timeout=5)
+    job = deliveries.get(timeout=MUST_HAPPEN)
     assert isinstance(job, WakeJob)
     assert job.thread_id == _THREAD and f"e-{job.event_number}" == event_id
     receipt = board.ok("POST", f"/events/{event_id}/pickup", as_agent=BUILDER, body={})
@@ -344,7 +345,7 @@ def test_terminal_registration_and_count_notice_receipt_on_migrated_binding(step
     assert http_board.call("POST", "/wake/channel/next", as_agent=BUILDER, body=fields).status == 403
     with ThreadPoolExecutor(1) as workers:
         reader = workers.submit(_post, http_board, "channel/next", REVIEWER, **fields)
-        assert registered.wait(2)
+        assert registered.wait(MUST_HAPPEN)
         enabled = _post(http_board, "enable", REVIEWER, claude_channel=_THREAD)
         assert enabled == {
             "agent": REVIEWER, "state": "pending", "thread": None, "method": "claude_channel",
@@ -366,12 +367,12 @@ def test_terminal_registration_and_count_notice_receipt_on_migrated_binding(step
     with ThreadPoolExecutor(1) as workers:
         registered.clear()
         reader = workers.submit(_post, http_board, "channel/next", REVIEWER, **fields)
-        assert registered.wait(2)
+        assert registered.wait(MUST_HAPPEN)
         http_board.clock.advance(store_wake_dispatch.COALESCE_SECONDS)
         notice = reader.result(4)
     assert notice == {"notification": {"count": 1}}
     assert _doorbell(notice, "fixture-agent@fixture-window") == "[Agent Board] 1 items waiting."
-    assert accepted.wait(3)
+    assert accepted.wait(MUST_HAPPEN)
     assert show()["delivery_state"] == "sent (pickup unconfirmed)"
     assert show()["received_at"] is None
 
@@ -418,8 +419,8 @@ def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypat
 
     def paused(self, connector, **kwargs):
         if not finish.is_set():
-            ready.wait(3)
-            finish.wait(4)
+            ready.wait(MUST_HAPPEN)
+            finish.wait(MUST_HAPPEN)
         return receive(self, connector, timeout=0, **kwargs)
 
     monkeypatch.setattr(ChannelRegistry, "receive", paused)
@@ -428,18 +429,18 @@ def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypat
         polls = [workers.submit(_post, board, "channel/next", name, binding=str(uuid4()), instance=str(uuid4()))
                  for name in (COORDINATOR, REVIEWER, OBSERVER)]
         try:
-            ready.wait(3)
+            ready.wait(MUST_HAPPEN)
             released.clear()
             refused = board.call("POST", "/wake/channel/next", as_agent=REVIEWER, body=fields)
             assert refused.data["error"] == "too_many_waiters"
-            assert released.wait(2)
+            assert released.wait(MUST_HAPPEN)
             released.clear()
             wait = board.call("GET", "/wait?timeout=0", as_agent=BUILDER)
             assert wait.data["error"] == "too_many_waiters"
-            assert released.wait(2)
+            assert released.wait(MUST_HAPPEN)
             released.clear()
             assert board.call("GET", "/wake", as_agent=REVIEWER).status == 200
-            assert released.wait(2)
+            assert released.wait(MUST_HAPPEN)
             assert board.login().status in (200, 303)
         finally:
             finish.set()
@@ -473,7 +474,7 @@ def test_disconnected_terminal_poll_releases_wait_permit_with_short_pool_full(mo
     def hold_short_reply(handler, status, payload=None, **headers):
         if handler.path == "/whoami":
             short_reply_started.set()
-            assert finish_short_reply.wait(5)
+            assert finish_short_reply.wait(MUST_HAPPEN)
         return send(handler, status, payload, **headers)
 
     def observe_release(self):
@@ -489,9 +490,9 @@ def test_disconnected_terminal_poll_releases_wait_permit_with_short_pool_full(mo
     with ThreadPoolExecutor(1) as executor, closing(UnixConnection(Paths().socket, timeout=5)) as client:
         try:
             client.request("POST", "/wake/channel/next", body=json.dumps(fields), headers=headers)
-            assert parked.wait(2)
+            assert parked.wait(MUST_HAPPEN)
             short = executor.submit(board.call, "GET", "/whoami", as_agent=COORDINATOR)
-            assert short_reply_started.wait(2)
+            assert short_reply_started.wait(MUST_HAPPEN)
             client.close()
             assert released.wait(2), "the disconnected poll did not exit while the short request was held"
         finally:

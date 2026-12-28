@@ -13,6 +13,7 @@ from agent_board.store_repo import head
 from conftest import BUILDER, REVIEWER
 from helpers_server import http_board
 from test_reclaim_store import recovery
+from waits import MUST_HAPPEN
 
 
 def slot_client(board, pipe, ttl):
@@ -37,7 +38,7 @@ def running_client(board, ttl, status):
         process.start()
         child.close()
         try:
-            assert parent.poll(5) and parent.recv() == status
+            assert parent.poll(MUST_HAPPEN) and parent.recv() == status
             yield parent
         finally:
             process.kill()
@@ -55,7 +56,7 @@ def test_suite_process_pulses_keep_claim_and_death_stops_renewal(http_board, ttl
             for elapsed in (0, ttl / 3, ttl / 3):
                 board.clock.advance(elapsed)
                 parent.send("renew")
-                assert parent.poll(5) and parent.recv() == "held"
+                assert parent.poll(MUST_HAPPEN) and parent.recv() == "held"
                 assert store.handoff(REVIEWER, task, snapshot=True).state == "building"
             until = store.claim_status(BUILDER, task, claim_id).lease_until
             assert until == board.clock.now() + max(600, ttl / 3) + 30

@@ -24,6 +24,7 @@ from .pagination import BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, f
 from .review_landing import LandingEvidence, prove_landing
 from .review_trail import ReviewTrail, read_review_trail
 from .scope import board_scope_clause, require_board
+from .titles import shown_title
 
 TaskState = Literal[
     "ready", "backlog", "building", "blocked_owner", "in_review", "fixing", "stale",
@@ -511,7 +512,7 @@ def _first_line(brief: str) -> str:
 
 def _title(brief: str) -> str:
     _check_public_text(brief, limit=MAX_BRIEF_BYTES)
-    return _first_line(brief)
+    return shown_title(brief)
 
 
 def _task_fields(row: sqlite3.Row, *, title_limit: int | None = None) -> TaskSummary:

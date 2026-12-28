@@ -13,6 +13,7 @@ from agent_board.errors import AlreadyClaimed, BoardError
 from conftest import BUILDER, COORDINATOR, REPLACEMENT
 from test_reclaim_store import recovery as recovery
 from test_task_move import contend_in_order
+from waits import MUST_HAPPEN
 
 
 def _claim_worker(path, task, worktree, barrier, results):
@@ -21,7 +22,7 @@ def _claim_worker(path, task, worktree, barrier, results):
 
     store = Store(path, clock=FakeClock(100))
     try:
-        barrier.wait(timeout=15)
+        barrier.wait(timeout=MUST_HAPPEN)
         try:
             claim = store.claim(BUILDER, task, worktree=worktree)
         except AlreadyClaimed as error:

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, createFixtureAdapter, DataProvider, useLane, type LaneView, type ReadAdapter, type TaskSummary } from "../data";
+import { needsOf } from "../features/lane/fixtures";
 import { App } from "./app";
 import type { ViewRoute } from "./view-route";
 
@@ -55,11 +56,18 @@ const summary = (id: string, title: string, extra: Partial<TaskSummary> = {}): T
   id, board: "board", title, state: "building", builder: null, reviewer: null, latest_event_id: null, latest_event_at: "2026-08-01T00:00:12Z", ...extra,
 });
 /** The fixture adapter with a lane of our choosing for the board "board". */
-function withLane(groups: LaneView["groups"], base: ReadAdapter = createFixtureAdapter()): ReadAdapter {
-  return { ...base, lane: async (query, signal) => (query?.board === "board" ? { groups: structuredClone(groups) } : base.lane(query, signal)) };
+function withLane(groups: LaneView["groups"], base: ReadAdapter = createFixtureAdapter(), requests: string[] = []): ReadAdapter {
+  const view = (): LaneView => structuredClone({ groups, needs_you: needsOf(groups, requests, "2026-08-01T00:00:12Z") });
+  return { ...base, lane: async (query, signal) => (query?.board === "board" ? view() : base.lane(query, signal)) };
 }
 const ASKED: LaneView["groups"] = [
   { key: "needs_you", count: 2, preview: [summary("T71", "Bind the window after an ordinary join", { owner_next: true }), summary("T72", "Pick the idle timeout", { owner_next: true })] },
+  { key: "in_motion", count: 1, preview: [summary("T73", "Group results in the palette", { builder: "codex-a" })] },
+];
+
+/** Nothing waits for the owner, one task is in motion. */
+const QUIET: LaneView["groups"] = [
+  { key: "needs_you", count: 0, preview: [] },
   { key: "in_motion", count: 1, preview: [summary("T73", "Group results in the palette", { builder: "codex-a" })] },
 ];
 
@@ -113,12 +121,12 @@ it("rows read from the lane read: exact counts, owner rows that ask you, and Vie
   await within(needs).findByRole("link", { name: /Pick the idle timeout/ });
   expect(within(needs).getByText("2")).toBeTruthy();
   expect(within(needs).getByRole("link", { name: /Pick the idle timeout/ }).textContent).toContain("Asks you");
-  expect(within(needs).getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/all?group=needs_you");
+  expect(within(needs).getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard");
   expect(within(group("In motion")).getByRole("link", { name: /Group results/ }).textContent).toContain("codex-a building");
 });
 
 it("Workspace with nothing waiting is the all-clear page with today's merges counted", async () => {
-  mount();
+  mount(withLane(QUIET));
   expect(await within(content()).findByRole("heading", { level: 1, name: "You're caught up." })).toBeTruthy();
   expect(within(content()).getByText(/No merges yet today/)).toBeTruthy();
   expect(here()).toBe("/");
@@ -152,7 +160,7 @@ it("the phone tab bar badges the Needs you count", async () => {
   const tabs = screen.getByRole("navigation", { name: "Tabs" });
   const needs = within(tabs).getByRole("link", { name: /Needs you/ });
   await vi.waitFor(() => expect(needs.textContent).toContain("2"));
-  expect(needs.getAttribute("href")).toBe("/all?group=needs_you");
+  expect(needs.getAttribute("href")).toBe("/dashboard");
 });
 
 it("the header arrows walk the lane order and replace the history entry", async () => {
@@ -368,7 +376,7 @@ it("while the lane loads: skeleton rows in the lane and the content, never a zer
 
 it("a lane that cannot be read says what happened and what to do, with Retry, and recovers", async () => {
   const user = userEvent.setup();
-  const base = createFixtureAdapter();
+  const base = withLane(QUIET);
   let down = true;
   mount({ ...base, lane: async (query, signal) => (down ? Promise.reject(fail(500)) : base.lane(query, signal)) });
   const page = await within(content()).findByRole("alert");
@@ -432,7 +440,7 @@ it("a board with no tasks shows the command that opens the first one", async () 
       const counts = Object.fromEntries(Object.keys(seed.counts).map((state) => [state, { count: 0, capped: false }])) as typeof seed.counts;
       return { ...seed, board: "new", counts, tasks: none, activity: none, pending: none };
     },
-    lane: async () => ({ groups: ["needs_you", "stuck", "in_motion", "discussions", "ready", "merged_today"].map((key) => ({ key: key as LaneView["groups"][number]["key"], count: 0, preview: [] })) }),
+    lane: async () => ({ groups: ["needs_you", "stuck", "in_motion", "discussions", "ready", "merged_today"].map((key) => ({ key: key as LaneView["groups"][number]["key"], count: 0, preview: [] })), needs_you: needsOf([]) }),
     presence: async () => ({ items: [], next_cursor: null }),
   };
   mount(adapter);
@@ -660,11 +668,7 @@ it("a failed Refresh on No boards says so and offers Retry", async () => {
 
 it("a slow task count does not hold back an all-clear the lane already proves", async () => {
   const base = createFixtureAdapter();
-  const busy: LaneView["groups"] = [
-    { key: "needs_you", count: 0, preview: [] },
-    { key: "in_motion", count: 1, preview: [summary("T73", "Group results in the palette", { builder: "codex-a" })] },
-  ];
-  mount({ ...withLane(busy, base), overview: () => new Promise(() => undefined) });
+  mount({ ...withLane(QUIET, base), overview: () => new Promise(() => undefined) });
   expect(await within(content()).findByRole("heading", { level: 1, name: "You're caught up." })).toBeTruthy();
 });
 
@@ -718,7 +722,7 @@ it("centres the Activity and All tasks titles on phones, as the mock does; Works
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(true);
   all.unmount();
-  start("/?board=board");
+  start("/?board=web");
   mount();
   await within(lane()).findByRole("region", { name: "In motion" });
   expect(document.querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
@@ -782,4 +786,82 @@ it("hands All tasks the same glyph on every render, so its rows are not drawn ag
   expect(seen.length).toBeGreaterThan(1);
   expect(typeof seen[0]).toBe("function");
   expect(new Set(seen).size).toBe(1);
+});
+
+// ---- One "Needs you" ----
+
+const REQUEST_ONLY: LaneView["groups"] = [{ key: "needs_you", count: 1, preview: [] }];
+
+it("a wake request alone is never an all-clear or a blank page: Workspace says so and leads to the Dashboard", async () => {
+  mount(withLane(REQUEST_ONLY, createFixtureAdapter(), ["codex-builder"]));
+  expect(await within(content()).findByRole("heading", { level: 1, name: "1 wake request needs you." })).toBeTruthy();
+  expect(within(content()).queryByText("You're caught up.")).toBeNull();
+  expect(within(content()).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard");
+  expect(within(group("Needs you")).getByRole("link", { name: /Wake request from codex-builder/ })).toBeTruthy();
+});
+
+const unsure = (): ReadAdapter => {
+  const base = withLane(QUIET);
+  return { ...base, lane: async (query, signal) => {
+    const view = await base.lane(query, signal);
+    return query?.board === "board" ? { ...view, needs_you: { ...view.needs_you, count: 0, capped: true } } : view;
+  } };
+};
+
+it("a zero that is a lower bound never reads as nothing waiting, on any page", async () => {
+  mount(unsure());
+  expect(await within(content()).findByRole("heading", { level: 1, name: "Not every wake request could be checked." })).toBeTruthy();
+  expect(within(content()).getByRole("link", { name: "Open Agents" }).getAttribute("href")).toBe("/agents");
+  expect(within(group("Needs you")).getByText("Could not check every wake request")).toBeTruthy();
+  expect(within(screen.getByRole("navigation", { name: "Tabs" })).getByRole("link", { name: /Needs you/ }).textContent).toBe("Needs you?");
+  expect([...document.querySelectorAll("[aria-live='polite']")].map((node) => node.textContent)).toContain("The board could not check every wake request");
+  for (const words of ["You're caught up.", "Nothing waiting", "Nothing needs you"]) expect(screen.queryByText(words)).toBeNull();
+});
+
+it("a phone says so on the Workspace page too", async () => {
+  narrow = true;
+  mount(unsure());
+  expect(await within(content()).findByText("Could not check every wake request")).toBeTruthy();
+  expect(screen.queryByText("Nothing waiting")).toBeNull();
+});
+
+it("a phone lists the wake request on the Workspace page", async () => {
+  narrow = true;
+  mount(withLane(REQUEST_ONLY, createFixtureAdapter(), ["codex-builder"]));
+  expect(await within(content()).findByRole("link", { name: /Wake request from codex-builder/ })).toBeTruthy();
+});
+
+it("the sidebar, the Dashboard and the phone tab show the same number, and it is read out", async () => {
+  start("/dashboard");
+  mount(withLane([{ ...ASKED[0]!, count: 3 }], createFixtureAdapter(), ["codex-builder"]));
+  expect(await within(content()).findByRole("heading", { level: 2, name: "Needs you 3" })).toBeTruthy();
+  expect(within(group("Needs you")).getByText("3")).toBeTruthy();
+  expect(within(screen.getByRole("navigation", { name: "Tabs" })).getByRole("link", { name: /Needs you/ }).textContent).toBe("Needs you3");
+  const spoken = [...document.querySelectorAll("[aria-live='polite']")].map((node) => node.textContent);
+  expect(spoken).toContain("3 items need you");
+});
+
+it("All tasks, which lists tasks only, says that a wake request waits too", async () => {
+  start("/all?group=needs_you");
+  mount(withLane(ASKED, createFixtureAdapter(), ["codex-builder"]));
+  const note = await within(content()).findByText(/1 wake request also needs you/);
+  expect(within(note).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard");
+  act(() => {
+    window.history.replaceState(null, "", "/all?group=stuck");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(within(content()).queryByText(/also needs you/)).toBeNull();
+});
+
+it.each([
+  ["/agents?status=waiting", "Status"], ["/agents?status=not+listening&sort=status", "Status"],
+  ["/all?state=passed_review", "Task scope"], ["/all?group=needs_you", "Task scope"],
+])("an old link still opens its page: %s", async (url, control) => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  start(url);
+  mount();
+  expect(await within(content()).findByLabelText(control)).toBeTruthy();
+  expect(within(content()).queryByRole("alert")).toBeNull();
+  expect(error).not.toHaveBeenCalled();
+  error.mockRestore();
 });

@@ -2,8 +2,10 @@ import { TaskLink } from "../../components/ui/task-link";
 import { AgentName } from "../../components/ui/agent-name";
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { Avatar } from "../../components/ui/avatar";
-import type { PresenceItem, PresenceWake } from "../../data";
+import { RefreshFailed } from "../../components/last-updated";
+import type { PresenceItem } from "../../data";
 import { PresencePages, presencePageLimit } from "./presence-pages";
+import { doingOf, overdueOf, reachOf, type Doing as Work, type Overdue, type Reach } from "./reach";
 import "./agents.css";
 
 type AgentsProps = {
@@ -13,30 +15,22 @@ type AgentsProps = {
   agentHref?: (name: string) => string;
 };
 
-const statuses = ["active", "waiting", "not listening", "quiet", "ended", "not seen"] as const;
-const statusOrder = new Map<string, number>(statuses.map((status, index) => [status, index]));
+/** The Status filter, in its sort order. The last one cuts across the others: the agents a red line names. */
+const statuses = [
+  ["listening", "Listening"], ["starts", "Starts when asked"], ["busy", "Busy"], ["helper", "Run by another agent"],
+  ["unreachable", "Not reachable"], ["stuck", "Has work not picked up"],
+] as const;
+const statusOrder = new Map<string, number>(statuses.map(([status], index) => [status, index]));
+/** What setTimeout can hold, about 24 days. */
+const LONGEST_TIMER = 2 ** 31 - 1;
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 type Agent = PresenceItem;
-
-/** The status shown for an agent: "not listening" overrides the persisted status. */
-function shownStatus(agent: Agent): string {
-  return agent.not_listening ? "not listening" : agent.status;
-}
-
-function idleLabel(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  if (minutes >= 60) return `${Math.floor(minutes / 60)} hr`;
-  return minutes >= 1 ? `${minutes} min` : `${seconds} s`;
-}
+type Row = { agent: Agent; reach: Reach; doing: Work; overdue: Overdue | null };
 
 function kindLabel(agent: Agent): string {
   if (agent.kind === "other") return agent.tool_name?.trim() ? agent.tool_name : "Other agent";
   return agent.kind === "cursor" ? "Grok Build" : agent.kind;
-}
-
-function statusLabel(status: string): string {
-  return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
 function inactive(agent: Agent): boolean {
@@ -46,38 +40,6 @@ function inactive(agent: Agent): boolean {
 function TaskId({ id, taskHref }: { id: string; taskHref?: AgentsProps["taskHref"] }): ReactElement {
   return <TaskLink id={id} href={taskHref?.(id)} />;
 }
-
-const wakeReasons: Record<NonNullable<PresenceWake["unavailable_reason"]>, { short: string; full: string }> = {
-  terminal_channel_required: {
-    short: "No idle wake",
-    full: "Start this agent in Claude Code in a terminal with the board channel to wake it.",
-  },
-  channel_disconnected: {
-    short: "Channel disconnected",
-    full: "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
-  },
-  unsupported_tool: { short: "No idle wake", full: "This tool cannot be woken while idle yet." },
-  codex_unavailable: { short: "Wake off", full: "Codex wake is off on this machine. See board wake show." },
-};
-
-/** The step that renews an expired wake; it differs by tool. */
-function expiredWake(kind: Agent["kind"]): { short: string; full: string } {
-  return {
-    short: "Wake expired",
-    full: kind === "claude"
-      ? "Run board wake channel-setup again for this agent, then relaunch, enable and approve."
-      : "Ask this agent to turn wake on again, and approve it if asked.",
-  };
-}
-
-const wakeLabels: Record<Exclude<PresenceWake["state"], "off" | "expired">, string> = {
-  pending: "Wake pending approval",
-  approved: "Wake approved",
-  verified: "Wake verified",
-  stale: "Wake setup is stale",
-  failed: "Wake setup failed",
-  unavailable: "Wake unavailable",
-};
 
 /** A muted label on the status line. The full reason shows on hover, keyboard focus and phone tap (focus). */
 function WakeHint({ short, full }: { short: string; full: string }): ReactElement {
@@ -110,13 +72,12 @@ function WakeHint({ short, full }: { short: string; full: string }): ReactElemen
   );
 }
 
-function AgentWake({ wake }: { wake: Agent["wake"] }): ReactElement | null {
-  if (!wake || wake.state === "off" || wake.state === "expired" || wake.unavailable_reason) return null;
-  return <p className="agent-meta">{wakeLabels[wake.state]}</p>;
+function Doing({ doing: { text, task, more }, taskHref }: { doing: Work; taskHref?: AgentsProps["taskHref"] }): ReactElement {
+  return <p className="agent-doing">{text}{task && <> <TaskId id={task} taskHref={taskHref} /></>}{more && ` ${more}`}</p>;
 }
 
-function AgentRow({ agent, taskHref, agentHref }: {
-  agent: Agent;
+function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }: {
+  row: Row;
   taskHref?: AgentsProps["taskHref"];
   agentHref?: AgentsProps["agentHref"];
 }): ReactElement {
@@ -137,19 +98,14 @@ function AgentRow({ agent, taskHref, agentHref }: {
         </div>
       </div>
       <div className="agent-state">
-        <p className="agent-status" data-status={shownStatus(agent).replace(" ", "-")}>
-          {agent.not_listening
-            ? `Not listening · ${idleLabel(agent.not_listening.idle_seconds)}`
-            : statusLabel(agent.status)}
-          {agent.wake?.unavailable_reason && agent.wake.state !== "off" && <WakeHint {...wakeReasons[agent.wake.unavailable_reason]} />}
-          {agent.wake?.state === "expired" && <WakeHint {...expiredWake(agent.kind)} />}
+        <p className="agent-status" data-status={overdue ? "stuck" : reach.key}>
+          <span>{reach.label}{reach.reason && ": "}</span>
+          {reach.reason && reach.help && <WakeHint short={reach.reason} full={reach.help} />}
         </p>
-        {agent.not_listening && (
+        <Doing doing={doing} taskHref={taskHref} />
+        {overdue && (
           <p className="agent-meta agent-alert">
-            {agent.not_listening.reason === "inbox_backlog"
-              ? "Unread backlog too large to check; oldest unread"
-              : "Oldest pending action"} {agent.not_listening.oldest_event}
-            {agent.not_listening.oldest_task && <> on <TaskId id={agent.not_listening.oldest_task} taskHref={taskHref} /></>}
+            {overdue.before}{overdue.task && <TaskId id={overdue.task} taskHref={taskHref} />}{overdue.after}
           </p>
         )}
         <p className="agent-meta">
@@ -157,7 +113,6 @@ function AgentRow({ agent, taskHref, agentHref }: {
             ? <time dateTime={agent.last_seen_at ?? undefined}>{dateFormat.format(lastSeen)}</time>
             : "—"}
         </p>
-        <AgentWake wake={agent.wake} />
       </div>
       <p className="agent-unread">
         <span className="font-mono" data-unread={agent.unread.count > 0}>
@@ -171,7 +126,7 @@ function AgentRow({ agent, taskHref, agentHref }: {
 
 function AgentGroup({ name, rows, taskHref, agentHref }: {
   name: "Current" | "Inactive";
-  rows: Agent[];
+  rows: Row[];
   taskHref?: AgentsProps["taskHref"];
   agentHref?: AgentsProps["agentHref"];
 }): ReactElement | null {
@@ -183,7 +138,7 @@ function AgentGroup({ name, rows, taskHref, agentHref }: {
         <h2 id={id} className="text-base font-semibold">{name}</h2>
         <span className="agent-meta font-mono">{rows.length}</span>
       </header>
-      <ul>{rows.map((agent) => <AgentRow key={agent.name} agent={agent} taskHref={taskHref} agentHref={agentHref} />)}</ul>
+      <ul>{rows.map((row) => <AgentRow key={row.agent.name} row={row} taskHref={taskHref} agentHref={agentHref} />)}</ul>
     </section>
   );
 }
@@ -213,17 +168,30 @@ function AgentsRoster({ board, taskHref, agentHref }: AgentsProps): ReactElement
 
   return (
     <PresencePages board={board} pages={pages}>
-      {({ agents, status: presenceStatus, refresh }) => {
+      {({ agents, status: presenceStatus, refresh, refreshFailed, updatedAt }) => {
         return <Roster agents={agents} board={board} taskHref={taskHref} agentHref={agentHref} team={team} setTeam={setTeam}
           status={status} setStatus={setStatus} sort={sort} setSort={setSort} presenceStatus={presenceStatus}
-          refresh={refresh} loadMore={loadMore} focusLoadedView={focusLoadedView} />;
+          refresh={refresh} refreshFailed={refreshFailed} updatedAt={updatedAt} loadMore={loadMore} focusLoadedView={focusLoadedView} />;
       }}
     </PresencePages>
   );
 }
 
+/** The clock now. Renders again when the next wake ends, so its row says so without a new read. */
+function useWakeEnds(agents: Agent[]): Date {
+  const [, tick] = useState(0);
+  const now = Date.now();
+  const next = Math.min(...agents.map(({ wake }) => Date.parse(wake?.expires_at ?? "")).filter((end) => end > now));
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => tick((count) => count + 1), Math.min(Math.max(next - Date.now(), 0) + 1, LONGEST_TIMER));
+    return () => clearTimeout(timer);
+  }, [next]);
+  return new Date(now);
+}
+
 function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, setStatus, sort, setSort,
-  presenceStatus, refresh, loadMore, focusLoadedView }: AgentsProps & {
+  presenceStatus, refresh, refreshFailed, updatedAt, loadMore, focusLoadedView }: AgentsProps & {
   agents: Agent[];
   team: string;
   status: string;
@@ -233,19 +201,27 @@ function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, set
   setSort: (value: string) => void;
   presenceStatus: "loading" | "error" | "complete" | "partial";
   refresh: () => void;
+  refreshFailed: boolean;
+  updatedAt?: number;
   loadMore: () => void;
   focusLoadedView: (element: HTMLElement | null) => void;
 }): ReactElement {
   const controlsId = useId();
   const teams = Array.from(new Set(agents.flatMap((agent) => agent.team === null ? [] : [agent.team]))).sort();
-  const availableStatuses = new Set<string>(agents.map(shownStatus));
-  const selectedStatus = availableStatuses.has(status) ? status : "";
-  const rows = agents.filter((agent) =>
-    (!selectedStatus || selectedStatus === shownStatus(agent)) && (!team || team === agent.team)
-  );
-  rows.sort((a, b) => {
+  const late = { now: useWakeEnds(agents), stale: refreshFailed };
+  // Ages count from when the rows were read, so old rows never claim a newer "seen".
+  const read = updatedAt === undefined ? late.now : new Date(updatedAt);
+  const all = agents.map((agent): Row => ({
+    agent, reach: reachOf(agent, read, agents, late), doing: doingOf(agent, late.now),
+    overdue: agent.not_listening ? overdueOf(agent.not_listening, read, late) : null,
+  }));
+  const has = ({ overdue, reach }: Row, key: string) => key === "stuck" ? overdue !== null : reach.key === key;
+  const available = statuses.filter(([key]) => all.some((row) => has(row, key)));
+  const selectedStatus = available.some(([key]) => key === status) ? status : "";
+  const rows = all.filter((row) => (!selectedStatus || has(row, selectedStatus)) && (!team || team === row.agent.team));
+  rows.sort(({ agent: a, reach: reachA }, { agent: b, reach: reachB }) => {
     if (sort === "status") {
-      const difference = (statusOrder.get(shownStatus(a)) ?? statuses.length) - (statusOrder.get(shownStatus(b)) ?? statuses.length);
+      const difference = (statusOrder.get(reachA.key) ?? 0) - (statusOrder.get(reachB.key) ?? 0);
       if (difference) return difference;
     }
     if (sort === "team") {
@@ -268,12 +244,13 @@ function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, set
           {presenceStatus === "partial" && ` · ${agents.length}+ agents · Showing first ${agents.length}`}
         </p>
       </header>
+      {refreshFailed && <RefreshFailed what="Agents" updatedAt={updatedAt} onRetry={refresh} />}
       {presenceStatus !== "loading" && <div className="agents-controls">
         <div>
           <label htmlFor={`${controlsId}-status`}>Status</label>
           <select id={`${controlsId}-status`} value={selectedStatus} onChange={(event) => setStatus(event.target.value)}>
             <option value="">All statuses</option>
-            {statuses.filter((value) => availableStatuses.has(value)).map((value) => <option key={value} value={value}>{statusLabel(value)}</option>)}
+            {available.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
         </div>
         <div>
@@ -293,8 +270,8 @@ function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, set
         </div>
       </div>}
 
-      <AgentGroup name="Current" rows={rows.filter((agent) => !inactive(agent))} taskHref={taskHref} agentHref={agentHref} />
-      <AgentGroup name="Inactive" rows={rows.filter(inactive)} taskHref={taskHref} agentHref={agentHref} />
+      <AgentGroup name="Current" rows={rows.filter(({ agent }) => !inactive(agent))} taskHref={taskHref} agentHref={agentHref} />
+      <AgentGroup name="Inactive" rows={rows.filter(({ agent }) => inactive(agent))} taskHref={taskHref} agentHref={agentHref} />
       {(presenceStatus === "complete" || presenceStatus === "partial") && !rows.length && (
         <p role="status" className="agent-meta">{agents.length ? "No agents match these filters." : "No agents found."}</p>
       )}

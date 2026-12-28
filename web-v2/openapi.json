@@ -505,6 +505,28 @@
         "title": "DecisionAskPayload",
         "type": "object"
       },
+      "DecisionList": {
+        "description": "The exact number of open owner decisions and the latest of them.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OwnerDecision"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "items"
+        ],
+        "title": "DecisionList",
+        "type": "object"
+      },
       "DiffLine": {
         "description": "One exact LF field with its role in the edit stream.",
         "properties": {
@@ -1490,10 +1512,14 @@
             },
             "title": "Groups",
             "type": "array"
+          },
+          "needs_you": {
+            "$ref": "#/components/schemas/NeedsYou"
           }
         },
         "required": [
-          "groups"
+          "groups",
+          "needs_you"
         ],
         "title": "LaneView",
         "type": "object"
@@ -1632,6 +1658,59 @@
           "since"
         ],
         "title": "LiveActivity",
+        "type": "object"
+      },
+      "MergeList": {
+        "description": "The exact number of tasks ready to merge and the latest of them.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "items"
+        ],
+        "title": "MergeList",
+        "type": "object"
+      },
+      "NeedsYou": {
+        "description": "Everything that waits for the owner. A capped count is a lower bound, also when it is zero.",
+        "properties": {
+          "capped": {
+            "title": "Capped",
+            "type": "boolean"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "decisions": {
+            "$ref": "#/components/schemas/DecisionList"
+          },
+          "merges": {
+            "$ref": "#/components/schemas/MergeList"
+          },
+          "wake_requests": {
+            "$ref": "#/components/schemas/WakeRequestList"
+          }
+        },
+        "required": [
+          "count",
+          "capped",
+          "decisions",
+          "merges",
+          "wake_requests"
+        ],
+        "title": "NeedsYou",
         "type": "object"
       },
       "NotListeningItem": {
@@ -1788,6 +1867,35 @@
         "title": "Overview",
         "type": "object"
       },
+      "OwnerDecision": {
+        "description": "An open owner decision, its task and a bounded start of its question.",
+        "properties": {
+          "asked_at": {
+            "format": "date-time",
+            "title": "Asked At",
+            "type": "string"
+          },
+          "decision_id": {
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskSummary"
+          }
+        },
+        "required": [
+          "decision_id",
+          "question",
+          "asked_at",
+          "task"
+        ],
+        "title": "OwnerDecision",
+        "type": "object"
+      },
       "PendingItem": {
         "additionalProperties": false,
         "description": "An outstanding question or decision on a visible thread.",
@@ -1938,6 +2046,18 @@
           "claims_more": {
             "title": "Claims More",
             "type": "boolean"
+          },
+          "helper_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The visible agent that started this helper.",
+            "title": "Helper Of"
           },
           "kind": {
             "enum": [
@@ -2130,8 +2250,20 @@
       },
       "PresenceWake": {
         "additionalProperties": false,
-        "description": "An agent's public direct wake state and optional recovery reason.",
+        "description": "An agent's public direct wake state, optional recovery reason and the end of a wake that works.",
         "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
           "state": {
             "enum": [
               "pending",
@@ -5215,6 +5347,53 @@
           "text"
         ],
         "title": "VerdictPayload",
+        "type": "object"
+      },
+      "WakeRequest": {
+        "description": "An agent that waits for the owner's approval, and the command that gives it.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "asked_at": {
+            "format": "date-time",
+            "title": "Asked At",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "command",
+          "asked_at"
+        ],
+        "title": "WakeRequest",
+        "type": "object"
+      },
+      "WakeRequestList": {
+        "description": "The wake requests an approval can still finish, newest first.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WakeRequest"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "items"
+        ],
+        "title": "WakeRequestList",
         "type": "object"
       }
     }
