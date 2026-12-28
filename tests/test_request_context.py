@@ -165,6 +165,32 @@ def test_a_context_outside_the_rules_is_refused(values: dict[str, object]) -> No
     assert refused.value.details == {}
 
 
+@pytest.mark.parametrize("values", [
+    PERSON,
+    PERSON | {"device_id": "d-1", "via": "cli"},
+    PERSON | {"device_id": "d-local", "via": "unknown"},
+    AGENT | {"via": "unknown"},
+    HELPER | {"via": "mcp"},
+    SYSTEM,
+])
+def test_a_device_is_named_away_from_the_page_and_the_system(values: dict[str, object]) -> None:
+    assert _context(values).device_id == values["device_id"]
+
+
+@pytest.mark.parametrize("values", [
+    PERSON | {"device_id": "d-1"},
+    PERSON | {"via": "cli"}, PERSON | {"via": "unknown"},
+    AGENT | {"via": "web"}, HELPER | {"via": "web"},
+    AGENT | {"via": "web", "device_id": None}, HELPER | {"via": "web", "device_id": None},
+    AGENT | {"via": "mcp", "device_id": None},
+    SYSTEM | {"device_id": "d-1"}, SYSTEM | {"via": "web", "device_id": "d-1"},
+])
+def test_a_missing_or_surplus_device_is_refused(values: dict[str, object]) -> None:
+    with pytest.raises(InvalidInput) as refused:
+        _context(values)
+    assert refused.value.details == {}
+
+
 @pytest.mark.parametrize("name", ["workspace_id", "principal_id", "person_id", "device_id", "agent", "board",
                                   "project_id", "tool_kind", "declared_model"])
 def test_text_has_a_length_limit(name: str) -> None:

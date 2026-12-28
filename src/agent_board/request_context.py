@@ -56,8 +56,8 @@ class RequestContext:
             and self.principal_id is not None
             and (self.person_id is not None or kind == "system")
             and (self.agent is not None) == by_agent
+            and (self.device_id is None) == (self.via == "web" or kind == "system")
             and (self.device_id is not None or not by_agent)
-            and (self.device_id is None or kind != "system")
             and (self.role != "admin" or kind == "person")
             and (self.role == "none") == (kind == "system")
             and (self.connection_id is None or (self.via == "mcp" and _CONNECTION_ID.fullmatch(self.connection_id)))
