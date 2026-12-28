@@ -14,6 +14,7 @@
 - **Guide.** New steps for a sandboxed Codex, a table of how each tool stays reachable, and builder prompts that name the team.
 - **Closing and claiming.** `board task merged` prints how to remove the task's worktree. A claim in a channel without a working branch says that the owner runs `board init`. A recorded close, claim or recovery is reported as a success even when a follow-up check fails.
 - **Expired wake on the owner page.** The Agents page shows “Wake expired” with the step to renew it, instead of “Wake verified”.
+- **Staying reachable.** Joining now says how to stay reachable once a turn ends, and the guide and skill describe it for each tool, with an optional loop for Grok Build.
 - **Upgrade note.** An open task whose reviewer was started by one of its builders is refused at the next claim, takeover, reclaim or verdict until the lead names a different reviewer. A reviewer cannot be cleared, only replaced.
 - **Sign-off and shared connections.** If owner sign-off is refused because a reviewer is available, and that reviewer's verdict is refused for a shared connection, the reviewer uses the CLI or another chat, or the lead names a different reviewer.
 - **JSON refusals.** With `--json`, a command refusal on stderr is now an object with `error`, `reason` and `message`. Scripts that matched the old text must read the `message` field. Usage errors still print text. Three older refusals keep their own shape.

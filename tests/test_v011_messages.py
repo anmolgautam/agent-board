@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from agent_board import cli, cli_lifecycle
+from agent_board import cli, cli_lifecycle, reachability
 from agent_board.client import Client, InvalidResponse
 from agent_board.paths import Paths
 from agent_board.store import Store
@@ -17,7 +17,10 @@ def _run(monkeypatch, capsys, *args):
     monkeypatch.setattr(sys, "argv", ["board", *args])
     status = cli.main()
     captured = capsys.readouterr()
-    return status, captured.out.strip(), captured.err.strip()
+    err = captured.err
+    for kind in ("claude", "codex"):  # Every join ends with this; test_join_reachability.py checks it.
+        err = err.replace(reachability.note(kind, ""), "")
+    return status, captured.out.strip(), err.strip()
 
 
 def _selector(board, agent):
