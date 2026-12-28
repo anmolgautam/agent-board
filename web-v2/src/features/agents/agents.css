@@ -80,8 +80,13 @@
 
 .agent-status {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: .45rem;
+  column-gap: .45rem;
+}
+
+.agent-doing {
+  color: var(--t1);
 }
 
 .agent-status::before {
@@ -94,15 +99,11 @@
   content: "";
 }
 
-.agent-status[data-status="active"]::before {
+.agent-status:is([data-status="listening"], [data-status="starts"])::before {
   background: var(--pass);
 }
 
-.agent-status[data-status="waiting"]::before {
-  background: var(--owner);
-}
-
-.agent-status[data-status="not-listening"]::before {
+.agent-status[data-status="stuck"]::before {
   background: var(--risk);
 }
 
@@ -113,14 +114,16 @@
 .agent-wake {
   position: relative;
   display: inline-flex;
-  margin-inline-start: .4rem;
 }
 
 .agent-wake-label {
   display: inline-flex;
   align-items: center;
   gap: .25rem;
+  /* A 24 px target that takes no more room than its text. */
   padding: 0;
+  padding-block: 4px;
+  margin-block: -4px;
   color: var(--t2);
   font-size: var(--fs-12);
   cursor: help;
@@ -227,5 +230,16 @@
 @media (max-width: 1023px) {
   .agents-tab {
     padding-inline: 16px;
+  }
+
+  /* A 44 px target for a finger, still without a taller row; the task link below stays on top. */
+  .agent-wake-label {
+    padding-block: 14px;
+    margin-block: -14px;
+  }
+
+  .agent-doing a {
+    position: relative;
+    z-index: 1;
   }
 }

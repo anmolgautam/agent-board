@@ -145,7 +145,8 @@ export function useLane(board?: string) {
   const { adapter } = useContext(DataContext);
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const resource = useMemo(() => ({
-    key: JSON.stringify(["lane", board, tz]), kind: "tasks" as const, board,
+    // A wake request comes and goes without a board event.
+    key: JSON.stringify(["lane", board, tz]), kind: "tasks" as const, board, polled: true,
     load: (signal: AbortSignal) => adapter.lane({ board, tz }, signal),
   }), [adapter, board, tz]);
   const lane = useResource(resource);

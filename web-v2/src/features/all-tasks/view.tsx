@@ -2,7 +2,7 @@
 // task-list read along its cursor chain, and hands the presentational `AllTasks` its rows, counts and paging.
 //
 // A live repair keeps the accepted tail on screen behind the newest head.
-import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { navigateView, useRoute, viewRouteOf } from "../../app/router";
 import type { ViewRoute, ViewTarget } from "../../app/view-route";
 import type { TaskPage, TaskSummary } from "../../data";
@@ -22,7 +22,7 @@ export type AllTasksViewProps = {
 };
 
 type Footer = { hasMore: boolean; capped: boolean };
-type Shown = { key: string; head: TaskPage | undefined; rows: TaskSummary[]; provisionalTail?: TaskSummary[]; counts: Record<string, number> | null; depth: number; footer: Footer };
+type Shown = { key: string; head: TaskPage | undefined; rows: TaskSummary[]; provisionalTail?: TaskSummary[]; counts: Record<string, number> | null; depth: number; footer: Footer; at?: number };
 
 const MINUTE = 60_000;
 
@@ -70,8 +70,10 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
 
   // A passing pinned chain is a new base even when the tab cache already has a newer head.
   const [shown, setShown] = useState<Shown | null>(null);
+  const readAt = useRef<number | undefined>(undefined);
+  readAt.current = head.updatedAt;
   const accepted = useMemo<Shown | null>(() => whole
-    ? { key: readKey, head: chain.pages[0], rows, counts, depth: chain.pages.length, footer: chainState(chain) }
+    ? { key: readKey, head: chain.pages[0], rows, counts, depth: chain.pages.length, footer: chainState(chain), at: readAt.current }
     : null, [whole, readKey, chain, rows, counts]);
   useEffect(() => {
     if (accepted) {
@@ -155,6 +157,7 @@ function BoardTasks({ board, query, onQueryChange, glyph }: BoardTasksProps): Re
         status={headFailed || (stuck && same === null) ? "error" : view === null ? "loading" : "ready"}
         refreshing={!whole && shown !== null && same === null}
         refreshFailed={stale.length > 0 || stuck || (needFailed && !asked)}
+        updatedAt={stale.reduce((oldest, read) => Math.min(oldest, read.updatedAt ?? oldest), same?.at ?? Infinity)}
         updating={updating}
         reservedRows={reservedRows}
         now={now}

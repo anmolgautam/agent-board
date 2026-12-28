@@ -2,6 +2,7 @@
 // Presentational: the rows, counts and paging state come in as props; changes go out through
 // `onQueryChange` (search replaces the URL entry, chips, sort and Clear filter push one).
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
+import { lastUpdated } from "../../components/last-updated";
 import { Link } from "../../app/router";
 import { Avatar } from "../../components/ui/avatar";
 import { Glyph, type GlyphName } from "../lane/glyphs";
@@ -31,6 +32,8 @@ export type AllTasksProps = {
   refreshing?: boolean;
   /** A refresh of a page already on screen failed: its rows stay, the footer says so and offers Retry (`onRetry`). */
   refreshFailed?: boolean;
+  /** When the oldest row on screen was read. */
+  updatedAt?: number;
   /** The newest head is visible over the accepted rows while a live repair completes. */
   updating?: boolean;
   /** Places held for confirmed departures until their replacement rows arrive. */
@@ -162,7 +165,7 @@ function SearchBox({ q, scope, onCommit, delay, handle }: { q: string; scope: st
 }
 
 export function AllTasks(props: AllTasksProps): ReactElement {
-  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, refreshFailed = false, updating = false, reservedRows = 0, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
+  const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, refreshFailed = false, updatedAt, updating = false, reservedRows = 0, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
   const latest = useRef({ query, onQueryChange });
   latest.current = { query, onQueryChange };
   const search = useRef<SearchHandle>(null);
@@ -292,7 +295,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
             {!refreshing && refreshFailed ? (
               <>
                 <span aria-hidden="true" className="at-sep"> · </span>
-                <span className="at-more-err">Could not refresh.</span>{" "}
+                <span className="at-more-err">Could not refresh.{updatedAt !== undefined && Number.isFinite(updatedAt) ? ` ${lastUpdated(updatedAt)}` : null}</span>{" "}
                 <button type="button" className="at-linkbtn" onClick={onRetry}>Retry</button>
               </>
             ) : null}

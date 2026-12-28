@@ -130,6 +130,9 @@
 .ab-note { padding: 24px 48px; color: var(--t2); font-size: var(--fs-13); }
 .ab-note[data-compact] { padding: 8px 48px; font-size: var(--fs-12); border-bottom: 1px solid var(--hair); }
 .ab-note .ab-retry { margin-top: 8px; }
+/* Padding on an inline link: a bigger target, the same line height. */
+.ab-notelink { padding-block: 5px; color: var(--t1); font-weight: 500; text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
+.ab-notelink:hover { text-decoration-color: currentColor; }
 /* In the lane the note lines up with the view labels: their 8 px padding, 16 px icon and 10 px gap. */
 .ln .ab-note[data-compact] { padding-left: 34px; padding-right: 8px; }
 .ab-skeleton { display: grid; gap: 14px; padding: 72px 48px; max-width: 760px; }
@@ -178,6 +181,7 @@
   .ab-skeleton { padding: 40px 20px; }
   .ab-stale, .ab-note[data-compact] { padding: 8px 20px; }
   .ab-note { padding: 20px; }
+  .ab-notelink { padding-block: 14px; }
   .ab-day-tick { display: none; }
   .ab-tabbar {
     display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;

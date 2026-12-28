@@ -8,6 +8,7 @@ export type PaletteTheme = "light" | "dark" | "system";
 const GROUPS = [
   { id: "task", label: "This task" },
   { id: "needs", label: "Needs you" },
+  { id: "asked", label: "Questions between agents" },
   { id: "jump", label: "Jump to task" },
   { id: "filter", label: "Filter tasks" },
   { id: "settings", label: "Settings" },
@@ -62,8 +63,9 @@ export function makeCommands({ items, pending, task, board = false }: Input): Pa
   const copy = task === undefined ? null : commitChoice(task);
   if (copy !== null) commands.push(copy);
   for (const item of pending) {
-    const kind = item.kind === "decision.ask" ? "Owner decision" : "Question";
-    commands.push({ key: `answer:${item.id}`, group: "needs", kind: "answer", pending: item,
+    const decision = item.kind === "decision.ask";
+    const kind = decision ? "Owner decision" : "Question";
+    commands.push({ key: `answer:${item.id}`, group: decision ? "needs" : "asked", kind: "answer", pending: item,
       label: markdownLabel(item.question) || item.id, context: `${item.thread_id} · ${kind}`, keywords: "copy relay answer" });
   }
   for (const item of items) {
@@ -113,8 +115,11 @@ export function exactTask(command: PaletteCommand, query: string): boolean {
   return command.kind === "task" && command.taskId.toLowerCase() === query.trim().toLowerCase();
 }
 
+/** How a title began before it was shown without heading marks and "Brief:". The marks are no words anyway. */
+const OLD_TITLE_START = /^[\s#]*brief\s*:/i;
+
 export function commandGroups(commands: readonly PaletteCommand[], query: string) {
-  const prefixes = words(query);
+  const prefixes = words(query.replace(OLD_TITLE_START, ""));
   return GROUPS.flatMap(({ id, label }) => {
     const items = commands.filter((command) => {
       if (command.group !== id) return false;

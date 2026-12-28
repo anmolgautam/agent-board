@@ -163,6 +163,8 @@ export interface PresenceItem {
   team: string | null;
   unread: PresenceCount;
   wake?: PresenceWake | null;
+  /** The visible agent that started this helper. */
+  helper_of?: string | null;
 }
 
 export interface PresenceReview {
@@ -364,8 +366,33 @@ export type TaskCatalogGroup = TaskGroup | "open" | "closed" | "open_discussions
 
 export type LaneKey = Exclude<TaskGroup, "backlog" | "done" | "cancelled"> | "merged_today";
 
+/** Everything that waits for the owner, built once by the server. `items` is bounded; the counts are exact unless `capped`. */
+export interface NeedsYou {
+  count: number;
+  /** The board stopped counting: `count` is a lower bound. */
+  capped: boolean;
+  decisions: { count: number; items: OwnerDecision[] };
+  merges: { count: number; items: TaskSummary[] };
+  wake_requests: { count: number; items: WakeRequest[] };
+}
+
+export interface OwnerDecision {
+  asked_at: string;
+  decision_id: string;
+  question: string;
+  task: TaskSummary;
+}
+
+export interface WakeRequest {
+  agent: string;
+  asked_at: string;
+  /** What the owner runs on their computer to approve it. */
+  command: string;
+}
+
 export interface LaneView {
   groups: Array<{ key: LaneKey; count: number; preview: TaskSummary[] }>;
+  needs_you: NeedsYou;
 }
 
 export interface LaneQuery {

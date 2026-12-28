@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LiveActivity } from "../../components/live-pill";
 import type { TaskSummary } from "../../data";
 import { allTasksHref, DEFAULT_QUERY } from "../all-tasks/query";
-import { BUSY, CLEAR, LANE, NOW, task } from "./fixtures";
+import { BUSY, CLEAR, LANE, needsOf, NOW, task } from "./fixtures";
 import { Lane, LaneGroups } from "./lane";
 
 type Props = ComponentProps<typeof Lane>;
@@ -22,7 +22,6 @@ function setup(over: Partial<Props> = {}) {
     folded: false,
     selectedTaskId: null,
     activeFilter: null,
-    lead: "claude-lead",
     now: NOW,
     allCount: 98,
     switcher: <button type="button">agent-board</button>,
@@ -118,7 +117,8 @@ it("folded on Activity and All tasks: views plus group names with counts that op
   const links = within(groups).getAllByRole("link");
   expect(links.map((link) => link.textContent)).toEqual(["Needs you2", "Stuck1", "In motion3", "Discussions1", "Ready to claim9", "Merged today4"]);
   expect(within(groups).getByRole("link", { name: /Stuck/ }).getAttribute("aria-current")).toBe("true");
-  expect(within(groups).getByRole("link", { name: /Needs you/ }).getAttribute("href")).toBe("/all?group=needs_you");
+  // Only the Dashboard lists all three kinds, so every way to "all of Needs you" leads there.
+  expect(within(groups).getByRole("link", { name: /Needs you/ }).getAttribute("href")).toBe("/dashboard");
   expect(within(groups).getByRole("link", { name: /In motion/ }).getAttribute("aria-current")).toBeNull();
 });
 
@@ -158,7 +158,7 @@ it("never reads a task title as markup", () => {
 });
 
 it("LaneGroups alone draws the groups for the phone Workspace page", () => {
-  render(<LaneGroups groups={LANE} selectedTaskId={null} lead="claude-lead" now={NOW} />);
+  render(<LaneGroups groups={LANE} selectedTaskId={null} now={NOW} />);
   expect(screen.getAllByRole("region")).toHaveLength(6);
   expect(screen.queryByRole("navigation", { name: "Views" })).toBeNull();
 });
@@ -270,7 +270,8 @@ it("a roster kept after a failed refresh says it may be out of date, with Retry"
 it("every View all and folded group link is All tasks' own URL for that group; Merged today is Done", () => {
   const href = (group: Parameters<typeof allTasksHref>[0]["group"]) => allTasksHref({ ...DEFAULT_QUERY, group });
   setup();
-  for (const [name, group] of [["Needs you", "needs_you"], ["Stuck", "stuck"], ["In motion", "in_motion"], ["Discussions", "discussions"], ["Ready to claim", "ready"], ["Merged today", "done"]] as const) {
+  expect(screen.getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard");
+  for (const [name, group] of [["Stuck", "stuck"], ["In motion", "in_motion"], ["Discussions", "discussions"], ["Ready to claim", "ready"], ["Merged today", "done"]] as const) {
     const link = screen.queryByRole("link", { name: `View all ${name}` });
     if (link !== null) expect(link.getAttribute("href")).toBe(href(group));
   }
@@ -348,4 +349,31 @@ it("picks the reviewer's activity for a task in review", () => {
   setup({ groups: [{ key: "in_motion", count: 1, preview: [withActivity(task("T6", "Review me", "in_review", 3, { builder: "codex-builder", reviewer: "claude-lead" }), [builder, reviewer])] }] });
   expect(screen.getByLabelText("claude-lead: reviewing 4e1c2a9")).toBeTruthy();
   expect(screen.queryByLabelText("codex-builder: building")).toBeNull();
+});
+
+it("lists decisions, tasks to merge and wake requests together, five rows at most, and counts them all", () => {
+  const merge = task("T8", "Merge me", "passed_review", 2, { builder: "codex-builder" });
+  const groups = [{ key: "needs_you" as const, count: 4, preview: [task("T7", "Decide me", "building", 1, { owner_next: true }), merge] }];
+  const asked = new Date(NOW.getTime() - 4 * 60_000).toISOString();
+  setup({ groups, needs: needsOf(groups, ["codex-builder", "grok-builder"], asked) });
+  const needs = section("Needs you");
+  const rows = () => within(section("Needs you")).getAllByRole("link", { name: (text) => !text.startsWith("View all") });
+  expect(within(needs).getByText("4")).toBeTruthy();
+  expect(rows().map((row) => [row.querySelector(".ln-title")?.textContent, row.querySelector(".ln-meta")?.textContent, row.getAttribute("href")])).toEqual([
+    ["Decide me", "Asks you", "/tasks/T7"],
+    ["Merge me", "Ready to merge", "/tasks/T8"],
+    ["Wake request from codex-builder", "Needs your approval", "/dashboard"],
+    ["Wake request from grok-builder", "Needs your approval", "/dashboard"],
+  ]);
+  expect(rows()[2]?.textContent).toContain("4m");
+  expect(rows().map((row) => row.hasAttribute("data-owner"))).toEqual([true, false, false, false]);
+  cleanup();
+  setup({ groups: BUSY, needs: needsOf(BUSY, ["codex-builder"], asked) });
+  expect(rows()).toHaveLength(5);
+});
+
+it("marks a capped Needs you count as a lower bound", () => {
+  const groups = [{ key: "needs_you" as const, count: 100, preview: [] }];
+  setup({ groups, needs: { ...needsOf(groups, ["a"], null), capped: true } });
+  expect(within(section("Needs you")).getByText("100+")).toBeTruthy();
 });

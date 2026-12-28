@@ -62,21 +62,25 @@ describe("TabBar", () => {
     const links = within(nav).getAllByRole("link");
     expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
       ["Workspace", "/"],
-      ["Needs you2", "/all?group=needs_you"],
+      ["Needs you2", "/dashboard"],
       ["Activity", "/activity"],
       ["Tasks", "/all"],
     ]);
     expect(within(nav).getByRole("button", { name: "More" })).toBeTruthy();
   });
 
-  it("marks the current tab: a task is Workspace, the needs-you filter is Needs you, any other filter is Tasks", () => {
+  it("marks the current tab: a task is Workspace, the Dashboard is Needs you, every filter is Tasks", () => {
     const current = () => screen.getAllByRole("link").filter((link) => link.getAttribute("aria-current") === "page").map((link) => link.textContent);
     const { unmount } = bar("/tasks/T251");
     expect(current()).toEqual(["Workspace"]);
     unmount();
-    const second = bar("/all", "?group=needs_you");
+    const second = bar("/dashboard");
     expect(current()).toEqual(["Needs you2"]);
+    expect(screen.getByRole("button", { name: "More" }).getAttribute("aria-current")).toBeNull();
     second.unmount();
+    const third = bar("/all", "?group=needs_you");
+    expect(current()).toEqual(["Tasks"]);
+    third.unmount();
     bar("/all", "?group=stuck");
     expect(current()).toEqual(["Tasks"]);
   });
@@ -87,6 +91,18 @@ describe("TabBar", () => {
     unmount();
     bar("/", "", null);
     expect(screen.getByRole("link", { name: "Needs you" }).textContent).toBe("Needs you");
+    cleanup();
+    render(<TabBar route={parseRoute("/", "")} needsCount={100} needsMore theme={null} />);
+    expect(screen.getByRole("link", { name: /Needs you/ }).textContent).toBe("Needs you100+");
+  });
+
+  it("Needs you brings its list back on screen, also when the Dashboard is already open", async () => {
+    window.history.replaceState(null, "", "/dashboard");
+    render(<main className="ab-main"><TabBar route={parseRoute("/dashboard", "")} needsCount={2} theme={null} /></main>);
+    const main = document.querySelector(".ab-main") as HTMLElement;
+    main.scrollTop = 400;
+    await userEvent.click(screen.getByRole("link", { name: /Needs you/ }));
+    expect(main.scrollTop).toBe(0);
   });
 
   it("More opens Agents, Dashboard and the theme as plain links, and Escape closes it back onto the button", async () => {
