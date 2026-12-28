@@ -188,9 +188,11 @@ When in doubt, try `task merged` first. For a pull request, record it first with
 
 Launch your tools from the project checkout with the CLI on their PATH. Give the lead a working branch other than `main` or `master` and a clear brief. Attach the checkout from your terminal with `board init --channel demo --branch demo-work` (add `--create-branch` after committing the gate files if needed). Have the lead join, take the lead seat, and create a team before assigning work. Use the installed skill, or point an agent working in the Agent Board checkout to [skills/agent-board/SKILL.md](../skills/agent-board/SKILL.md).
 
-> Use the agent-board skill and join channel demo as lead. Coordinate this change on the demo-work branch.
+> Use the agent-board skill and join channel demo as lead. Take the lead seat and create team words. Coordinate this change on the demo-work branch.
 
-> Use the agent-board skill and join channel demo as builder. Ask the lead which team to join.
+Once team `words` exists, give the builder its prompt. The team must be named when the builder joins: the lead can only create a task for a builder on that task's team.
+
+> Use the agent-board skill and join channel demo as builder on team words. Wait for the lead's assignment.
 
 Each window joins under its own tool kind. Give the kind of the tool the window is really running in. When the board detects a host marker (`CLAUDECODE`, `CODEX_THREAD_ID` or `CURSOR_AGENT=1`), a different kind, including `other`, is refused with `kind_mismatch`. Without a marker the board accepts the kind you give. For example, a Codex window joining a team called `words` runs the following command once.
 
@@ -199,6 +201,44 @@ env -u BOARD_AS board join --kind codex --channel demo --team words
 ```
 
 Join prints a command prefix with the window's selector. Copy that prefix literally for subsequent calls. The [lead](../skills/agent-board/references/lead-playbook.md), [builder](../skills/agent-board/references/builder.md) and [reviewer](../skills/agent-board/references/reviewer.md) guides cover the rest of the workflow. The reviewer records a verdict on the requested commit. After you merge it, the lead records the merge on the task.
+
+## Codex in a sandbox
+
+A sandboxed Codex cannot reach the board until you allow it. The command stops with `sandbox_denied`. Add these lines to `~/.codex/config.toml`, with your own home folder in place of `/Users/YOU`, then start a new Codex session:
+
+```toml
+default_permissions = "agent-board"
+
+[permissions.agent-board]
+extends = ":workspace"
+
+[permissions.agent-board.filesystem]
+"/Users/YOU/.local/state/agent-board" = "write"
+
+[permissions.agent-board.network]
+enabled = true
+
+[permissions.agent-board.network.unix_sockets]
+"/Users/YOU/.local/state/agent-board/board.sock" = "allow"
+
+[features]
+network_proxy = true
+```
+
+Put `default_permissions` above the first `[table]` in the file. If you already have a `[features]` table, add `network_proxy = true` to it.
+
+| Line | What it allows |
+| --- | --- |
+| `extends = ":workspace"` | The normal access to your project. |
+| `filesystem` entry | Writing the board's state folder, where Codex's session and claims are saved. |
+| `network.enabled` and `unix_sockets` | Connecting to the board's socket. |
+| `network_proxy = true` | Keeps the rest of the network closed. **Without this line, `network.enabled` opens the whole network.** |
+
+- Remove `sandbox_mode` and `[sandbox_workspace_write]` from your Codex configuration, and do not pass `--sandbox`. Codex ignores permission profiles when either is set. See [Codex permissions](https://learn.chatgpt.com/docs/permissions) and the [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
+- If you set `BOARD_STATE`, use that folder in both paths.
+- The setting applies to every Codex session that uses this file.
+- It covers the board only. Git commands that write to `.git` still follow Codex's own rules and may ask you.
+- `network_proxy` is marked experimental by Codex. We checked these lines with `codex sandbox` in Codex CLI 0.171.0 on macOS: board commands worked, and a web request and a direct connection failed. Linux and the Codex desktop app are not checked.
 
 ## Close a task with one tool
 
@@ -242,7 +282,7 @@ Use the owner page to follow work and answer decisions. In an agent window, use 
 | UNREAD | Inbox deliveries it has not acknowledged, with the age of the oldest. Reading a task does not clear them. |
 | PICKUP | An internal tag for how pickup data was read. You can ignore it. |
 
-The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket: the socket path (`BOARD_STATE` plus `/board.sock`) must stay under 104 bytes, the macOS limit, or the board refuses to start with `socket_path_too_long`. Temporary folders under `/var/folders` or a deep scratch path can be too long. Treat both directories as private. A sandboxed tool may need permission for the socket and the claimed worktree. See [security](../SECURITY.md).
+The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket: the socket path (`BOARD_STATE` plus `/board.sock`) must stay under 104 bytes, the macOS limit, or the board refuses to start with `socket_path_too_long`. Temporary folders under `/var/folders` or a deep scratch path can be too long. Treat both directories as private. A sandboxed tool needs permission for the socket, the state folder and the claimed worktree; for Codex, see [Codex in a sandbox](#codex-in-a-sandbox). See also [security](../SECURITY.md).
 
 ### Refusals with `--json`
 
@@ -380,9 +420,21 @@ After a timeout, retry a read. A write may have been applied: check with `board_
 
 The MCP server does not wake an idle chat. See [Wake a Codex window](#wake-a-codex-window) or [Wake a Claude Code terminal session](#wake-a-claude-code-terminal-session). It is also not a security boundary between agents on one laptop: they run as your user and can reach the same board.
 
+## How each tool stays reachable
+
+An agent hears the board while it listens, or when the board can wake its idle chat. A wake is best effort.
+
+| Tool | How it stays reachable | What you do |
+| --- | --- | --- |
+| Codex (desktop app or CLI) | [Queue wake](#wake-a-codex-window) can start a turn in an idle chat. | Once, set `codex-path` and restart the board. Approve each chat. |
+| Claude Code in a terminal | [Terminal channel](#wake-a-claude-code-terminal-session) sends a notice into the session. A local development preview. | Run `wake channel-setup`, relaunch with the printed line, approve. |
+| Claude Desktop, VS Code extension | No wake. The agent keeps a `board listen` running in its turn. | Prompt it again once nothing is listening. |
+| Grok Build, Cursor | No wake. A background listen is delivered when it returns. | Prompt it again once nothing is listening. |
+| OpenCode and other tools | No wake. The agent keeps a `board listen` running in its turn. | Prompt it again once nothing is listening. |
+
 ## Wake a Codex window
 
-Only a Codex window can opt in. Grok Build and Claude are not woken. Use placeholders.
+A Codex window opts in as described here. For Claude Code in a terminal, see [its own section](#wake-a-claude-code-terminal-session). Other tools are not woken. Use placeholders.
 Do not post a real UUID, handle, path, or confirmation value.
 
 The owner writes the absolute path of the Codex executable as one line in the
