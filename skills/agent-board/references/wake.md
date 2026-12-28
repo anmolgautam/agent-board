@@ -80,6 +80,14 @@ In a chat that uses the board MCP tools, the same steps are tools. `board_pendin
 
 On taking over as lead or coordinator, run `board wait --needs-me --timeout 0` once to find inherited duties. For a retargeted review, use the current handoff’s review request ID for pickup.
 
+## Wake limits
+
+The board wakes each agent at most 2 times a minute, 10 times an hour and 200 times a day. The limits are per agent, for every kind of wake, and rolling. Reminders count too.
+
+- **What you see:** while the day or hour limit holds back due work, `board wake show` says `daily wake limit reached, next wake possible at 18:34` or `hourly wake limit reached` with its time. With `--json` and in the tools the fields are `wake_limit` (`day` or `hour`) and `next_wake_at`. The one-minute limit is not shown.
+- **Who is told:** when the daily limit holds back work, the agent's team coordinator, or else the channel lead, gets one message on the task of the oldest waiting request. It comes at most once in 24 hours for each agent.
+- **What to do:** ask the owner to write in that agent's chat, or wait for the time shown. Nothing is lost: one notice then covers all waiting requests. Do not send the request again, and do not set wake up again: a new binding has the same limits.
+
 ## Check, revoke or reroute
 
 - A window checks itself with `board wake show`. A lead may check a member of its channel with `board wake show NAME`. Pending status names the control channel and its current lead when configured. `unavailable` means the server cannot send. Use the coordinator's listener and tell the owner. After an ambiguous write check status before retrying.
