@@ -6,19 +6,41 @@ import re
 from typing import Any
 
 
+# Why an OpenCode chat cannot be bound, approved or confirmed now: (what is wrong, how to fix it).
+_OPENCODE_WHY: dict[str, tuple[str, str]] = {
+    "opencode_missing": ("The OpenCode program was not found.", "Write its full path in the file opencode-path in the board's home folder."),
+    "opencode_guard": ("This computer cannot stop the OpenCode command from starting OpenCode, so wake is off for it.", "Listen with board wait instead."),
+    "opencode_version": ("This OpenCode version is not supported.", "Use version 2.1.4 or a later 2.x version."),
+    "opencode_stopped": ("OpenCode is not running, so the board cannot tell which chat this is.", "Open OpenCode and run this again."),
+    "opencode_not_local": ("OpenCode accepts connections from other computers.", "Set it back to this computer only."),
+    "opencode_unclear": ("The board did not understand OpenCode's answer.", "Run this again. If it stays, update OpenCode."),
+    "opencode_busy": ("The board is still waiting for an earlier answer from OpenCode.", "Run this again in a few seconds."),
+    "opencode_gone": ("That chat no longer exists.", "Enable wake again from an open chat."),
+    "opencode_archived": ("That chat is archived.", "Restore it in OpenCode and run this again."),
+    "opencode_moved": ("That chat now works in another project.", "Move it back or enable wake again."),
+    "opencode_other_project": ("This chat works in another project than your channel.", "Open a chat in the channel's project and enable there."),
+    "opencode_no_project": ("This channel has no attached project.", "Attach this project to the channel first with board repo attach."),
+    "opencode_private": ("This chat runs in its own private OpenCode server, which the board cannot reach.",
+                         "Reopen it without --standalone, then enable again."),
+    "opencode_sub_agent": ("This is a sub-agent's chat.", "Enable wake from the main chat."),
+    "opencode_no_chat": ("This shell has no OpenCode chat id.", "Run this command from the OpenCode chat itself."),
+    "opencode_changed": ("The agent, its project or its wake request changed meanwhile, so nothing was done.", "Run this again."),
+    "opencode_not_sending": ("This board version cannot send to an OpenCode chat yet.", "Leave the request open and approve it after an upgrade that can."),
+}
+
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
     "invalid_input": ("invalid_cursor", "vague_name", "connection_unknown", "op_key_reused", "op_key_with_attachments",
                       "workspace_required", "op_key_expired", "cursor_invalid", "setting_too_loose"),
     "busy": ("limit_reached", "deadline_exceeded"),
     "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned",
                           "as_mismatch"),
-    "invalid_transition": ("approval_void",),
+    "invalid_transition": ("approval_void", *_OPENCODE_WHY),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
     "not_allowed": ("not_lead", "same_builder", "other_worktree", "reviewer_kind",
                     "reclaim_limit", "stale_too_old", "holds_claim", "helper",
                     "builder_helper", "shared_connection", "agent_limit", "tool_not_allowed", "model_not_allowed",
-                    "model_not_reported", "fetch_required", "approval_required"),
+                    "model_not_reported", "fetch_required", "approval_required", "opencode_owner_only"),
 }
 
 
@@ -106,6 +128,7 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         ),
     },
     "invalid_transition": {
+        **_OPENCODE_WHY,
         "approval_void": ("The task changed after this approval was asked for, or the approval ran out.", "Ask for a new approval."),
         "signoff_not_yes": ("The owner answer is not an unconditional yes.", "Ask for a new owner decision before closing."),
         "signoff_superseded": ("A newer sign-off or review request superseded this decision.", "Use the current owner answer or passing verdict."),
@@ -122,6 +145,10 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
                               "Ask its builder to commit there, or board task cancel T --reason R."),
     },
     "not_allowed": {
+        "opencode_owner_only": (
+            "Only the owner can approve an OpenCode chat, because only the owner can recognise it.",
+            "The owner runs board wake approve NAME in their own terminal.",
+        ),
         "signoff_not_owner": ("The cause is not a linked owner answer.", "Use the answer event from the relayed owner decision."),
         "builder_helper": (
             "A builder of this task started this reviewer, or the reviewer's parent chain is too long to check.",

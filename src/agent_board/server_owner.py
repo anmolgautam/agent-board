@@ -57,7 +57,8 @@ def _wake_resume(board: "BoardService", host: "Agent", values: dict[str, object]
 def _wake_approve(board: "BoardService", host: "Agent", values: dict[str, object]) -> dict[str, object]:
     from . import api_wake
 
-    return api_wake.complete(board.store, api_wake.owner_approve(board.store, host.name, values), board.pickup_runtime.enqueue_handshake)
+    runtime = board.pickup_runtime
+    return api_wake.complete(board.store, api_wake.owner_approve(board.store, host.name, values, runtime.chats), runtime.enqueue_handshake)
 
 
 _CHECKED: dict[tuple[str, str], Callable[["BoardService", "Agent", dict[str, object]], dict[str, object]]] = {

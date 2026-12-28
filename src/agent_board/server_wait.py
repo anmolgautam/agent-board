@@ -360,7 +360,7 @@ def _bound_wake_page(
                   "next_after": held.next_token if outstanding else None}
 
 
-def _settle_wake_page(store: Store, session: Session, channel: str, page: _WakePage, now: float) -> None:
+def _settle_wake_page(store: Store, session: Session, kind: str, channel: str, page: _WakePage, now: float) -> None:
     binding, db = page.held.binding, store._db
     if binding_generation(db, session.name, channel, now) != binding.generation:
         drains.release(db, page.held)
@@ -387,7 +387,7 @@ def _settle_wake_page(store: Store, session: Session, channel: str, page: _WakeP
         target = store_wake_dispatch.binding(db, store_wake_dispatch.BindingKey(session.name, binding.generation), now)
         if target:
             recovery.watch(db, session.name, binding.generation, channel, target.method, None, page.positions.forward, now)
-    renew_binding_lease(db, session.name, session.handle, now)
+    renew_binding_lease(db, session.name, session.handle, now, kind=kind)
 
 
 def drain_pending(
@@ -427,7 +427,7 @@ def drain_pending(
             try:
                 with store._write() as now:
                     if written:
-                        _settle_wake_page(store, session, channel, page, now)
+                        _settle_wake_page(store, session, agent.kind, channel, page, now)
                     else:
                         drains.release(store._db, page.held)
             except (BoardError, sqlite3.Error):

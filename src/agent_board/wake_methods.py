@@ -6,8 +6,12 @@ error, so a new or damaged method never gets another method's behaviour.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import re
 
 from .errors import BoardError
+
+CHAT_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+OPENCODE_CHAT = re.compile(r"ses_[0-9A-Za-z]{8,64}")
 
 # The method that replies leave unnamed, because it was the first and older clients expect it so.
 DEFAULT_METHOD = "codex_queue"
@@ -48,6 +52,12 @@ class WakeMethod:
     needs_project: bool
     # Its host calls run apart from the shared workers.
     own_lane: bool
+    # The form of the id that names the chat or the connector.
+    binding_id: re.Pattern[str] = CHAT_UUID
+    # Only the owner can recognise the chat, so a lead cannot approve it.
+    owner_approves: bool = False
+    # Notices can be sent. A method without this can be requested, and approval waits.
+    sends: bool = True
 
     @property
     def names_chat(self) -> bool:
@@ -65,6 +75,12 @@ METHODS = (
         "claude_channel", "claude", "Claude terminal channel", notice_while_open=False, combines_reminder=True,
         reminder_delays=(120.0, 600.0, 1800.0), repeats_submitted=True, sends_after_uncertain=True, needs_connector=True,
         stores_notice_id=False, tells_coordinator=False, needs_project=False, own_lane=False,
+    ),
+    WakeMethod(
+        "opencode_session", "opencode", "OpenCode chat", notice_while_open=False, combines_reminder=True,
+        reminder_delays=(120.0, 600.0, 1800.0), repeats_submitted=True, sends_after_uncertain=False, needs_connector=False,
+        stores_notice_id=True, tells_coordinator=True, needs_project=True, own_lane=True,
+        binding_id=OPENCODE_CHAT, owner_approves=True, sends=False,
     ),
 )
 _BY_NAME = {method.name: method for method in METHODS}
@@ -98,6 +114,11 @@ def matching(question: Callable[[WakeMethod], bool]) -> str:
     if not names:
         raise UnknownWakeMethod()
     return f"={names[0]}" if len(names) == 1 else f" IN ({','.join(names)})"
+
+
+def kind_needs_project(kind: str) -> bool:
+    """Whether agents of this kind are woken only while their channel's project stays attached."""
+    return any(method.needs_project for method in METHODS if method.kind == kind)
 
 
 def uses_connector(name: str | None) -> bool:

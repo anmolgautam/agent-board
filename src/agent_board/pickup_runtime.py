@@ -24,7 +24,8 @@ from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
 from .wake_codex import ConfirmedEnqueue, DoorbellJob, HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
 
-from .wake_methods import capabilities, matching, uses_connector
+from .wake_methods import ROUTES, bound_kind, capabilities, matching, uses_connector
+from .wake_opencode import OpenCode
 
 if TYPE_CHECKING:
     from .server import BoardService
@@ -35,9 +36,14 @@ _DOORBELL_TIMEOUT = store_wake_dispatch.ATTEMPT_LEASE_SECONDS - _WAKE_SETTLE_MAR
 _WAKE_MAINTENANCE_SECONDS = 30.0
 _DOORBELL_ITEM_LIMIT = 200
 _CODEX_OUTCOMES: dict[str, store_wake_dispatch.Outcome] = {"unavailable": "failed", "spawn_failed": "failed"}
-_TELLS_COORDINATOR = matching(lambda method: method.tells_coordinator)
+_TELLS_COORDINATOR = matching(lambda method: method.tells_coordinator and method.sends)
 _LOG = logging.getLogger(__name__)
 _Reservation = store_wake.Reservation | HandshakeReservation
+
+
+def _own_lane(method: str) -> bool:
+    """Whether a binding's host must never be reached through the shared worker, which runs Codex."""
+    return method not in ROUTES and capabilities(method).own_lane
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,7 +309,7 @@ class _Doorbells:
             with self._store._write() as now:
                 self._store.authenticate(session)
                 if renewal_due:
-                    store_wake.renew_binding_lease(self._store._db, session.name, session.handle, now)
+                    store_wake.renew_binding_lease(self._store._db, session.name, session.handle, now, kind=bound_kind(active["method"]))
                 ready = reoffer and store_wake_dispatch.reconnect(self._store._db, session.name, session.handle, now)
             if ready:
                 self._next_reconnect[key] = now + interval
@@ -338,6 +344,7 @@ class PickupRuntime:
         self._wake_available = False
         self._doorbells: _Doorbells | None = None
         self.channels = ChannelRegistry()
+        self.chats = OpenCode(paths.opencode_path_file, paths.state)
         self._reserve = reserve
         self._worker: PickupWorker[_Reservation] = PickupWorker(self._dispatch, self._cancel, self._overflow)
         self._scheduler = PickupScheduler(
@@ -423,7 +430,7 @@ class PickupRuntime:
         if target is not None and uses_connector(target["method"]):
             if not self.channel_connected(agent, target["session_handle"], target["thread_uuid"]):
                 return None
-        elif not self._wake_available:
+        elif not self._wake_available or (target is not None and _own_lane(target["method"])):
             return None
         return self._reserve(db, pickup_id, stage, agent, now)
 
@@ -500,6 +507,8 @@ class PickupRuntime:
             available = self._wake_available
             if binding is not None and uses_connector(binding["method"]):
                 available = self.channel_connected(reservation.agent, binding["session_handle"], binding["thread_uuid"])
+            elif binding is not None and _own_lane(binding["method"]):
+                available = False
             current = store_wake_delivery.handshake_is_current(self._store._db, reservation, now)
         if not available:
             self._settle(reservation, "reserved", "unavailable")

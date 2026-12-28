@@ -34,6 +34,17 @@ def test_each_method_answers_every_question() -> None:
     assert (codex.tells_coordinator, claude.tells_coordinator) == (True, False)
     assert (codex.needs_project, claude.needs_project) == (False, False)
     assert (codex.own_lane, claude.own_lane) == (False, False)
+    assert (codex.owner_approves, claude.owner_approves) == (False, False)
+    assert (codex.sends, claude.sends) == (True, True)
+
+
+def test_opencode_answers_for_itself() -> None:
+    chat = capabilities("opencode_session")
+    assert (chat.kind, chat.names_chat, chat.needs_connector) == ("opencode", True, False)
+    assert (chat.notice_while_open, chat.combines_reminder) == (False, True)
+    assert chat.reminder_delays == (120.0, 600.0, 1800.0)
+    assert (chat.repeats_submitted, chat.sends_after_uncertain, chat.stores_notice_id) == (True, False, True)
+    assert (chat.tells_coordinator, chat.needs_project, chat.own_lane, chat.owner_approves) == (True, True, True, True)
 
 
 @pytest.mark.parametrize("name", ["", "parent", "none", "CODEX_QUEUE", "codex_queue ", "telegram", None])
@@ -51,7 +62,7 @@ def test_every_method_belongs_to_one_board_kind() -> None:
 
 
 def test_sql_conditions_name_exactly_the_methods_that_answer_yes() -> None:
-    assert matching(lambda method: method.tells_coordinator and method.name != "opencode_session") == "='codex_queue'"
+    assert matching(lambda method: method.tells_coordinator and method.sends) == "='codex_queue'"
     assert matching(lambda method: method.kind in ("codex", "claude")) == " IN ('codex_queue','claude_channel')"
     with pytest.raises(UnknownWakeMethod):
         matching(lambda _: False)
@@ -72,4 +83,4 @@ def test_no_other_module_compares_a_method_name() -> None:
                     r"method\s*(=|<>|!=|IN)", node.value) and any(name in node.value for name in names):
                 found[module, node.value[:40]] += 1
     # The enable request has a field of the same name. These compare that field, not a method.
-    assert found == {("api_wake.py", "claude_channel"): 1, ("cli_pickup.py", "claude_channel"): 2}
+    assert found == {("api_wake.py", "claude_channel"): 1, ("api_wake.py", "opencode_session"): 1, ("cli_pickup.py", "claude_channel"): 2}

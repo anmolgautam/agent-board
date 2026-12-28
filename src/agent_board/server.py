@@ -346,7 +346,8 @@ class _Handler(BaseHTTPRequestHandler):
                             self.board.store, agent.name, session.handle, self.command, path, values,
                             wake_available=self.board.pickup_runtime.wake_available, channels=self.board.pickup_runtime.channels,
                         )
-                    result = api_wake.complete(self.board.store, reply, self.board.pickup_runtime.enqueue_handshake)
+                    runtime = self.board.pickup_runtime
+                    result = api_wake.complete(self.board.store, reply, runtime.enqueue_handshake, chats=runtime.chats)
                 elif not write and path == "/wait/stream":
                     result = server_wait.wait_stream(self.board, session, query, self.connection, self._wait_seen)
                 elif write and path == "/wait":

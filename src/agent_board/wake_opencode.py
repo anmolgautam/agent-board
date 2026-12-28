@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from .errors import NotGitRoot
 from .store_repo import git
 from .trusted_program import configured_path, trusted_executable
+from .wake_methods import OPENCODE_CHAT
 
 Reason = Literal[
     "opencode_missing", "opencode_guard", "opencode_version", "opencode_stopped", "opencode_not_local",
@@ -38,13 +39,12 @@ _PLACES = (
     Path("/Applications/OpenCode.app/Contents/Resources/opencode-cli"),
     Path.home() / ".opencode/bin/opencode",
 )
-_CHAT_ID = re.compile(r"ses_[0-9A-Za-z]{8,64}")
 _VERSION = re.compile(r"(?:opencode )?v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
 _MIN_VERSION, _NEXT_MAJOR = (2, 1, 4), (3, 0, 0)
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _COMMAND_SECONDS = 2.0
-# Shorter than the client's own limit, so that the caller always hears the reason.
-_LOOK_SECONDS = 8.0
+# With one Git check after it, shorter than the client's ten seconds, so that the caller always hears the reason.
+_LOOK_SECONDS = 6.0
 _MAX_OUTPUT = 64 * 1024
 _ENVIRONMENT = ("HOME", "USER", "LANG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 _HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
@@ -77,7 +77,7 @@ class _Program:
 
 def is_chat_id(value: str) -> bool:
     """Whether the text has the form of an OpenCode chat id."""
-    return _CHAT_ID.fullmatch(value) is not None
+    return OPENCODE_CHAT.fullmatch(value) is not None
 
 
 def supported(printed: str) -> bool:

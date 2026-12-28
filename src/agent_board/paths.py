@@ -136,6 +136,7 @@ class Paths:
         self.home = Path(os.environ.get("BOARD_HOME", home / ".agent-board"))
         self.db = self.home / "board.db"
         self.codex_path_file = self.home / "codex-path"
+        self.opencode_path_file = self.home / "opencode-path"
         self.state = Path(os.environ.get("BOARD_STATE", home / ".local/state/agent-board"))
         self.claims = self.state / "claims"
         self.sessions = self.state / "sessions"

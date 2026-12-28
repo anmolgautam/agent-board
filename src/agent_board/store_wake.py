@@ -4,7 +4,7 @@ Callers own the transaction and the clock. Nothing here commits, and reservation
 records carry no path, nonce, or thread UUID.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import math
@@ -20,9 +20,9 @@ from .store_wake_approval import approval_route, pending_since
 from .store_wake_cancel import cancel_reserved
 from .store_wake_controls import leads_agent_channel
 from .store_wake_controls import disable as disable_wake_control
-from .wake_methods import DEFAULT_METHOD, bound_kind, capabilities
+from .wake_methods import CHAT_UUID, DEFAULT_METHOD, ROUTES, WakeMethod, bound_kind, capabilities, kind_needs_project
 
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_UUID = CHAT_UUID
 _NONCE = re.compile(r"[^\s\x00-\x1f]{1,128}")
 _WAKE_STAGES = ("W", "1")
 MAX_ACTIVE_BINDINGS = 32
@@ -43,6 +43,14 @@ class TargetBinding:
 
     agent: str
     state: str
+
+
+@dataclass(frozen=True, slots=True)
+class BoundChat:
+    """A chat that must be read from its host, and the Git directory it must work in."""
+
+    chat: str = field(repr=False)
+    git_dir: str | None = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,8 +81,13 @@ class DispatchResult:
     changed: bool
 
 
-def renew_binding_lease(db: sqlite3.Connection, agent: str, handle: str, now: float) -> None:
-    """Extend an unexpired verified binding only for activity from its current session."""
+def renew_binding_lease(db: sqlite3.Connection, agent: str, handle: str, now: float, *, kind: str | None = None) -> None:
+    """Extend an unexpired verified binding only for activity from its current session.
+
+    A caller that knows the agent's kind passes it, and a kind that needs a project keeps its old end without one.
+    """
+    if kind is not None and kind_needs_project(kind) and bound_project(db, agent) is None:
+        return
     db.execute(
         """UPDATE wake_targets SET expires_at=max(expires_at,?)
            WHERE agent=? AND session_handle=? AND state='verified' AND generation>0 AND expires_at>?
@@ -85,17 +98,50 @@ def renew_binding_lease(db: sqlite3.Connection, agent: str, handle: str, now: fl
     )
 
 
+def _require_enabler(db: sqlite3.Connection, agent: str, session_handle: str, kind: str) -> None:
+    _require_live_kind(db, agent, session_handle, kind)
+    if db.execute("SELECT joined_by FROM agents WHERE name=?", (agent,)).fetchone()[0] is not None:
+        raise NotAllowed("Helpers receive wake through their coordinator", reason="helper_uses_parent")
+
+
+def chat_project(db: sqlite3.Connection, agent: str, session_handle: str, method: str) -> tuple[str, str, str]:
+    """Return the channel, repository id and Git directory a new request would bind, or refuse the agent."""
+    _require_enabler(db, agent, session_handle, capabilities(method).kind)
+    return _attached_project(db, agent)
+
+
+def _attached_project(db: sqlite3.Connection, agent: str) -> tuple[str, str, str]:
+    row = db.execute(
+        """SELECT c.channel,c.repo_id,c.git_dir FROM agents a
+           JOIN channels c ON c.channel=json_extract(a.channels,'$[0]')
+           JOIN team_members m ON m.channel=c.channel AND m.agent=a.name
+           WHERE a.name=? AND c.repo_id IS NOT NULL AND c.git_dir IS NOT NULL""", (agent,),
+    ).fetchone()
+    if row is None:
+        raise InvalidTransition(reason="opencode_no_project")
+    return str(row["channel"]), str(row["repo_id"]), str(row["git_dir"])
+
+
+def bound_project(db: sqlite3.Connection, agent: str) -> str | None:
+    """Return the Git directory of the bound channel, or None when that project is no longer the agent's."""
+    row = db.execute(
+        """SELECT c.git_dir FROM wake_targets w JOIN channels c ON c.channel=w.channel AND c.repo_id=w.repo_id
+           JOIN team_members m ON m.channel=c.channel AND m.agent=w.agent WHERE w.agent=?""", (agent,),
+    ).fetchone()
+    return None if row is None or row["git_dir"] is None else str(row["git_dir"])
+
+
 def enable(
     db: sqlite3.Connection, agent: str, session_handle: str, thread_uuid: str, now: float, *, method: str = DEFAULT_METHOD,
 ) -> str:
     """Record this window's own opt-in for its native wake transport."""
     _clock(now)
     ability = capabilities(method)
-    _require_live_kind(db, agent, session_handle, ability.kind)
-    if db.execute("SELECT joined_by FROM agents WHERE name=?", (agent,)).fetchone()[0] is not None:
-        raise NotAllowed("Helpers receive wake through their coordinator", reason="helper_uses_parent")
-    if not isinstance(thread_uuid, str) or not _UUID.fullmatch(thread_uuid):
+    _require_enabler(db, agent, session_handle, ability.kind)
+    if not isinstance(thread_uuid, str) or not ability.binding_id.fullmatch(thread_uuid):
         raise InvalidInput()
+    if ability.needs_project:
+        _attached_project(db, agent)
     project = db.execute(
         """SELECT c.channel,c.repo_id FROM agents a
            JOIN channels c ON c.channel=json_extract(a.channels,'$[0]')
@@ -125,6 +171,9 @@ def enable(
             set_at = float(current["set_at"])
         else:
             set_at = pending_since(db, agent, now)
+    if ability.owner_approves and current is not None:
+        # Each request is a new one, so that an approval of an earlier screen never fits it.
+        set_at = max(now, math.nextafter(float(current["set_at"]), math.inf))
     db.execute(
         """
         INSERT INTO wake_targets(
@@ -159,7 +208,15 @@ def approve(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
         ).fetchone() is not None:
             raise NotAllowed(control_channel=channel)
         raise NotAllowed()
-    _approve_pending(db, actor, agent, now)
+    _approve_pending(db, actor, agent, now, shown=False)
+
+
+def pending_chat(db: sqlite3.Connection, agent: str) -> BoundChat | None:
+    """Return the chat of a pending request when its host must be read before the owner can judge it."""
+    if not _require_pending(db, agent).needs_project:
+        return None
+    row = db.execute("SELECT thread_uuid FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+    return BoundChat(str(row["thread_uuid"]), bound_project(db, agent))
 
 
 def pending_request(db: sqlite3.Connection, agent: str, now: float) -> dict[str, object]:
@@ -176,16 +233,16 @@ def pending_request(db: sqlite3.Connection, agent: str, now: float) -> dict[str,
         "agent": agent, "tool": row["kind"], "method": row["method"],
         "thread": f"…{row['thread_uuid'][-4:]}" if capabilities(row["method"]).names_chat else None,
         "channels": _request_channels(db, agent), "pending_seconds": max(0, int(now - float(row["set_at"]))),
-        "request": _request_reference(db, agent),
+        "request": request_reference(db, agent),
     }
 
 
 def approve_request(db: sqlite3.Connection, actor: str, agent: str, request: str, now: float) -> None:
     """Approve a pending binding for the owner, only while it is still the request they were shown."""
     _clock(now)
-    if actor != "owner" or _request_reference(db, agent) != request:
+    if actor != "owner" or request_reference(db, agent) != request:
         raise NotAllowed()
-    _approve_pending(db, actor, agent, now)
+    _approve_pending(db, actor, agent, now, shown=True)
 
 
 def _request_channels(db: sqlite3.Connection, agent: str) -> list[str]:
@@ -193,7 +250,7 @@ def _request_channels(db: sqlite3.Connection, agent: str) -> list[str]:
     return [str(row["channel"]) for row in rows]
 
 
-def _request_reference(db: sqlite3.Connection, agent: str) -> str | None:
+def request_reference(db: sqlite3.Connection, agent: str) -> str | None:
     """Digest what identifies this binding, its live session and the channels shown with it."""
     row = db.execute(
         "SELECT method,thread_uuid,state,session_handle,set_at,generation,generation_floor FROM wake_targets WHERE agent=?", (agent,),
@@ -201,11 +258,14 @@ def _request_reference(db: sqlite3.Connection, agent: str) -> str | None:
     if row is None:
         return None
     parts = [agent, *row, _live_handle(db, agent), _request_channels(db, agent)]
+    if row["method"] not in ROUTES and capabilities(row["method"]).needs_project:
+        bound = db.execute("SELECT channel,repo_id FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+        parts += [*bound, bound_project(db, agent)]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def _require_pending(db: sqlite3.Connection, agent: str) -> None:
-    """Refuse unless this binding may be approved. The lead and the owner share this one rule."""
+def _require_pending(db: sqlite3.Connection, agent: str) -> WakeMethod:
+    """Return the method of a binding that may be approved, or refuse. The lead and the owner share this one rule."""
     target = db.execute("SELECT kind FROM agents WHERE name=?", (agent,)).fetchone()
     binding = db.execute("SELECT state, method FROM wake_targets WHERE agent=?", (agent,)).fetchone()
     if (
@@ -214,11 +274,16 @@ def _require_pending(db: sqlite3.Connection, agent: str) -> None:
         or not _member_somewhere(db, agent)
     ):
         raise NotAllowed()
+    return capabilities(binding["method"])
 
 
-def _approve_pending(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
-    """Approve the pending binding for an approver the caller has already authorized."""
-    _require_pending(db, agent)
+def _approve_pending(db: sqlite3.Connection, actor: str, agent: str, now: float, *, shown: bool) -> None:
+    """Approve the pending binding for an approver the caller has already authorized.
+
+    ``shown`` says that the owner read this exact request first. Some methods need that.
+    """
+    if _require_pending(db, agent).owner_approves and not shown:
+        raise NotAllowed(reason="opencode_owner_only")
     updated = db.execute(
         """UPDATE wake_targets SET state='approved', approved_by=?, set_at=?
            WHERE agent=? AND state='pending'""",
@@ -307,6 +372,21 @@ def confirm(db: sqlite3.Connection, agent: str, session_handle: str, nonce: str,
             )
         cancel_reserved(db, owner)
     return "verified"
+
+
+def confirming_chat(db: sqlite3.Connection, agent: str, nonce: str) -> BoundChat | None:
+    """Return the bound chat when this agent's own chat must be checked before it confirms."""
+    row = db.execute("SELECT method,thread_uuid,nonce_hash FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+    if (row is None or row["method"] in ROUTES or not capabilities(row["method"]).needs_project
+            or row["nonce_hash"] != hashlib.sha256(nonce.encode()).hexdigest()):
+        return None
+    return BoundChat(str(row["thread_uuid"]), bound_project(db, agent))
+
+
+def fail_confirmation(db: sqlite3.Connection, agent: str) -> str:
+    """Burn a confirmation that this agent ran in another chat than the bound one."""
+    _burn(db, agent, failed=True)
+    return "failed"
 
 
 def disable(db: sqlite3.Connection, agent: str, session_handle: str, now: float) -> None:

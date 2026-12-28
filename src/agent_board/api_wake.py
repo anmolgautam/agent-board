@@ -5,7 +5,7 @@ from hashlib import sha256
 import logging
 import sqlite3
 
-from . import store_wake_dispatch, store_wake, store_wake_controls as controls
+from . import api_wake_chat, store_wake_dispatch, store_wake, store_wake_controls as controls
 from . import store_wake_recovery as recovery
 from . import store_wake_permission as permission
 from . import store_wake_budget as budget
@@ -18,11 +18,11 @@ from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
 from .store_wake_binding import binding_status
 from .store_wake_approval import approval_route, post_pending_notice
 from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
-from .wake_methods import DEFAULT_METHOD, KINDS, matching, uses_connector
+from .wake_methods import DEFAULT_METHOD, KINDS, capabilities, matching, uses_connector
 
 _LOG = logging.getLogger(__name__)
 _CONNECTED = matching(lambda method: method.needs_connector)
-Reply = tuple[dict[str, object], HandshakeReservation | None]
+Reply = api_wake_chat.Reply
 _PROMPT_OPEN = " (permission prompt open)"
 _HELD_LABELS = {label: label + _PROMPT_OPEN for label in ("stalled", "needs owner")}
 
@@ -96,11 +96,12 @@ def _target(values: dict[str, object], actor: str) -> str:
 def dispatch(
     store: Store, actor: str, handle: str, method: str, path: str, values: dict[str, object],
     *, wake_available: bool, channels: ChannelRegistry | None = None,
-) -> Reply:
+) -> Reply | api_wake_chat.ChatStep:
     """Validate a wake action under the caller's authenticated scope.
 
     An optional reservation is returned only after commit and is never
-    serialized. Submit it after releasing the authentication lock.
+    serialized. Submit it after releasing the authentication lock. A request
+    that names an OpenCode chat returns a step for ``complete`` to run then.
     """
     db = store._db
     if (method, path) == ("GET", "/wake"):
@@ -121,9 +122,9 @@ def dispatch(
                 view.update(wake="unavailable", unavailable_reason="terminal_channel_required")
             elif binding["kind"] not in KINDS and binding["method"] is None:
                 view.update(wake="unavailable", unavailable_reason="unsupported_tool")
-            elif not wake_available and view["wake"] in ("approved", "verified"):
+            elif not wake_available and binding["method"] == DEFAULT_METHOD and view["wake"] in ("approved", "verified"):
                 view["wake"] = "unavailable"
-            if view["wake"] == "pending":
+            if view["wake"] == "pending" and not capabilities(binding["method"]).owner_approves:
                 view.update(approval_route(db))
             delivery = _delivery_view(db, target, now)
             pauses = db.execute(
@@ -139,6 +140,8 @@ def dispatch(
         return reply, None
     if method != "POST":
         raise NotFound()
+    if path == "/wake/enable" and "opencode_session" in values:
+        return api_wake_chat.enable(store, actor, handle, values)
     if path == "/wake/enable":
         terminal = "claude_channel" in values
         key = "claude_channel" if terminal else "codex_thread"
@@ -166,12 +169,15 @@ def dispatch(
             job = prepare_handshake(db, agent, now)
         return {"agent": agent, "state": "approved", "handshake": None}, job
     if path == "/wake/confirm":
-        nonce = _Fields(values, required=("nonce",)).text("nonce")
+        fields = _Fields(values, required=("nonce",), optional=("opencode_session",))
+        nonce = fields.text("nonce")
         if not nonce.isprintable():
             raise InvalidInput()
         with store._write() as now:
-            state = store_wake.confirm(db, actor, handle, nonce, now)
-        return {"agent": actor, "state": state}, None
+            bound = store_wake.confirming_chat(db, actor, nonce)
+            if bound is None:
+                return {"agent": actor, "state": store_wake.confirm(db, actor, handle, nonce, now)}, None
+        return api_wake_chat.confirm(store, actor, handle, nonce, fields.optional("opencode_session"), bound)
     if path == "/wake/permission":
         # Kind only: the hook never sends prompt text, tool input or paths.
         fields = _Fields(values, required=("binding",), optional=("state",))
@@ -197,7 +203,9 @@ def dispatch(
     raise NotFound()
 
 
-def owner_approve(store: Store, actor: str, values: dict[str, object]) -> Reply:
+def owner_approve(
+    store: Store, actor: str, values: dict[str, object], chats: api_wake_chat.Chats | None = None,
+) -> Reply:
     """Show the owner a pending request, or approve it when the reference they were shown comes back.
 
     Without ``request`` nothing changes, so a caller that never saw the request cannot approve one.
@@ -206,20 +214,33 @@ def owner_approve(store: Store, actor: str, values: dict[str, object]) -> Reply:
         raise NotAllowed()
     fields = _Fields(values, required=("agent",), optional=("request",))
     agent = canonical_name(fields.text("agent"))
-    if "request" not in values:
-        with store._read() as now:
-            return store_wake.pending_request(store._db, agent, now), None
     request = fields.optional("request")
-    if request is None:
+    if "request" in values and request is None:
         raise InvalidInput()
+    with store._read() as now:
+        shown = store_wake.pending_request(store._db, agent, now)
+        chat = store_wake.pending_chat(store._db, agent)
+    if chat is not None:
+        if chats is None:
+            raise InvalidTransition(reason="opencode_missing")
+        return api_wake_chat.approve(store, actor, shown, chat, request).run(chats)
+    if request is None:
+        return shown, None
     with store._write() as now:
         store_wake.approve_request(store._db, actor, agent, request, now)
         job = prepare_handshake(store._db, agent, now)
     return {"agent": agent, "state": "approved", "handshake": None}, job
 
 
-def complete(store: Store, reply: Reply, enqueue: Callable[[HandshakeReservation], bool]) -> dict[str, object]:
-    """Report queue acceptance separately from the already committed approval."""
+def complete(
+    store: Store, reply: Reply | api_wake_chat.ChatStep, enqueue: Callable[[HandshakeReservation], bool], *,
+    chats: api_wake_chat.Chats | None = None,
+) -> dict[str, object]:
+    """Run what must wait for the authentication lock, then report queue acceptance apart from the committed approval."""
+    if isinstance(reply, api_wake_chat.ChatStep):
+        if chats is None:
+            raise InvalidTransition(reason="opencode_missing")
+        reply = reply.run(chats)
     result, job = reply
     if job is None:
         return result
