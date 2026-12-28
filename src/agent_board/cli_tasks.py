@@ -57,11 +57,10 @@ def merge(session: _Session, args: argparse.Namespace, output: _Output) -> None:
         case "pr":
             event = session.task_request("POST", args.task, "pr", url=args.url, head=args.head)
             output.show(event, _event(event))
-        case "merged":
-            event = session.task_request("POST", args.task, "merged", merge_sha=args.merge_sha)
-            output.show(event, _event(event))
-        case "done":
-            event = session.task_request("POST", args.task, "done", merged=args.merged, cause=args.cause)
+        case "merged" | "done":
+            fields = ({"merge_sha": args.merge_sha} if args.action == "merged"
+                      else {"merged": args.merged, "cause": args.cause})
+            event = session.task_request("POST", args.task, args.action, **fields)
             handoff = session.task_request("GET", args.task, "handoff")
             hint = cleanup_hint(handoff)
             output.show(event if not hint else {**event, "cleanup": hint},
@@ -75,6 +74,16 @@ def merge_error_hint(error: BoardError, args: argparse.Namespace | None) -> str 
             return "Cannot resolve an integration branch from origin/HEAD, main, or master in the attached repository."
         if error.code == "wrong_branch":
             return "Cannot verify the merge commit is reachable from the integration branch."
+    return None
+
+
+def claim_error_hint(error: BoardError) -> str | None:
+    """Say who gives a channel its working branch, when a generated checkout needs one."""
+    from .cli import _line
+
+    if error.code == "branch_required" and isinstance(channel := error.details.get("channel"), str):
+        return ("This channel has no working branch yet. "
+                f"The owner runs board init --channel {_line(channel)} --branch B in their own terminal.")
     return None
 
 

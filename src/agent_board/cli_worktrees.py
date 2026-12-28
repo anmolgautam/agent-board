@@ -187,7 +187,7 @@ def _claim_source(handoff: dict[str, object], cause: str) -> str:
         return base
     branch = handoff.get("branch")
     if not isinstance(branch, str) or not branch:
-        raise BranchRequired()
+        raise BranchRequired(channel=handoff.get("channel"))
     return f"refs/heads/{branch}"
 
 
@@ -236,7 +236,9 @@ def _generated(
         status = _status(session, {"claim_id": claim.get("id")}, args.task, actor, path)
         return status if args.command == "takeover" else claim
     except BoardError as error:
-        error.details.setdefault("checkout", str(path))
+        # A taken path is always named; otherwise there is something to inspect only if it was made.
+        if isinstance(error, WorktreeInUse) or path.exists():
+            error.details.setdefault("checkout", str(path))
         raise
 
 

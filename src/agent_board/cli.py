@@ -198,7 +198,7 @@ class _Output:
                 text = public_refusal_text(fields)
                 self._refuse(error, f"not_in_team: {text}")
                 return
-        hint = cli_tasks.merge_error_hint(error, args) or _HINTS.get(error.code, "Check the board and try again.")
+        hint = cli_tasks.merge_error_hint(error, args) or cli_tasks.claim_error_hint(error) or _HINTS.get(error.code, "Check the board and try again.")
         if error.details.get("join_lost") is True:
             hint = "The join may have succeeded. If the handle is unavailable, join under a new name."
         elif error.code == "not_allowed" and isinstance(channel := error.details.get("control_channel"), str):

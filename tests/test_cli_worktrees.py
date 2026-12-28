@@ -5,8 +5,8 @@ import subprocess
 
 import pytest
 
-from agent_board import cli_worktrees
-from agent_board.errors import AlreadyClaimed, ClaimChanged, WorktreeInUse
+from agent_board import cli_tasks, cli_worktrees
+from agent_board.errors import AlreadyClaimed, BranchRequired, ClaimChanged, WorktreeInUse
 
 
 def _git(root, *args):
@@ -258,3 +258,37 @@ def test_exhausted_suffixes_name_a_taken_checkout_not_the_retired_one(repository
         cli_worktrees.acquire(_args(), session)
 
     assert refused.value.details["checkout"] == str(_name(repository, "-9"))
+
+
+def test_a_channel_without_a_working_branch_names_no_checkout(repository):
+    with pytest.raises(BranchRequired) as refused:
+        cli_worktrees.acquire(_args(), _Session(_handoff(repository, branch=None, channel="demo")))
+
+    assert "checkout" not in refused.value.details
+    assert not _target(repository).exists()
+    hint = cli_tasks.claim_error_hint(refused.value)
+    assert hint == ("This channel has no working branch yet. "
+                    "The owner runs board init --channel demo --branch B in their own terminal.")
+
+
+@pytest.mark.parametrize("action", ["merged", "done"])
+def test_closing_a_task_prints_how_to_remove_its_worktree(repository, action):
+    target = _target(repository)
+    _git(repository, "worktree", "add", "-b", "board/T2-builder", str(target), "working")
+
+    class Closing(_Session):
+        def request(self, method, route, **fields):
+            if route.endswith("/handoff"):
+                return self.handoff
+            return {"id": "e-5", "type": "task.done", "author": "lead", "task_id": "T2", "data": {"merged_commit": "a" * 40}}
+
+    shown = []
+    output = Namespace(show=lambda event, text: shown.append((event, text)))
+    args = Namespace(task="T2", action=action, merge_sha="a" * 40, merged="a" * 40, cause="e-4")
+
+    cli_tasks.merge(Closing(_handoff(repository, worktree=str(target), builder="builder")), args, output)
+
+    ((event, text),) = shown
+    remove = f"git -C {repository} worktree remove {target}"
+    assert event["cleanup"] == remove
+    assert text.endswith(f"\n{remove}")
