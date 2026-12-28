@@ -143,7 +143,7 @@ def _read_command(text: str) -> tuple[list[str], str]:
 
 def _command(rest: str) -> tuple[list[str], str]:
     """Read one mention; an unknown first word is kept, so the parser refuses it."""
-    first = _words(rest.split("\n")[0])[0][0]
+    first = _words(rest.split("\n", maxsplit=1)[0])[0][0]
     if first not in _subcommands(cli_parser.parser()) and not first.startswith("-"):
         return [first], f"board {first}"
     return _read_command(rest)
