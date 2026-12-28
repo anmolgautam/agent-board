@@ -114,14 +114,14 @@ describe("the column beside the thread", () => {
   const rule = (selector: string) => new RegExp(`\\n${selector.replace(/[.>]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
   const column = rule(".task-rail, .task-rail-stack");
 
-  it("stops where it rests: under the top bar and the page's own space", () => {
+  it("stops where it rests: under the top bar, any notice, and the page's own space", () => {
     expect(rule(".task-page")).toMatch(/padding:\s*var\(--task-top\) 48px var\(--task-end\)/);
-    expect(column).toMatch(/top:\s*calc\(var\(--head-h, 0px\) \+ var\(--task-top\)\)/);
+    expect(column).toMatch(/top:\s*calc\(var\(--head-h, 0px\) \+ var\(--notice-h, 0px\) \+ var\(--task-top\)\)/);
     expect(css.match(/position:\s*sticky/g)).toHaveLength(1);
   });
 
   it("scrolls by itself when it is taller than the window, down to its last entry", () => {
-    expect(column).toMatch(/max-height:\s*calc\(100dvh - var\(--head-h, 0px\) - var\(--task-top\) - var\(--task-rail-gap\)\)/);
+    expect(column).toMatch(/max-height:\s*calc\(100dvh - var\(--head-h, 0px\) - var\(--notice-h, 0px\) - var\(--task-top\) - var\(--task-rail-gap\)\)/);
     expect(column).toMatch(/overflow:\s*hidden auto/);
     // The page's empty foot would push a tall column up at the very end.
     expect(column).toMatch(/margin-block-end:\s*calc\(var\(--task-rail-gap\) - var\(--task-end\) - 1px\)/);

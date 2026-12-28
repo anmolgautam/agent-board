@@ -709,24 +709,29 @@ it("says what Activity lists beside its title, as the mock's header does", async
   expect(content().querySelector(".ab-ctx .ab-detail")?.textContent).toBe("All tasks, newest first");
 });
 
-it("centres the Activity and All tasks titles on phones, as the mock does; Workspace stays at the left", async () => {
+it("keeps every page title at the left, as on the desktop; a task keeps its back arrow in front", async () => {
   start("/activity?board=board");
   const { unmount } = mount();
   expect(await activityGroup()).toBeTruthy();
-  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
+  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(true);
   unmount();
   start("/all?board=web");
   const all = mount();
   await within(content()).findByRole("region", { name: "All tasks" });
-  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
+  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(true);
   all.unmount();
   start("/?board=web");
-  mount();
+  const home = mount();
   await within(lane()).findByRole("region", { name: "In motion" });
   expect(document.querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
   expect(document.querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(false);
+  home.unmount();
+  start("/tasks/T71?board=board");
+  mount();
+  expect(await screen.findByRole("link", { name: "Back to Workspace" })).toBeTruthy();
+  expect(document.querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
 });
 
 it("draws the story glyph on Activity rows, a merged task's line complete as in All tasks", async () => {

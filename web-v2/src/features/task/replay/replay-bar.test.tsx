@@ -54,6 +54,13 @@ describe("ReplayBar", () => {
     expect([...container.querySelectorAll("[data-beat]")].map((beat) => beat.textContent)).toEqual(["Brief", "Claim", "Build", "Review", "Merge"]);
   });
 
+  it("marks beat labels that have no room so they are not printed over each other", () => {
+    const { container } = render(<Harness />);
+    const beats = [...container.querySelectorAll<HTMLElement>("[data-beat]")];
+    expect(beats.length).toBeGreaterThan(0);
+    expect(beats.every((beat) => beat.dataset.fit === "true" || beat.dataset.fit === "false")).toBe(true);
+  });
+
   it("keeps long tracks legible while every step remains selectable", () => {
     const events = [
       ...story().slice(0, 3),

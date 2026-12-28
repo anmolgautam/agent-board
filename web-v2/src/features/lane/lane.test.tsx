@@ -302,7 +302,7 @@ it("every View all and folded group link is All tasks' own URL for that group; M
 it("the content scroller keeps scrolled rows below the sticky header", () => {
   const css = readFileSync("src/features/lane/lane.css", "utf8");
   const main = /\.ab-main\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(main).toMatch(/scroll-padding-top:\s*var\(--head-h\)/);
+  expect(main).toMatch(/scroll-padding-top:\s*calc\(var\(--head-h\) \+ var\(--notice-h, 0px\)\)/);
 });
 
 it("a note in the lane (No boards) starts where the view labels start, past their icon", () => {
