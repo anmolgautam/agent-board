@@ -18,5 +18,7 @@ it("nothing waiting: all clear, on desktop and phone", () => {
 it("something waiting: a desktop opens the first, a phone lists the lane", () => {
   expect(workspaceHome({ taskId: null, needs: 2, firstNeeds: "T254", narrow: false })).toEqual({ show: "open", taskId: "T254" });
   expect(workspaceHome({ taskId: null, needs: 2, firstNeeds: "T254", narrow: true })).toEqual({ show: "lane" });
-  expect(workspaceHome({ taskId: null, needs: 2, firstNeeds: null, narrow: false })).toEqual({ show: "lane" });
+  // Only wake requests wait: a desktop has no task to open, and the lane is no page there.
+  expect(workspaceHome({ taskId: null, needs: 2, firstNeeds: null, narrow: false })).toEqual({ show: "requests" });
+  expect(workspaceHome({ taskId: null, needs: 2, firstNeeds: null, narrow: true })).toEqual({ show: "lane" });
 });

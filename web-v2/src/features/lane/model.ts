@@ -1,6 +1,6 @@
 // The lane's display model: which groups show, in what order, how many rows, and what each row says.
 // Pure: no React, no reads. The lane read (`useLane`) supplies the groups.
-import type { LaneKey, LaneView, TaskGroup, TaskSummary } from "../../data";
+import type { LaneKey, LaneView, NeedsYou, TaskGroup, TaskSummary, WakeRequest } from "../../data";
 
 export type LaneGroupKey = LaneKey;
 
@@ -54,7 +54,7 @@ export type RowKind = "ask" | "stuck" | "glyph" | "talk" | "merged";
 /** A row's muted line: who acts and how, its task number where nothing else names it, and its age. */
 export type RowFacts = { kind: RowKind; meta: string; id: string | null; age: string };
 
-function motion(task: TaskSummary, lead: string): string {
+function motion(task: TaskSummary): string {
   switch (task.state) {
     case "building":
       return task.builder ? `${task.builder} building` : "Building";
@@ -62,8 +62,6 @@ function motion(task: TaskSummary, lead: string): string {
       return task.builder ? `${task.builder} fixing` : "Fixing";
     case "in_review":
       return task.reviewer ? `${task.reviewer} reviewing` : "In review";
-    case "passed_review":
-      return `Ready to merge · ${lead}`;
     default:
       return "";
   }
@@ -76,7 +74,7 @@ const SHORT_SHA = 7;
  * `owner_next` is the only source for "Asks you" and the owner colour, in any group: a row the read files under
  * Needs you without it reads as the work in motion it is.
  */
-export function rowFacts(key: LaneGroupKey, task: TaskSummary, ctx: { lead: string; now: Date }): RowFacts {
+export function rowFacts(key: LaneGroupKey, task: TaskSummary, ctx: { now: Date }): RowFacts {
   const when = age(task.latest_event_at, ctx.now);
   if (task.owner_next === true) return { kind: "ask", meta: "Asks you", id: task.id, age: when };
   switch (key) {
@@ -84,8 +82,10 @@ export function rowFacts(key: LaneGroupKey, task: TaskSummary, ctx: { lead: stri
       // The board serves no per-task stale time, so the row never claims one.
       return { kind: "stuck", meta: task.builder ? `${task.builder}'s claim expired` : "Claim expired", id: null, age: when };
     case "needs_you":
+      if (task.state === "passed_review") return { kind: "glyph", meta: "Ready to merge", id: task.id, age: when };
+      return { kind: "glyph", meta: motion(task), id: null, age: when };
     case "in_motion":
-      return { kind: "glyph", meta: motion(task, ctx.lead), id: null, age: when };
+      return { kind: "glyph", meta: motion(task), id: null, age: when };
     case "discussions":
       return { kind: "talk", meta: "", id: task.id, age: when };
     case "ready":
@@ -110,6 +110,20 @@ export function age(at: string | null, now: Date): string {
   if (gone < DAY) return `${Math.floor(gone / HOUR)}h`;
   return `${Math.floor(gone / DAY)}d`;
 }
+
+const NO_REQUESTS: readonly WakeRequest[] = [];
+
+/** The wake requests that fit under the Needs you tasks, within the group's bound. */
+export function requestRows(section: LaneSection, needs: NeedsYou | null | undefined): readonly WakeRequest[] {
+  if (section.key !== "needs_you" || needs == null) return NO_REQUESTS;
+  return needs.wake_requests.items.slice(0, Math.max(0, SPEC.needs_you.bound - section.rows.length));
+}
+
+/** An exact count, or `100+` when the board stopped counting. */
+export function countLabel(count: number, capped: boolean | undefined): string {
+  return capped ? `${count}+` : String(count);
+}
+
 const FILTERS: ReadonlySet<string> = new Set<TaskFilter>(["needs_you", "ready", "in_motion", "stuck", "discussions", "backlog", "done", "cancelled"]);
 
 /** The All tasks `group` in a view query (`Route.viewQuery`), when it is one the view knows. */

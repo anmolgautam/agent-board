@@ -110,6 +110,7 @@ const laneLimits: Record<LaneKey, number> = {
 function laneKey(item: TaskSummary): LaneKey | null {
   if (item.state === "backlog" || item.state === "done" || item.state === "cancelled") return null;
   if (pending.some((ask) => ask.thread_id === item.id && ask.kind === "decision.ask")) return "needs_you";
+  if (item.state === "passed_review") return "needs_you";
   if (item.state === "stale") return "stuck";
   if (item.task_group === "discussion") return "discussions";
   return item.state === "ready" ? "ready" : "in_motion";
@@ -169,7 +170,17 @@ export function createFixtureAdapter(): ReadAdapter {
     },
     lane: async (query) => {
       const visible = scoped(tasks, query?.board);
+      const decisions = pending.flatMap((ask) => {
+        const item = visible.find(({ id }) => id === ask.thread_id);
+        return ask.kind !== "decision.ask" || item === undefined ? []
+          : [{ decision_id: ask.id, question: ask.question, asked_at: ask.asked_at, task: structuredClone(item) }];
+      });
+      const merges = structuredClone(visible.filter((item) => laneKey(item) === "needs_you" && !decisions.some(({ task }) => task.id === item.id)));
       return {
+        needs_you: {
+          count: decisions.length + merges.length, capped: false, decisions: { count: decisions.length, items: decisions },
+          merges: { count: merges.length, items: merges }, wake_requests: { count: 0, items: [] },
+        },
         groups: Object.entries(laneLimits).map(([key, limit]) => {
           const rows = visible.filter((item) => laneKey(item) === key);
           return { key: key as LaneKey, count: rows.length, preview: structuredClone(rows.slice(0, limit)) };

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BUSY, LANE, NOW, task } from "./fixtures";
 import { age, filterFrom, laneSections, rowFacts, type LaneGroup } from "./model";
 
-const ctx = { lead: "claude-lead", now: NOW };
+const ctx = { now: NOW };
 
 describe("laneSections", () => {
   it("puts the groups in lane order whatever order the read gives", () => {
@@ -55,17 +55,21 @@ describe("rowFacts", () => {
     expect(rowFacts("needs_you", notAsked, ctx)).toMatchObject({ kind: "glyph", meta: "codex-builder building", id: null });
   });
 
+  it("a task that passed review waits for the owner to merge, and names itself", () => {
+    const merge = task("T7", "x", "passed_review", 4, { reviewer: "codex-coordinator", owner_next: false });
+    expect(rowFacts("needs_you", merge, ctx)).toEqual({ kind: "glyph", meta: "Ready to merge", id: "T7", age: "4m" });
+  });
+
   it("a stuck row names the expired claim, never a silent-since time it cannot know", () => {
     expect(rowFacts("stuck", LANE[1]!.preview[0]!, ctx)).toMatchObject({ kind: "stuck", meta: "codex-builder's claim expired", id: null, age: "3h" });
     expect(rowFacts("stuck", task("T9", "x", "stale", 1), ctx).meta).toBe("Claim expired");
   });
 
-  it("an in-motion row says who acts and how, and a passed review waits on the lead to merge", () => {
+  it("an in-motion row says who acts and how", () => {
     const at = (state: Parameters<typeof task>[2], extra = {}) => rowFacts("in_motion", task("T1", "x", state, 1, extra), ctx).meta;
     expect(at("building", { builder: "codex-builder" })).toBe("codex-builder building");
     expect(at("fixing", { builder: "codex-builder" })).toBe("codex-builder fixing");
     expect(at("in_review", { reviewer: "claude-lead" })).toBe("claude-lead reviewing");
-    expect(at("passed_review", { reviewer: "codex-coordinator" })).toBe("Ready to merge · claude-lead");
     expect(at("building")).toBe("Building");
     expect(at("in_review")).toBe("In review");
     expect(rowFacts("in_motion", task("T1", "x", "building", 1), ctx)).toMatchObject({ kind: "glyph", id: null });

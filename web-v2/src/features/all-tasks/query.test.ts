@@ -31,6 +31,11 @@ describe("parseAllTasksSearch", () => {
     expect(parseAllTasksSearch("?scope=backlog&group=ready").group).toBe("backlog");
   });
 
+  it("opens an old state link on the group that now holds the task", () => {
+    expect(parseAllTasksSearch("?state=passed_review").group).toBe("needs_you");
+    expect(parseAllTasksSearch("?state=in_review").group).toBe("in_motion");
+  });
+
   it("trims the search and caps it at the API bound", () => {
     expect(parseAllTasksSearch("?q=%20%20T251%20").q).toBe("T251");
     expect(parseAllTasksSearch(`?q=${"a".repeat(400)}`).q).toHaveLength(MAX_QUERY_LENGTH);

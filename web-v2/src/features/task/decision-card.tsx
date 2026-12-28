@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useId, useRef, type ReactElement, type ReactNode } from "react";
 import { useClampEnd } from "../../components/clamp-end";
+import { useCopy } from "../../components/use-copy";
 import { AgentName } from "../../components/ui/agent-name";
 import type { OpenDecision } from "./api-types";
 import { useClipped } from "./clip";
@@ -27,30 +28,6 @@ export interface DecisionCardProps {
   timeZone?: string;
   /** The question, rendered whole by the caller (Markdown). The card shows three lines of it. */
   body: ReactNode;
-}
-
-type CopyState = "idle" | "copied" | "failed";
-
-/** Copies the answer prefix. The page is read-only: the owner finishes the answer and sends it to the lead. */
-function useCopy(text: string): [CopyState, () => void] {
-  const [state, setState] = useState<CopyState>("idle");
-  useEffect(() => {
-    if (state !== "copied") return;
-    const timer = window.setTimeout(() => setState("idle"), 2000);
-    return () => window.clearTimeout(timer);
-  }, [state]);
-  const copy = () => {
-    const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
-    if (clipboard === undefined) {
-      setState("failed");
-      return;
-    }
-    clipboard.writeText(text).then(
-      () => setState("copied"),
-      () => setState("failed"),
-    );
-  };
-  return [state, copy];
 }
 
 function Details({ decision, verdict, timeZone }: Pick<DecisionCardProps, "decision" | "verdict" | "timeZone">): ReactElement | null {
