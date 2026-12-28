@@ -56,6 +56,7 @@ def after_join(output: "_Output", socket: Path, session: Session, window: "Windo
             identity = Client(socket, session).request("GET", "/whoami", deadline=monotonic() + 1.0)
         except BoardError:
             return  # The resume already succeeded.
-        kind = identity.get("kind") if identity.get("joined_by") is None else None
-    if isinstance(kind, str):
+        named = identity.get("kind")
+        kind = named if identity.get("joined_by") is None and isinstance(named, str) else None
+    if kind is not None:
         output.show({}, note(kind, session.name), stream=sys.stderr)
