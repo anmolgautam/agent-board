@@ -8,7 +8,7 @@ import sqlite3
 from threading import RLock
 from time import monotonic
 
-from . import store_pr, store_reclaim, store_repo, store_review, store_transfer
+from . import store_pr, store_repo, store_review
 from .store_repo import Repository
 from . import store_actions, store_attachments, store_wake_dispatch
 from .attachment_files import BlobFiles
@@ -17,7 +17,7 @@ from .clock import Clock, RealClock
 from .errors import (
     BoardError, CauseReused, InvalidInput, NotAllowed, NotFound, TooLarge, explain_not_allowed,
 )
-from .store_claims import ClaimStore
+from .store_claims import LEASE_SECONDS as LEASE_SECONDS, ClaimStore
 from .store_common import (
     MAX_BRIEF_BYTES as MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES as MAX_MESSAGE_BYTES,
     MAX_PAGE_SIZE as MAX_PAGE_SIZE, _check_message, _check_sequence, _check_text,
@@ -32,12 +32,10 @@ from .store_records import (
 from .store_migrate import initialize
 from .store_presence import PresenceActivity
 from .store_slots import SlotLimits
-from .store_tx import LOCAL_SCOPE, Scope, Tx, open_transaction
+from .store_tx import LOCAL_SCOPE, Scope, SqliteTx, Tx, open_transaction
 from . import store_sidebar
 from .store_sidebar import PendingItem
-from .states import lease_runs
 
-LEASE_SECONDS = 600
 FINDINGS_GRACE_SECONDS = 1800
 _OWNER = "owner"
 
@@ -76,8 +74,7 @@ class Store(ClaimStore):
         self._event_fault: Callable[[str], None] | None = None
         self._lock = RLock()
         self._on_claim_end = on_claim_end
-        self._ended_claims: list[Claim] = []
-        self._written: list[store_pickup.Written] = []
+        self._open_write: SqliteTx | None = None
         self._wake_projection: tuple[store_wake_dispatch.DutyQuery, Callable[[], None]] | None = None
         with _translate_busy():
             self._db = sqlite3.connect(
@@ -118,6 +115,16 @@ class Store(ClaimStore):
     def _write(self) -> Iterator[float]:
         with self.transaction(LOCAL_SCOPE, write=True) as tx:
             yield tx.now
+
+    @property
+    def _written(self) -> list[store_pickup.Written]:
+        """The open write's own events, or a throwaway list when no write is open."""
+        return [] if self._open_write is None else self._open_write.written
+
+    @property
+    def _ended_claims(self) -> list[Claim]:
+        """The claims the open write has ended, or a throwaway list when no write is open."""
+        return [] if self._open_write is None else self._open_write.ended_claims
 
     def _reconcile_pickups(self, written: Sequence[store_pickup.Written], now: float) -> None:
         """Settle pickups from a write's own events, as the first step after its work."""
@@ -452,14 +459,6 @@ class Store(ClaimStore):
             holder, pending = store_sidebar.sidebar_pending(self._db, store_threads.AllBoards(), (channel,))[channel]
             return holder, self._events([item.event_number for item in pending])
 
-    def _new_claim(self, task: sqlite3.Row, actor: str, worktree: str, now: float) -> Claim:
-        deadline = now + LEASE_SECONDS
-        number = _new_id(self._db.execute(
-            "INSERT INTO claims(task_id, agent, worktree, lease_until) VALUES (?, ?, ?, ?)",
-            (task["id"], actor, worktree, deadline),
-        ))
-        return Claim(f"c-{number}", f"T{task['id']}", actor, worktree, deadline)
-
     def _set_state(
         self, task: sqlite3.Row, state: str, *, resume_state: str | None = None,
     ) -> sqlite3.Row:
@@ -467,12 +466,6 @@ class Store(ClaimStore):
             "UPDATE tasks SET state = ?, resume_state = ? WHERE id = ?", (state, resume_state, task["id"]),
         )
         return self._task(task["id"])
-
-    def _set_lease(self, task: sqlite3.Row, now: float, *, seconds: int = LEASE_SECONDS) -> None:
-        self._db.execute(
-            "UPDATE claims SET lease_until = ? WHERE task_id = ? AND superseded = 0",
-            (now + seconds if lease_runs(task["state"]) else None, task["id"]),
-        )
 
     def _select_thread(
         self, actor: str, task_id: str | None, ready_channel: str | None, decision_id: str | None, question_id: str | None,
@@ -522,14 +515,6 @@ class Store(ClaimStore):
             self._db.execute("RELEASE task_action")
         if refusal is not None:
             raise refusal
-
-    def renew(self, actor: str, task_id: str, claim_id: str) -> Claim:
-        """Refresh the matching claim's lease if the task is in an editing state."""
-        with self._thread_write(actor, task_id) as (task, now):
-            claim = self._claim_record(self._require_claim(task, actor=actor, claim_id=claim_id))
-            self._set_lease(task, now)
-            lease_until = now + LEASE_SECONDS if lease_runs(task["state"]) else None
-            return Claim(claim.id, claim.task_id, claim.agent, claim.worktree, lease_until)
 
     attachment_startup_maintenance = store_attachments.attachment_startup_maintenance
     clean_attachment_staging = store_attachments.clean_attachment_staging
@@ -726,22 +711,6 @@ class Store(ClaimStore):
     ) -> list[Event]:
         """List open or answered decision ask events newest first, before an exclusive event ID."""
         return store_discussion.owner_decisions(self, actor, answered=answered, before=before, limit=limit)
-
-    def task_reclaim(
-        self, actor: str, task_id: str, worktree: str | Path, *,
-        from_claim: str, proof: Session, cause: str | None = None,
-    ) -> tuple[Claim, Session]:
-        """Atomically replace a stale builder claim and the builder's window."""
-        return store_reclaim.reclaim(self, actor, task_id, worktree, from_claim=from_claim, proof=proof, cause=cause)
-
-    def takeover(
-        self, actor: str, task_id: str, worktree: str | Path, *, cause: str | None = None, from_claim: str | None = None,
-        base: str | None = None, target_head: str | None = None, public: bool = False,
-        generated: bool = False, proof: Session | None = None,
-    ) -> Claim:
-        """Supersede a stale claim and resume editing with a different builder and worktree."""
-        return store_transfer.takeover(self, actor, task_id, worktree, cause=cause, from_claim=from_claim,
-                                       base=base, target_head=target_head, public=public, generated=generated, proof=proof)
 
     def record_pr(self, actor: str, task_id: str, *, url: str, head: str) -> Event:
         """Record a GitHub pull request for the task's current passing review."""

@@ -12,7 +12,7 @@ from .errors import (
     NoRoute, NoTeam, NotATask, UseDocCommand, IdentityConflict,
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, InvalidInput,
     CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound,
-    SlotFull, SlotExpired, SlotLost, TooManyWaiters,
+    SlotFull, SlotExpired, SlotLost, TooManyWaiters, MembershipUnchecked, ReservationExpired, ResyncRequired, StartCommitUnavailable,
     SessionReplaced, StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch, error_reason, error_why,
 )
 
@@ -46,8 +46,10 @@ STATUS_BY_CODE: dict[str, HTTPStatus] = {
         AlreadyClaimed, AlreadyExists, CauseReused, ClaimLost, CoordinatorTaken, InvalidTransition, NameTaken, NoClaim, NoReviewer,
         NoRoute, NotATask, UseDocCommand, IdentityConflict, LeadTaken, TeamTaken, RoleChanged, HoldsClaim, FilesOverlap, ClaimChanged,
         SessionReplaced, StalePass, StalePickup, StaleVerdict, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
+        ReservationExpired, ResyncRequired, StartCommitUnavailable,
     )},
     TooManyWaiters.code: HTTPStatus.SERVICE_UNAVAILABLE,
+    MembershipUnchecked.code: HTTPStatus.SERVICE_UNAVAILABLE,
 }
 
 

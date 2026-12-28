@@ -74,16 +74,14 @@ class Tx(Protocol):
 class SqliteTx:
     """A transaction on the store's one SQLite connection.
 
-    ``written`` and ``ended_claims`` are what this write has collected for its end. A store has one
-    connection, so one write at a time, and lends every transaction the same two lists.
-    SQLite does not enforce ``writable``.
+    ``written`` and ``ended_claims`` are what this transaction has collected for its end. No other
+    transaction shares them. SQLite does not enforce ``writable``.
     """
 
-    def __init__(
-        self, db: sqlite3.Connection, scope: Scope, now: float, *, writable: bool, written: list[Written], ended_claims: list[Claim],
-    ) -> None:
+    def __init__(self, db: sqlite3.Connection, scope: Scope, now: float, *, writable: bool) -> None:
         self.scope, self.now, self.writable = scope, now, writable
-        self.written, self.ended_claims = written, ended_claims
+        self.written: list[Written] = []
+        self.ended_claims: list[Claim] = []
         self._db = db
         self._open = True
 
@@ -132,8 +130,7 @@ def open_transaction(store: "Store", scope: Scope, *, write: bool) -> Iterator[S
     if not write:
         with _translate_busy(), store._lock, store._db:
             store._db.execute("BEGIN")
-            tx = SqliteTx(store._db, scope, store._clock.now(), writable=False,
-                          written=store._written, ended_claims=store._ended_claims)
+            tx = SqliteTx(store._db, scope, store._clock.now(), writable=False)
             try:
                 yield tx
             finally:
@@ -141,12 +138,12 @@ def open_transaction(store: "Store", scope: Scope, *, write: bool) -> Iterator[S
         return
     wake_signal = None
     with _translate_busy(), store._lock:
-        try:
-            with store._db:
-                store._db.execute("BEGIN IMMEDIATE")
-                now = store._clock.now()
-                op_key = op_key_begin(store._db, now, store.authenticate)
-                tx = SqliteTx(store._db, scope, now, writable=True, written=store._written, ended_claims=store._ended_claims)
+        with store._db:
+            store._db.execute("BEGIN IMMEDIATE")  # Refused inside an open write, which keeps its own lists.
+            now = store._clock.now()
+            op_key = op_key_begin(store._db, now, store.authenticate)
+            tx = store._open_write = SqliteTx(store._db, scope, now, writable=True)
+            try:
                 try:
                     yield tx
                 finally:
@@ -162,10 +159,9 @@ def open_transaction(store: "Store", scope: Scope, *, write: bool) -> Iterator[S
                         events = [written[0] for written in tx.written]
                         if store_wake_dispatch.project_events(store._db, events, now, duties) or expired:
                             wake_signal = signal
-            ended = tuple(tx.ended_claims)
-        finally:
-            store._ended_claims.clear()
-            store._written.clear()
+            finally:
+                store._open_write = None
+        ended = tuple(tx.ended_claims)
     if wake_signal is not None:
         wake_signal()
     if store._on_claim_end is not None:

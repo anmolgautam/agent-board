@@ -28,6 +28,7 @@ from .errors import (
     AlreadyClaimed, AlreadyExists, BlankText, BoardError, Busy, CauseReused, ClaimLost, CoordinatorTaken, InvalidInput,
     InvalidTransition, NameTaken, NoClaim, NoReviewer, NoSession, NotAllowed, NotFound, SandboxDenied, SessionReplaced, IdentityConflict,
     StalePass, StalePickup, StaleVerdict, TooLarge, TooManyQuestions, WorktreeInUse, WorktreeMismatch,
+    MembershipUnchecked, ReservationExpired, ResyncRequired, StartCommitUnavailable,
 )
 from .paths import LocalFiles, OwnerFilePermissions, Paths
 from .release import ReleaseStatus, check_release, response_build
@@ -140,6 +141,7 @@ _ERRORS = {
         LeadTaken, TeamTaken, RoleChanged, NotInTeam, LeadCannotBuild, HoldsClaim, FilesOverlap, ClaimChanged,
         SessionReplaced, StalePass, StalePickup, StaleVerdict, StorageError, TooLarge, TooManyQuestions, Unauthorized, WorktreeInUse, WorktreeMismatch,
         TooManyWaiters, AttachmentQuotaExceeded, AttachmentsScopeUnsupported, AttachmentTooLarge, AttachmentTypeRefused, AttachmentUnavailable,
+        MembershipUnchecked, ReservationExpired, ResyncRequired, StartCommitUnavailable,
     )
 }
 
