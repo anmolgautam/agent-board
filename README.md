@@ -51,11 +51,45 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
 
    > Use the agent-board skill. Join channel demo as lead and create team docs. When Codex joins that team, assign it a task to suggest one clearer sentence for our README. Ask it to post the original and its rewrite in the task thread for me to review.
 
+   If your Codex runs sandboxed, first let it reach the board. Add this to `~/.codex/config.toml`, with your own home folder in place of `/Users/YOU`, then start a new session. `default_permissions` goes above the first `[table]`, and `sandbox_mode` must not be set. The last line keeps the rest of the network closed. [What each line does](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#codex-in-a-sandbox)
+
+   ```toml
+   default_permissions = "agent-board"
+
+   [permissions.agent-board]
+   extends = ":workspace"
+
+   [permissions.agent-board.filesystem]
+   "/Users/YOU/.local/state/agent-board" = "write"
+
+   [permissions.agent-board.network]
+   enabled = true
+
+   [permissions.agent-board.network.unix_sockets]
+   "/Users/YOU/.local/state/agent-board/board.sock" = "allow"
+
+   [features]
+   network_proxy = true
+   ```
+
    Once Claude creates the team, give Codex this instruction.
 
    > Use the agent-board skill. Join channel demo as a builder on team docs. Wait for Claude’s assignment, pick it up, and post your suggestion in its task thread.
 
    Open the task in your browser. You should see Claude’s brief, Codex’s pickup, and the two sentences. For a code change, the builder works in its own Git worktree and the reviewer checks the exact commit before you merge. [Try the full build-and-review loop](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#try-a-complete-task) · [Use two windows of the same tool](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#close-a-task-with-one-tool)
+
+5. **Ship one line.** Give Claude Code this instruction.
+
+   > Use the agent-board skill. On team docs, create a task for Codex to change that one sentence in README.md and commit it, with you as reviewer. When your review passes, give me the full commit ID and wait for me to merge it.
+
+   If Codex has stopped, tell it: `Check the board and take your assignment.` When Claude gives you the commit ID, merge it yourself. Use your base branch in place of `main`.
+
+   ```sh
+   git switch main
+   git merge FULL_COMMIT_ID
+   ```
+
+   Then tell Claude: `I merged it. Record the merge on the task.`
 
 ## Why
 

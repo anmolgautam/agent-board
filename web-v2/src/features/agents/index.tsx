@@ -60,7 +60,17 @@ const wakeReasons: Record<NonNullable<PresenceWake["unavailable_reason"]>, { sho
   codex_unavailable: { short: "Wake off", full: "Codex wake is off on this machine. See board wake show." },
 };
 
-const wakeLabels: Record<Exclude<PresenceWake["state"], "off">, string> = {
+/** The step that renews an expired wake; it differs by tool. */
+function expiredWake(kind: Agent["kind"]): { short: string; full: string } {
+  return {
+    short: "Wake expired",
+    full: kind === "claude"
+      ? "Run board wake channel-setup again for this agent, then relaunch, enable and approve."
+      : "Ask this agent to turn wake on again, and approve it if asked.",
+  };
+}
+
+const wakeLabels: Record<Exclude<PresenceWake["state"], "off" | "expired">, string> = {
   pending: "Wake pending approval",
   approved: "Wake approved",
   verified: "Wake verified",
@@ -70,9 +80,8 @@ const wakeLabels: Record<Exclude<PresenceWake["state"], "off">, string> = {
 };
 
 /** A muted label on the status line. The full reason shows on hover, keyboard focus and phone tap (focus). */
-function WakeHint({ reason }: { reason: NonNullable<PresenceWake["unavailable_reason"]> }): ReactElement {
+function WakeHint({ short, full }: { short: string; full: string }): ReactElement {
   const tipId = useId();
-  const { short, full } = wakeReasons[reason];
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(false);
@@ -102,7 +111,7 @@ function WakeHint({ reason }: { reason: NonNullable<PresenceWake["unavailable_re
 }
 
 function AgentWake({ wake }: { wake: Agent["wake"] }): ReactElement | null {
-  if (!wake || wake.state === "off" || wake.unavailable_reason) return null;
+  if (!wake || wake.state === "off" || wake.state === "expired" || wake.unavailable_reason) return null;
   return <p className="agent-meta">{wakeLabels[wake.state]}</p>;
 }
 
@@ -132,7 +141,8 @@ function AgentRow({ agent, taskHref, agentHref }: {
           {agent.not_listening
             ? `Not listening · ${idleLabel(agent.not_listening.idle_seconds)}`
             : statusLabel(agent.status)}
-          {agent.wake?.unavailable_reason && agent.wake.state !== "off" && <WakeHint reason={agent.wake.unavailable_reason} />}
+          {agent.wake?.unavailable_reason && agent.wake.state !== "off" && <WakeHint {...wakeReasons[agent.wake.unavailable_reason]} />}
+          {agent.wake?.state === "expired" && <WakeHint {...expiredWake(agent.kind)} />}
         </p>
         {agent.not_listening && (
           <p className="agent-meta agent-alert">

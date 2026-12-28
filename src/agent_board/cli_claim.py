@@ -46,6 +46,7 @@ def claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
         raise NotAllowed("Another builder's claim is stale", why="stale_other")
     held = handoff.get("claim_id")
     checkout = args.worktree is not None or args.new_worktree
+    saved = True
     if held is not None and not mine:
         raise AlreadyClaimed()
     recorded = _replayed(args, session, handoff, actor)
@@ -64,8 +65,10 @@ def claim(args: argparse.Namespace, session: _Session, output: _Output) -> int:
         raise InvalidInput("A fresh claim needs a checkout", why="checkout_required")
     else:
         recorded, action = cli_worktrees.acquire(args, session, handoff=handoff), "claimed"
-        session.save(recorded)
+        saved = session.save(recorded)
     output.show({**recorded, "action": action}, f"{action} {_claim_line(recorded)}")
+    if not saved:
+        warn_unrecorded(output, args.task)
     return 0
 
 
@@ -206,14 +209,22 @@ def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, hando
     warn_wake_ended(output, client, prefix)
     rebind(output, paths, old, replacement)
     try:
-        _Session(client, paths).save(claimed)
+        code = None if _Session(client, paths).save(claimed) else "claim_unrecorded"
     except (BoardError, OSError) as error:
         code = error.code if isinstance(error, BoardError) else LocalFiles.code
+    if code is not None:
         output.show({"error": code, "claim_saved": False},
                     f"{code}: The claim is yours, but its local file was not saved. "
-                    f"Fix: Run {prefix} task claim {args.task} from the worktree.", stream=sys.stderr)
+                    f"Fix: Run {prefix} task claim {args.task} from the worktree, and once more if it reports claim_lost.", stream=sys.stderr)
         return 3
     return 0
+
+
+def warn_unrecorded(output: _Output, task: str, command: str = "board") -> None:
+    """After a recorded claim whose local record was left alone, say how to put the record right."""
+    warning = ("The claim is yours, but its local record could not be updated. "
+               f"Run {command} task claim {task} from the worktree, and once more if it reports claim_lost.")
+    output.show({"warning": warning, "code": "claim_unrecorded"}, f"Warning: {warning}", stream=sys.stderr)
 
 
 def warn_wake_ended(output: _Output, client: Client, prefix: str) -> None:

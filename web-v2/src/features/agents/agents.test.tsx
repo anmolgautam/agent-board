@@ -50,6 +50,8 @@ vi.mock("../../data", () => ({
             { ...agent, name: "unsupported", status: "active", wake: { state: "unavailable", unavailable_reason: "unsupported_tool" } },
             { ...agent, name: "codex-offline", status: "active", wake: { state: "unavailable", unavailable_reason: "codex_unavailable" } },
             { ...agent, name: "wake-off", status: "active", wake: { state: "off" } },
+            { ...agent, name: "old-codex", kind: "codex", status: "quiet", wake: { state: "expired" } },
+            { ...agent, name: "old-claude", kind: "claude", status: "quiet", wake: { state: "expired" } },
           ],
           next_cursor: null,
         },
@@ -170,6 +172,19 @@ it("shows wake verification and approved recovery text without warning for ordin
   expect(screen.getByText("This tool cannot be woken while idle yet.")).toBeTruthy();
   expect(screen.getByText("Codex wake is off on this machine. See board wake show.")).toBeTruthy();
   expect(screen.getByText("wake-off").closest("li")?.querySelector(".agent-alert")).toBeNull();
+});
+
+it("says when a wake has expired, how to renew it, and never calls it verified", () => {
+  wakeRoster.value = true;
+  render(<AgentsTab />);
+  const row = (name: string) => within(screen.getByText(name).closest("li") as HTMLElement);
+  for (const name of ["old-codex", "old-claude"]) {
+    expect(row(name).getByRole("button", { name: "Wake expired" })).toBeTruthy();
+    expect(row(name).queryByText("Wake verified")).toBeNull();
+  }
+  expect(row("old-codex").getByRole("tooltip").textContent).toBe("Ask this agent to turn wake on again, and approve it if asked.");
+  expect(row("old-claude").getByRole("tooltip").textContent)
+    .toBe("Run board wake channel-setup again for this agent, then relaunch, enable and approve.");
 });
 
 const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "agents.css"), "utf8");

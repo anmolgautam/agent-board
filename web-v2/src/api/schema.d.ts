@@ -1237,7 +1237,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "pending" | "approved" | "verified" | "off" | "stale" | "failed" | "unavailable";
+            state: "pending" | "approved" | "verified" | "off" | "stale" | "expired" | "failed" | "unavailable";
             /** Unavailable Reason */
             unavailable_reason?: ("terminal_channel_required" | "channel_disconnected" | "unsupported_tool" | "codex_unavailable") | null;
         };

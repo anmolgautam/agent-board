@@ -256,7 +256,7 @@ def close_unmerged(store: "Store", actor: str, task_id: str, reason: str) -> Eve
             raise InvalidTransition(state=task["state"], action="close_unmerged")
         if task["review_commit"] is not None:
             raise InvalidTransition(
-                "A reviewed commit is waiting. Fix: merge it and run `board task close T --merge-sha SHA`, "
+                "A reviewed commit is waiting. Fix: merge it and run `board task merged T --merge-sha SHA`, "
                 "or `board task cancel T --reason R`.", why="has_reviewed_commit",
             )
         payload["close_basis"] = "closed_unmerged"

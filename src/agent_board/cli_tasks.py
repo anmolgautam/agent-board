@@ -4,11 +4,12 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
+import sys
 from typing import TYPE_CHECKING
 
-from .cli_claim import warn_wake_ended
+from .cli_claim import warn_unrecorded, warn_wake_ended
 from .client import Client, InvalidResponse, Unreachable
-from .errors import BoardError, ClaimChanged
+from .errors import BoardError, ClaimChanged, ClaimLost
 from .paths import LocalFiles
 from .store_identity import Session, window
 
@@ -57,15 +58,18 @@ def merge(session: _Session, args: argparse.Namespace, output: _Output) -> None:
         case "pr":
             event = session.task_request("POST", args.task, "pr", url=args.url, head=args.head)
             output.show(event, _event(event))
-        case "merged":
-            event = session.task_request("POST", args.task, "merged", merge_sha=args.merge_sha)
-            output.show(event, _event(event))
-        case "done":
-            event = session.task_request("POST", args.task, "done", merged=args.merged, cause=args.cause)
-            handoff = session.task_request("GET", args.task, "handoff")
-            hint = cleanup_hint(handoff)
+        case "merged" | "done":
+            fields = ({"merge_sha": args.merge_sha} if args.action == "merged"
+                      else {"merged": args.merged, "cause": args.cause})
+            event = session.task_request("POST", args.task, args.action, **fields)
+            # The task is closed. A failed lookup must not report failure and invite a second close.
+            try:
+                hint = cleanup_hint(session.task_request("GET", args.task, "handoff"))
+                note = hint
+            except Exception:  # Nothing after a recorded write may fail the command.
+                hint, note = None, f"Could not look up the task worktree. See board handoff {args.task}."
             output.show(event if not hint else {**event, "cleanup": hint},
-                        _event(event) + ("\n" + hint if hint else ""))
+                        _event(event) + ("\n" + note if note else ""))
 
 
 def merge_error_hint(error: BoardError, args: argparse.Namespace | None) -> str | None:
@@ -75,6 +79,16 @@ def merge_error_hint(error: BoardError, args: argparse.Namespace | None) -> str 
             return "Cannot resolve an integration branch from origin/HEAD, main, or master in the attached repository."
         if error.code == "wrong_branch":
             return "Cannot verify the merge commit is reachable from the integration branch."
+    return None
+
+
+def claim_error_hint(error: BoardError) -> str | None:
+    """Say who gives a channel its working branch, when a generated checkout needs one."""
+    from .cli import _line
+
+    if error.code == "branch_required" and isinstance(channel := error.details.get("channel"), str):
+        return ("This channel has no working branch yet. "
+                f"The owner runs board init --channel {_line(channel)} --branch B in their own terminal.")
     return None
 
 
@@ -119,9 +133,6 @@ def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> Non
                 or type(claim["lease_until"]) not in (float, int)):
             raise InvalidResponse()
         paths.save_session(replacement)
-        active = _Session(Client(paths.socket, replacement), paths)
-        active.save(claim)
-        active.check_claim(args.task)
     except BoardError as error:
         error.details["reclaim_lost"] = True
         raise
@@ -129,7 +140,26 @@ def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> Non
         raise LocalFiles(reclaim_lost=True) from error
     prefix = f"board --as {selector}"
     public = {"name": actor, "handle": replacement.handle, "prefix": prefix}
+    active = _Session(Client(paths.socket, replacement), paths)
+    # The claim and the new window are recorded. Only a lost claim may still fail the command.
+    saved, unchecked = False, None
+    try:
+        saved = active.save(claim)
+        if saved:  # Otherwise the file holds another claim, which a check would test and could forget.
+            active.check_claim(args.task)
+    except ClaimLost as error:
+        error.details["reclaim_lost"] = True
+        raise
+    except BoardError as error:
+        unchecked = error.code
+    except OSError:
+        unchecked = LocalFiles.code
     output.show({"claim": claim, "session": public}, f"{_claim_line(claim)}\n{prefix}")
+    if not saved:
+        warn_unrecorded(output, args.task, prefix)
+    elif unchecked:
+        warning = f"The claim is yours and recorded, but it could not be checked ({unchecked})."
+        output.show({"warning": warning, "code": unchecked}, f"Warning: {warning}", stream=sys.stderr)
     warn_wake_ended(output, active.client, prefix)
 
 
