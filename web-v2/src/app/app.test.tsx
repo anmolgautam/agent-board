@@ -445,8 +445,8 @@ it("a board with no tasks shows the command that opens the first one", async () 
   };
   mount(adapter);
   expect(await within(content()).findByRole("heading", { level: 1, name: "Open your first task" })).toBeTruthy();
-  // The CLI takes the board's id, not its display label.
-  expect(within(content()).getByText("board task create --brief brief.md -- new")).toBeTruthy();
+  // The instruction names the board's id, not its display label.
+  expect(within(content()).getByText(/Join channel new as lead/)).toBeTruthy();
 });
 
 it("a board list that cannot be read, with no board in the URL, is an error page with Retry", async () => {
@@ -529,7 +529,7 @@ it("no visible boards: says so with a Refresh, and reads nothing for a board", a
     presence: async (query, signal) => (scoped("presence", query?.board), base.presence(query, signal)),
   };
   mount(adapter);
-  expect(await within(content()).findByRole("heading", { level: 1, name: "No boards available" })).toBeTruthy();
+  expect(await within(content()).findByRole("heading", { level: 1, name: "No project yet" })).toBeTruthy();
   expect(within(lane()).queryByRole("status", { name: "Loading tasks" })).toBeNull();
   expect(within(lane()).getByText("No boards")).toBeTruthy();
   expect(scoped).not.toHaveBeenCalled();
@@ -659,7 +659,7 @@ it("a failed Refresh on No boards says so and offers Retry", async () => {
   const base = createFixtureAdapter();
   let down = false;
   mount({ ...base, boards: async () => (down ? Promise.reject(fail(400)) : { items: [], next_cursor: null }) });
-  await within(content()).findByRole("heading", { level: 1, name: "No boards available" });
+  await within(content()).findByRole("heading", { level: 1, name: "No project yet" });
   down = true;
   await user.click(within(content()).getByRole("button", { name: "Refresh" }));
   const note = await within(content()).findByText("Could not refresh the board list.");

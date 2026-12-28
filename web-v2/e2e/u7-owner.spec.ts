@@ -169,7 +169,7 @@ test.describe("U7 acceptance evidence", () => {
   });
 
   for (const [scenario, title] of [
-    ["busy", taskTitle], ["clear", "You're caught up."], ["no-boards", "No boards available"],
+    ["busy", taskTitle], ["clear", "You're caught up."], ["no-boards", "No project yet"],
   ] as const) {
     test(`${scenario} workspace`, async ({ page }) => {
       await withOwnerBoard(scenario, async (board) => {

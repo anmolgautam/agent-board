@@ -40,7 +40,7 @@ describe("a failed refresh: the rows say what was true, and when", () => {
     const wake = { state: "verified", expires_at: at(-10 * MINUTE) } as const;
     expect(late({ wake }, new Date(2027, 0, 1, 11, 40, 0))).toMatchObject({ key: "starts" });
     expect(late({ wake })).toMatchObject({ key: "unreachable", label: "Not reachable", reason: "wake ran out" });
-    expect(late({ wake, kind: "claude" }).help).toContain("channel-setup");
+    expect(late({ wake, kind: "claude" }).help).toContain("Ask this agent to run board wake channel-setup");
     expect(late({ wake, status: "active" }).label).toBe("Busy at 11:14");
     expect(doingOf(agent({ wake, status: "active" }), NOW).text).toBe("No open task");
   });
@@ -98,7 +98,7 @@ describe("reach: the first match wins", () => {
     [{ state: "unavailable", unavailable_reason: "terminal_channel_required" }, "wake is not set up", "board channel"],
     [{ state: "unavailable", unavailable_reason: "channel_disconnected" }, "disconnected", "/mcp"],
     [{ state: "unavailable", unavailable_reason: "unsupported_tool" }, "this tool cannot be woken", "listen"],
-    [{ state: "unavailable", unavailable_reason: "codex_unavailable" }, "Codex wake is off on this machine", "board wake show"],
+    [{ state: "unavailable", unavailable_reason: "codex_unavailable" }, "Codex wake is off on this machine", "Ask this agent to run board wake show"],
   ] as const)("says why an agent cannot be reached: %j", (wake, reason, help) => {
     const reach = reachOf(agent({ wake }), NOW);
     expect(reach).toMatchObject({ key: "unreachable", label: "Not reachable", reason });
