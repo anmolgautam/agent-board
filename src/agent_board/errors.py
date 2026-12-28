@@ -181,6 +181,10 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Name a different reviewer.",
         ),
         "independent_reviewer_available": ("An independent reviewer is available.", "Assign the reviewer and obtain a passing verdict."),
+        "holds_coordinator_seat": (
+            "That agent coordinates its team, and this assignment would empty that seat.",
+            "Name another builder, let another member take that seat first, or add --release-coordinator to move it anyway.",
+        ),
         "builds_elsewhere": (
             "The agent still builds an open task on its current team.",
             "Finish, move or reassign that task first, then assign the agent here.",

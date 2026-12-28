@@ -50,8 +50,9 @@ A Ready creation with a named builder already assigns the work. Pick up that eve
 - Grant one extra path, after that approval, with `board task grant T PATH --cause e-N`.
   The grant is an event. The ownership gate reads it. Overlap checks still apply.
 - Use `board tasks --unrouted --channel CHANNEL` to find tasks that need a team, and route one
-  with `board task assign T --team TEAM --cause e-N` (a team change needs a cause). Reassign a reviewer with `board task assign T --reviewer Y`.
-  `board task assign T --builder X` changes a task that has not started. For a stale task, see
+  with `board task assign T --team TEAM --cause e-N` (a team change needs a cause). Reassign a reviewer with `board task assign T --reviewer Y`:
+  any member of the channel may review, and naming one never changes its team or coordinator seat.
+  `board task assign T --builder X` changes a task that has not started. A builder from another team moves to the task's team, and the reply says so. If that builder coordinates its team, the board refuses until you name someone else or add `--release-coordinator`, which leaves that seat empty. For a stale task, see
   **Claims, away and return**. Move a Ready, Backlog or stale task with
   `board task move T --team TEAM --cause e-N`. To let several reviewers answer, use
   `board task assign T --reviewer A,B` (a comma list sets a pool; only the first can `board pickup`).

@@ -211,6 +211,8 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     assign.add_argument("--reviewer", metavar="NAME or A,B,...",
                         help="a comma list sets a pool: any eligible member may give the verdict; the first is assigned")
     assign.add_argument("--restart", action="store_true", help="stale task: the same builder starts a new checkout")
+    assign.add_argument("--release-coordinator", action="store_true",
+                        help="let a builder from another team leave the coordinator seat it holds there")
     assign.add_argument("--cause", help="event on this task that prompted a stale or team change")
     move = _command(task, "move", _HIDDEN)
     move.add_argument("task")
@@ -567,6 +569,8 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.command == "task" and args.action == "assign":
         if args.builder is None and args.team is None and args.reviewer is None and not args.restart:
             refuse("Name --builder, --team or --reviewer.")
+        if args.release_coordinator and args.builder is None:
+            refuse("--release-coordinator needs --builder.")
         if args.reviewer is not None and "," in args.reviewer and (
             args.builder is not None or args.team is not None or args.restart
         ):

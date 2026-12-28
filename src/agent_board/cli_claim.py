@@ -286,6 +286,7 @@ def assign(session: _Session, args: argparse.Namespace) -> dict[str, object]:
         "POST", args.task, "assign", builder=args.builder, reviewer=args.reviewer, team=args.team, cause=args.cause,
         restart=True if args.restart else None, expected_state=_text(observed, "state"),
         expected_claim=_text(observed, "claim_id") if held is not None else None,
+        release_coordinator=True if args.release_coordinator else None,
     )
     return {**event, "action": _assign_action(event, args)}
 
@@ -303,8 +304,18 @@ def _assign_action(event: dict[str, object], args: argparse.Namespace) -> str:
 
 
 def assign_line(event: dict[str, object]) -> str:
-    """Render the assignment result with the action first."""
-    from .cli import _event
+    """Render the assignment result with the action first, then one line for each agent it moved to another team."""
+    from .cli import _event, _records, _text
 
-    body = {key: value for key, value in event.items() if key != "action"}
-    return f"{event['action']} {cli_review.line(body) or _event(body)}"
+    body = {key: value for key, value in event.items() if key not in {"action", "membership"}}
+    lines = [f"{event['action']} {cli_review.line(body) or _event(body)}"]
+    for change in _records(event.get("membership", [])):
+        agent, team = _text(change, "agent"), _text(change, "team")
+        if "from_team" not in change:
+            lines.append(f"{agent} added to team {team}")
+            continue
+        line = f"{agent} moved from team {_text(change, 'from_team')} to team {team}"
+        if "released" in change:
+            line += f", and left the coordinator seat of team {_text(change, 'released')} empty"
+        lines.append(line)
+    return "\n".join(lines)

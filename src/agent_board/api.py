@@ -9,7 +9,7 @@ from time import monotonic
 from typing import cast
 
 from .errors import InvalidInput, NotFound, WrongRepo
-from . import store_attachments, store_grants, store_repo, store_review
+from . import store_attachments, store_grants, store_repo, store_review, store_roles
 from .store_repo import Repository
 from .store import Agent, Store
 from .store_presence import PresenceActivity
@@ -333,13 +333,16 @@ def dispatch(
                                           expected=expected, proof=proof, restart=restart))
         case ("POST", "tasks", task, "assign"):
             restart, values = _flag(values, "restart")
+            release, values = _flag(values, "release_coordinator")
             fields = _Fields(values, optional=("builder", "reviewer", "team", "claim_id", "cause",
                                                "expected_state", "expected_claim"))
-            return asdict(store.task_assign(actor, task, builder=fields.optional("builder"),
-                                             reviewer=fields.optional("reviewer"), team=fields.optional("team"),
-                                             claim_id=fields.optional("claim_id"), cause=fields.optional("cause"),
-                                             restart=restart, expected_state=fields.optional("expected_state"),
-                                             expected_claim=fields.optional("expected_claim")))
+            event = store.task_assign(actor, task, builder=fields.optional("builder"),
+                                      reviewer=fields.optional("reviewer"), team=fields.optional("team"),
+                                      claim_id=fields.optional("claim_id"), cause=fields.optional("cause"),
+                                      restart=restart, expected_state=fields.optional("expected_state"),
+                                      expected_claim=fields.optional("expected_claim"), release_coordinator=release)
+            moved = store_roles.membership_changes(store, event.id)
+            return {**asdict(event), **({"membership": moved} if moved else {})}
         case _:
             return _workflow(store, actor, method, path, values, proof=proof, presence=presence, attachments=attachments)
 
