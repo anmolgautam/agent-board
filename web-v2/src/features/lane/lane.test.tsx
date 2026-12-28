@@ -139,6 +139,22 @@ it("the footer shows who is working and the theme control", () => {
   expect(foot.querySelectorAll(".av")).toHaveLength(3);
 });
 
+it("the footer's marks give the full names to a pointer, the keyboard and a screen reader", async () => {
+  const user = userEvent.setup();
+  setup();
+  const foot = screen.getByRole("contentinfo");
+  const marks = within(foot).getByRole("button", { name: /^Working: / });
+  const tip = foot.querySelector(".name-tip");
+  const names = (marks.getAttribute("aria-label") ?? "").replace("Working: ", "");
+  expect(names.split(", ")).toHaveLength(3);
+  expect(tip?.textContent).toBe(names);
+  marks.focus();
+  expect(marks.closest("[data-tip]")?.hasAttribute("data-dismissed")).toBe(false);
+  await user.keyboard("{Escape}");
+  expect(marks.closest("[data-tip]")?.hasAttribute("data-dismissed")).toBe(true);
+  expect(document.activeElement).toBe(marks);
+});
+
 it("draws the story glyph from the slot for in-motion, ready and merged rows, and marks merged ones complete", async () => {
   const glyph = vi.fn((_task, done: boolean) => <i data-glyph={done ? "done" : "live"} />);
   setup({ glyph });

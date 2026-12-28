@@ -242,6 +242,19 @@ describe("rows", () => {
     expect(within(merged).getByText("with grok-builder and codex-coordinator")).toBeTruthy();
   });
 
+  it("gives the full names behind the marks on hover and on the row's focus, and Escape closes them", () => {
+    setup({ rows: [{ ...MOCK_ROWS[0]!, builder: "claude-builder-31", reviewer: "codex-coordinator" }] });
+    const row = rowLinks()[0]!;
+    expect(row.querySelector(".name-tip")?.textContent).toBe("claude-builder-31, codex-coordinator");
+    expect(row.querySelector(".name-tip")?.getAttribute("aria-hidden")).toBe("true");
+    expect(within(row).getByText("with claude-builder-31 and codex-coordinator")).toBeTruthy();
+    act(() => row.focus());
+    const wrap = row.closest("[data-tip]");
+    expect(wrap?.hasAttribute("data-dismissed")).toBe(false);
+    fireEvent.keyDown(row, { key: "Escape" });
+    expect(wrap?.hasAttribute("data-dismissed")).toBe(true);
+  });
+
   it("says which commit an open task shows, and shows none for a task without one", () => {
     const commit = { sha: "410715bcafe0", kind: "under_review" } as const;
     setup({ rows: [{ ...MOCK_ROWS[0]!, commit }, { ...MOCK_ROWS[1]!, commit: null }] });

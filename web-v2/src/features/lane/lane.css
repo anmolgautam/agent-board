@@ -73,9 +73,13 @@
 .ln-bone:nth-child(3n + 1) { height: 12px; width: 40%; margin-top: 8px; }
 
 .ln-foot { position: sticky; bottom: 0; margin: auto -12px 0; padding: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--s1); border-top: 1px solid var(--hair); }
-.ln-working { display: flex; align-items: center; gap: 8px; padding-left: 8px; color: var(--t3); font-size: var(--fs-12); }
-.ln-stack { display: flex; gap: 4px; }
-.ln .av.ln-av { box-shadow: none; }
+.ln-working { min-width: 0; white-space: nowrap; display: flex; align-items: center; gap: 8px; padding-left: 8px; color: var(--t3); font-size: var(--fs-12); }
+/* A mark that finds no room wraps out of sight as a whole, so none is cut; the tip still names it. */
+.ln-marks { position: relative; display: inline-flex; min-width: 0; }
+.ln-stack { display: flex; flex-wrap: wrap; height: var(--feed-avatar-size); overflow: hidden; gap: 4px; padding: 0; border: 0; border-radius: var(--radius-row); background: none; cursor: default; }
+.ln-marks .name-tip { bottom: calc(100% + 8px); left: 0; max-width: calc(var(--lane-w) - 40px); }
+.ln-marks:hover .name-tip, .ln-stack:focus-visible + .name-tip { display: block; }
+.ln .av.ln-av { min-width: var(--feed-avatar-size); box-shadow: none; }
 
 /* Board switcher and the search trigger in the lane head */
 .ln-switch { position: relative; flex: 1; min-width: 0; }

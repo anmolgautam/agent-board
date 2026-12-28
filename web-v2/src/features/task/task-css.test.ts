@@ -78,9 +78,10 @@ it("keeps message bodies indented under the author on phones, as the mock does",
 });
 
 it("on phones the brief's Show full brief control sits under the author, as in the mock, while its text stays indented", () => {
-  const indent = /(?:^|;)\s*padding-left:\s*(\d+)px/.exec(rules(css).find(([selector]) => selector === ".task-body")?.[1] ?? "")?.[1];
+  const body = rules(css).find(([selector]) => selector === ".task-body")?.[1] ?? "";
   const toggle = rules(css).find(([selector]) => selector === ".task-brief > .task-unfold")?.[1] ?? "";
-  expect(/margin-left:\s*(-\d+)px/.exec(toggle)?.[1]).toBe(`-${indent}`);
+  expect(body).toMatch(/padding-left:\s*var\(--mark-indent\)/);
+  expect(toggle).toMatch(/margin-left:\s*calc\(-1 \* var\(--mark-indent\)\)/);
 });
 
 it("lifts the decision card, the page's one card, with the shared card shadow", () => {

@@ -96,14 +96,15 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
 .at-word[data-tone="owner"] { color: var(--owner); font-weight: 500; }
 .at-word[data-tone="stuck"] { color: var(--stuck); font-weight: 500; }
 
-.at-people { min-width: 0; overflow: hidden; }
+.at-people { position: relative; min-width: 0; }
+.at-people .name-tip { top: calc(100% + 6px); left: 0; }
+.at-stack:hover + .name-tip, .at-row:focus-visible .name-tip { display: block; }
 .at-stack { display: flex; gap: 3px; }
 .at-stack .at-av {
-  width: 20px; height: 20px; border-radius: var(--radius-row);
+  width: auto; min-width: 20px; height: 20px; padding-inline: 2px; border-radius: var(--radius-row);
   font: 600 var(--fs-12)/1 var(--font-sans); letter-spacing: -0.04em;
   box-shadow: none;
 }
-.at-stack .at-av[data-long] > .av-mark { font-size: .72em; }
 
 .at-commit { min-width: 0; }
 .at-age { justify-self: end; font: 400 var(--fs-12)/16px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--t3); white-space: nowrap; }

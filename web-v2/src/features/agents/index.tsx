@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { Avatar } from "../../components/ui/avatar";
 import { RefreshFailed } from "../../components/last-updated";
 import type { PresenceItem } from "../../data";
+import { useTip } from "../../lib/use-tip";
 import { PresencePages, presencePageLimit } from "./presence-pages";
 import { doingOf, overdueOf, reachOf, type Doing as Work, type Overdue, type Reach } from "./reach";
 import "./agents.css";
@@ -44,21 +45,9 @@ function TaskId({ id, taskHref }: { id: string; taskHref?: AgentsProps["taskHref
 /** A muted label on the status line. The full reason shows on hover, keyboard focus and phone tap (focus). */
 function WakeHint({ short, full }: { short: string; full: string }): ReactElement {
   const tipId = useId();
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  const active = hovered || focused;
-  const engage = (): void => setDismissed(false);
-  useEffect(() => {
-    if (!active) return;
-    const onKey = (event: KeyboardEvent): void => { if (event.key === "Escape") setDismissed(true); };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [active]);
+  const tip = useTip();
   return (
-    <span className="agent-wake" data-dismissed={dismissed ? "" : undefined}
-      onPointerEnter={() => { setHovered(true); engage(); }} onPointerLeave={() => setHovered(false)}
-      onFocus={() => { setFocused(true); engage(); }} onBlur={() => setFocused(false)}>
+    <span className="agent-wake" {...tip}>
       <button type="button" className="agent-wake-label" aria-describedby={tipId}>
         {short}
         <svg className="agent-wake-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">

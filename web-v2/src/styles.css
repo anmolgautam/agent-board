@@ -53,6 +53,10 @@
   /* Prose line length: 64ch of the 15 px body is about 80 characters of running text. */
   --measure: 64ch;
   --feed-avatar-size: 24px;
+  /* Marks of two to four signs share one width, so that names below each other start at one place. */
+  --feed-avatar-width: 36px;
+  /* Text under a mark and a name starts where the name does. */
+  --mark-indent: calc(var(--feed-avatar-width) + 8px);
   --feed-avatar-font-size: 11px;
   --dot-sat: 70%;
   --ac-0: #b80149; --ac-1: #b71e00; --ac-2: #984906; --ac-3: #65620b;
@@ -134,7 +138,8 @@ html { background: var(--canvas); }
 .ac-12 { --c: var(--ac-12); } .ac-13 { --c: var(--ac-13); } .ac-14 { --c: var(--ac-14); } .ac-15 { --c: var(--ac-15); }
 .av {
   position: relative; flex: none; display: inline-grid; place-items: center; border-radius: 9999px;
-  font: 500 9px/1 var(--font-mono); color: var(--t1);
+  width: auto; min-width: var(--feed-avatar-width); height: var(--feed-avatar-size); padding-inline: 2px;
+  font: 600 var(--feed-avatar-font-size)/1 var(--font-sans); letter-spacing: normal; color: var(--t1);
   background: color-mix(in oklab, color-mix(in oklab, var(--c, var(--neutral)) 45%, var(--neutral)) var(--av-tint), var(--s3));
   box-shadow: var(--inset-hairline);
 }
@@ -145,12 +150,14 @@ html { background: var(--canvas); }
   color: color-mix(in srgb, var(--c) 55%, var(--t1));
   background: color-mix(in srgb, var(--c) var(--av-tint), var(--s2));
 }
-.av:is(.task-av, .a-av, .ln-av) {
-  width: var(--feed-avatar-size); height: var(--feed-avatar-size);
-  font: 600 var(--feed-avatar-font-size)/1 var(--font-sans); letter-spacing: normal;
+/* The full names behind a row of marks. The place that uses it says when it opens; Escape closes it (use-tip.ts). */
+.name-tip {
+  position: absolute; z-index: 10; display: none; width: max-content; max-width: min(20rem, 80vw); padding: 6px 10px;
+  background: var(--s2); border: 1px solid var(--hair-2); border-radius: var(--radius-row); box-shadow: var(--shadow);
+  color: var(--t1); font-size: var(--fs-12); font-weight: 400; line-height: 1.4; white-space: normal; pointer-events: none;
 }
-/* Three signs, such as C30, are set smaller so that they stay inside the circle. */
-.av[data-long] > .av-mark { font-size: .78em; letter-spacing: -.02em; }
+/* Stronger than every rule that opens a tip, wherever its file loads. */
+[data-tip][data-dismissed] .name-tip.name-tip { display: none; }
 .stack .av { box-shadow: var(--inset-hairline), 0 0 0 1.5px var(--s1); }
 /* A commit id with the word that says which commit it is. */
 .commit-id { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; color: var(--t2); }

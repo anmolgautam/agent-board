@@ -6,6 +6,7 @@ import { lastUpdated } from "../../components/last-updated";
 import { Link } from "../../app/router";
 import { CommitId } from "../../components/ui/commit-id";
 import { Avatar } from "../../components/ui/avatar";
+import { useTip } from "../../lib/use-tip";
 import { Glyph, type GlyphName } from "../lane/glyphs";
 import { AtIcon } from "./icons";
 import { footerLabel, formatCount } from "./paging";
@@ -356,8 +357,9 @@ const RowList = memo(function RowList({ rows, now, glyph }: { rows: readonly Tas
 const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
   const { word, tone } = stateWord(task);
   const names = people(task);
+  const tip = useTip();
   return (
-    <li>
+    <li {...tip}>
       <Link to={{ view: "workspace", taskId: task.id }} className="at-row" data-nav-row="" data-kind={rowKind(task)}>
         <span className="at-mark" aria-hidden="true">
           {task.state === "backlog" ? <Glyph name="parked" className="at-filter-icon" />
@@ -373,8 +375,9 @@ const Row = memo(function Row({ task, now, glyph }: RowProps): ReactElement {
         </span>
         <span className="at-people">
           <span className="at-stack" aria-hidden="true">
-            {names.map((name) => <Avatar key={name} name={name} className="at-av" />)}
+            {names.map((name) => <Avatar key={name} name={name} named className="at-av" />)}
           </span>
+          {names.length > 0 ? <span className="name-tip" aria-hidden="true">{names.join(", ")}</span> : null}
           {names.length > 0 ? <span className="sr-only">{withNames(names)}</span> : null}
         </span>
         <span className="at-commit">{task.commit ? <CommitId {...task.commit} /> : null}</span>
