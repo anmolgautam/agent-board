@@ -140,6 +140,9 @@
 .ab-retry:hover { background: var(--s3); }
 .ab-retry[aria-disabled="true"] { color: var(--t3); cursor: default; }
 .ab-page .ab-retry { margin-top: 20px; }
+.ab-page .ab-cmd .ab-retry { flex: none; margin: 0 0 0 auto; font-family: var(--font-sans); }
+.ab-copied { min-height: 20px; margin: 8px 0 0; color: var(--t2); font-size: var(--fs-13); }
+.ab-copied + .ab-retry { margin-top: 4px; }
 .ab-stale { display: flex; align-items: center; gap: 12px; padding: 8px 48px; border-bottom: 1px solid var(--hair); color: var(--t2); font-size: var(--fs-12); background: var(--s1); }
 .ab-stale .ln-mono { color: var(--t3); }
 .ab-stale .ab-retry { height: 24px; margin-left: auto; font-size: var(--fs-12); }
@@ -196,6 +199,7 @@
   .ab-back, .ab-phone { display: inline-flex; color: var(--t2); }
   .ab-hint, .ab-desk { display: none; }
   .ab-page { padding: 40px 20px 0; }
+  .ab-page .ab-retry { min-height: 44px; }
   .ab-skeleton { padding: 40px 20px; }
   .ab-stale, .ab-note[data-compact] { padding: 8px 20px; }
   .ab-note { padding: 20px; }
