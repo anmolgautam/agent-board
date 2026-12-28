@@ -12,7 +12,7 @@ from agent_board import store_wake_dispatch
 from agent_board.clock import FakeClock
 from agent_board.errors import AlreadyExists, Busy, InvalidInput
 from agent_board.store import Claim, Store
-from agent_board.store_tx import LOCAL_SCOPE, Scope, Tx
+from agent_board.store_tx import LOCAL_SCOPE, Scope, SqliteTx, Tx
 from conftest import BUILDER, COORDINATOR, Board
 import store_trace
 
@@ -208,3 +208,62 @@ def test_a_transaction_inside_another_is_refused_as_before(store: Store) -> None
         pass
     assert not store._db.in_transaction
     assert _free(store)
+
+
+def test_each_transaction_collects_into_its_own_lists(board: Board) -> None:
+    store = board.store
+    task = int(board.create()[1:])
+    collected = []
+    for write in (True, True, False):
+        with store.transaction(LOCAL_SCOPE, write=write) as tx:
+            assert isinstance(tx, SqliteTx)
+            collected += [tx.written, tx.ended_claims]
+            if write:
+                store._write_event(task, "post", None, "ready", tx.now, {"text": "x"}, {BUILDER})
+                assert store._written is tx.written and store._ended_claims is tx.ended_claims
+                assert len(tx.written) == 1
+    assert len({id(found) for found in collected}) == len(collected)
+
+
+def test_a_failed_write_leaves_nothing_for_the_next(board: Board) -> None:
+    store = board.store
+    task, claim = board.start()
+    with pytest.raises(AlreadyExists), store.transaction(LOCAL_SCOPE, write=True) as failed:
+        store._ended_claims.append(claim)
+        store._write_event(int(task[1:]), "post", None, "building", failed.now, {"text": "x"}, {COORDINATOR})
+        raise AlreadyExists()
+    with store.transaction(LOCAL_SCOPE, write=True) as tx:
+        assert isinstance(failed, SqliteTx) and isinstance(tx, SqliteTx)
+        assert (tx.written, tx.ended_claims) == ([], [])
+        assert tx.written is not failed.written and tx.ended_claims is not failed.ended_claims
+
+
+def test_outside_a_write_the_lists_are_empty_and_keep_nothing(board: Board) -> None:
+    store = board.store
+    _, claim = board.start()
+    store._written.append((1, 1))
+    store._ended_claims.append(claim)
+    assert (store._written, store._ended_claims) == ([], [])
+    with store.transaction(LOCAL_SCOPE, write=False):
+        assert (store._written, store._ended_claims) == ([], [])
+    with store.transaction(LOCAL_SCOPE, write=True):
+        assert (store._written, store._ended_claims) == ([], [])
+
+
+@pytest.mark.parametrize("write", [True, False])
+def test_a_refused_inner_transaction_leaves_the_outer_lists_alone(board: Board, write: bool) -> None:
+    store = board.store
+    task, claim = board.start()
+    with pytest.raises(AlreadyExists), store.transaction(LOCAL_SCOPE, write=True) as tx:
+        store._ended_claims.append(claim)
+        store._write_event(int(task[1:]), "post", None, "building", tx.now, {"text": "x"}, {COORDINATOR})
+        assert isinstance(tx, SqliteTx)
+        written = list(tx.written)
+        entered = False
+        with pytest.raises(sqlite3.OperationalError, match="within a transaction"), store.transaction(LOCAL_SCOPE, write=write):
+            entered = True
+        assert not entered
+        assert (store._written, store._ended_claims) == (written, [claim])
+        assert store._written is tx.written
+        raise AlreadyExists()
+    assert (store._written, store._ended_claims) == ([], [])

@@ -7,14 +7,18 @@ from typing import Any
 
 
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
-    "invalid_input": ("invalid_cursor", "vague_name", "connection_unknown", "op_key_reused", "op_key_with_attachments"),
+    "invalid_input": ("invalid_cursor", "vague_name", "connection_unknown", "op_key_reused", "op_key_with_attachments",
+                      "workspace_required", "op_key_expired", "cursor_invalid", "setting_too_loose"),
     "busy": ("limit_reached", "deadline_exceeded"),
-    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned"),
+    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned",
+                          "as_mismatch"),
+    "invalid_transition": ("approval_void",),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
     "not_allowed": ("not_lead", "same_builder", "other_worktree", "reviewer_kind",
                     "reclaim_limit", "stale_too_old", "holds_claim", "helper",
-                    "builder_helper", "shared_connection"),
+                    "builder_helper", "shared_connection", "agent_limit", "tool_not_allowed", "model_not_allowed",
+                    "model_not_reported", "fetch_required", "approval_required"),
 }
 
 
@@ -68,8 +72,41 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         ),
         "checkout_required": ("A fresh claim needs a checkout.", "board task claim T --new-worktree --cause e-N."),
         "pool_cause": ("A reviewer pool takes no cause.", "Drop --cause. Set the pool with board task assign T --reviewer A,B."),
+        "workspace_required": ("The request names no workspace.", "Sign in to a workspace and repeat the request."),
+        "op_key_expired": (
+            "The request key was issued too long ago, or its time is in the future.",
+            "Read the task to see whether the write was applied. If it was not, send it with a new key.",
+        ),
+        "cursor_invalid": ("This cursor does not belong to this stream.", "Start the read again without a cursor."),
+        "setting_too_loose": (
+            "A personal setting may not be looser than the workspace's.", "Choose a value within the workspace setting.",
+        ),
+    },
+    "identity_conflict": {
+        "as_mismatch": (
+            "The selected agent is not the agent this credential belongs to.",
+            "Select the agent that owns the credential, or select none.",
+        ),
+    },
+    "membership_unchecked": {
+        "membership_unchecked": (
+            "The board could not confirm the workspace membership recently enough.", "Wait a moment and repeat the request.",
+        ),
+    },
+    "resync_required": {
+        "resync_required": ("The stream cannot continue from this position.", "Read a new snapshot, then follow from its position."),
+    },
+    "reservation_expired": {
+        "reservation_expired": ("The reservation ended before it was confirmed.", "Reserve the task again. The same folder can be used."),
+    },
+    "start_commit_unavailable": {
+        "start_commit_unavailable": (
+            "The commit to start from could not be fetched from the shared host.",
+            "Start from an older push that was fetched, or from the base commit.",
+        ),
     },
     "invalid_transition": {
+        "approval_void": ("The task changed after this approval was asked for, or the approval ran out.", "Ask for a new approval."),
         "signoff_not_yes": ("The owner answer is not an unconditional yes.", "Ask for a new owner decision before closing."),
         "signoff_superseded": ("A newer sign-off or review request superseded this decision.", "Use the current owner answer or passing verdict."),
         "signoff_needs_builder": ("The task has no named builder.", "Assign the builder before requesting sign-off."),
@@ -129,6 +166,17 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
             "Another builder's claim on this task is stale.",
             "Ask the lead for board task assign T --builder YOU --cause e-N.",
         ),
+        "agent_limit": ("This computer already runs as many agents as its limit allows.", "End an agent that is no longer needed, then try again."),
+        "tool_not_allowed": ("This tool is not on the allowed list.", "Use an allowed tool, or ask an admin to change the list."),
+        "model_not_allowed": ("This model is not on the allowed list.", "Use an allowed model, or ask an admin to change the list."),
+        "model_not_reported": (
+            "Only listed models are allowed, and this tool did not report its model.", "Use a tool that reports an allowed model.",
+        ),
+        "fetch_required": (
+            "The reviewer has not reported fetching this commit from the shared host.",
+            "Fetch the full commit from the shared host, then send the verdict with the fetch report.",
+        ),
+        "approval_required": ("This action needs a person's approval first.", "Ask the task's person or an admin to approve it."),
     },
     "not_found": {
         "unknown_cause": (
@@ -576,6 +624,30 @@ class SessionLost(BoardError):
     """The local proof for a rotated board session is unavailable."""
 
     code = "session_lost"
+
+
+class MembershipUnchecked(BoardError):
+    """The caller's workspace membership was not confirmed recently enough."""
+
+    code = "membership_unchecked"
+
+
+class ResyncRequired(BoardError):
+    """An event stream cannot continue from the requested position."""
+
+    code = "resync_required"
+
+
+class ReservationExpired(BoardError):
+    """A task reservation ended before the claim was confirmed."""
+
+    code = "reservation_expired"
+
+
+class StartCommitUnavailable(BoardError):
+    """The commit a takeover starts from could not be fetched."""
+
+    code = "start_commit_unavailable"
 
 
 def recovery_fields(code: str, details: dict[str, object]) -> dict[str, str]:

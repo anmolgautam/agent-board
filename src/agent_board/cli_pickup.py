@@ -5,8 +5,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 import re
 
+from . import cli_owner
 from .client import Client, InvalidResponse
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed
+from .paths import Paths
+from .store_common import _id_number
 from .store_identity import canonical_name
 
 CHANNEL_NOT_CONNECTED = (
@@ -34,6 +37,33 @@ class _ChannelDisconnected(_ChannelNotConnected):
     """The saved binding still stands and only its connector dropped, so the step is the one wake show names."""
 
     hint = _UNAVAILABLE_WAKE["channel_disconnected"]
+
+
+class _OwnerApprovalStopped(BoardError):
+    """The owner's approval ended without a state change."""
+
+    hint = ""
+
+
+class _WakeNotPending(_OwnerApprovalStopped):
+    """The named agent has no request that can be approved."""
+
+    code = "wake_not_pending"
+    hint = "No wake request from that agent is waiting for approval. Check the name with board who, or ask the agent to run board wake enable."
+
+
+class _WakeNotConfirmed(_OwnerApprovalStopped):
+    """The owner did not type the agent's name."""
+
+    code = "wake_not_confirmed"
+    hint = "Nothing was approved. To approve, run the command again and type the agent's name exactly as shown."
+
+
+class _WakeRequestChanged(_OwnerApprovalStopped):
+    """The binding on screen is no longer the pending one."""
+
+    code = "wake_request_changed"
+    hint = "That request changed or was settled while you were confirming it, so this command approved nothing. Run it again to see the current request."
 
 
 def _line(text: object) -> str:
@@ -92,10 +122,11 @@ def _pending_approval(result: dict[str, object], agent: str) -> str:
     if not isinstance(channel, str):
         return ""
     lead = result.get("approval_lead")
+    owner = f"The owner can run board wake approve {agent} in their own terminal."
     if not isinstance(lead, str):
-        return f"; control channel {_line(channel)} has no lead"
+        return f"; control channel {_line(channel)} has no lead. {owner}"
     return (f"; {_line(lead)} leads control channel {_line(channel)}. "
-            f"With the owner's assent, they run board wake approve {agent}.")
+            f"With the owner's assent, they run board wake approve {agent}. {owner}")
 
 
 def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
@@ -189,6 +220,65 @@ def wake(
     return result, text, status
 
 
+def _waiting(seconds: object) -> str:
+    if type(seconds) is not int or seconds < 0:
+        raise InvalidResponse()
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if count := seconds // size:
+            return f"{count} {unit}{'' if count == 1 else 's'}"
+    return "less than a minute"
+
+
+def _owner_question(shown: dict[str, object]) -> str:
+    """Render the pending request the owner is about to approve."""
+    agent, method = _line(_text(shown, "agent")), _text(shown, "method")
+    channels = _field(shown, "channels")
+    if method not in ("codex_queue", "claude_channel") or not isinstance(channels, list):
+        raise InvalidResponse()
+    codex = method == "codex_queue"
+    lines = [
+        f"Wake request from {agent}",
+        f"  Tool: {_line(_text(shown, 'tool'))}",
+        f"  Wakes: {'Codex chat ' + _wake_value(shown, 'thread') if codex else 'Claude terminal'}",
+        f"  Channels: {', '.join(map(_line, channels))}",
+        f"  Waiting: {_waiting(_field(shown, 'pending_seconds'))}",
+    ]
+    if codex:
+        lines.append("Wake messages can appear in that chat as if you typed them.")
+    return "\n".join([*lines, f"Type {agent} to approve: "])
+
+
+def resume_as_owner(args: argparse.Namespace, paths: Paths, selected: str | None) -> tuple[dict[str, object], str]:
+    """Resume wake delivery for a paused pair on one task."""
+    _id_number(args.task, "T")
+    result = cli_owner.owner_operation(paths, selected, lambda client: client.request(
+        "POST", "/owner/wake/resume", task=args.task, first=args.first, second=args.second,
+    ))
+    task, first, second = (_line(_text(result, field)) for field in ("task", "first", "second"))
+    return result, f"Resumed wake delivery on {task} for {first} and {second}."
+
+
+def approve_as_owner(paths: Paths, name: str) -> tuple[dict[str, object], str]:
+    """Show the pending request in the owner's terminal and approve it once they type the agent's name."""
+    def send(agent: str, request: str | None = None) -> dict[str, object]:
+        return cli_owner.owner_operation(paths, None, lambda client: client.request(
+            "POST", "/owner/wake/approve", agent=agent, request=request,
+        ))
+
+    try:
+        shown = send(name)
+    except NotAllowed:
+        raise _WakeNotPending() from None
+    agent, request = _text(shown, "agent"), _text(shown, "request")
+    if cli_owner.typed_answer(_owner_question(shown)) != agent:
+        raise _WakeNotConfirmed()
+    try:
+        result = send(agent, request)
+    except NotAllowed:
+        raise _WakeRequestChanged() from None
+    return result, _wake_format("approve", result)[0]
+
+
 def _enable(client: Client, field: str, binding: str) -> dict[str, object]:
     """Enable wake; tell a disconnected terminal channel apart from parent routing by one existing read.
 
@@ -223,10 +313,11 @@ def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
         except (InvalidInput, NotAllowed):
             target = "NAME"
         return (f"Ask the lead of control channel {_line(channel)} to run board --as LEAD@HANDLE "
-                f"wake approve {target} with their own selector and the owner's consent.")
+                f"wake approve {target} with their own selector and the owner's consent. "
+                f"The owner can run board wake approve {target} in their own terminal.")
     if error.code == "not_found":
         return "If the board predates W2, ask the lead to restart it on the current version."
-    if isinstance(error, _ChannelNotConnected):
+    if isinstance(error, (_ChannelNotConnected, _OwnerApprovalStopped)):
         return error.hint
     if error.code == "invalid_transition":
         if args.action == "enable":

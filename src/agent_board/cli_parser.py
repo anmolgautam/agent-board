@@ -73,7 +73,7 @@ Claude Code terminal (owner opt-in):
 
 Owner only (agents never run these):
   init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
-  attachments prune  wake resume
+  attachments prune  wake resume  wake approve (without --as)
 
 Files:
   attachment get
@@ -344,7 +344,7 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     hook = _command(wake, "permission", _HIDDEN)  # Run only by the printed Claude hooks.
     hook.add_argument("--binding", required=True, metavar="UUID")
     hook.add_argument("--clear", action="store_true")
-    _command(wake, "approve", "approve a wake binding").add_argument("name")
+    _command(wake, "approve", "approve a wake binding; without --as, the owner confirms it in their own terminal").add_argument("name")
     _command(wake, "confirm", "confirm this window's wake handshake").add_argument("nonce")
     _command(wake, "disable", "turn off wake").add_argument("name", nargs="?")
     _command(wake, "show", "show wake state").add_argument("name", nargs="?")

@@ -209,10 +209,11 @@ def check_past_builders(db: sqlite3.Connection, reviewer: str, task: sqlite3.Row
         raise refused(reason)
 
 
-# One pass over the task's own events; each event on the connection is one keyed claim lookup.
-SHARED_CONNECTION_SQL = """
+# One pass over the task's own events; each matching event is one keyed claim lookup.
+# Without a connection it matches a builder's event on any stored one.
+BUILDER_CONNECTION_SQL = """
     SELECT 1 FROM events e JOIN tasks t ON t.id=e.thread_id
-    WHERE e.thread_id=:task AND e.connection=:connection AND (e.author=t.builder
+    WHERE e.thread_id=:task AND e.connection=coalesce(:connection, e.connection) AND (e.author=t.builder
         OR EXISTS (SELECT 1 FROM claims held WHERE held.agent=e.author AND held.task_id=t.id))
     LIMIT 1
 """
@@ -221,8 +222,19 @@ SHARED_CONNECTION_SQL = """
 def shared_connection(db: sqlite3.Connection, task: sqlite3.Row, connection: str | None) -> bool:
     """Report whether a builder of this task wrote on it from the connection that carried a review."""
     return connection is not None and db.execute(
-        SHARED_CONNECTION_SQL, {"task": task["id"], "connection": connection},
+        BUILDER_CONNECTION_SQL, {"task": task["id"], "connection": connection},
     ).fetchone() is not None
+
+
+def connection_evidence(db: sqlite3.Connection, task: sqlite3.Row, connection: str | None) -> str:
+    """Name what the stored connections show about a review that ``shared_connection`` did not refuse.
+
+    A builder that wrote only outside MCP leaves nothing to compare, so that stays ``unknown``.
+    """
+    if connection is None:
+        return "unknown"
+    compared = db.execute(BUILDER_CONNECTION_SQL, {"task": task["id"], "connection": None}).fetchone()
+    return "unknown" if compared is None else "none_shared"
 
 
 def require_reviewer(db: sqlite3.Connection, actor: str, task: sqlite3.Row) -> None:

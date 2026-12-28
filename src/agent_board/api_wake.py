@@ -195,6 +195,27 @@ def dispatch(
     raise NotFound()
 
 
+def owner_approve(store: Store, actor: str, values: dict[str, object]) -> Reply:
+    """Show the owner a pending request, or approve it when the reference they were shown comes back.
+
+    Without ``request`` nothing changes, so a caller that never saw the request cannot approve one.
+    """
+    if actor != "owner":
+        raise NotAllowed()
+    fields = _Fields(values, required=("agent",), optional=("request",))
+    agent = canonical_name(fields.text("agent"))
+    if "request" not in values:
+        with store._read() as now:
+            return store_wake.pending_request(store._db, agent, now), None
+    request = fields.optional("request")
+    if request is None:
+        raise InvalidInput()
+    with store._write() as now:
+        store_wake.approve_request(store._db, actor, agent, request, now)
+        job = prepare_handshake(store._db, agent, now)
+    return {"agent": agent, "state": "approved", "handshake": None}, job
+
+
 def complete(store: Store, reply: Reply, enqueue: Callable[[HandshakeReservation], bool]) -> dict[str, object]:
     """Report queue acceptance separately from the already committed approval."""
     result, job = reply
