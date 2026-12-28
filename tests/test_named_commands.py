@@ -151,7 +151,7 @@ def _command(rest: str) -> tuple[list[str], str]:
 
 def _refusal(argv: list[str]) -> str | None:
     """Parse and validate as the CLI does; return the usage text when it is refused."""
-    if all(word.startswith("-") or index and argv[index - 1] == "--as" for index, word in enumerate(argv)):
+    if all(word.startswith("-") or (index and argv[index - 1] == "--as") for index, word in enumerate(argv)):
         return None  # The selector prefix, with no command after it.
     parser = cli_parser.parser()
     stderr = io.StringIO()
@@ -210,19 +210,16 @@ def test_every_command_named_in_a_message_parses():
 
 def _help_forms() -> list[str]:
     """Return each command form that ``board --help`` lists."""
-    help_text = cli_parser.parser().format_help()
     forms = [name for _, rows in cli_parser._HELP_SECTIONS for name, _ in rows]
-    block = ""
-    for line in help_text.split(cli_parser._HELP_TRAILER)[1:] or [cli_parser._HELP_TRAILER]:
-        block = line
-    for paragraph in block.split("\n\n"):
+    assert cli_parser._HELP_TRAILER in cli_parser.parser().format_help()
+    for paragraph in cli_parser._HELP_TRAILER.split("\n\n"):
         title, _, body = paragraph.partition("\n")
         if not body or title.startswith("Run "):
             continue
         if "|" in body:
             joined = " ".join(body.split())
             head, *rest = [part.strip() for part in joined.split("|")]
-            group = head.split()[0]
+            group = head.split(maxsplit=1)[0]
             forms.append(head)
             forms.extend(f"{group} {part}" for part in rest)
         else:
@@ -235,7 +232,7 @@ def test_every_form_in_help_parses(form):
     """The command path and each flag shown with it belong to one real command."""
     parser: argparse.ArgumentParser = cli_parser.parser()
     words = re.sub(r"\(.*?\)", "", form).split()
-    for index, word in enumerate(words):
+    for word in words:
         if word.startswith("-"):
             assert word in parser._option_string_actions, f"{form}: {word} is not a flag of that command"
             continue
