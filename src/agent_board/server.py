@@ -22,7 +22,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
 
 from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
-from . import attachment_envelope, server_attachments, server_connection
+from . import attachment_envelope, server_attachments, server_connection, server_owner
 from .api import dispatch, join
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
@@ -230,21 +230,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise NotAllowed()
 
     def _owner_token(self) -> str:
-        values = self.headers.get_all("Authorization", [])
-        if len(values) != 1:
-            raise Unauthorized()
-        scheme, _, token = values[0].partition(" ")
-        if scheme.lower() != "owner" or not token:
-            raise Unauthorized()
-        return token
-
-    def _owner_open(self, values: dict[str, object]) -> dict[str, object]:
-        token = self._owner_token()
-        rotate = values.get("rotate", False)
-        if values.keys() - {"rotate"} or not isinstance(rotate, bool):
-            raise InvalidInput()
-        code = self.board.auth.open(token, rotate=rotate)
-        return {"origin": self.board.origin, "code": code, "attachment_quota_bytes": self.board.store.attachment_quota_bytes}
+        return server_owner.owner_token(self.headers)
 
     def _wait_seen(self, seen: SeenObservation) -> None:
         self._seen = seen
@@ -318,31 +304,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif write and path == "/owner-login":
                 self._send(HTTPStatus.NOT_FOUND, {"error": NotFound.code, "login_hint": OWNER_SIGN_IN})
                 return
-            elif write and path == "/owner/repo/attach":
-                from .store_repo import owner_attach
-
-                self.board.auth.owner_for_proof(self._owner_token())
-                result = owner_attach(self.board.store, values)
-            elif write and path == "/owner/open":
-                result = self._owner_open(values)
-            elif not write and path == "/slots/who" and self.headers.get("Authorization", "").partition(" ")[0].lower() != "bearer":
-                host = self.board.auth.owner_for_proof(self._owner_token())
-                result = dispatch(self.board.store, host, "GET", path, values)
-            elif write and path == "/slots/force-release":
-                host = self.board.auth.owner_for_proof(self._owner_token())
-                result = dispatch(self.board.store, host, "POST", "/slots/release", values)
-            elif write and path == "/owner/wake/resume":
-                from .store_wake_resume import resume
-
-                host = self.board.auth.owner_for_proof(self._owner_token())
-                result = resume(self.board.store, host.name, values)
-                self.board.pickup_runtime.signal_wake()
-            elif write and path == "/owner/wake/approve":
-                from . import api_wake
-
-                host = self.board.auth.owner_for_proof(self._owner_token())
-                result = api_wake.complete(self.board.store, api_wake.owner_approve(self.board.store, host.name, values),
-                                           self.board.pickup_runtime.enqueue_handshake)
+            elif (owner_reply := server_owner.respond(self.board, self.headers, self.command, path, values)) is not None:
+                result = owner_reply
             elif write and path == "/down":
                 if values:
                     raise InvalidInput()

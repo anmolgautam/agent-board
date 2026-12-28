@@ -26,7 +26,7 @@ from .errors import (
 from .paths import LocalFiles, Paths, SavedClaim
 from .server import serve
 from .store import MAX_BRIEF_BYTES, MAX_PAGE_SIZE
-from .store_common import _id_number, worktree_contains
+from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
     cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
@@ -762,16 +762,8 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
     if len(set(selectors)) > 1:
         raise IdentityConflict()
     selected = selectors[0] if selectors else None
-    if command == "wake" and args.action == "resume":
-        _id_number(args.task, "T")
-        result = cli_owner.owner_operation(paths, selected, lambda client: client.request(
-            "POST", "/owner/wake/resume", task=args.task, first=args.first, second=args.second,
-        ))
-        task, first, second = (_line(_text(result, field)) for field in ("task", "first", "second"))
-        output.show(result, f"Resumed wake delivery on {task} for {first} and {second}.")
-        return 0
-    if command == "wake" and args.action == "approve" and selected is None:
-        output.show(*cli_pickup.approve_as_owner(paths, args.name))
+    if (owner_reply := cli_owner.run(args, paths, selected)) is not None:
+        output.show(*owner_reply)
         return 0
     if command == "wake" and args.action in {"channel", "channel-setup"}:
         if flag is None or selected is None:
@@ -782,22 +774,6 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             result, text = wake_claude.setup(selected)
             output.show(result, text)
             return 0
-    if command == "slot" and args.action == "who" and selected is None and cli_lifecycle.owner_terminal():
-        from . import cli_slots
-
-        page = cli_owner.owner_operation(paths, selected, lambda client: cli_slots.who(args, client))
-        output.show(page, cli_slots.render_page(page))
-        return 0
-    if command == "slot" and args.action == "release" and args.force:
-        result = cli_owner.owner_operation(paths, selected, lambda client: client.request("POST", "/slots/force-release", name=args.name))
-        output.show(result, f"Released {args.name}.")
-        return 0
-    if command == "attachments":
-        result = cli_owner.owner_operation(paths, selected, lambda client: client.request(
-            "POST", "/attachments/prune", task=args.task, cursor=args.cursor, confirm=args.confirm,
-        ))
-        output.show(result, cli_show.prune_plan(result, task=args.task, confirmed=args.confirm is not None, cursor=args.cursor))
-        return 0
     if command in {"up", "down", "serve", "join"}:
         return _startup_command(args, paths, selected, output)
     if command == "task" and args.action == "reclaim" and selected is None:
