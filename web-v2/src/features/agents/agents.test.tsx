@@ -11,8 +11,8 @@ import { AgentsTab } from "./index";
 const { longRoster, notListening, wakeRoster } = vi.hoisted(() => ({
   longRoster: { value: false }, notListening: { value: false }, wakeRoster: { value: false },
 }));
-/** The refresh of a page fails: every page, or only the one behind this cursor. */
-const failing = vi.hoisted(() => ({ value: null as null | "all" | "older", refresh: vi.fn() }));
+/** The refresh of a page fails: every page, only the one behind this cursor, or one page read at 14:03 today. */
+const failing = vi.hoisted(() => ({ value: null as null | "all" | "older" | "outage", refresh: vi.fn() }));
 
 vi.mock("../../data", () => ({
   usePresence: ({ before }: { before?: string }) => {
@@ -54,6 +54,18 @@ vi.mock("../../data", () => ({
             { ...agent, name: "wake-off", status: "quiet", wake: { state: "off" } },
             { ...agent, name: "old-codex", kind: "codex", status: "quiet", wake: { state: "expired" } },
             { ...agent, name: "old-claude", kind: "claude", status: "quiet", wake: { state: "expired" } },
+          ],
+          next_cursor: null,
+        },
+      };
+    }
+    if (failing.value === "outage") {
+      return {
+        status: "error", updatedAt: new Date().setHours(14, 3, 0, 0), refresh: failing.refresh,
+        data: {
+          items: [
+            { ...agent, name: "listener", status: "waiting" },
+            { ...agent, name: "sleeper", status: "quiet", wake: { state: "verified", expires_at: new Date(new Date().setHours(14, 10, 0, 0)).toISOString() } },
           ],
           next_cursor: null,
         },
@@ -152,20 +164,21 @@ it("shows Grok Build and the supplied or fallback tool name", async () => {
   expect(screen.getByText(/Gemini CLI/).classList.contains("agent-meta")).toBe(true);
 });
 
-it("shows how long an agent with waiting work has not listened, and never flags one in a wait", async () => {
+it("shows how long work has waited for an agent, and never flags one in a wait", async () => {
   notListening.value = true;
   const user = userEvent.setup();
   render(<AgentsTab />);
   const ola = screen.getByText("ola").closest("li");
-  expect(within(ola as HTMLElement).getByText(/Not listening for 12 min · oldest pending action e-41/)).toBeTruthy();
+  expect(within(ola as HTMLElement).getByText(/^Has not picked up/).textContent).toBe("Has not picked up T7 for 12 min");
+  expect(ola?.textContent).not.toContain("e-41");
   expect(ola?.querySelector(".agent-status")?.getAttribute("data-status")).toBe("stuck");
   expect(within(ola as HTMLElement).getByText("T7")).toBeTruthy();
   const wen = screen.getByText("wen").closest("li") as HTMLElement;
   expect(within(wen).getByText("Listening")).toBeTruthy();
-  expect(within(wen).queryByText(/Not listening/)).toBeNull();
+  expect(within(wen).queryByText(/Has not picked up/)).toBeNull();
   const uma = screen.getByText("uma").closest("li") as HTMLElement;
-  expect(within(uma).getByText(/Not listening for 15 min · unread backlog too large to check; oldest unread e-3/)).toBeTruthy();
-  await user.selectOptions(screen.getByLabelText("Status"), "Not listening, work waiting");
+  expect(within(uma).getByText("Has not read its messages for 15 min")).toBeTruthy();
+  await user.selectOptions(screen.getByLabelText("Status"), "Has work not picked up");
   expect(screen.queryByText("wen")).toBeNull();
   expect(screen.getByText("ola")).toBeTruthy();
 });
@@ -278,12 +291,12 @@ it("Escape still closes the tooltip after hover plus focus, in either order", as
   expect(wrap.hasAttribute("data-dismissed")).toBe(true);
 });
 
-it("keeps the oldest pending action inline and clickable", () => {
+it("keeps the task that waits inline and clickable", () => {
   notListening.value = true;
   render(<AgentsTab taskHref={(id) => `/tasks/${id}`} />);
   const ola = screen.getByText("ola").closest("li") as HTMLElement;
   expect(within(ola).getByRole("link", { name: "Open task T7" }).getAttribute("href")).toBe("/tasks/T7");
-  expect(within(ola).getByText(/oldest pending action e-41/).classList.contains("agent-alert")).toBe(true);
+  expect(within(ola).getByText(/^Has not picked up/).classList.contains("agent-alert")).toBe(true);
 });
 
 it("hides the page heading visually but keeps it as the focus target", () => {
@@ -333,6 +346,19 @@ it("keeps every row when a refresh fails, says how old the oldest is, and Retry 
   expect(screen.getByText(/All boards/).textContent).toContain("4 agents");
   await userEvent.click(within(line).getByRole("button", { name: "Retry" }));
   expect(failing.refresh).toHaveBeenCalledTimes(2);
+});
+
+it("speaks of the past while the rows are old, and drops a wake that ends meanwhile", () => {
+  vi.useFakeTimers({ now: new Date().setHours(14, 5, 0, 0) });
+  failing.value = "outage";
+  render(<AgentsTab />);
+  const row = (name: string) => screen.getByText(name).closest("li")?.querySelector(".agent-status")?.textContent;
+  expect(row("listener")).toBe("Listening at 14:03");
+  expect(row("sleeper")).toBe("Could start when asked at 14:03");
+  act(() => { vi.advanceTimersByTime(5 * 60_000 + 1000); });
+  expect(row("sleeper")).toMatch(/^Not reachable: wake ran out/);
+  expect(row("listener")).toBe("Listening at 14:03");
+  vi.useRealTimers();
 });
 
 it("keeps the rows of a later page whose refresh fails", () => {

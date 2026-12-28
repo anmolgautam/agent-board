@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PresenceItem } from "../../data";
-import { doingOf, reachOf } from "./reach";
+import { doingOf, overdueOf, reachOf } from "./reach";
 
 const NOW = new Date(2027, 0, 1, 12, 0, 0);
 const at = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
@@ -17,6 +17,55 @@ function agent(extra: Partial<PresenceItem> = {}): PresenceItem {
 const claim = (task: string, state: PresenceItem["claims"][number]["state"]) => ({ task, title: "x", state });
 const review = (task: string) => ({ task, request_event: "e-1" });
 const verified = { state: "verified", expires_at: at(3 * DAY) } as const;
+
+describe("a failed refresh: the rows say what was true, and when", () => {
+  const read = new Date(2027, 0, 1, 11, 14, 0);
+  const late = (extra: Partial<PresenceItem>, now = NOW, others: PresenceItem[] = []) => reachOf(agent(extra), read, others, { now, stale: true });
+
+  it.each([
+    [{ status: "waiting" }, "Listening at 11:14"],
+    [{ wake: verified }, "Could start when asked at 11:14"],
+    [{ status: "active" }, "Busy at 11:14"],
+    [{ helper_of: "lead", status: "active" }, "Run by lead at 11:14"],
+    [{ wake: { state: "off" } }, "Not reachable at 11:14"],
+  ] as const)("%j", (extra, label) => {
+    expect(late(extra as Partial<PresenceItem>).label).toBe(label);
+  });
+
+  it("names the day when the rows are from an earlier one", () => {
+    expect(late({ status: "waiting" }, new Date(2027, 0, 2, 9, 0, 0)).label).toBe("Listening at 1 Jan, 11:14");
+  });
+
+  it("a wake whose end passed during the outage is never shown as working", () => {
+    const wake = { state: "verified", expires_at: at(-10 * MINUTE) } as const;
+    expect(late({ wake }, new Date(2027, 0, 1, 11, 40, 0))).toMatchObject({ key: "starts" });
+    expect(late({ wake })).toMatchObject({ key: "unreachable", label: "Not reachable", reason: "wake ran out" });
+    expect(late({ wake, kind: "claude" }).help).toContain("channel-setup");
+    expect(late({ wake, status: "active" }).label).toBe("Busy at 11:14");
+    expect(doingOf(agent({ wake, status: "active" }), NOW).text).toBe("No open task");
+  });
+});
+
+describe("work that waits for an agent", () => {
+  const waiting = (extra: object) => ({ idle_seconds: 1800, oldest_event: "e-44", oldest_task: "T13", oldest_at: at(-DAY), reason: "action", ...extra }) as NonNullable<PresenceItem["not_listening"]>;
+
+  it.each([
+    [{}, { before: "Has not picked up ", task: "T13", after: " for 30 min" }],
+    [{ idle_seconds: 7200 }, { before: "Has not picked up ", task: "T13", after: " for 2 hr" }],
+    // The request came after the agent went idle: count from the request.
+    [{ oldest_at: at(-12 * MINUTE) }, { before: "Has not picked up ", task: "T13", after: " for 12 min" }],
+    [{ oldest_at: at(-20_000) }, { before: "Has not picked up ", task: "T13", after: " for less than 1 min" }],
+    [{ oldest_task: null }, { before: "Has not picked up a message", task: null, after: " for 30 min" }],
+    [{ oldest_task: null, reason: "inbox_backlog" }, { before: "Has not read its messages", task: null, after: " for 30 min" }],
+    [{ reason: "inbox_backlog" }, { before: "Has not read its messages", task: null, after: " for 30 min" }],
+  ])("%j", (extra, words) => {
+    expect(overdueOf(waiting(extra), NOW)).toEqual(words);
+  });
+
+  it("speaks of the past after a failed refresh", () => {
+    expect(overdueOf(waiting({}), NOW, { now: NOW, stale: true })).toEqual({ before: "Had not picked up ", task: "T13", after: " for 30 min at 12:00" });
+  });
+});
 
 describe("reach: the first match wins", () => {
   it("an open wait is Listening, whatever the wake says", () => {

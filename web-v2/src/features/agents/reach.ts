@@ -1,6 +1,7 @@
 // What the Agents page says about one agent: how it can be reached, and what it is doing.
 // Pure: no React, no reads. In both lists the first match wins, from the top.
-import type { PresenceItem, PresenceWake } from "../../data";
+import { readTime } from "../../components/last-updated";
+import type { NotListening, PresenceItem, PresenceWake } from "../../data";
 
 export type ReachKey = "listening" | "starts" | "busy" | "unreachable" | "helper";
 
@@ -9,6 +10,12 @@ export type Reach = { key: ReachKey; label: string; reason?: string; help?: stri
 
 /** The task sits after the words: "Building T6". `more` counts the rest of the agent's open work. */
 export type Doing = { text: string; task: string | null; more: string };
+
+/** Work that has waited too long: the words around the task's link. */
+export type Overdue = { before: string; task: string | null; after: string };
+
+/** The clock now, and whether the rows are kept from an earlier read because a refresh failed. */
+export type Late = { now: Date; stale: boolean };
 
 const MINUTE = 60_000;
 const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
@@ -28,24 +35,34 @@ const UNAVAILABLE: Record<NonNullable<PresenceWake["unavailable_reason"]>, Why> 
   codex_unavailable: { reason: "Codex wake is off on this machine", help: "Run board wake show to see why." },
 };
 
-function whyNot(agent: PresenceItem): Why {
+function ranOut(agent: PresenceItem): Why {
+  return {
+    reason: "wake ran out",
+    help: agent.kind === "claude"
+      ? "Run board wake channel-setup again for this agent, then relaunch, turn wake on again and approve it."
+      : AGAIN,
+  };
+}
+
+/** The end of its wake has passed, whether or not the board has said so yet. */
+function endPassed(agent: PresenceItem, now: Date): boolean {
+  return agent.wake?.state === "verified" && agent.wake.expires_at != null && Date.parse(agent.wake.expires_at) <= now.getTime();
+}
+
+function whyNot(agent: PresenceItem, now: Date): Why {
   if (agent.status === "ended") return { reason: "chat ended", help: "Open its chat again, or start a new one." };
   if (agent.status === "not seen") return { reason: "not seen yet", help: "It joined the board but has not called it yet." };
   const { wake } = agent;
   if (!wake) return OFF;
   if (wake.unavailable_reason) return UNAVAILABLE[wake.unavailable_reason];
+  if (endPassed(agent, now)) return ranOut(agent);
   switch (wake.state) {
     case "pending":
       return { reason: "needs your approval", help: `Run board wake approve ${agent.name} on your computer.` };
     case "approved":
       return { reason: "approved, not tested yet", help: "The board sends one test message. The chat answers it, then it can start when asked." };
     case "expired":
-      return {
-        reason: "wake ran out",
-        help: agent.kind === "claude"
-          ? "Run board wake channel-setup again for this agent, then relaunch, turn wake on again and approve it."
-          : AGAIN,
-      };
+      return ranOut(agent);
     case "failed":
       return { reason: "wake setup failed", help: AGAIN };
     case "off":
@@ -71,23 +88,48 @@ function seen(agent: PresenceItem, now: Date): string {
 const live = (agent: PresenceItem): boolean => agent.status !== "ended" && agent.status !== "not seen";
 
 /** When the wake that works now ends; null when the board cannot start this agent. */
-function startable(agent: PresenceItem): string | null {
-  return live(agent) && agent.wake?.state === "verified" ? agent.wake.expires_at ?? null : null;
+function startable(agent: PresenceItem, now: Date): string | null {
+  return live(agent) && agent.wake?.state === "verified" && !endPassed(agent, now) ? agent.wake.expires_at ?? null : null;
 }
 
-/** How the owner can reach this agent. `others` names a helper's parent, when the page has it. */
-export function reachOf(agent: PresenceItem, now: Date, others: readonly PresenceItem[] = []): Reach {
-  if (agent.status === "waiting") return { key: "listening", label: "Listening" };
+/**
+ * How the owner can reach this agent. `read` is when the rows were read; `others` names a helper's parent, when
+ * the page has it. After a failed refresh the words are in the past, with the time.
+ */
+export function reachOf(
+  agent: PresenceItem, read: Date, others: readonly PresenceItem[] = [], { now, stale }: Late = { now: read, stale: false },
+): Reach {
+  const then = stale ? ` at ${readTime(read, now)}` : "";
+  if (agent.status === "waiting") return { key: "listening", label: `Listening${then}` };
   if (agent.helper_of) {
+    const by = `Run by ${agent.helper_of}`;
+    if (stale) return { key: "helper", label: by + then };
     const parent = others.find(({ name }) => name === agent.helper_of);
-    const lost = parent !== undefined && parent !== agent && reachOf(parent, now).key === "unreachable";
-    const state = lost ? ", not reachable" : agent.status === "active" ? seen(agent, now) : "";
-    return { key: "helper", label: `Run by ${agent.helper_of}${state}` };
+    const lost = parent !== undefined && parent !== agent && reachOf(parent, read, [], { now, stale }).key === "unreachable";
+    return { key: "helper", label: by + (lost ? ", not reachable" : agent.status === "active" ? seen(agent, read) : "") };
   }
-  const end = startable(agent);
-  if (end) return { key: "starts", label: `Starts when asked, until ${untilLabel(end, now)}` };
-  if (agent.status === "active") return { key: "busy", label: `Busy${seen(agent, now)}` };
-  return { key: "unreachable", label: "Not reachable", ...whyNot(agent) };
+  const end = startable(agent, now);
+  if (end) return { key: "starts", label: stale ? `Could start when asked${then}` : `Starts when asked, until ${untilLabel(end, now)}` };
+  if (agent.status === "active") return { key: "busy", label: `Busy${stale ? then : seen(agent, read)}` };
+  // A wake that ended after the read did still work then, so its row claims no time.
+  const ended = live(agent) && endPassed(agent, now) && !endPassed(agent, read);
+  return { key: "unreachable", label: `Not reachable${ended ? "" : then}`, ...whyNot(agent, now) };
+}
+
+function duration(ms: number): string {
+  const minutes = Math.floor(ms / MINUTE);
+  if (minutes < 1) return "less than 1 min";
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} hr`;
+}
+
+/** The work this agent has not picked up, and for how long: it cannot be longer than the agent has been away. */
+export function overdueOf(alert: NotListening, read: Date, { now, stale }: Late = { now: read, stale: false }): Overdue {
+  const waited = Math.min(alert.idle_seconds * 1000, read.getTime() - Date.parse(alert.oldest_at));
+  const after = ` for ${duration(waited)}${stale ? ` at ${readTime(read, now)}` : ""}`;
+  const has = stale ? "Had" : "Has";
+  if (alert.reason === "inbox_backlog") return { before: `${has} not read its messages`, task: null, after };
+  if (alert.oldest_task === null) return { before: `${has} not picked up a message`, task: null, after };
+  return { before: `${has} not picked up `, task: alert.oldest_task, after };
 }
 
 const CLAIM_WORDS: readonly (readonly [state: PresenceItem["claims"][number]["state"] | "review", text: string])[] = [
@@ -101,7 +143,7 @@ const CLAIM_WORDS: readonly (readonly [state: PresenceItem["claims"][number]["st
 ];
 
 /** What this agent is doing, from its claims and the reviews it owes. */
-export function doingOf(agent: PresenceItem): Doing {
+export function doingOf(agent: PresenceItem, now = new Date()): Doing {
   const count = agent.claims.length + agent.reviews_owed.length;
   const cut = agent.claims_more || agent.reviews_more;
   const more = count > 1 ? `+${count - 1} ${cut ? "or more" : "more"}` : cut ? "and more" : "";
@@ -112,6 +154,6 @@ export function doingOf(agent: PresenceItem): Doing {
   const first = agent.claims[0];
   if (first) return { text: "Holds", task: first.task, more };
   // Never "Idle" beside "Busy", nor for a chat that is gone.
-  const working = agent.status === "active" && (agent.helper_of != null || !startable(agent));
+  const working = agent.status === "active" && (agent.helper_of != null || !startable(agent, now));
   return { text: working || !live(agent) ? "No open task" : "Idle", task: null, more: "" };
 }

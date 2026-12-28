@@ -3,12 +3,14 @@ import type { ReactElement } from "react";
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 
-/** "Last updated 14:05.", with the day when it was not today. Nothing while the time is unknown. */
+/** "14:05", with the day when it was not today: "28 Dec, 14:05". */
+export function readTime(date: Date, now: Date): string {
+  return `${date.toDateString() === now.toDateString() ? "" : `${day.format(date)}, `}${clock.format(date)}`;
+}
+
+/** "Last updated 14:05." Nothing while the time is unknown. */
 export function lastUpdated(at: number | null | undefined, now = new Date()): string {
-  if (at == null) return "";
-  const date = new Date(at);
-  const today = date.toDateString() === now.toDateString();
-  return `Last updated ${today ? "" : `${day.format(date)}, `}${clock.format(date)}.`;
+  return at == null ? "" : `Last updated ${readTime(new Date(at), now)}.`;
 }
 
 /** The line above rows that a failed refresh kept: what is old, how old it is, and Retry. */
