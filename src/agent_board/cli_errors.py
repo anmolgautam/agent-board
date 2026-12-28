@@ -9,6 +9,8 @@ from .web_startup import WebRuntimeStartFailed
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
 _CLAIM = re.compile(r"c-[1-9][0-9]{0,18}")
 
+# How a chat asks for wake again, for each tool.
+ENABLE_AGAIN = "board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID; OpenCode: --opencode)"
 _FRESH_CLAIM = "board task claim T --new-worktree --cause e-N"
 _RESET_RECOVERY = "Post once on T and stop. The lead runs board task assign T --builder YOU --cause e-N to reset it."
 _FIX_LINES = {
@@ -101,7 +103,7 @@ def _lost_selector_line(error: BoardError, args: Namespace) -> str | None:
         if error.code == "session_replaced":
             return ("session_replaced: This selector's session has ended, and its wake request with it. Fix: with the newest "
                     "selector printed in this chat, request wake again with board --as NAME@HANDLE wake enable --codex-thread UUID "
-                    "(Claude Code: --claude-channel UUID).")
+                    "(Claude Code: --claude-channel UUID; OpenCode: --opencode).")
     if args.command == "join" and args.resume is not None and error.code == "session_replaced":
         return ("session_replaced: A newer session replaced this one. Fix: use the newest selector printed in this chat, "
                 "or ask the person who launched you for it.")
@@ -125,7 +127,7 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     if args is not None and (line := _lost_selector_line(error, args)) is not None:
         return line
     reason = error_reason(error.code, error.details.get("reason"))
-    if reason == "invalid_cursor":
+    if reason == "invalid_cursor" or (reason is not None and reason.startswith("opencode_")):
         return why_line(error.code, reason)
     if reason == "not_bound_here":
         return "Join this connection or select one of its bound agent names."

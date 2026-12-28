@@ -348,6 +348,7 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     method = enable.add_mutually_exclusive_group(required=True)
     method.add_argument("--codex-thread", metavar="UUID")
     method.add_argument("--claude-channel", metavar="UUID")
+    method.add_argument("--opencode", action="store_true", help="wake the OpenCode chat that runs this command")
     _command(wake, "channel-setup", "print the Claude terminal launch and MCP config")
     _command(wake, "channel", "serve the Claude terminal channel over stdio").add_argument("--binding", required=True, metavar="UUID")
     hook = _command(wake, "permission", _HIDDEN)  # Run only by the printed Claude hooks.

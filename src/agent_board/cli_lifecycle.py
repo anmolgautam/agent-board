@@ -25,7 +25,7 @@ _STARTUP_REPORT_BYTES = 512
 _CAPACITY_STARTUP_EXIT = 25
 # Environment variables that agent harnesses (or an inherited board window) set in the shells they run.
 AGENT_MARKERS = (
-    "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "BOARD_AS",
+    "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "OPENCODE_SESSION_ID", "BOARD_AS",
 )
 
 
