@@ -1437,6 +1437,7 @@ export interface components {
             tool_name?: string | null;
             unread: components["schemas"]["PresenceCount"];
             wake?: components["schemas"]["PresenceWake"] | null;
+            wake_limit?: components["schemas"]["PresenceWakeLimit"] | null;
         };
         /**
          * PresencePage
@@ -1472,6 +1473,22 @@ export interface components {
             state: "pending" | "approved" | "verified" | "off" | "stale" | "expired" | "failed" | "unavailable";
             /** Unavailable Reason */
             unavailable_reason?: ("terminal_channel_required" | "channel_disconnected" | "unsupported_tool" | "codex_unavailable") | null;
+        };
+        /**
+         * PresenceWakeLimit
+         * @description The wake limit that keeps this agent's waiting work back, and when the next wake is possible.
+         */
+        PresenceWakeLimit: {
+            /**
+             * Limit
+             * @enum {string}
+             */
+            limit: "hour" | "day";
+            /**
+             * Next Wake At
+             * Format: date-time
+             */
+            next_wake_at: string;
         };
         /**
          * Prose

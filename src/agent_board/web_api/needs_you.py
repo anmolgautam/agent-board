@@ -8,7 +8,8 @@ import sqlite3
 from pydantic import BaseModel
 
 from ..store_threads import BoardScope
-from .boards import WAKE_COLUMNS, WAKE_JOINS, WakeRuntime, presence_wake
+from .boards import WAKE_COLUMNS, WAKE_JOINS, presence_wake
+from .context import WakeRuntime
 from .scope import board_scope_clause
 from .tasks import TaskSummary
 
@@ -112,7 +113,7 @@ def _wake_requests(
     requests: list[WakeRequest] = []
     after: tuple[float, str] | None = None
     for _ in range(WAKE_PAGES):
-        rows = _wake_page(db, scope, board, wake[0], after)
+        rows = _wake_page(db, scope, board, wake.codex_available, after)
         requests += [
             WakeRequest(
                 agent=row["agent"], command=f"board wake approve {row['agent']}",

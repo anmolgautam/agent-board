@@ -11,8 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..store_common import _id_number
 from ..store_threads import BoardScope
-from .context import OwnerContext
-from .boards import WakeRuntime
+from .context import DETACHED, OwnerContext, WakeRuntime
 from .errors import ApiError
 from .needs_you import ITEM_LIMIT, NeedsYou, read_needs_you
 from .pagination import BoardFilter, BoardPageQuery, RESPONSE_BYTE_BUDGET, fit_page, visibility_fingerprint
@@ -286,7 +285,7 @@ async def catalog_page(context: OwnerContext, query: TaskQuery) -> TaskPage:
 
 def read_lane(
     db: sqlite3.Connection, scope: BoardScope, board: str | None, now: float, day_start: float, day_end: float,
-    *, wake: WakeRuntime = (False, None),
+    *, wake: WakeRuntime = DETACHED,
 ) -> LaneView:
     """Rank up to the configured number of rows in each lane from a single snapshot."""
     sql, params = _catalog(scope, board, now)

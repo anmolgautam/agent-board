@@ -79,6 +79,25 @@ describe("reach: the first match wins", () => {
     expect(reachOf(agent({ wake: { state: "verified", expires_at: at(90 * MINUTE) } }), NOW).label).toBe("Starts when asked, until 13:30 today");
   });
 
+  it("a wake that a limit holds back says which limit, when the next wake is possible, and what to do now", () => {
+    const held = (limit: "day" | "hour", next = 90 * MINUTE, extra: Partial<PresenceItem> = {}) =>
+      agent({ wake: verified, wake_limit: { limit, next_wake_at: at(next) }, ...extra });
+    expect(reachOf(held("day"), NOW)).toEqual({
+      key: "held", label: "Daily wake limit reached", reason: "next wake possible at 13:30", help: "To continue now, write in this agent's chat.",
+    });
+    expect(reachOf(held("hour"), NOW).label).toBe("Hourly wake limit reached");
+    expect(reachOf(held("day", 90 * MINUTE, { status: "active" }), NOW).key).toBe("held");
+    // The time has come, so the board sends.
+    expect(reachOf(held("day", 0), NOW).key).toBe("starts");
+    expect(reachOf(held("day", 90 * MINUTE, { status: "waiting" }), NOW).key).toBe("listening");
+    expect(reachOf(held("day", 90 * MINUTE, { status: "ended" }), NOW).reason).toBe("chat ended");
+    expect(reachOf(held("day"), new Date(2027, 0, 1, 11, 14, 0), [], { now: NOW, stale: true })).toMatchObject({
+      label: "Could not start at 11:14", reason: "daily wake limit reached, next wake possible at 13:30",
+    });
+    const helper = agent({ name: "helper", helper_of: "codex-builder" });
+    expect(reachOf(helper, NOW, [helper, held("day")]).label).toBe("Run by codex-builder");
+  });
+
   it("a working agent without a wait or a wake is Busy, with the time it was seen", () => {
     expect(reachOf(agent({ status: "active", last_seen_at: at(-MINUTE) }), NOW)).toEqual({ key: "busy", label: "Busy, seen 1 min ago" });
     expect(reachOf(agent({ status: "active", last_seen_at: at(-5_000) }), NOW).label).toBe("Busy, seen just now");

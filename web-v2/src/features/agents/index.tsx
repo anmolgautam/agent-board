@@ -18,7 +18,7 @@ type AgentsProps = {
 
 /** The Status filter, in its sort order. The last one cuts across the others: the agents a red line names. */
 const statuses = [
-  ["listening", "Listening"], ["starts", "Starts when asked"], ["busy", "Busy"], ["helper", "Run by another agent"],
+  ["listening", "Listening"], ["starts", "Starts when asked"], ["held", "Wake limit reached"], ["busy", "Busy"], ["helper", "Run by another agent"],
   ["unreachable", "Not reachable"], ["stuck", "Has work not picked up"],
 ] as const;
 const statusOrder = new Map<string, number>(statuses.map(([status], index) => [status, index]));
@@ -166,11 +166,12 @@ function AgentsRoster({ board, taskHref, agentHref }: AgentsProps): ReactElement
   );
 }
 
-/** The clock now. Renders again when the next wake ends, so its row says so without a new read. */
+/** The clock now. Renders again when the next wake or wake limit ends, so its row says so without a new read. */
 function useWakeEnds(agents: Agent[]): Date {
   const [, tick] = useState(0);
   const now = Date.now();
-  const next = Math.min(...agents.map(({ wake }) => Date.parse(wake?.expires_at ?? "")).filter((end) => end > now));
+  const next = Math.min(...agents.flatMap(({ wake, wake_limit }) => [wake?.expires_at, wake_limit?.next_wake_at])
+    .map((end) => Date.parse(end ?? "")).filter((end) => end > now));
   useEffect(() => {
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(() => tick((count) => count + 1), Math.min(Math.max(next - Date.now(), 0) + 1, LONGEST_TIMER));

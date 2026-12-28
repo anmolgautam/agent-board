@@ -476,3 +476,55 @@ def test_a_held_binding_is_looked_at_again_only_after_a_while(desk: Desk) -> Non
 
     assert statements(2) == 0
     assert 0 < statements(10) < 20
+
+
+# The owner page.
+
+def _on_the_page(desk: Desk, **runtime):
+    from agent_board.store_threads import AllBoards
+    from agent_board.web_api.boards import read_presence
+    from agent_board.web_api.context import WakeRuntime
+
+    live = {"codex_available": True, "channel_connected": lambda *_: True, "limit_hold": desk.doorbells.limits.hold, **runtime}
+    statements: list[str] = []
+    desk.store._db.set_trace_callback(statements.append)
+    try:
+        with desk.store._read() as now:
+            items = read_presence(desk.store._db, AllBoards(), board=desk.channel, before=None, limit=50, now=now, wake=WakeRuntime(**live))
+    finally:
+        desk.store._db.set_trace_callback(None)
+    return next(item for item in items if item.name == desk.agent), statements
+
+
+@every_method
+def test_the_page_names_the_limit_and_the_time_without_a_query(desk: Desk) -> None:
+    opens = desk.full_day()
+    item, before = _on_the_page(desk)
+    assert item.wake_limit is None
+    question, = desk.ask()
+    desk.step(3)
+    item, held = _on_the_page(desk)
+    assert item.wake.state == "verified"
+    assert (item.wake_limit.limit, item.wake_limit.next_wake_at.timestamp()) == ("day", opens)
+    assert len(held) == len(before)
+    assert not any("wake_budget_charges" in statement for statement in held)
+    desk.done(question)
+    desk.step(15)
+    assert _on_the_page(desk)[0].wake_limit is None
+
+
+def test_the_page_names_no_limit_for_a_wake_that_cannot_work(desk: Desk) -> None:
+    desk.full_day()
+    desk.ask()
+    desk.step(3)
+    item, _ = _on_the_page(desk, codex_available=False)
+    assert item.wake.state == "unavailable" and item.wake_limit is None
+
+
+def test_the_server_hands_the_hold_to_the_page(desk: Desk, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from agent_board.web_api.context import ApiContext
+
+    runtime = SimpleNamespace(wake_available=True, limit_hold=desk.doorbells.limits.hold)
+    context = SimpleNamespace(_service=SimpleNamespace(pickup_runtime=runtime))
+    assert ApiContext.wake_runtime(context).limit_hold == desk.doorbells.limits.hold

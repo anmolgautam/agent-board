@@ -12,7 +12,7 @@ const { longRoster, notListening, wakeRoster } = vi.hoisted(() => ({
   longRoster: { value: false }, notListening: { value: false }, wakeRoster: { value: false },
 }));
 /** The refresh of a page fails: every page, only the one behind this cursor, or one page read at 14:03 today. */
-const failing = vi.hoisted(() => ({ value: null as null | "all" | "older" | "outage", refresh: vi.fn() }));
+const failing = vi.hoisted(() => ({ value: null as null | "all" | "older" | "outage" | "limit", refresh: vi.fn() }));
 
 vi.mock("../../data", () => ({
   usePresence: ({ before }: { before?: string }) => {
@@ -66,6 +66,19 @@ vi.mock("../../data", () => ({
           items: [
             { ...agent, name: "listener", status: "waiting" },
             { ...agent, name: "sleeper", status: "quiet", wake: { state: "verified", expires_at: new Date(new Date().setHours(14, 10, 0, 0)).toISOString() } },
+          ],
+          next_cursor: null,
+        },
+      };
+    }
+    if (failing.value === "limit") {
+      const today = (hours: number, minutes: number) => new Date(new Date().setHours(hours, minutes, 0, 0)).toISOString();
+      return {
+        status: "success", updatedAt: Date.now(), refresh: failing.refresh,
+        data: {
+          items: [
+            { ...agent, name: "sleeper", status: "quiet", wake: { state: "verified", expires_at: today(20, 0) }, wake_limit: { limit: "day", next_wake_at: today(14, 10) } },
+            { ...agent, name: "ready", status: "quiet", wake: { state: "verified", expires_at: today(20, 0) }, wake_limit: null },
           ],
           next_cursor: null,
         },
@@ -361,11 +374,30 @@ it("speaks of the past while the rows are old, and drops a wake that ends meanwh
   vi.useRealTimers();
 });
 
+it("names a reached wake limit until its time, offers it as a status and says how to continue", () => {
+  vi.useFakeTimers({ now: new Date().setHours(14, 5, 0, 0) });
+  failing.value = "limit";
+  render(<AgentsTab />);
+  const line = () => screen.getByText("sleeper").closest("li")?.querySelector(".agent-status");
+  expect(line()?.textContent).toMatch(/^Daily wake limit reached: next wake possible at 14:10/);
+  expect(line()?.getAttribute("data-status")).toBe("held");
+  expect(screen.getAllByRole("tooltip", { hidden: true }).map((tip) => tip.textContent)).toEqual(["To continue now, write in this agent's chat."]);
+  expect(within(screen.getByLabelText("Status")).getAllByRole("option").map((option) => option.textContent))
+    .toEqual(["All statuses", "Starts when asked", "Wake limit reached"]);
+  act(() => { vi.advanceTimersByTime(5 * 60_000 + 1000); });
+  expect(line()?.textContent).toMatch(/^Starts when asked, until 20:00 today/);
+  vi.useRealTimers();
+});
+
 it("keeps the rows of a later page whose refresh fails", () => {
   failing.value = "older";
   render(<AgentsTab />);
   expect(screen.getByText("next")).toBeTruthy();
   expect(screen.getByText(/Agents could not refresh\./)).toBeTruthy();
+});
+
+it("keeps a reason that needs two lines at the start edge", () => {
+  expect(/\.agent-wake-label\s*\{([^}]*)\}/.exec(css)?.[1]).toMatch(/text-align:\s*start/);
 });
 
 it("narrow rows anchor the wake tooltip to the full-width status line, at its start edge", () => {
