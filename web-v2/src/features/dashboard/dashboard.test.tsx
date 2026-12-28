@@ -62,13 +62,13 @@ it("shows merge work and renders the owner question as text", () => {
   expect(needs.querySelector("b")).toBeNull();
 });
 
-it("uses board counts independently of the task preview and labels incomplete presence and token data", () => {
+it("uses board counts independently of the task preview and labels incomplete presence data", () => {
   render(<DashboardTab />);
   expect(screen.getByRole("progressbar").getAttribute("value")).toBe("40");
   expect(screen.getByRole("progressbar").getAttribute("max")).toBe("53");
   expect(screen.getByText("Showing first 10 agents")).toBeTruthy();
   expect(screen.getByText("10+")).toBeTruthy();
-  expect(screen.getByText("Usage unavailable")).toBeTruthy();
+  expect(screen.queryByText(/Tokens/)).toBeNull();
 });
 
 it("shows milestones and excludes ordinary posts", () => {

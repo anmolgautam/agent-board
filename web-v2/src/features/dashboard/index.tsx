@@ -177,7 +177,6 @@ export function DashboardTab({ board, taskHref }: DashboardProps = {}): ReactEle
                   note={status === "partial" ? `Showing first ${agents.length} agents` : undefined} />;
               }}
             </PresencePages>
-            <Metric label="Tokens today" value="—" note="Usage unavailable" />
           </div>
 
           <Section id="dashboard-milestones" title="Recent milestones" scrollable>
