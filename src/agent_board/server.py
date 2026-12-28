@@ -337,6 +337,12 @@ class _Handler(BaseHTTPRequestHandler):
                 host = self.board.auth.owner_for_proof(self._owner_token())
                 result = resume(self.board.store, host.name, values)
                 self.board.pickup_runtime.signal_wake()
+            elif write and path == "/owner/wake/approve":
+                from . import api_wake
+
+                host = self.board.auth.owner_for_proof(self._owner_token())
+                result = api_wake.complete(self.board.store, api_wake.owner_approve(self.board.store, host.name, values),
+                                           self.board.pickup_runtime.enqueue_handshake)
             elif write and path == "/down":
                 if values:
                     raise InvalidInput()

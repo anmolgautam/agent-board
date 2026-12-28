@@ -26,7 +26,10 @@ _NOT_ALLOWED_LINES = {
                      "Fix: Choose a reviewer or builder from another tool.",
 }
 
-_OWNER_COMMANDS = {"repo": "board --as LEAD@HANDLE repo attach (add --branch BRANCH the first time)", "down": "board down"}
+_OWNER_COMMANDS = {
+    "repo": "board --as LEAD@HANDLE repo attach (add --branch BRANCH the first time)", "down": "board down",
+    "wake approve": "board wake approve NAME (the control-channel lead adds their own --as LEAD@HANDLE instead)",
+}
 _CONNECTION_LIMITS = {"BOARD_MAX_WAITERS": 1024, "BOARD_MAX_REQUESTS": 256}
 _MAX_FD_EVIDENCE = 2**64 - 1
 
@@ -99,8 +102,10 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):
             return f"invalid_input (vague_name). Try {suggestion} with matching role and focus. Reserved tool prefixes and slugs over 27 characters use other."
-    if error.code == "owner_terminal_only" and args is not None and args.command in _OWNER_COMMANDS:
-        return f"owner_terminal_only: Ask the owner to run {_OWNER_COMMANDS[args.command]} from a real terminal app."
+    if error.code == "owner_terminal_only" and args is not None:
+        command = f"wake {args.action}" if args.command == "wake" else args.command
+        if command in _OWNER_COMMANDS:
+            return f"owner_terminal_only: Ask the owner to run {_OWNER_COMMANDS[command]} from a real terminal app."
     reason = error_reason(error.code, error.details.get("reason"))
     if reason == "invalid_cursor":
         return why_line(error.code, reason)

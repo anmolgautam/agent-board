@@ -79,7 +79,8 @@ def test_cli_routes_approval_and_shutdown_refusals_differently(pending_wake, mon
     assert response.out == ""
     assert response.err == (
         f"not_allowed Ask the lead of control channel {CHANNEL} to run "
-        f"board --as LEAD@HANDLE wake approve {_TARGET} with their own selector and the owner's consent.\n"
+        f"board --as LEAD@HANDLE wake approve {_TARGET} with their own selector and the owner's consent. "
+        f"The owner can run board wake approve {_TARGET} in their own terminal.\n"
     )
 
     monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
