@@ -545,7 +545,11 @@ def wait_for_page(
     mode: str | None, stream: StreamPage | None, disconnected: Callable[[], bool] | None, seen: Sequence[str],
     write_page: Callable[[dict[str, object]], bool] | None, show_once: bool,
 ) -> dict[str, object]:
-    """Own the ticket from admission through delivery, recording completed writes for its live window."""
+    """Own the ticket from admission through delivery, recording completed writes for its live window.
+
+    With no time to wait it is a plain read: it takes no ticket, so it neither replaces a running
+    listener nor counts as one.
+    """
     if task_id is not None:
         _id_number(task_id, "T")  # Reject an invalid filter before replacing a pending wait.
     deadline = now() + timeout
@@ -554,6 +558,7 @@ def wait_for_page(
     inherited_since = None
     reader_path = None
     expired = False
+    plain = timeout <= 0 and stream is None
 
     def terminal_timeout() -> dict[str, object]:
         if mode == "directed":
@@ -574,6 +579,9 @@ def wait_for_page(
         return {**reply, "closing": True, **board._shown.farewell(
             session.name, session.handle, lambda: {event.id for event in board.store.pending_actions(session.name)})}
 
+    def replaced() -> bool:
+        return not plain and board._waits.get(actor) is not ticket
+
     with board._changed:
         with board.store.authenticated(session) as agent:
             if board._closing:
@@ -582,16 +590,17 @@ def wait_for_page(
             if mode == "directed":
                 reader_path = board._database_path or Path(board.store._db.execute("PRAGMA database_list").fetchone()["file"])
             observation = board.capture_seen(actor, session.handle) if observe is not None else None
-        previous = board._waits.get(actor)
-        if previous is None:
-            board._admit_wait(actor)
-        board._park_connection(ticket, previous)
-        if previous is not None:
-            if previous.handle == ticket.handle and previous.blocked_since is not None:
-                inherited_since = previous.blocked_since
-                board._last_wait[actor] = WaitEpisode(ticket.handle, board._episode_clock(), inherited_since)
-            board._changed.notify_all()
-        board._waits[actor] = ticket
+        if not plain:
+            previous = board._waits.get(actor)
+            if previous is None:
+                board._admit_wait(actor)
+            board._park_connection(ticket, previous)
+            if previous is not None:
+                if previous.handle == ticket.handle and previous.blocked_since is not None:
+                    inherited_since = previous.blocked_since
+                    board._last_wait[actor] = WaitEpisode(ticket.handle, board._episode_clock(), inherited_since)
+                board._changed.notify_all()
+            board._waits[actor] = ticket
         window = board._wait_windows.get(actor)
         if window is None or window.handle != ticket.handle:
             window = board._wait_windows[actor] = WaitWindow(ticket.handle)
@@ -609,7 +618,7 @@ def wait_for_page(
                 # Keep the inbox read and entry into the wait under the condition,
                 # and check the window while ordered with competing resumes.
                 with board.store.authenticated(session) as agent:
-                    if board._waits.get(actor) is not ticket:
+                    if replaced():
                         return {"replaced": True}
                     if ticket.blocked_since is not None and board._episode_clock() >= next_heartbeat and now() < deadline:
                         lease_presence.renew_due(board.store, session)
@@ -638,7 +647,7 @@ def wait_for_page(
                     finally:
                         board._changed.acquire()
                     with board.store.authenticated(session) as current:
-                        if board._waits.get(actor) is not ticket:
+                        if replaced():
                             return {"replaced": True}
                         if board._closing:
                             break

@@ -263,7 +263,7 @@ A helper can ask another agent on the same board directly, including a helper fr
 
 On a busy swarm, run `board listen --directed --timeout 10m` using the coordinator’s identity. It returns for your own duties, an answer to a question you asked, a post that names you or a role resolved to you, and routed requests or escalations for your helpers. Dispatch a helper’s original event ID through its host. The helper picks up the request and replies under its own name. Group chatter, broadcast text and roster hints stay quiet. Directed listen watches your work across all your channels.
 
-Skipped mail stays unread. Use `board read T` for the thread or `board wait --for-me --timeout 0` for your inbox after the listener returns. Directed checks use an index to skip unrelated unread posts. Use `board ack e-N` for messages you have handled. It says so when nothing changed. A bound parent also sees its helpers' work in `board pending`: its ack ends its own copy of an answer or a verdict, and an answer also leaves when the task closes. A request stays until the helper finishes it or it is reassigned. The same window normally suppresses a delivered action for 30 minutes. A server restart, a replacement window, or a lost connection during delivery can show an unhandled event again. Use the event ID to check whether you already acted before repeating work.
+Skipped mail stays unread. Use `board read T` for the thread or `board wait --for-me --timeout 0` for your inbox at any time: a wait with `--timeout 0` only reads and never replaces a running listener. Directed checks use an index to skip unrelated unread posts. Use `board ack e-N` for messages you have handled. It says so when nothing changed. A bound parent also sees its helpers' work in `board pending`: its ack ends its own copy of an answer or a verdict, and an answer also leaves when the task closes. A request stays until the helper finishes it or it is reassigned. The same window normally suppresses a delivered action for 30 minutes. A server restart, a replacement window, or a lost connection during delivery can show an unhandled event again. Use the event ID to check whether you already acted before repeating work.
 
 If an ask goes unpicked, the board nudges the recipient and escalates to the coordinator and lead. The asker can check the outstanding question in handoff and gets the answer when it is posted. For a dormant OpenCode helper, the parent resumes the same helper in OpenCode with the task and original event ID. The helper runs `board pickup e-N` and `board answer Q-N "answer"` using its own identity. Other shell hosts need a verified way to resume a dormant helper.
 
@@ -381,7 +381,7 @@ Init never replaces an existing `agent-board` entry. If that entry is a wake cha
 | --- | --- | --- |
 | `board_join` | Join, join a helper, or resume | `board join` |
 | `board_status` | Identity, pending actions and team | `board whoami`, `board who` |
-| `board_inbox` | Read unacknowledged deliveries without acknowledging them | `board wait --for-me --timeout 0` (replaces a running listener) |
+| `board_inbox` | Read unacknowledged deliveries without acknowledging them | `board wait --for-me --timeout 0` |
 | `board_pending` | List actionable work after a wake notice | `board pending` |
 | `board_pickup` | Record pickup of a request and return it | `board pickup` |
 | `board_answer` | Answer a question addressed to you | `board answer` |

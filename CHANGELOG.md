@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **A listener survives a board restart.** A running `board listen` or `board wait` keeps trying while the board is away, until its own time limit, and then goes on without losing or repeating an action. It used to end with `unreachable` after at most half a minute.
+- **`board wait --timeout 0` only reads.** It no longer replaces a running listener of the same agent and does not count as listening.
 - **MCP server.** `board mcp` serves the board to tools over stdio, with 17 tools for joining, reading, pickup, answers, posts, questions, review verdicts and wake. It uses the same board as the CLI.
 - **MCP setup.** `board init --mcp claude|codex|grok|cursor` (`grok` and `cursor` name the same target) adds one `agent-board` entry to the app's user configuration, and `board uninstall` removes the entries the board added. Init never replaces an existing entry, and skips a file it cannot edit safely or a Codex or Cursor configuration folder that is missing. It writes to the folder named by `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; a variable that is empty, relative or not an existing folder skips that app and writes nothing.
 - **MCP limits.** A tool call has 20 seconds, adjustable from 1 to 120 with `BOARD_MCP_TOOL_SECONDS`. Joining always has 30 seconds. A connection left by a dead process can be removed after an hour.

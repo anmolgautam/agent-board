@@ -272,7 +272,7 @@ def test_invalid_poll_preserves_ticket_and_replaced_wait_records_no_report(windo
                 assert release.wait(5)
 
         monkeypatch.setattr(_Handler, "_wait_seen", wait_for_replacement)
-        first = pool.submit(poll_once, board, session, seen=[action])
+        first = pool.submit(poll_once, board, session, seen=[action], timeout=1)
         try:
             assert admitted.wait(5)
             with board._changed:
@@ -280,7 +280,7 @@ def test_invalid_poll_preserves_ticket_and_replaced_wait_records_no_report(windo
             request(board, session, "POST", "/wait", {"mode": "invalid"}, status=400)
             with board._changed:
                 assert board._waits[session.name] is ticket
-            assert action in ids(request(board, session, "GET", "/wait?timeout=0"))
+            assert action in ids(request(board, session, "GET", "/wait?timeout=1"))
         finally:
             release.set()
         assert first.result(timeout=5) == {"replaced": True}

@@ -434,7 +434,7 @@ def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypat
             assert refused.data["error"] == "too_many_waiters"
             assert released.wait(2)
             released.clear()
-            wait = board.call("GET", "/wait?timeout=0", as_agent=BUILDER)
+            wait = board.call("GET", "/wait?timeout=1", as_agent=BUILDER)
             assert wait.data["error"] == "too_many_waiters"
             assert released.wait(2)
             released.clear()
