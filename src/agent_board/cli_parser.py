@@ -530,65 +530,79 @@ def _wait_duration(parser: argparse.ArgumentParser, text: str) -> float:
     return seconds
 
 
+def _command_parser(parser: argparse.ArgumentParser, args: argparse.Namespace) -> _Parser:
+    """Return the parser of the command that was typed, so a refusal shows its usage."""
+    found = parser
+    for name in (args.command, getattr(args, "action", None)):
+        for action in found._actions:
+            if isinstance(action, argparse._SubParsersAction) and name in action.choices:
+                found = action.choices[name]
+    return cast(_Parser, found)
+
+
 def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Check and normalize parsed command arguments."""
+    """Check and normalize parsed command arguments.
+
+    Every message here is fixed text: a refusal never repeats what was typed.
+    """
+    refuse = _command_parser(parser, args).limit_error
     if args.command == "doc" and args.action in {"create", "update"} and ((args.repo_file is None) != (args.commit is None)):
-        parser.error("--repo-file and --commit required together")
+        refuse("--repo-file and --commit go together.")
     if args.command == "run" or (args.command == "slot" and args.action == "run"):
         if args.command == "run" and not 0 < args.max_seconds <= 14400:
-            parser.error("invalid runtime limit")
+            refuse("--max-seconds takes more than 0 and at most 14400.")
         argv = cast(list[str], args.argv)
         if args.command == "run" and argv and argv[0] == "--":
             argv = argv[1:]
         if not argv:
-            parser.error("missing command")
+            refuse("Add the command to run after --.")
         args.argv = argv
     if args.command == "join" and (args.helper or args.resume) and args.kind is None:
-        parser.error("helper creation and resume with a handle require --kind")
+        refuse("A helper, or --resume with a handle, also needs --kind.")
     if args.command == "join" and args.resume == "" and args.name is None:
-        parser.error("join --resume without a handle needs the agent name")
+        refuse("--resume without a handle needs your agent name.")
     if args.command == "serve" and not 0 <= args.port <= 65535:
-        parser.error("invalid port")
+        refuse("--port takes 0 to 65535.")
     if args.command == "task" and args.action == "assign":
         if args.builder is None and args.team is None and args.reviewer is None and not args.restart:
-            parser.error("name --builder, --team or --reviewer")
+            refuse("Name --builder, --team or --reviewer.")
         if args.reviewer is not None and "," in args.reviewer and (
             args.builder is not None or args.team is not None or args.restart
         ):
-            parser.error("a reviewer pool is set on its own; assign the builder or team separately")
+            refuse("A reviewer list is set on its own. Change the builder or team in a second command.")
     if getattr(args, "new_worktree", False) and (not args.task or not args.cause):
-        parser.error("--new-worktree needs a named task and a cause")
+        refuse("--new-worktree needs a task id and --cause e-N.")
     if args.command == "ack":
         if args.all == bool(args.ids):
-            parser.error("choose --all or one or more event ids")
+            refuse("Give event ids or --all, not both.")
         if not args.all and (args.type is not None or args.task is not None):
-            parser.error("ack filters require --all")
+            refuse("--type and --task work only with --all.")
     if args.command == "listen":
         duration = _DURATION.fullmatch(args.timeout)
         if duration is None:
-            parser.error("invalid listen duration")
+            refuse("--timeout takes seconds or minutes, for example 45s or 10m.")
         seconds = float(duration[1]) * (60 if duration[2] == "m" else 1)
         if seconds > 3600:
-            parser.error("listen duration exceeds 60 minutes")
+            refuse("--timeout is at most 60m.")
         args.timeout = seconds
     if args.command == "wait":
         if not args.for_me and (args.type is not None or args.task is not None):
-            parser.error("--type and --task require --for-me")
-        args.timeout_total = _wait_duration(parser, args.timeout)
+            refuse("--type and --task work only with --for-me.")
+        args.timeout_total = _wait_duration(_command_parser(parser, args), args.timeout)
         # Dispatch still makes one server poll; chained polls up to timeout_total land with the new wait.
         args.timeout = min(args.timeout_total, _WAIT_POLL)
         if args.follow:
             from . import cli_wait
 
             if args.timeout == 0 or (args.after is not None and not 0 <= args.after < 2**63):
-                parser.error("invalid follow cursor or poll timeout")
+                refuse("With --follow, --timeout must be above 0 and --after 0 or higher.")
             if args.page_size is not None and not 1 <= args.page_size <= 50:
-                parser.error("invalid follow page size")
+                refuse("--page-size takes 1 to 50.")
             if args.retry_delay is not None and not 0.1 <= args.retry_delay <= 30:
-                parser.error("invalid reconnect delay")
+                refuse("--retry-delay takes 0.1 to 30 seconds.")
             args.execute_local = cli_wait.execute
         elif any(value is not None for value in (args.after, args.page_size, args.retry_delay)):
-            parser.error("stream options require --follow")
+            refuse("--after, --page-size and --retry-delay work only with --follow.")
 
 
 def _doc_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
