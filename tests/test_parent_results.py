@@ -1,6 +1,7 @@
 """A parent ends its own copy of a helper's answer or verdict; the helper's open work stays."""
 
 from pathlib import Path
+import re
 import sqlite3
 
 import pytest
@@ -306,6 +307,31 @@ def test_a_filtered_ack_does_no_work_for_unrelated_open_duties(board, result, ki
     # Every table is sought by key. Read whole: the one-row channel list, the parent chain and "c", the matches found.
     scanned = {line.split()[1] for line in plan.splitlines() if line.startswith("SCAN ")}
     assert scanned <= {"json_each", "visible", "lineage", "child", "c"}
+
+
+def _statements(board, call):
+    ran = []
+    board.store._db.set_trace_callback(ran.append)
+    try:
+        call()
+    finally:
+        board.store._db.set_trace_callback(None)
+    end = next(n for n, sql in enumerate(ran) if sql.startswith("UPDATE inbox SET acked_at"))
+    return [sql for sql in ran[:end] if re.search("wake_targets|inbox|verdicts|FROM events", sql)]
+
+
+def test_an_ordinary_ack_costs_an_unbound_agent_one_extra_lookup(board):
+    """The binding is looked up once. Nothing else is read for an agent with no helpers' work to end."""
+    store = board.store
+    events = [store.post(COORDINATOR, board.create(), f"@{BUILDER} item {n}") for n in range(3)]
+    single = _statements(board, lambda: store.ack(BUILDER, [event.id for event in events[:2]]))
+    assert [sql.split(" WHERE")[0] for sql in single] == ["SELECT channel FROM wake_targets", "SELECT count(*) FROM inbox"]
+    everything = _statements(board, lambda: store.ack_all(BUILDER))
+    assert [sql.split(" WHERE")[0] for sql in everything] == [
+        "SELECT channel FROM wake_targets", "SELECT max(event_id) FROM inbox"]
+    store.post(COORDINATOR, events[0].task_id, f"@{BUILDER} again")
+    posts = _statements(board, lambda: store.ack_all(BUILDER, event_types=["post"]))
+    assert [sql.split(" WHERE")[0] for sql in posts] == ["SELECT max(event_id) FROM inbox"]
 
 
 def test_an_ack_of_other_types_adds_no_receipt(board):

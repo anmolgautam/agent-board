@@ -662,6 +662,7 @@ lock
 sql "BEGIN IMMEDIATE"
 clock
 sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "SELECT channel FROM wake_targets WHERE agent='codex-builder-1' AND state='verified' AND generation>0"
 sql "SELECT max(event_id) FROM inbox WHERE agent='codex-builder-1' AND acked_at IS NULL"
 sql "UPDATE inbox SET acked_at=105 WHERE agent='codex-builder-1' AND acked_at IS NULL AND event_id<=12"
 sql "SELECT EXISTS (SELECT 1 FROM wake_reminders INDEXED BY wake_reminders_active\n                          WHERE state IN ('queued','sent'))\n               OR EXISTS (SELECT 1 FROM wake_dispatch WHERE state='sent')"

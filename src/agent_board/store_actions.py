@@ -614,19 +614,20 @@ def add_result_receipts(
 ) -> None:
     """Add a verified parent's missing inbox entries for its helpers' listed answers and verdicts.
 
-    ``types`` holds stored event types, and ``task`` one task number; either narrows the rows read.
+    ``types`` holds stored event types, at least one of them a result, and ``task`` one task number.
+    Either narrows the rows read.
     """
     answers, verdicts = (types is None or kind in types for kind in ("question.answer", "verdict"))
-    if answers or verdicts:
-        db.execute(_result_receipts(answers, verdicts, task is not None), {
-            "actor": actor, "channels": json.dumps([channel]), "include_parent_duties": 1, "task": task,
-        })
+    db.execute(_result_receipts(answers, verdicts, task is not None), {
+        "actor": actor, "channels": json.dumps([channel]), "include_parent_duties": 1, "task": task,
+    })
 
 
-def add_receipts(db: sqlite3.Connection, actor: str, ids: Collection[int]) -> None:
-    """Add missing inbox entries for listed events, leaving each event's original recipients unchanged."""
-    if ids:
-        db.execute(_RECEIPTS, {"actor": actor, "ids": json.dumps(sorted(ids))})
+def add_receipts(db: sqlite3.Connection, actor: str, ids: Collection[int]) -> int:
+    """Add missing inbox entries for listed events and count them, leaving each event's original recipients unchanged."""
+    if not ids:
+        return 0
+    return db.execute(_RECEIPTS, {"actor": actor, "ids": json.dumps(sorted(ids))}).rowcount
 
 
 def pending_actions(store: "Store", actor: str, channel_ids: Sequence[str] | None = None, limit: int = MAX_PAGE_SIZE) -> list[Event]:

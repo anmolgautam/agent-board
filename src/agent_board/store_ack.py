@@ -50,13 +50,14 @@ def acknowledge(
     a database that predates bindings, where no parent lists its helpers' work.
     """
     ids = json.dumps(sorted(numbers))
+    condition = " WHERE agent=? AND event_id IN (SELECT value FROM json_each(?))"
     channel = _bound_channel(db, actor) if wake else None
     helpers = store_actions.wake_parent_duties(db, actor, channel, sorted(numbers)) if channel is not None else {}
-    results = _of_type(db, helpers)
-    inherited = {row[0] for row in db.execute(_INHERITED, {"ids": ids, "actor": actor})}
-    store_actions.add_receipts(db, actor, results | inherited)
-    condition = " WHERE agent=? AND event_id IN (SELECT value FROM json_each(?))"
+    results = _of_type(db, helpers) if helpers else set()
     matched = db.execute("SELECT count(*) FROM inbox" + condition, (actor, ids)).fetchone()[0]
+    if matched < len(numbers):
+        inherited = {row[0] for row in db.execute(_INHERITED, {"ids": ids, "actor": actor})}
+        matched += store_actions.add_receipts(db, actor, results | inherited)
     count = db.execute("UPDATE inbox SET acked_at=?" + condition + " AND acked_at IS NULL", (now, actor, ids)).rowcount
     still_open = {
         f"e-{number}": [duty["agent"] for duty in helpers[number]["helper_duties"]]
@@ -67,6 +68,8 @@ def acknowledge(
 
 def add_missing_results(db: sqlite3.Connection, actor: str, *, types: Collection[str] | None, task: int | None) -> None:
     """Give a bound parent an entry for each listed helper result that a bulk ack's filters match."""
+    if types is not None and not set(RESULTS).intersection(types):
+        return
     channel = _bound_channel(db, actor)
     if channel is not None:
         store_actions.add_result_receipts(db, actor, channel, types=types, task=task)
