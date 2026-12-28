@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, configure, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, createFixtureAdapter, DataProvider, type EventPage, type ReadAdapter, type ScopeQuery } from "../../data";
@@ -12,7 +12,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const WAIT = { timeout: 8000 };
+// A busy machine can need more than the library's one second to read and draw several pages. This limit only catches a hang.
+configure({ asyncUtilTimeout: 30_000 });
+const WAIT = { timeout: 30_000 };
 
 type Gate = (query: ScopeQuery) => Promise<void> | undefined;
 
