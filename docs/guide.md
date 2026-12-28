@@ -302,6 +302,10 @@ Three refusals keep their own shape:
 | `wait` or `listen` against an older server | `{"error": "server_outdated", "fix": COMMAND}` |
 | A document conflict (`doc_conflict`) | `{"error": "doc_conflict", "details": {...}}` |
 
+### When the board restarts
+
+A running `wait` or `listen` keeps trying while the board is away, with pauses that grow to five seconds, until its own `--timeout`. It prints one line on stderr (`{"warning": ..., "code": "board_away"}` with `--json`). When the board is back it goes on: it returns what arrived meanwhile and does not repeat an action it had already shown. If the time limit ends first, it exits 1 with `{"timeout": true, "board_away": true}`; run it again. A state folder where no board ever ran, a refused identity and `--timeout 0` fail at once. After a crash, where the service could not say goodbye, an action that was already shown can appear once more.
+
 ### Listening capacity
 
 The service admits 128 waiting agents and 32 ordinary requests by default. Set `BOARD_MAX_WAITERS` (1–1024) or `BOARD_MAX_REQUESTS` (1–256) in the terminal that starts the board. Counts include terminal wake polls in the waiter pool. A refused waiter receives `too_many_waiters` and a retry interval. The CLI retries automatically. A bounded queue gives previously refused agents priority, and abandoned reservations expire after eight seconds.

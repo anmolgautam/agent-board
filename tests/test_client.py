@@ -1,6 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 from http.client import RemoteDisconnected
 from io import BytesIO
 import json
+import socket
 from urllib.error import HTTPError, URLError
 from urllib.request import OpenerDirector
 
@@ -167,3 +169,23 @@ def test_reset_retries_safe_writes(transport, path, fields):
     outcomes.extend([lambda request: RemoteDisconnected(), {"id": "e-2"}])
     assert _client("test-bearer").request("POST", path, **fields) == {"id": "e-2"}
     assert len(calls) == 2
+
+
+def test_a_wait_reply_cut_by_a_stopping_board_is_not_a_bad_reply(tmp_path):
+    path = tmp_path / "s"
+    with socket.socket(socket.AF_UNIX) as board:
+        board.bind(str(path))
+        board.listen()
+
+        def answer(body):
+            peer, _ = board.accept()
+            with peer:
+                peer.recv(65536)
+                peer.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 40\r\n\r\n" + body)
+
+        for body, error in ((b'{"entries": [', client.Unreachable), (b"x" * 40, client.InvalidResponse)):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                sent = pool.submit(answer, body)
+                with pytest.raises(error):
+                    client.Client(path).request("POST", "/wait", timeout=1)
+                sent.result(timeout=5)

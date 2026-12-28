@@ -173,7 +173,7 @@ def test_shutdown_timeout_still_names_idle_builders_lead(service, monkeypatch):
     lead = take_lead(board)
     builder = board.store.join("codex-builder", "codex")
     monkeypatch.setattr(board, "_closing", True)
-    assert poll_once(board, builder) == {"timeout": True, "backlog": 0, "waiting_for": lead.name}
+    assert poll_once(board, builder) == {"timeout": True, "backlog": 0, "waiting_for": lead.name, "closing": True}
 
 
 def test_roster_and_action_share_page_with_independent_receipts(service):

@@ -1,7 +1,7 @@
 """Authenticated wait stream requests on the Unix listener."""
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from itertools import batched
 import json
@@ -114,7 +114,31 @@ class ShownActions(_WindowHistory):
     A reply lost after a complete write may hide an action for up to 30 minutes.
     It stays pending and visible through whoami and GET /pending. A replaced window
     or restarted server starts fresh. Opted-in clients can also report current duties.
+    A stopping server leaves a copy for the waits it ends, which hand it to their client.
     """
+
+    def __init__(self, now: Callable[[], float]) -> None:
+        super().__init__(now)
+        self._left: dict[str, _Window] = {}
+
+    def clear(self) -> None:
+        self._left = dict(self._windows)
+        super().clear()
+
+    def farewell(self, actor: str, handle: str, pending: Callable[[], Collection[str]]) -> dict[str, list[str]]:
+        """Name what a stopped server had shown this window: newest pending actions and builder notices."""
+        window = self._left.get(actor)
+        if window is None or window.handle != handle:
+            return {}
+        cutoff = self._now() - _SHOWN_SECONDS
+        shown = {key: at for key, at in window.shown_at.items() if at > cutoff}
+        parts = {}
+        if shown:
+            open_ids = pending()
+            parts["shown"] = sorted(shown, key=lambda key: (key in open_ids, shown[key]))[-MAX_PAGE_SIZE:]
+        if window.builders is not None and window.builders.names:
+            parts["shown_builders"] = sorted(window.builders.names)
+        return parts
 
     def hidden(self, actor: str, handle: str) -> frozenset[str]:
         hidden = super().hidden(actor, handle)
@@ -542,10 +566,18 @@ def wait_for_page(
             return reply
         return {"timeout": True}
 
+    def closing_reply() -> dict[str, object]:
+        """End a poll early because the service stops. A show-once client gets what it needs to go on after it."""
+        reply = terminal_timeout()
+        if mode is None or not show_once:
+            return reply
+        return {**reply, "closing": True, **board._shown.farewell(
+            session.name, session.handle, lambda: {event.id for event in board.store.pending_actions(session.name)})}
+
     with board._changed:
         with board.store.authenticated(session) as agent:
             if board._closing:
-                return terminal_timeout()
+                return closing_reply()
             actor = agent.name
             if mode == "directed":
                 reader_path = board._database_path or Path(board.store._db.execute("PRAGMA database_list").fetchone()["file"])
@@ -608,7 +640,9 @@ def wait_for_page(
                     with board.store.authenticated(session) as current:
                         if board._waits.get(actor) is not ticket:
                             return {"replaced": True}
-                        if board._closing or (disconnected is not None and disconnected()):
+                        if board._closing:
+                            break
+                        if disconnected is not None and disconnected():
                             return {"timeout": True}
                         if snapshot.due and not expired:
                             board.store.expire_due()
@@ -642,7 +676,9 @@ def wait_for_page(
                         )
                     ticket.blocked_since = board.store._clock.now() if since is None else since
                 board._changed.wait(min(remaining, recheck_seconds))
-            if board._closing or classified is None:
+            if board._closing:
+                return closing_reply()
+            if classified is None:
                 return terminal_timeout()
             reply = classified.response()
             if not show_once or not classified.ready:

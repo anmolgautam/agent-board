@@ -546,7 +546,12 @@ class Client:
                         return _decode_object(reply.read())
                     except IncompleteRead:
                         raise Unreachable() from None
-                return _json_object(reply)
+                try:
+                    return _json_object(reply)
+                except InvalidResponse:
+                    if request.selector == "/wait" and reply.length:
+                        raise Unreachable() from None  # The service stopped in the middle of its reply.
+                    raise
         except HTTPError as error:
             with error:
                 if 300 <= error.code < 400:

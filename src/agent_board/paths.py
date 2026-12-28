@@ -144,6 +144,10 @@ class Paths:
         self.pidfile = self.state / "board.pid"
         self.logfile = self.state / "board.log"
 
+    def served_before(self) -> bool:
+        """Say whether a board service ever owned this state folder. Its lock file stays after it stops."""
+        return (self.state / ".socket.lock").exists()
+
     @contextmanager
     def server_lock(self, db: Path) -> Iterator[None]:
         """Hold exclusive ownership of both the database and the socket namespace."""
