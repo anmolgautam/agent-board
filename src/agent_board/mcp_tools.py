@@ -360,12 +360,16 @@ def _join(ctx: ToolContext, args: _Row, codex_call: CodexToolCall | None) -> tup
         unsafe_resume = kind == "codex" and mode == "resume" and codex_call is not None and codex_call.unsafe_mode
         if kind == "codex" and mode in ("new", "resume") and codex_call is not None and not unsafe_resume:
             fields["codex_thread"] = codex_call.thread
+        if mode == "resume" and ctx.opencode_chat is not None:
+            fields["opencode_chat"] = ctx.opencode_chat
         key = ctx.operation_key(args)
         try:
             result = ctx.client.request(proof, "POST", "/join", fields, op_key=key)
         except BoardError as exc:
             if unsafe_resume and exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
                 raise UnsafeHostMode() from None
+            if ctx.opencode_chat is not None and exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
+                raise IdentityConflict(reason="not_bound_here", chat="other") from None
             if mode != "resume" or exc.code != "session_replaced" or exc.details.get("reason") != "rotated":
                 raise
             rotated = recovery_fields(exc.code, exc.details).get("handle")

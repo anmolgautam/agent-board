@@ -14,8 +14,9 @@ from agent_board.mcp_context import Binding, ToolContext
 from agent_board.mcp_tools import _TOOLS, call_tool
 from agent_board.paths import Paths
 from agent_board.store_identity import Session
+from agent_board.store_repo import Repository
 from agent_board.window import detect_window
-from conftest import OWNER
+from conftest import BUILDER, OWNER
 from helpers_server import CHANNEL, http_board  # noqa: F401
 from mcp_harness import McpProcess, child_env
 from test_mcp_tools import Fake
@@ -23,6 +24,7 @@ from test_wake_opencode_binding import CHAT, NAME, OTHER_CHAT, _all, _owner, _ro
 from test_wake_opencode_cli import shell  # noqa: F401
 
 SUB_AGENT = "ses_helperchat0000Eef78"
+NEW_CHAT = "ses_anotherchat000Ggh90"
 KEY = "ai.opencode/sessionID"
 ARGUMENTS = {
     "board_join": {"mode": "new", "kind": "opencode", "role": "builder", "channel": CHANNEL},
@@ -305,3 +307,129 @@ def test_a_resume_also_moves_the_selection_of_the_chats_shell(tools, desk):  # n
     window_files.bind_primary(paths, key, "board", selector)
     reply = tools.call(CHAT, "join", mode="resume", kind="opencode", name=NAME, handle=selector.split("@")[1])
     assert window_files.selector_for_name(paths, key, NAME) == f"{NAME}@{reply['data']['resume']['handle']}" != selector
+
+
+# The pool forgets a chat, and a restart forgets them all. The wake binding still names the agent's chat.
+
+def _evicted(tools, monkeypatch):
+    """Let another chat push every joined chat out of the pool."""
+    later = tools.contexts._clock() + mcp_chats.SILENT_SECONDS
+    with monkeypatch.context() as patch:
+        patch.setattr(mcp_chats, "MAX_CHATS", 1)
+        patch.setattr(tools.contexts, "_clock", lambda: later)
+        _resume(tools, NEW_CHAT, "nobody", "123456789abc")
+    assert set(tools.contexts._chats) == {NEW_CHAT}
+    return tools
+
+
+@pytest.fixture(params=["evicted", "restarted"])
+def forget(request, tools, desk, monkeypatch):  # noqa: F811
+    """Make the tool process forget who joined, in each of the two ways it can happen."""
+    made = []
+
+    def run():
+        if request.param == "evicted":
+            return _evicted(tools, monkeypatch)
+        (made[-1] if made else tools).contexts.close()
+        made.append(Tools(desk.board.repo, monkeypatch))
+        return made[-1]
+
+    yield run
+    for process in made:
+        process.contexts.close()
+
+
+def _enrolled(tools, desk, state="verified"):  # noqa: F811
+    """Join in the chat and take its wake as far as ``state``."""
+    joined = tools.join(CHAT)
+    name = joined["as"]
+    if state != "none":
+        assert tools.call(CHAT, "wake_enable", **{"as": name})["data"]["state"] == "pending"
+    if state in ("approved", "verified"):
+        shown = _owner(desk, agent=name)[1]
+        assert _owner(desk, agent=name, request=shown["request"])[0] == 200
+    if state == "verified":
+        assert tools.call(CHAT, "wake_confirm", **{"as": name, "nonce": desk.queued[-1].nonce})["ok"]
+    return name, joined["resume"]["handle"]
+
+
+def _resume(tools, chat, name, handle, **more):
+    return tools.call(chat, "join", mode="resume", kind="opencode", name=name, handle=handle, **more)
+
+
+def _states(desk, name):  # noqa: F811
+    return _sql(desk.board, "SELECT handle,ended_at IS NULL FROM sessions WHERE name=? ORDER BY rowid", name), _row(desk.board, name)
+
+
+@pytest.mark.parametrize("state", ["pending", "approved", "verified"])
+def test_another_chat_cannot_resume_an_enrolled_agent_the_process_forgot(tools, desk, forget, state):  # noqa: F811
+    name, handle = _enrolled(tools, desk, state)
+    before = _states(desk, name)
+    process = forget()
+    for chat in (OTHER_CHAT, SUB_AGENT):
+        fix = _refused(_resume(process, chat, name, handle), "not_bound_here")
+        assert "another chat" in fix and CHAT not in fix
+        assert process.call(chat, "status")["data"] == {"bound": []}
+    assert _states(desk, name) == before
+
+
+@pytest.mark.parametrize("state", ["pending", "approved", "verified"])
+def test_its_own_chat_resumes_an_agent_the_process_forgot(tools, desk, forget, state):  # noqa: F811
+    name, handle = _enrolled(tools, desk, state)
+    process = forget()
+    reply = _resume(process, CHAT, name, handle)
+    assert reply["ok"] and reply["data"]["as"] == name, reply
+    assert process.call(CHAT, "status", **{"as": name})["ok"]
+
+
+@pytest.mark.parametrize("end", ["rotated", "rotated while pending", "disabled", "expired"])
+def test_an_agent_whose_binding_ended_can_move_to_another_chat(tools, desk, forget, end):  # noqa: F811
+    name, handle = _enrolled(tools, desk, "pending" if end.endswith("pending") else "verified")
+    if end.startswith("rotated"):
+        moved = Client(Paths().socket, Paths().read_session(f"{name}@{handle}")).request(
+            "POST", "/join", name=name, kind="opencode", resume=handle, cwd=str(desk.board.repo))
+        Paths().save_session(Session(moved["name"], moved["handle"], moved["secret"]))
+        handle = moved["handle"]
+    elif end == "disabled":
+        assert tools.call(CHAT, "wake_disable", **{"as": name})["ok"]
+    else:
+        _sql(desk.board, "UPDATE wake_targets SET expires_at=? WHERE agent=?", desk.board.clock.now(), name)
+    process = forget()
+    reply = _resume(process, OTHER_CHAT, name, handle)
+    assert reply["ok"], reply
+    assert process.call(OTHER_CHAT, "status", **{"as": name})["ok"]
+
+
+def test_an_agent_without_a_binding_resumes_with_its_saved_session(tools, desk, forget):  # noqa: F811
+    name, handle = _enrolled(tools, desk, "none")
+    assert _row(desk.board, name) == []
+    process = forget()
+    assert _resume(process, OTHER_CHAT, name, handle)["ok"]
+
+
+@pytest.mark.parametrize("change", [
+    {"opencode_chat": "ses_short"}, {"opencode_chat": ""}, {"opencode_chat": [CHAT]},
+    {"kind": "codex"}, {"codex_thread": "11111111-2222-3333-4444-5555555589ab"},
+])
+def test_a_resume_takes_only_a_well_formed_chat_of_the_same_tool(desk, change):  # noqa: F811
+    session = _session(desk.board, NAME)
+    body = {"name": NAME, "kind": "opencode", "resume": session.handle, "cwd": str(desk.board.repo), "opencode_chat": CHAT, **change}
+    reply = desk.board.call("POST", "/join", as_agent=NAME, body=body)
+    assert (reply.status, reply.data["error"]) == (400, "invalid_input")
+    assert desk.board.call("GET", "/whoami", as_agent=NAME).status == 200
+
+
+def test_a_new_join_names_no_chat(desk):  # noqa: F811
+    repo = Repository.inspect(desk.board.repo)
+    body = {"kind": "opencode", "channels": [CHANNEL], "repo": repo.root, "git_dir": repo.git_dir}
+    reply = desk.board.call("POST", "/join", unix=True, body={**body, "opencode_chat": CHAT})
+    assert (reply.status, reply.data["error"]) == (400, "invalid_input")
+    assert desk.board.call("POST", "/join", unix=True, body=body).status == 200
+
+
+def test_an_agent_of_another_tool_names_no_opencode_chat(desk):  # noqa: F811
+    session = _session(desk.board, BUILDER)
+    body = {"name": BUILDER, "kind": "codex", "resume": session.handle, "cwd": str(desk.board.repo)}
+    reply = desk.board.call("POST", "/join", as_agent=BUILDER, body={**body, "opencode_chat": CHAT})
+    assert (reply.status, reply.data["error"]) == (400, "invalid_input")
+    assert desk.board.call("POST", "/join", as_agent=BUILDER, body=body).status == 200

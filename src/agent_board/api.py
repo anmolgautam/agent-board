@@ -199,21 +199,24 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
         raise InvalidInput()
     fields = _Fields({key: value for key, value in values.items() if key != "helper"},
                      required=("kind",),
-                     optional=("name", "channels", "resume", "cwd", "team", "repo", "git_dir", "tool", "role", "focus", "codex_thread"),
+                     optional=("name", "channels", "resume", "cwd", "team", "repo", "git_dir", "tool", "role", "focus",
+                               "codex_thread", "opencode_chat"),
                      arrays=("channels",))
     kind, name = fields.text("kind"), fields.optional("name")
     if name is not None and "resume" in values:
         name = canonical_name(name)
     kind = canonical_kind(kind)
-    codex_thread = fields.optional("codex_thread")
+    codex_thread, opencode_chat = fields.optional("codex_thread"), fields.optional("opencode_chat")
     if "resume" in values:
         if (proof is None or (name, fields.text("resume")) != (proof.name, proof.handle)
-                or values.keys() - {"codex_thread"} != {"name", "kind", "resume", "cwd"} or fields.optional("cwd") is None):
+                or values.keys() - {"codex_thread", "opencode_chat"} != {"name", "kind", "resume", "cwd"}
+                or fields.optional("cwd") is None):
             raise InvalidInput()
         with arm_op_key(op_key):
-            session = store.resume_join(proof, kind, cwd=fields.text("cwd"), codex_thread=codex_thread, recover=recover, observed=observed)
+            session = store.resume_join(proof, kind, cwd=fields.text("cwd"), codex_thread=codex_thread,
+                                        opencode_chat=opencode_chat, recover=recover, observed=observed)
     else:
-        if (proof is not None) != helper or "cwd" in values or (helper and "codex_thread" in values):
+        if (proof is not None) != helper or "cwd" in values or opencode_chat is not None or (helper and "codex_thread" in values):
             raise InvalidInput()
         repo = _repository(fields)
         policy = JoinName("helper" if helper else "builder", fields.optional("role"), fields.optional("focus"))

@@ -428,7 +428,7 @@ OpenCode runs one tool process for all chats of a project, so start it with `boa
 }
 ```
 
-OpenCode then tells the board which chat makes each call, and the model cannot change that. Each chat sees and uses only the agents that joined in it. A sub-agent is another chat. A call that names no chat gets no agent's data. To move an agent to another chat, resume it there from the command line; the first chat's session ends with that.
+OpenCode then tells the board which chat makes each call, and the model cannot change that. Each chat sees and uses only the agents that joined in it. A sub-agent is another chat. A call that names no chat gets no agent's data. To move an agent to another chat, resume it there from the command line; the first chat's session ends with that. The board remembers which chat asked for wake, so that agent stays with its chat after the tool process restarts. An agent without active wake can then be resumed from any chat that knows its name and handle, as in the shell. A resume ends the wake, so enable it again in the chat that resumed.
 
 ### Resending
 
