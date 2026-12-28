@@ -601,6 +601,29 @@ it("on a phone, a first lane failure shows its Retry in the content, even on a t
   expect(within(note.closest("[role='status']") as HTMLElement).getByRole("button", { name: "Retry" })).toBeTruthy();
 });
 
+it("puts two board notices in one box, and leaves the wake note outside it", async () => {
+  narrow = true;
+  const base = withLane(ASKED, createFixtureAdapter(), ["codex-builder"]);
+  start("/all?group=needs_you");
+  mount({
+    ...base,
+    lane: async () => Promise.reject(fail(500)),
+    overview: async () => Promise.reject(fail(500)),
+  });
+  const tasks = await within(content()).findByText("Could not load tasks.");
+  const count = await within(content()).findByText("Could not load the board's task count.");
+  const box = tasks.closest(".ab-notices");
+  expect(box).not.toBeNull();
+  expect(count.closest(".ab-notices")).toBe(box);
+});
+
+it("the wake note on All tasks is not a board notice", async () => {
+  start("/all?group=needs_you");
+  mount(withLane(ASKED, createFixtureAdapter(), ["codex-builder"]));
+  const note = await within(content()).findByText(/1 wake request also needs you/);
+  expect(note.closest(".ab-notices")).toBeNull();
+});
+
 it("a presence read that fails never says no one is working, and retries that read", async () => {
   const base = createFixtureAdapter();
   let down = true;

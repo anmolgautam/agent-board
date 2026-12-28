@@ -21,11 +21,18 @@ it("keeps phone page titles at the left, with no centred header rule", () => {
 it("keeps a clear gap between bottom-bar labels at 320 px, without cutting a label", () => {
   const narrow = lane.slice(lane.indexOf("@media (max-width: 360px)"));
   expect(narrow).toMatch(/\.ab-tabbar\s*\{[^}]*column-gap:\s*[1-9]/);
+  expect(narrow).toMatch(/\.ab-tab\s*\{[^}]*font-size:\s*11px/);
   expect(narrow).not.toMatch(/text-overflow:\s*ellipsis/);
   expect(narrow).not.toMatch(/overflow:\s*hidden/);
 });
 
-it("keeps a notice above the page from shifting the sticky header stack", () => {
-  expect(lane).toMatch(/\.ab-main > \.ab-stale, \.ab-main > \.ab-note\s*\{[^}]*position:\s*sticky/);
-  expect(lane).toMatch(/\.ab-main > \.ab-stale, \.ab-main > \.ab-note\s*\{[^}]*top:\s*var\(--head-h/);
+it("keeps every phone tab label on one line, so icons stay at one height", () => {
+  expect(lane).toMatch(/\.ab-tab\s*\{[^}]*white-space:\s*nowrap/);
+});
+
+it("lets a page note scroll away, and sticks one box of board notices with the page background", () => {
+  expect(lane).not.toMatch(/\.ab-main > \.ab-stale, \.ab-main > \.ab-note\s*\{[^}]*position:\s*sticky/);
+  expect(lane).toMatch(/\.ab-main > \.ab-notices\s*\{[^}]*position:\s*sticky/);
+  expect(lane).toMatch(/\.ab-main > \.ab-notices\s*\{[^}]*top:\s*var\(--head-h/);
+  expect(lane).toMatch(/\.ab-main > \.ab-notices\s*\{[^}]*background:\s*var\(--canvas\)/);
 });

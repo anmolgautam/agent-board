@@ -27,6 +27,20 @@ it("keeps the current beat even when an earlier label is close", () => {
   expect(shown.has("brief")).toBe(false);
 });
 
+it("keeps the last label before a middle one when the line is crowded", () => {
+  const shown = beatsThatFit(
+    [
+      { key: "brief", at: 0, width: 30, current: false },
+      { key: "claim", at: 0.7, width: 50, current: false },
+      { key: "merge", at: 1, width: 50, current: false },
+    ],
+    200,
+  );
+  expect(shown.has("brief")).toBe(true);
+  expect(shown.has("merge")).toBe(true);
+  expect(shown.has("claim")).toBe(false);
+});
+
 it("shows every label when the track has not been measured yet", () => {
   const shown = beatsThatFit(
     [
