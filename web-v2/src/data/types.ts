@@ -320,6 +320,11 @@ export interface TaskCommit {
   kind: "under_review" | "reviewed" | "merged";
 }
 
+/** The web address of each commit in one question, or null when no remote branch is known to hold it. */
+export interface CommitLinkList {
+  items: { commit: string; url: string | null }[];
+}
+
 export interface TextEvent {
   attachments?: EventAttachment[];
   author: string | null;
@@ -425,6 +430,7 @@ export interface ReadAdapter {
   presence(query?: ScopeQuery, signal?: AbortSignal): Promise<PresencePage>;
   pending(query?: ScopeQuery, signal?: AbortSignal): Promise<PendingPage>;
   boards(query?: PageQuery, signal?: AbortSignal): Promise<BoardPage>;
+  commitLinks(board: string, commits: readonly string[], signal?: AbortSignal): Promise<CommitLinkList>;
   session(signal?: AbortSignal): Promise<SessionStatus>;
   bootstrap(signal?: AbortSignal): Promise<Overview>;
 }

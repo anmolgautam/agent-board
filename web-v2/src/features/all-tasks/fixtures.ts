@@ -181,7 +181,7 @@ export function taskServer(initial: TaskSummary[]) {
   const refuse = () => Promise.reject(new ApiError(404, "not_found", "Not served here."));
   const adapter: ReadAdapter = {
     tasks: (query) => server.tasks(query),
-    overview: refuse, lane: refuse, taskDetail: refuse, thread: refuse, activity: refuse,
+    overview: refuse, lane: refuse, taskDetail: refuse, thread: refuse, activity: refuse, commitLinks: async () => ({ items: [] }),
     presence: refuse, pending: refuse, boards: refuse, session: refuse, bootstrap: refuse,
   };
   return { server, adapter };
