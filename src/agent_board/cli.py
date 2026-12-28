@@ -30,7 +30,7 @@ from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
     cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
-    cli_wait, cli_worktrees,
+    cli_wait, cli_worktrees, post_notice,
 )
 from .store_identity import Session, canonical_name, window
 from .store_signoff import blocking_reviewer
@@ -897,7 +897,7 @@ def _undelivered(reply: dict[str, object]) -> str:
     unmatched = reply.get("unmatched_mentions", [])
     if not isinstance(unmatched, list):
         raise InvalidResponse()
-    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched)
+    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched) + post_notice.line(reply)
 
 
 def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:

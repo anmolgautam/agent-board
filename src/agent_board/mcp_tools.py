@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from . import wrong_folder
+from . import post_notice, wrong_folder
 from .agent_kinds import CHOICES, KINDS, canonical_kind
 from .cli_errors import fix_line
 from .client import InvalidResponse
@@ -607,11 +607,11 @@ def _dispatch(
         fields["target"] = text(args, "target")
     action = tool.removeprefix("board_")
     reply = ctx.client.request(session, "POST", f"/tasks/{task}/{action}", fields, op_key=ctx.operation_key(args))
-    return _event(reply, board_text) | _only(reply, "unmatched_mentions"), b, None
+    return _event(reply, board_text) | _only(reply, "unmatched_mentions not_listening"), b, None
 
 
 def _next_step(tool: str, data: _Row, board_text: list[_Row]) -> str | None:
-    """Name the follow-up for a pending page, pickup or verdict from validated IDs and fixed text only."""
+    """Name the follow-up for a pending page, pickup, post or verdict from validated IDs and fixed text only."""
     if tool == "board_pending":
         entries = _rows(data.get("entries"))
         helpers = _PENDING_HELPERS if any("helper_duties" in entry for entry in entries) else ""
@@ -620,6 +620,11 @@ def _next_step(tool: str, data: _Row, board_text: list[_Row]) -> str | None:
     if tool == "board_review":
         reviewed = data.get("task_id")
         return _REVIEW_NEXT.format(task=reviewed) if isinstance(reviewed, str) and _TASK.fullmatch(reviewed) else None
+    if tool == "board_post":
+        names, posted = data.get("not_listening"), data.get("task_id")
+        if not isinstance(names, list) or not all(isinstance(name, str) and _AGENT.fullmatch(name) for name in names):
+            return None
+        return post_notice.tool_line(names, posted) if names and isinstance(posted, str) and _TASK.fullmatch(posted) else None
     if tool != "board_pickup":
         return None
     request = data["request"]

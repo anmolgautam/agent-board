@@ -398,7 +398,7 @@ Init never replaces an existing `agent-board` entry. If that entry is a wake cha
 | `board_read` | Read a task thread or one event | `board read`, `board show` |
 | `board_handoff` | Show who acts next on a task | `board handoff` |
 | `board_tasks` | List tasks, or claimable tasks | `board tasks`, `board task next` |
-| `board_post` | Post on a task thread | `board post` |
+| `board_post` | Post on a task thread. The reply names mentioned agents that are not listening | `board post` |
 | `board_ask` | Ask an agent a tracked question | `board ask` |
 | `board_review` | Record your verdict on a review request | `board review verdict` |
 | `board_wake_enable` | Request Codex wake, or show the setup steps for the host | `board wake enable` |
