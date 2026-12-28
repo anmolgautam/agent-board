@@ -85,7 +85,7 @@ def test_decision_on_ready_task_blocks_claim_until_relay(http_board, cli):
     blocked = cli.call(BUILDER, "task", "claim", task, "--worktree", str(cli.worktree))
     assert blocked.returncode == 3 and blocked.stderr.startswith("invalid_transition ")
     second = cli.call(COORDINATOR, *ask[:-1], asked["id"])
-    assert second.stderr == "invalid_transition Check the current task state with board handoff.\n"
+    assert second.stderr == "invalid_transition Check the current task state with board handoff T.\n"
 
     http_board.clock.advance(2 * LEASE_SECONDS)
     answer = ("decision", "answer", asked["data"]["decision_id"], "--relayed", "Owner says C.")
@@ -104,7 +104,7 @@ def test_decision_on_expired_task_reports_transition_hint(http_board, cli):
     reply = cli.call(COORDINATOR, "decision", "ask", task, "Choose?", "--rec", "A", "--option", "A",
                      "--option", "B", "--cause", created["id"])
     assert reply.returncode == 3
-    assert reply.stderr == "invalid_transition Check the current task state with board handoff.\n"
+    assert reply.stderr == "invalid_transition Check the current task state with board handoff T.\n"
     assert cli.data(COORDINATOR, "handoff", task)["open_decisions"] == []
 
 
