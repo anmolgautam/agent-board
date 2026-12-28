@@ -177,7 +177,7 @@ describe("ActivityView over the activity read", () => {
       oldPage.release();
       newPage.release();
     }
-  }, 15_000);
+  });
 
   it.each([61, 100])("honors Load older and Show more during a pending %i-event refresh", async (burst) => {
     const api = server(220, { sameTask: true });
@@ -198,7 +198,7 @@ describe("ActivityView over the activity read", () => {
     await act(async () => page.release());
     await waitFor(() => expect(shown()).toEqual(range(head, head - 149)));
     expect(screen.getByRole("button", { name: "150 updates" }).getAttribute("aria-expanded")).toBe("true");
-  }, 15_000);
+  });
 
   it("keeps the shown events, with no loading line, until every page of the new chain is in", async () => {
     const api = server(120);
@@ -254,7 +254,7 @@ describe("ActivityView over the activity read", () => {
     expect(screen.getByText("Showing the newest 1,000 events.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Load older activity" })).toBeNull();
     expect(api.calls).toHaveLength(20);
-  }, 20_000);
+  });
 
   it("starts again from the newest page when the board changes", async () => {
     const api = server(100);
@@ -283,7 +283,7 @@ describe("ActivityView over the activity read", () => {
     expect(screen.queryByRole("button", { name: /updates/ })).toBeNull();
     expect(screen.queryByText("Loading older activity…")).toBeNull();
     expect(screen.getByText("No older activity.")).toBeTruthy();
-  }, 15_000);
+  });
 
   it("stops showing a board's events when the cache withdraws them (a refresh answers 404)", async () => {
     const api = server(60);
@@ -293,7 +293,7 @@ describe("ActivityView over the activity read", () => {
     refreshAll();
     await waitFor(() => expect(shown()).toEqual([]), WAIT);
     expect(screen.getByRole("alert").textContent).toContain("Activity did not load.");
-  }, 15_000);
+  });
 
   it("counts the 1,000 cap in events, so short pages keep the feed going", async () => {
     const api = server(1200, { sameTask: true, pageSize: 25 });
@@ -305,7 +305,7 @@ describe("ActivityView over the activity read", () => {
     }
     expect(screen.getByText("Showing the newest 1,000 events.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Load older activity" })).toBeNull();
-  }, 30_000);
+  });
 
   it("says when a refresh failed behind the shown list, with the last update time and Retry", async () => {
     const api = server(60);
@@ -321,7 +321,7 @@ describe("ActivityView over the activity read", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(shown()[0]).toBe(61), WAIT);
     expect(screen.queryByText(/Activity could not refresh/)).toBeNull();
-  }, 15_000);
+  });
 
   it("announces the outcome when Retry repairs a page of an existing chain", async () => {
     const api = server(120);
@@ -337,7 +337,7 @@ describe("ActivityView over the activity read", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(shown()).toEqual(range(121, 22)), WAIT);
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Older activity loaded."));
-  }, 15_000);
+  });
 
   it("reaches 1,000 events however short the server's pages are (7 events a page)", async () => {
     const api = server(1200, { sameTask: true, pageSize: 7 });
@@ -415,7 +415,7 @@ describe("ActivityView over the activity read", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(shown()).toEqual(range(120, 71)), WAIT);
     expect(screen.getByRole("region", { name: "Activity" }).getAttribute("aria-busy")).toBe("false");
-  }, 15_000);
+  });
 
   it("says what went wrong, with Retry, when no complete list exists because an older page failed", async () => {
     const api = server(200, { pageSize: 7 });
@@ -425,7 +425,7 @@ describe("ActivityView over the activity read", () => {
     api.fail(() => false);
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(shown()).toEqual(range(200, 151)), WAIT);
-  }, 15_000);
+  });
 
   it("keeps keyboard focus in Activity when a successful Retry clears the stale line", async () => {
     const api = server(60);
@@ -440,7 +440,7 @@ describe("ActivityView over the activity read", () => {
     await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByText(/Activity could not refresh/)).toBeNull(), WAIT);
     expect(document.activeElement).toBe(screen.getAllByRole("article")[0]?.querySelector("a.a-title, [data-anchor]"));
-  }, 15_000);
+  });
 
   it("settles a Retry that fails again with the same error, and lets the reader retry once more", async () => {
     const api = server(120);
@@ -457,7 +457,7 @@ describe("ActivityView over the activity read", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(shown()).toEqual(range(120, 21)), WAIT);
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Older activity loaded."));
-  }, 15_000);
+  });
 
   it("ends the chain at a repeated cursor or a page with no new event, instead of reading forever", async () => {
     const one = (id: string) => ev("claim", "T1", new Date(Date.now() - 60_000), {}, "codex-builder", id);
@@ -498,7 +498,7 @@ describe("ActivityView over the activity read", () => {
     await waitFor(() => expect(attempts).toBe(3), WAIT);
     await waitFor(() => expect(shown()).toEqual(range(120, 21)));
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Older activity loaded."), WAIT);
-  }, 15_000);
+  });
 
   it.each([false, true])("keeps keyboard focus through first-window Retry (reader moves away: %s)", async (moveAway) => {
     const api = server(80, { pageSize: 25 });

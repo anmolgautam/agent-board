@@ -216,7 +216,7 @@ describe("task data over the data layer", () => {
     expect(calls.detail).toBe(before.detail);
     expect(calls.newest).toBe(before.newest);
     expect(calls.older).toBe(before.older + 2);
-  }, 20000);
+  });
 
   it("a second Retry while the first is in flight asks for nothing more, and says it is retrying", async () => {
     const base = createFixtureAdapter();
@@ -249,7 +249,7 @@ describe("task data over the data layer", () => {
     expect(box.state?.retrying).toBe(false);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); });
     expect(newest).toBe(before + 1);
-  }, 20000);
+  });
 
   it("is never ready with a gap while the newest page's cursor moves, and the story ends with every event", async () => {
     const { adapter, add } = keysetThread(createFixtureAdapter(), 10);
@@ -290,7 +290,7 @@ describe("task data over the data layer", () => {
     expect(gaps).toEqual([]);
     expect(left).toEqual([]);
     expect(story).toEqual(Array.from({ length: 17 }, (_, index) => `e-${index + 1}`));
-  }, 20000);
+  });
 });
 
 /** True when the ids are e-1, e-2, … with nothing missing. */
