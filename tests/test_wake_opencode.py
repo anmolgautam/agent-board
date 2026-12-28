@@ -1,0 +1,326 @@
+"""The OpenCode adapter: which program runs, the guard around it, and how its answers are read."""
+
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from agent_board import wake_opencode
+from agent_board.wake_opencode import HostUnavailable, OpenCode
+import opencode_standin as standin
+
+CHAT = "ses_d43572d12ffeR0rLZvmgZJPqtd"
+macos = pytest.mark.skipif(sys.platform != "darwin", reason="the guard exists on macOS only")
+
+
+@pytest.fixture
+def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> OpenCode:
+    program = standin.install(tmp_path / "host", chats={CHAT: standin.chat(tmp_path)})
+    path_file = tmp_path / "opencode-path"
+    path_file.write_text(f"{program}\n")
+    path_file.chmod(0o600)
+    monkeypatch.setattr(wake_opencode, "_PLACES", ())
+    (tmp_path / "state").mkdir()
+    return OpenCode(path_file, tmp_path / "state")
+
+
+def _program(tmp_path: Path) -> Path:
+    return tmp_path / "host" / "opencode"
+
+
+def _reason(host: OpenCode, chat: str = CHAT) -> str:
+    with pytest.raises(HostUnavailable) as error:
+        host.look(chat)
+    assert str(error.value) == error.value.reason
+    return error.value.reason
+
+
+@macos
+def test_a_look_reads_the_chat_and_its_service(host: OpenCode, tmp_path: Path) -> None:
+    look = host.look(CHAT)
+    assert (look.service_pid, look.title, look.folder, look.is_sub_agent, look.is_archived) == (
+        4242, "Fix the login page", str(tmp_path), False, False)
+    assert "login" not in repr(look) and str(tmp_path) not in repr(look)
+
+
+@macos
+def test_only_the_listed_commands_run_and_the_version_is_asked_once(host: OpenCode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENCODE_PASSWORD", "secret")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("SOMETHING_ELSE", "x")
+    host.look(CHAT)
+    host.look(CHAT)
+    calls = standin.calls(_program(tmp_path))
+    look = [["service", "status"], ["api", "get", "/api/info"], ["api", "session.get", "--param", f"sessionID={CHAT}"]]
+    assert [call["arguments"] for call in calls] == [["--version"], *look, *look]
+    allowed = {"HOME", "USER", "LANG", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+    for call in calls:
+        # macOS and Python add their own names. Nothing of the caller's may come through.
+        assert set(call["environment"]) - allowed <= {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+        assert Path(call["folder"]) == (tmp_path / "state").resolve()
+    assert "XDG_DATA_HOME" in calls[0]["environment"]
+
+
+# The guard.
+
+@macos
+def test_the_guard_stops_a_child_and_a_signal(tmp_path: Path) -> None:
+    child = [*wake_opencode.guarded(Path("/bin/sh")), "-c", "(echo child)"]
+    assert subprocess.run(child, capture_output=True, check=False).stdout == b""
+    target = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        stop = [*wake_opencode.guarded(Path("/bin/sh")), "-c", f"kill -TERM {target.pid}"]
+        assert subprocess.run(stop, capture_output=True, check=False).returncode != 0
+        assert target.poll() is None
+    finally:
+        target.kill()
+        target.wait()
+
+
+@macos
+def test_a_stopped_service_is_never_started(host: OpenCode, tmp_path: Path) -> None:
+    program = _program(tmp_path)
+    standin.write(program, service="stopped")
+    assert _reason(host) == "opencode_stopped"
+    # The status answer comes first, so the command that could start a service is not even run.
+    assert [call["arguments"] for call in standin.calls(program)] == [["--version"], ["service", "status"]]
+    # Between two commands the service can stop. Then the guard is what holds.
+    standin.write(program, service="stopped", looks_alive=True)
+    assert _reason(host) == "opencode_unclear"
+    assert standin.calls(program)[-1]["arguments"] == ["api", "get", "/api/info"]
+    assert not (program.parent / "started").exists()
+
+
+def test_the_stand_in_is_as_dangerous_as_the_real_command(tmp_path: Path) -> None:
+    program = standin.install(tmp_path / "host", service="stopped")
+    subprocess.run([str(program), "api", "get", "/api/info"], capture_output=True, check=True)
+    assert (program.parent / "started").exists()
+
+
+@macos
+def test_a_hanging_service_is_never_killed(host: OpenCode, tmp_path: Path) -> None:
+    service = subprocess.Popen(["/bin/sleep", "60"])
+    try:
+        standin.write(_program(tmp_path), service="hanging", looks_alive=True, pid=service.pid)
+        started = time.monotonic()
+        assert _reason(host) in ("opencode_stopped", "opencode_unclear")
+        assert time.monotonic() - started < 8
+        assert service.poll() is None
+    finally:
+        service.kill()
+        service.wait()
+
+
+@macos
+def test_a_slow_command_ends_after_its_own_limit(host: OpenCode, tmp_path: Path) -> None:
+    standin.write(_program(tmp_path), slow=30)
+    started = time.monotonic()
+    assert _reason(host) == "opencode_stopped"
+    assert time.monotonic() - started < 6
+    leftover = subprocess.run(["/bin/ps", "-axo", "command"], capture_output=True, text=True, check=True).stdout
+    assert str(_program(tmp_path)) not in leftover
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_without_a_guard_nothing_runs(host: OpenCode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    if platform == "darwin":
+        monkeypatch.setattr(wake_opencode, "_SANDBOX", tmp_path / "absent")
+    assert _reason(host) == "opencode_guard"
+    assert standin.calls(_program(tmp_path)) == []
+
+
+@macos
+@pytest.mark.parametrize("profile", [
+    "(version 1)(allow default)", "(version 1)(allow default)(deny signal)", "(version 1)(allow default)(deny process-fork)", "(not a profile",
+], ids=["nothing denied", "a child may start", "a signal may go out", "broken"])
+def test_a_guard_that_does_not_hold_is_not_used(host: OpenCode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str) -> None:
+    monkeypatch.setattr(wake_opencode, "_PROFILE", profile)
+    assert _reason(host) == "opencode_guard"
+    assert standin.calls(_program(tmp_path)) == []
+
+
+# Which program.
+
+@macos
+def test_the_first_place_that_exists_is_used(host: OpenCode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    other = standin.install(tmp_path / "other", version="2.1.4", chats={CHAT: standin.chat(tmp_path, "Other")})
+    monkeypatch.setattr(wake_opencode, "_PLACES", (tmp_path / "absent", other))
+    assert host.look(CHAT).title == "Fix the login page"
+    (tmp_path / "opencode-path").unlink()
+    assert host.look(CHAT).title == "Other"
+
+
+@pytest.mark.parametrize("content", ["", "relative/opencode\n", "/absent/opencode\n"])
+def test_a_bad_path_file_never_falls_through(host: OpenCode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    other = standin.install(tmp_path / "other", chats={CHAT: standin.chat(tmp_path)})
+    monkeypatch.setattr(wake_opencode, "_PLACES", (other,))
+    monkeypatch.setattr(wake_opencode, "_SANDBOX", Path("/bin/sh"))
+    (tmp_path / "opencode-path").write_text(content)
+    assert _reason(host) == "opencode_missing"
+    assert standin.calls(other) == []
+
+
+@pytest.mark.parametrize("break_it", ["writable", "folder", "absent", "plain"])
+def test_a_program_others_can_change_is_refused(host: OpenCode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, break_it: str) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(wake_opencode, "_SANDBOX", Path("/bin/sh"))
+    program = _program(tmp_path)
+    if break_it == "writable":
+        program.chmod(0o722)
+    elif break_it == "folder":
+        program.parent.chmod(0o777)
+    elif break_it == "plain":
+        program.chmod(0o600)
+    else:
+        program.unlink()
+    assert _reason(host) == "opencode_missing"
+    assert standin.calls(program) == []
+
+
+def test_the_search_path_is_never_used(host: OpenCode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(wake_opencode, "_SANDBOX", Path("/bin/sh"))
+    monkeypatch.setenv("PATH", str(tmp_path / "host"))
+    (tmp_path / "opencode-path").unlink()
+    assert _reason(host) == "opencode_missing"
+
+
+@pytest.mark.parametrize(("printed", "supported"), [
+    ("opencode v2.1.4", True), ("2.1.4", True), ("opencode v2.4.5", True), ("opencode v2.99.0", True),
+    ("opencode v2.1.3", False), ("opencode v2.1.4-beta.1", False), ("opencode v3.0.0", False), ("1.19.0", False),
+    ("opencode v2.4.5 and more", False), ("", False),
+])
+def test_the_supported_versions(printed: str, supported: bool) -> None:
+    assert wake_opencode.supported(printed) is supported
+
+
+@macos
+def test_a_changed_program_is_checked_again(host: OpenCode, tmp_path: Path) -> None:
+    host.look(CHAT)
+    program = _program(tmp_path)
+    standin.write(program, version="3.0.0", chats={CHAT: standin.chat(tmp_path)})
+    host.look(CHAT)
+    replaced = program.with_name("new")
+    replaced.write_bytes(program.read_bytes())
+    replaced.chmod(0o700)
+    replaced.replace(program)
+    assert _reason(host) == "opencode_version"
+
+
+# Reading the answers.
+
+@macos
+@pytest.mark.parametrize(("state", "reason"), [
+    ({"url": "http://0.0.0.0:49374"}, "opencode_not_local"),
+    ({"url": "http://192.168.1.4:49374"}, "opencode_not_local"),
+    ({"url": "http://127.0.0.1.example.com:49374"}, "opencode_not_local"),
+    ({"urls": ["http://127.0.0.1:49374", "http://192.168.1.4:49374"]}, "opencode_not_local"),
+    ({"url": "file:///tmp/x"}, "opencode_unclear"),
+    ({"url": "running somewhere"}, "opencode_unclear"),
+    ({"pid": 0}, "opencode_unclear"),
+    ({"pid": "12"}, "opencode_unclear"),
+    ({"raw": "{", "exit": 0}, "opencode_unclear"),
+    ({"raw": "stopped", "exit": 1}, "opencode_unclear"),
+    ({"raw": "x" * 1000, "times": 1000}, "opencode_unclear"),
+    ({"chats": {}}, "opencode_gone"),
+], ids=str)
+def test_an_answer_that_cannot_be_used_is_refused(host: OpenCode, tmp_path: Path, state: dict[str, object], reason: str) -> None:
+    standin.write(_program(tmp_path), **{"chats": {CHAT: standin.chat(tmp_path)}, **state})
+    assert _reason(host) == reason
+
+
+@macos
+@pytest.mark.parametrize("url", ["http://localhost:49374", "http://[::1]:49374"])
+def test_each_name_of_this_computer_is_local(host: OpenCode, tmp_path: Path, url: str) -> None:
+    standin.write(_program(tmp_path), url=url, chats={CHAT: standin.chat(tmp_path)})
+    assert host.look(CHAT).service_pid == 4242
+
+
+@macos
+@pytest.mark.parametrize("wrong", [{"id": "ses_anotherchat"}, {"location": {}}, {"location": {"directory": "relative"}}, {"title": 5}, {"time": None}], ids=str)
+def test_a_chat_that_does_not_fit_is_unclear(host: OpenCode, tmp_path: Path, wrong: dict[str, object]) -> None:
+    standin.write(_program(tmp_path), chats={CHAT: standin.chat(tmp_path, **wrong)})
+    assert _reason(host) == "opencode_unclear"
+
+
+@macos
+def test_a_sub_agent_and_an_archived_chat_are_seen(host: OpenCode, tmp_path: Path) -> None:
+    standin.write(_program(tmp_path), chats={
+        CHAT: standin.chat(tmp_path, parentID="ses_parentparent"), "ses_archivedone": standin.chat(tmp_path, time={"archived": 5})})
+    assert host.look(CHAT).is_sub_agent
+    assert host.look("ses_archivedone").is_archived
+
+
+@pytest.mark.parametrize("chat", ["", "ses_short", "ses_" + "a" * 65, "ses_abcdefgh1/..", "msg_abcdefgh1234", "ses_abcdefgh\n", "ses_ábcdefgh"])
+def test_an_id_of_another_form_is_never_passed_on(host: OpenCode, tmp_path: Path, chat: str) -> None:
+    assert not wake_opencode.is_chat_id(chat)
+    with pytest.raises(ValueError, match="chat id"):
+        host.look(chat)
+    assert standin.calls(_program(tmp_path)) == []
+
+
+@macos
+def test_one_command_runs_at_a_time(host: OpenCode, tmp_path: Path) -> None:
+    host.look(CHAT)
+    standin.write(_program(tmp_path), slow=0.3, chats={CHAT: standin.chat(tmp_path)})
+    running, peak = [0], [0]
+    original, lock = host._run, threading.Lock()
+
+    def watched(*arguments: object, **options: object) -> tuple[int, bytes]:
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        try:
+            return original(*arguments, **options)  # type: ignore[arg-type]
+        finally:
+            with lock:
+                running[0] -= 1
+
+    host._run = watched  # type: ignore[method-assign]
+    threads = [threading.Thread(target=host.look, args=(CHAT,)) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert peak[0] == 1
+
+
+# What a person is shown.
+
+@pytest.mark.parametrize(("text", "limit", "shown"), [
+    ("Fix the login page", 80, "Fix the login page"),
+    ("a\x1b[31mred\x07\r\nb", 80, "a[31mredb"),
+    ("left\u202eright\u200b\u2028", 80, "leftright"),
+    ("x" * 100, 80, "x" * 79 + "…"),
+    ("x" * 80, 80, "x" * 80),
+])
+def test_control_characters_go_and_long_text_is_cut(text: str, limit: int, shown: str) -> None:
+    assert wake_opencode.plain(text, limit) == shown
+
+
+# The chat's project.
+
+def _git(folder: Path, *arguments: str) -> None:
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *arguments], check=True, capture_output=True)
+
+
+def test_subfolders_and_linked_worktrees_belong_to_the_project(tmp_path: Path) -> None:
+    project, other = tmp_path / "project", tmp_path / "other"
+    for folder in (project, other):
+        folder.mkdir()
+        _git(folder, "init", "-q")
+        _git(folder, "commit", "-q", "--allow-empty", "-m", "first")
+    (project / "sub").mkdir()
+    _git(project, "worktree", "add", "-q", str(tmp_path / "linked"))
+    git_dir = str((project / ".git").resolve())
+    for inside in (project, project / "sub", tmp_path / "linked"):
+        assert wake_opencode.in_project(str(inside), git_dir)
+    (tmp_path / "plain").mkdir()
+    for outside in (other, tmp_path / "plain", tmp_path / "absent"):
+        assert not wake_opencode.in_project(str(outside), git_dir)
+
