@@ -10,6 +10,7 @@ from agent_board.client import InvalidResponse
 from agent_board.store_identity import window
 
 from test_wake_claude import BINDING, FAKE_SESSION, SELECTOR, _connector, _receive, _send, unix_replies as unix_replies
+from waits import MUST_HAPPEN
 
 # The longest selector the identity rules accept: a 32-character name and a 32-character handle.
 LONGEST_SELECTOR = "a" + "-" * 30 + "z@" + "9" * 32
@@ -141,7 +142,7 @@ def test_channel_falls_back_from_modern_discovery_then_sends_a_doorbell(unix_rep
             assert f"`board --as {SELECTOR} pending`" in init["instructions"]
             assert received.empty()
             _send(process.stdin, method="notifications/initialized")
-            path, _, body = received.get(timeout=3)
+            path, _, body = received.get(timeout=MUST_HAPPEN)
             assert path == "/wake/channel/next" and body["binding"] == BINDING
             answers.put({"notification": {"count": 3, "text": "Review is ready", "task": "T5"}})
             assert _receive(process.stdout) == {

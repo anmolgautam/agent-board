@@ -1,5 +1,6 @@
 import type { ReviewTrail } from "../api-types";
 import type { Beat } from "../beats";
+import { excerptLabel } from "../from-api";
 import { reviewRounds } from "../review-rounds";
 import type { BoardEvent } from "../types";
 
@@ -75,7 +76,7 @@ interface Running {
 }
 
 function clipExcerpt(text: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  const flat = excerptLabel(text);
   const chars = [...flat];
   return chars.length > EXCERPT ? `${chars.slice(0, EXCERPT - 1).join("")}…` : flat;
 }

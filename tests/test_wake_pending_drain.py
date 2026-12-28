@@ -6,6 +6,7 @@ from agent_board import server_wait
 from agent_board.errors import InvalidInput
 from conftest import BUILDER
 from helpers_server import CHANNEL, http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 def _setup(board):
@@ -275,14 +276,14 @@ def test_wire_pending_keeps_the_foreground_listener_registered(http_board, monke
 
     monkeypatch.setattr(server_wait, "waiting_since", observe)
     listening = http_board.background_wait(REVIEWER, timeout=5)
-    assert parked.wait(3)
+    assert parked.wait(MUST_HAPPEN)
     try:
         page = http_board.ok("GET", "/pending?mode=wake", as_agent=REVIEWER)
         assert page["entries"] == []
         assert listening.empty()
     finally:
         posted = http_board.ok("POST", f"/tasks/{task}/post", as_agent=COORDINATOR, body={"text": "Test finished."})
-        result = listening.get(timeout=6)
+        result = listening.get(timeout=MUST_HAPPEN)
     assert [entry["id"] for entry in result["entries"]] == [posted["id"]]
 
 

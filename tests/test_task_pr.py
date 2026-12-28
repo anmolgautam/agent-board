@@ -13,6 +13,7 @@ from agent_board.errors import BoardError, InvalidInput, InvalidTransition, NotA
 from agent_board.store import Store
 from conftest import BUILDER, COORDINATOR, OBSERVER, REVIEWER
 from helpers_server import http_board
+from waits import MUST_HAPPEN
 
 
 URL = "https://github.com/example/board/pull/123"
@@ -91,7 +92,7 @@ def test_observer_cannot_record_a_pr(board, reviewed):
 def _record_pr_worker(path, task, actor, barrier, outcomes):
     store = Store(path, clock=FakeClock(100))
     try:
-        barrier.wait(timeout=15)
+        barrier.wait(timeout=MUST_HAPPEN)
         try:
             event = store.record_pr(actor, task, url=URL, head=HEAD)
         except BoardError as error:
@@ -119,7 +120,7 @@ def test_processes_racing_to_record_one_pr_share_one_event(board, reviewed):
             process.join(timeout=max(0, deadline - monotonic()))
             assert process.exitcode == 0
         event, = [event for event in board.store.read_thread(BUILDER, task) if event.type == "pr.opened"]
-        assert [outcomes.get(timeout=2) for _ in processes] == [event.id] * len(processes)
+        assert [outcomes.get(timeout=MUST_HAPPEN) for _ in processes] == [event.id] * len(processes)
     finally:
         for process in processes:
             if process.is_alive():

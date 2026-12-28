@@ -9,7 +9,7 @@ import { ApiError, createFixtureAdapter, DataProvider, useLane, type LaneView, t
 import "../../styles.css";
 import { mockStory, NOW as STORY_NOW } from "../activity/fixtures";
 import { busyBoard, taskServer } from "../all-tasks/fixtures";
-import { BUSY, CLEAR, LANE, NOW } from "./fixtures";
+import { BUSY, CLEAR, LANE, NOW, needsOf } from "./fixtures";
 import "./preview.css";
 
 const flags = new Set(window.location.hash.slice(1).split(/[,&]/));
@@ -54,7 +54,7 @@ const adapter: ReadAdapter = {
   lane: async () => {
     if (state === "loading") return new Promise<LaneView>(() => undefined);
     if (state === "error" || broken) throw new ApiError(0, "connection_error", "The server could not be reached.");
-    return { groups: structuredClone(groups) };
+    return structuredClone({ groups, needs_you: needsOf(groups) });
   },
 };
 

@@ -53,6 +53,10 @@
   /* Prose line length: 64ch of the 15 px body is about 80 characters of running text. */
   --measure: 64ch;
   --feed-avatar-size: 24px;
+  /* Marks of two to four signs share one width, so that names below each other start at one place. */
+  --feed-avatar-width: 36px;
+  /* Text under a mark and a name starts where the name does. */
+  --mark-indent: calc(var(--feed-avatar-width) + 8px);
   --feed-avatar-font-size: 11px;
   --dot-sat: 70%;
   --ac-0: #b80149; --ac-1: #b71e00; --ac-2: #984906; --ac-3: #65620b;
@@ -134,7 +138,8 @@ html { background: var(--canvas); }
 .ac-12 { --c: var(--ac-12); } .ac-13 { --c: var(--ac-13); } .ac-14 { --c: var(--ac-14); } .ac-15 { --c: var(--ac-15); }
 .av {
   position: relative; flex: none; display: inline-grid; place-items: center; border-radius: 9999px;
-  font: 500 9px/1 var(--font-mono); color: var(--t1);
+  width: auto; min-width: var(--feed-avatar-width); height: var(--feed-avatar-size); padding-inline: 2px;
+  font: 600 var(--feed-avatar-font-size)/1 var(--font-sans); letter-spacing: normal; color: var(--t1);
   background: color-mix(in oklab, color-mix(in oklab, var(--c, var(--neutral)) 45%, var(--neutral)) var(--av-tint), var(--s3));
   box-shadow: var(--inset-hairline);
 }
@@ -145,11 +150,19 @@ html { background: var(--canvas); }
   color: color-mix(in srgb, var(--c) 55%, var(--t1));
   background: color-mix(in srgb, var(--c) var(--av-tint), var(--s2));
 }
-.av:is(.task-av, .a-av, .ln-av) {
-  width: var(--feed-avatar-size); height: var(--feed-avatar-size);
-  font: 600 var(--feed-avatar-font-size)/1 var(--font-sans); letter-spacing: normal;
+/* The full names behind a row of marks. The place that uses it says when it opens; Escape closes it (use-tip.ts). */
+.name-tip {
+  position: absolute; z-index: 10; display: none; width: max-content; max-width: min(20rem, 80vw); padding: 6px 10px;
+  background: var(--s2); border: 1px solid var(--hair-2); border-radius: var(--radius-row); box-shadow: var(--shadow);
+  color: var(--t1); font-size: var(--fs-12); font-weight: 400; line-height: 1.4; white-space: normal; pointer-events: none;
 }
+/* Stronger than every rule that opens a tip, wherever its file loads. */
+[data-tip][data-dismissed] .name-tip.name-tip { display: none; }
 .stack .av { box-shadow: var(--inset-hairline), 0 0 0 1.5px var(--s1); }
+/* A commit id with the word that says which commit it is. */
+.commit-id { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; color: var(--t2); }
+.commit-id > code { font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.commit-kind { font-size: 11px; line-height: 1; }
 .adot { width: 6px; height: 6px; border-radius: 9999px; flex: none; background: color-mix(in oklab, var(--c, var(--neutral)) var(--dot-sat), var(--neutral)); }
 .pres { position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 9999px; box-shadow: 0 0 0 1.5px var(--canvas); }
 .pres.live { background: var(--pass); animation: soft 2.4s ease-in-out infinite; }
@@ -185,6 +198,11 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
 [aria-expanded="true"] > .chev { transform: rotate(90deg); }
 .scroll { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--hair-2) transparent; }
 [hidden] { display: none !important; }
+/* Rows kept after a failed refresh: how old they are, with Retry (components/last-updated.tsx). */
+.refresh-failed { margin: 0; font-size: var(--fs-12); color: var(--t2); }
+.refresh-failed-retry { min-height: 24px; color: var(--t1); font-weight: 500; text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
+.refresh-failed-retry:hover { text-decoration-color: currentColor; }
+@media (max-width: 1023px) { .refresh-failed-retry { min-height: 44px; min-width: 44px; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* App shell: the centre width is the custom property --centre-w, written through the CSSOM
@@ -226,14 +244,17 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
   color: var(--t2);
 }
 .agent-name-header { font-weight: 600; }
+/* A mention is a box with room above and below, so the boxes of two lines never touch, whatever the text's line height is. */
 .agent-name.mention-pill {
+  display: inline-block;
+  max-inline-size: 100%;
+  margin-block: 2px;
+  line-height: 1.3;
   border-radius: 4px;
   padding: 0 3px;
   background: var(--s3);
 }
 .agent-name.mention-pill.feed-mention {
-  display: inline-block;
-  max-inline-size: 100%;
   padding-inline: 4px;
   color: var(--t1);
   font-weight: 600;
@@ -244,10 +265,12 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
   background: color-mix(in srgb, var(--owner) 30%, var(--s3));
   box-shadow: inset 0 0 0 1px var(--owner-line);
 }
-/* Page frame (owner 2026-12-21): on desktop every route's root sits in one centred frame and the header lines up
-   with it. --frame is the page's width: --page-max for documents, --page-max-data for All tasks, Agents and
-   Dashboard, --feed-list-width for Activity, the full pane for Docs. Phone and tablet (1023 px and below) keep
-   their own rules. */
+/* Page frame: on desktop every page starts at one left edge, so nothing jumps sideways when the owner switches
+   pages. --page-edge is where the widest page (--page-max-data) starts; the header, the notices and every route's
+   root start there, and the header ends at the same distance on the right. --frame is only the width of the page:
+   --page-max for documents, --page-max-data for All tasks, Agents and Dashboard, --feed-list-width for Activity.
+   The gutter for a scroll bar is always kept, so a long page and a short one start at the same place. Docs fills
+   the rest of the pane with its columns. Phone and tablet (1023 px and below) keep their own rules. */
 @media (min-width: 1024px) {
   .ab-shell {
     --page-gutter: 48px;
@@ -256,17 +279,23 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
     --side-w: 256px;
     --feed-list-width: 880px;
   }
-  .ab-main { --frame: var(--page-max); }
+  .ab-main {
+    --page-edge: max(var(--page-gutter), calc((100% - var(--page-max-data)) / 2 + var(--page-gutter)));
+    --frame: var(--page-max);
+    scrollbar-gutter: stable;
+  }
   .ab-main:has(> .act) { --frame: var(--feed-list-width); }
   .ab-main:has(> :is(.at-page, .agents-tab, .dashboard-tab)) { --frame: var(--page-max-data); }
-  .ab-main:has(> :is(.docs-view, [data-stub])) { --frame: 100%; }
-  .ab-main > .ab-ctx { padding-inline: max(var(--page-gutter), calc((100% - var(--frame)) / 2 + var(--page-gutter))); }
-  .ab-main > :is(.ab-page, .ab-skeleton, .act, .at-page, .agents-tab, .dashboard-tab) {
-    max-width: var(--frame);
-    margin-inline: auto;
-    padding-inline: var(--page-gutter);
+  .ab-main > :is(.ab-ctx, .ab-stale, .ab-note, .ab-note[data-compact]) { padding-inline: var(--page-edge); }
+  .ab-main > :is(.ab-page, .ab-skeleton, .act, .at-page, .agents-tab, .dashboard-tab), .ab-main > .task-view > .task-page {
+    max-width: calc(var(--page-edge) + var(--frame) - var(--page-gutter));
+    margin-inline: 0;
+    padding-inline: var(--page-edge) var(--page-gutter);
   }
-  .ab-main > .task-view > .task-page { max-width: var(--frame); margin-inline: auto; padding-inline: var(--page-gutter); }
+  .ab-main > [data-stub] { margin-inline: var(--page-edge); }
+  .ab-main > .docs-view { padding-inline-start: var(--page-edge); }
+  .ab-main > .docs-view > .docs-list { padding-inline-start: 0; }
+  .ab-main > .docs-view > .docs-list :focus-visible { outline-offset: -2px; }
 }
 @media (min-width: 1600px) {
   .ab-shell {
@@ -298,6 +327,7 @@ kbd.k { font: 500 10.5px/16px var(--font-mono); border: 1px solid var(--hair); b
 .markdown ul { list-style: disc; }
 .markdown ol { list-style: decimal; }
 .markdown blockquote { padding-inline-start: 12px; border-inline-start: 1px solid var(--hair); color: var(--t2); }
+.markdown strong { font-weight: 600; }
 .markdown code { font-family: var(--font-mono); font-size: var(--fs-13); font-weight: 400; }
 .markdown :where(pre, code) { background: var(--s3); border-radius: var(--radius-ctl); }
 .markdown :not(pre) > code { padding-inline: 4px; }

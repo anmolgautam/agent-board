@@ -1,6 +1,6 @@
 // The task feature's theme guard, for this folder: tokens only, and no HTML injection.
 import { readdirSync, readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const dir = new URL("./", import.meta.url);
 const files: Record<string, string> = Object.fromEntries(
@@ -77,7 +77,34 @@ it("keeps Activity on the feed measure and puts All tasks in the shared data fra
   const activity = readFileSync(new URL("../activity/activity.css", dir), "utf8");
   expect(styles).toMatch(/--feed-list-width:\s*776px/);
   expect(styles).toMatch(/\.ab-main:has\(> \.act\)\s*\{[^}]*--frame:\s*var\(--feed-list-width\)/);
-  expect(activity).toMatch(/\.act\s*\{[^}]*max-width:\s*var\(--feed-list-width\)[^}]*margin-inline:\s*auto/);
+  expect(activity).toMatch(/\.act\s*\{[^}]*max-width:\s*var\(--feed-list-width\)/);
+  expect(activity).not.toMatch(/margin-inline:\s*auto/);
   expect(styles).toMatch(/\.ab-main:has\(> :is\([^)]*\.at-page[^)]*\)\)\s*\{[^}]*--frame:\s*var\(--page-max-data\)/);
   expect(files["./all-tasks.css"]).not.toMatch(/max-width:\s*var\(--feed-list-width\)/);
+});
+
+it("keeps every state on one text line, with or without an icon", () => {
+  const css = files["./all-tasks.css"].replace(/\/\*[\s\S]*?\*\//g, "");
+  // A flex cell places the word itself. In a text line, a word that starts with an icon sits on the icon's bottom edge.
+  expect(/(?:^|\})\s*\.at-state\s*\{([^}]*)\}/.exec(css)?.[1]).toMatch(/display:\s*flex/);
+});
+
+describe("the filters under the tabs", () => {
+  const css = files["./all-tasks.css"] ?? "";
+  const phone = css.slice(css.indexOf("@media (max-width: 1023px)"));
+  const rule = (text: string, selector: string) => new RegExp(`\\n\\s*\\${selector} \\{([^}]*)\\}`).exec(text)?.[1] ?? "";
+  const px = (body: string, name: string) => Number(new RegExp(`(?:^|[;\\s])${name}:\\s*(?:0 )?(\\d+)px`).exec(body)?.[1]);
+
+  it("start where the tabs' own marks and words start: border plus padding, then the same room inside", () => {
+    expect(px(rule(css, ".at-chips"), "padding-inline")).toBe(1 + px(rule(css, ".at-scopes"), "padding"));
+    expect(px(rule(css, ".at-chip"), "padding")).toBe(px(rule(css, ".at-scope-label"), "padding-inline"));
+  });
+
+  it("stand in clean columns on a phone, with 44 px to touch", () => {
+    expect(rule(phone, ".at-chips")).toMatch(/display:\s*grid/);
+    expect(rule(phone, ".at-chips")).toMatch(/grid-template-columns:\s*repeat\(3, auto\)/);
+    const height = px(rule(phone, ".at-chip"), "min-height");
+    expect(height + px(rule(phone, ".at-chips"), "row-gap")).toBeGreaterThanOrEqual(44);
+    expect(phone).toMatch(/\.at-chip::after \{[^}]*inset:/);
+  });
 });

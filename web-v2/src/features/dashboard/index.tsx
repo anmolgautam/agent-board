@@ -1,14 +1,20 @@
 import { TaskLink } from "../../components/ui/task-link";
+import { markdownLabel } from "../../components/markdown";
 import { BoardText } from "../../components/ui/board-text";
-import type { ReactElement, ReactNode } from "react";
+import { useEffect, useRef, type ReactElement, type ReactNode } from "react";
+import { lastUpdated, RefreshFailed } from "../../components/last-updated";
 import { Card } from "../../components/ui/card";
-import { useOverview, useTasks, type TaskState, type PresenceCount } from "../../data";
+import { useCopy } from "../../components/use-copy";
+import { useLane, useOverview, type NeedsYou, type TaskState, type PresenceCount, type WakeRequest } from "../../data";
 import { PresencePages, presencePageLimit } from "../agents/presence-pages";
+import { countLabel } from "../lane/model";
 import "./dashboard.css";
 
 type DashboardProps = {
   board?: string;
   taskHref?: (taskId: string) => string;
+  /** All tasks with the Needs you filter: the rest of a list that is cut here. */
+  tasksHref?: string;
 };
 
 const milestoneLabels: Readonly<Record<string, string>> = {
@@ -51,9 +57,10 @@ function formatCount({ count, capped }: PresenceCount): string {
   return capped ? `${count}+` : String(count);
 }
 
-function Section({ id, title, scrollable, owner, children }: {
+function Section({ id, title, scrollable, owner, count, children }: {
   id: string;
   title: string;
+  count?: string;
   scrollable?: boolean;
   owner?: boolean;
   children: ReactNode;
@@ -61,7 +68,9 @@ function Section({ id, title, scrollable, owner, children }: {
   return (
     <section className="dashboard-section" aria-labelledby={id} tabIndex={scrollable ? 0 : undefined}>
       <h2 id={id} className="mb-3 text-base font-semibold">
-        {owner ? <span className="dashboard-owner-pill">{title}</span> : title}
+        {owner ? (
+          <span className="dashboard-owner-pill">{title}{count === undefined ? null : <> <span className="dashboard-owner-count">{count}</span></>}</span>
+        ) : title}
       </h2>
       {children}
     </section>
@@ -75,10 +84,86 @@ function TaskReference({ id, taskHref, children }: { id: string; taskHref?: Dash
   return <span>{children}</span>;
 }
 
+/** A bounded list says what it leaves out, and where that is. */
+function Rest({ shown, count, href }: { shown: number; count: number; href?: string }): ReactElement | null {
+  if (count <= shown) return null;
+  return (
+    <p className="dashboard-muted">
+      Showing {shown} of {count}.{href === undefined ? null : <> See the rest in <a href={href} className="dashboard-link">All tasks</a>.</>}
+    </p>
+  );
+}
+
+function WakeRow({ request }: { request: WakeRequest }): ReactElement {
+  const [state, copy] = useCopy(request.command);
+  return (
+    <li className="dashboard-wake">
+      <p><strong className="font-medium">{request.agent}</strong> wants the board to start it when it is needed. To approve, run this on your computer:</p>
+      <div className="dashboard-command">
+        <code>{request.command}</code>
+        <button type="button" className="dashboard-copy" aria-label={`Copy the command for ${request.agent}`} onClick={copy}>Copy</button>
+        <span role="status" className="dashboard-muted">
+          {state === "copied" ? "Copied" : state === "failed" ? "Could not copy. Select the command." : ""}
+        </span>
+      </div>
+    </li>
+  );
+}
+
+/** The server's one list of what waits for the owner: the sidebar and the phone tab count the same items. */
+function NeedsYouLists({ needs, taskHref, tasksHref }: { needs: NeedsYou } & Pick<DashboardProps, "taskHref" | "tasksHref">): ReactElement {
+  const { decisions, merges, wake_requests: requests } = needs;
+  return (
+    <>
+      <h3 className="dashboard-owner-heading">Ready to merge</h3>
+      {merges.items.length ? (
+        <ul className="dashboard-list">
+          {merges.items.map((task) => (
+            <li key={task.id}>
+              <TaskLink className="dashboard-id" id={task.id} href={taskHref?.(task.id)} />
+              <TaskReference id={task.id} taskHref={taskHref}><BoardText text={task.title} inline /></TaskReference>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="dashboard-muted">No tasks waiting to merge.</p>}
+      <Rest shown={merges.items.length} count={merges.count} href={tasksHref} />
+
+      <h3 className="dashboard-owner-heading dashboard-owner-subgroup">Owner questions</h3>
+      {decisions.items.length ? (
+        <ul className="dashboard-list">
+          {decisions.items.map((item) => (
+            <li key={item.decision_id}>
+              <span className="dashboard-id"><TaskLink id={item.task.id} href={taskHref?.(item.task.id)} /></span>
+              <span><BoardText text={markdownLabel(item.question)} /></span>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="dashboard-muted">No open owner questions.</p>}
+      <Rest shown={decisions.items.length} count={decisions.count} href={tasksHref} />
+
+      {(requests.items.length > 0 || needs.capped) && (
+        <>
+          <h3 className="dashboard-owner-heading dashboard-owner-subgroup">Wake requests</h3>
+          <ul className="dashboard-list">{requests.items.map((request) => <WakeRow key={request.agent} request={request} />)}</ul>
+          <Rest shown={requests.items.length} count={requests.count} />
+          {needs.capped && <p className="dashboard-muted">The board could not check every wake request. The Agents page shows each agent that needs your approval.</p>}
+        </>
+      )}
+    </>
+  );
+}
+
 /** Overview of work and owner actions for the selected board. */
-export function DashboardTab({ board, taskHref }: DashboardProps = {}): ReactElement {
+export function DashboardTab({ board, taskHref, tasksHref }: DashboardProps = {}): ReactElement {
+  const page = useRef<HTMLDivElement>(null);
+  // Needs you is at the top: another page's scroll position must not hide it.
+  useEffect(() => {
+    const main = page.current?.closest(".ab-main");
+    if (main) main.scrollTop = 0;
+  }, []);
   const overview = useOverview(board);
-  const mergeQueue = useTasks({ board, state: "passed_review", limit: 5 });
+  const lane = useLane(board);
+  const needs = lane.data?.needs_you;
   const counts = overview.data?.counts;
   const count = (state: TaskState) => counts?.[state] ?? { count: 0, capped: false };
   const total = combineCounts(Object.entries(counts ?? {})
@@ -98,51 +183,25 @@ export function DashboardTab({ board, taskHref }: DashboardProps = {}): ReactEle
     const label = event.type === "task.done" ? doneLabel(event.payload) : milestoneLabels[event.type];
     return typeof label === "string" ? [{ event, label }] : [];
   }) ?? [];
-  const pending = overview.data?.pending.items ?? [];
   const taskTitles = new Map(overview.data?.tasks.items.map(({ id, title }) => [id, title]));
   const unavailable = overview.status === "error" ? "Unavailable" : "Loading…";
 
   return (
-    <div className="dashboard-tab">
+    <div className="dashboard-tab" ref={page}>
       <header>
         <h1 className="sr-only">Dashboard</h1>
         <p className="text-[var(--t2)]">{board ?? "All boards"}</p>
       </header>
+      {overview.status === "error" && overview.data && (
+        <RefreshFailed what="Dashboard" updatedAt={overview.updatedAt} onRetry={overview.refresh} />
+      )}
 
       <div className="dashboard-layout">
         <div className="dashboard-needs">
-          <Section id="dashboard-needs" title="Needs you" scrollable owner>
-            <h3 className="dashboard-owner-heading">Ready to merge</h3>
-            {mergeQueue.data ? (
-              mergeQueue.data.items.length ? (
-                <ul className="dashboard-list">
-                  {mergeQueue.data.items.map((task) => (
-                    <li key={task.id}>
-                      <TaskLink className="dashboard-id" id={task.id} href={taskHref?.(task.id)} />
-                      <TaskReference id={task.id} taskHref={taskHref}><BoardText text={task.title} inline /></TaskReference>
-                    </li>
-                  ))}
-                </ul>
-              ) : <p className="dashboard-muted">No tasks waiting to merge.</p>
-            ) : <QueryNotice status={mergeQueue.status} refresh={mergeQueue.refresh} />}
-            {mergeQueue.data?.next_cursor && <p className="dashboard-muted">Showing {mergeQueue.data.items.length} ready to merge.</p>}
-
-            <h3 className="dashboard-owner-heading dashboard-owner-subgroup">Owner questions</h3>
-            {overview.data ? (
-              pending.length ? (
-                <ul className="dashboard-list">
-                  {pending.map((item) => (
-                    <li key={item.id}>
-                      <span className="dashboard-id">
-                        <TaskLink id={item.thread_id} href={taskHref?.(item.thread_id)} />
-                      </span>
-                      <span><BoardText text={item.question} /></span>
-                    </li>
-                  ))}
-                </ul>
-              ) : <p className="dashboard-muted">No open owner questions.</p>
-            ) : <QueryNotice status={overview.status} refresh={overview.refresh} />}
-            {overview.data?.pending.next_cursor && <p className="dashboard-muted">Showing the latest {pending.length} questions.</p>}
+          <Section id="dashboard-needs" title="Needs you" scrollable owner count={needs && countLabel(needs.count, needs.capped)}>
+            {needs
+              ? <NeedsYouLists needs={needs} taskHref={taskHref} tasksHref={tasksHref} />
+              : <QueryNotice status={lane.status} refresh={lane.refresh} />}
           </Section>
         </div>
 
@@ -168,16 +227,17 @@ export function DashboardTab({ board, taskHref }: DashboardProps = {}): ReactEle
             <Metric label="Reviews waiting" value={counts ? formatCount(reviewsWaiting) : unavailable}
               note={reviewsWaiting.capped ? "Lower bound" : undefined} />
             <PresencePages board={board} pages={presencePageLimit}>
-              {({ agents, status, refresh }) => {
+              {({ agents, status, refresh, refreshFailed, updatedAt }) => {
                 if (status === "error" || status === "loading") {
                   return <Metric label="Agents online" value={<QueryNotice status={status} refresh={refresh} />} />;
                 }
                 const online = agents.filter(({ status }) => status === "active" || status === "waiting").length;
                 return <Metric label="Agents online" value={status === "partial" ? `${online}+` : online}
-                  note={status === "partial" ? `Showing first ${agents.length} agents` : undefined} />;
+                  note={refreshFailed
+                    ? <>{lastUpdated(updatedAt)} <button type="button" className="dashboard-link" onClick={refresh}>Retry</button></>
+                    : status === "partial" ? `Showing first ${agents.length} agents` : undefined} />;
               }}
             </PresencePages>
-            <Metric label="Tokens today" value="—" note="Usage unavailable" />
           </div>
 
           <Section id="dashboard-milestones" title="Recent milestones" scrollable>
@@ -203,7 +263,7 @@ export function DashboardTab({ board, taskHref }: DashboardProps = {}): ReactEle
   );
 }
 
-function Metric({ label, value, note }: { label: string; value: ReactNode; note?: string }): ReactElement {
+function Metric({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }): ReactElement {
   return (
     <Card className="h-full">
       <dl>

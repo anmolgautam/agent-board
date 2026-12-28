@@ -11,6 +11,8 @@ import { AgentsTab } from "./index";
 const { longRoster, notListening, wakeRoster } = vi.hoisted(() => ({
   longRoster: { value: false }, notListening: { value: false }, wakeRoster: { value: false },
 }));
+/** The refresh of a page fails: every page, only the one behind this cursor, or one page read at 14:03 today. */
+const failing = vi.hoisted(() => ({ value: null as null | "all" | "older" | "outage", refresh: vi.fn() }));
 
 vi.mock("../../data", () => ({
   usePresence: ({ before }: { before?: string }) => {
@@ -44,12 +46,12 @@ vi.mock("../../data", () => ({
         status: "success",
         data: {
           items: [
-            { ...agent, name: "new-claude", status: "active", wake: { state: "unavailable", unavailable_reason: "terminal_channel_required" } },
+            { ...agent, name: "new-claude", status: "quiet", wake: { state: "unavailable", unavailable_reason: "terminal_channel_required" } },
             { ...agent, name: "connected-claude", status: "waiting", wake: { state: "verified" } },
             { ...agent, name: "disconnected-claude", status: "quiet", wake: { state: "unavailable", unavailable_reason: "channel_disconnected" } },
-            { ...agent, name: "unsupported", status: "active", wake: { state: "unavailable", unavailable_reason: "unsupported_tool" } },
-            { ...agent, name: "codex-offline", status: "active", wake: { state: "unavailable", unavailable_reason: "codex_unavailable" } },
-            { ...agent, name: "wake-off", status: "active", wake: { state: "off" } },
+            { ...agent, name: "unsupported", status: "quiet", wake: { state: "unavailable", unavailable_reason: "unsupported_tool" } },
+            { ...agent, name: "codex-offline", status: "quiet", wake: { state: "unavailable", unavailable_reason: "codex_unavailable" } },
+            { ...agent, name: "wake-off", status: "quiet", wake: { state: "off" } },
             { ...agent, name: "old-codex", kind: "codex", status: "quiet", wake: { state: "expired" } },
             { ...agent, name: "old-claude", kind: "claude", status: "quiet", wake: { state: "expired" } },
           ],
@@ -57,8 +59,23 @@ vi.mock("../../data", () => ({
         },
       };
     }
+    if (failing.value === "outage") {
+      return {
+        status: "error", updatedAt: new Date().setHours(14, 3, 0, 0), refresh: failing.refresh,
+        data: {
+          items: [
+            { ...agent, name: "listener", status: "waiting" },
+            { ...agent, name: "sleeper", status: "quiet", wake: { state: "verified", expires_at: new Date(new Date().setHours(14, 10, 0, 0)).toISOString() } },
+          ],
+          next_cursor: null,
+        },
+      };
+    }
+    const failed = failing.value === "all" || (failing.value === "older" && before !== undefined);
     return {
-      status: "success",
+      status: failed ? "error" : "success",
+      updatedAt: new Date(2026, 11, 28, 14, before ? 3 : 5).getTime(),
+      refresh: failing.refresh,
       data: before
         ? { items: [{ ...agent, name: "next", kind: "other", tool_name: "Gemini CLI", status: "quiet" }], next_cursor: null }
         : {
@@ -86,6 +103,8 @@ afterEach(() => {
   longRoster.value = false;
   notListening.value = false;
   wakeRoster.value = false;
+  failing.value = null;
+  failing.refresh.mockReset();
 });
 
 it("lists active and inactive agents with identity, last seen and capped unread", () => {
@@ -101,12 +120,12 @@ it("sorts and filters the loaded roster by status and team", async () => {
   render(<AgentsTab />);
   const current = screen.getByRole("region", { name: "Current" });
   await user.selectOptions(screen.getByLabelText("Sort by"), "status");
-  expect(within(current).getAllByRole("listitem")[1]?.textContent).toContain("zane");
+  expect(within(current).getAllByRole("listitem").map((row) => row.querySelector("h3")?.textContent)).toEqual(["zane", "bea", "next"]);
   await user.selectOptions(screen.getByLabelText("Sort by"), "team");
   expect(within(current).getAllByRole("listitem")[0]?.textContent).toContain("zane");
   await user.selectOptions(screen.getByLabelText("Team"), "codex");
   expect(screen.queryByText("zane")).toBeNull();
-  await user.selectOptions(screen.getByLabelText("Status"), "waiting");
+  await user.selectOptions(screen.getByLabelText("Status"), "Listening");
   expect(screen.getByText("No agents match these filters.")).toBeTruthy();
 });
 
@@ -135,7 +154,7 @@ it("lets keyboard users continue beyond the automatic bound", async () => {
 it("offers only statuses present in the loaded roster, including later pages", () => {
   render(<AgentsTab />);
   const options = within(screen.getByRole("combobox", { name: "Status" })).getAllByRole("option");
-  expect(options.map((option) => option.textContent)).toEqual(["All statuses", "Active", "Waiting", "Quiet", "Ended"]);
+  expect(options.map((option) => option.textContent)).toEqual(["All statuses", "Listening", "Busy", "Not reachable"]);
 });
 
 it("shows Grok Build and the supplied or fallback tool name", async () => {
@@ -145,56 +164,59 @@ it("shows Grok Build and the supplied or fallback tool name", async () => {
   expect(screen.getByText(/Gemini CLI/).classList.contains("agent-meta")).toBe(true);
 });
 
-it("shows a not-listening agent with its oldest pending action and never flags one in a wait", async () => {
+it("shows how long work has waited for an agent, and never flags one in a wait", async () => {
   notListening.value = true;
   const user = userEvent.setup();
   render(<AgentsTab />);
   const ola = screen.getByText("ola").closest("li");
-  expect(within(ola as HTMLElement).getByText("Not listening · 12 min")).toBeTruthy();
-  expect(within(ola as HTMLElement).getByText(/Oldest pending action e-41/)).toBeTruthy();
+  expect(within(ola as HTMLElement).getByText(/^Has not picked up/).textContent).toBe("Has not picked up T7 for 12 min");
+  expect(ola?.textContent).not.toContain("e-41");
+  expect(ola?.querySelector(".agent-status")?.getAttribute("data-status")).toBe("stuck");
   expect(within(ola as HTMLElement).getByText("T7")).toBeTruthy();
   const wen = screen.getByText("wen").closest("li") as HTMLElement;
-  expect(within(wen).getByText("Waiting")).toBeTruthy();
-  expect(within(wen).queryByText(/Not listening/)).toBeNull();
+  expect(within(wen).getByText("Listening")).toBeTruthy();
+  expect(within(wen).queryByText(/Has not picked up/)).toBeNull();
   const uma = screen.getByText("uma").closest("li") as HTMLElement;
-  expect(within(uma).getByText(/Unread backlog too large to check; oldest unread e-3/)).toBeTruthy();
-  await user.selectOptions(screen.getByLabelText("Status"), "not listening");
+  expect(within(uma).getByText("Has not read its messages for 15 min")).toBeTruthy();
+  await user.selectOptions(screen.getByLabelText("Status"), "Has work not picked up");
   expect(screen.queryByText("wen")).toBeNull();
   expect(screen.getByText("ola")).toBeTruthy();
 });
 
-it("shows wake verification and approved recovery text without warning for ordinary off", () => {
+it("says in plain words how each agent can be reached, and never the old wake words", () => {
   wakeRoster.value = true;
   render(<AgentsTab />);
-  expect(screen.getByText("Wake verified")).toBeTruthy();
-  expect(screen.getByText("Start this agent in Claude Code in a terminal with the board channel to wake it.")).toBeTruthy();
-  expect(screen.getByText("Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.")).toBeTruthy();
-  expect(screen.getByText("This tool cannot be woken while idle yet.")).toBeTruthy();
-  expect(screen.getByText("Codex wake is off on this machine. See board wake show.")).toBeTruthy();
+  const roster = document.querySelector(".agents-tab")?.textContent ?? "";
+  for (const old of ["No idle wake", "Wake off", "Wake verified", "Wake pending approval", "Channel disconnected"]) expect(roster).not.toContain(old);
+  const status = (name: string) => screen.getByText(name).closest("li")?.querySelector(".agent-status");
+  const reason = (name: string) => within(status(name) as HTMLElement).getByRole("button").textContent;
+  for (const [name, why] of [
+    ["unsupported", "this tool cannot be woken"], ["codex-offline", "Codex wake is off on this machine"],
+    ["wake-off", "wake is off"], ["old-codex", "wake ran out"], ["old-claude", "wake ran out"],
+  ] as const) {
+    expect(status(name)?.textContent).toMatch(/^Not reachable: /);
+    expect(reason(name)).toBe(why);
+  }
   expect(screen.getByText("wake-off").closest("li")?.querySelector(".agent-alert")).toBeNull();
 });
 
-it("says when a wake has expired, how to renew it, and never calls it verified", () => {
+it("says how to renew a wake that ran out; the step differs by tool", () => {
   wakeRoster.value = true;
   render(<AgentsTab />);
   const row = (name: string) => within(screen.getByText(name).closest("li") as HTMLElement);
-  for (const name of ["old-codex", "old-claude"]) {
-    expect(row(name).getByRole("button", { name: "Wake expired" })).toBeTruthy();
-    expect(row(name).queryByText("Wake verified")).toBeNull();
-  }
   expect(row("old-codex").getByRole("tooltip").textContent).toBe("Ask this agent to turn wake on again, and approve it if asked.");
   expect(row("old-claude").getByRole("tooltip").textContent)
-    .toBe("Run board wake channel-setup again for this agent, then relaunch, enable and approve.");
+    .toBe("Run board wake channel-setup again for this agent, then relaunch, turn wake on again and approve it.");
 });
 
 const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "agents.css"), "utf8");
 
-it("shows a short muted wake label with the full reason in a tooltip, not an orange line", () => {
+it("shows the short reason on the status line with the next step in a tooltip, not an orange line", () => {
   wakeRoster.value = true;
   render(<AgentsTab />);
   const row = screen.getByText("new-claude").closest("li") as HTMLElement;
   expect(row.querySelector(".agent-alert")).toBeNull();
-  const hint = within(row).getByRole("button", { name: /No idle wake/ });
+  const hint = within(row).getByRole("button", { name: /wake is not set up|this tool cannot be woken/ });
   expect(row.querySelector(".agent-status")?.contains(hint)).toBe(true);
   const tip = document.getElementById(hint.getAttribute("aria-describedby") ?? "");
   expect(tip?.getAttribute("role")).toBe("tooltip");
@@ -221,7 +243,7 @@ it("Escape dismisses the tooltip and keeps focus on the trigger", async () => {
   wakeRoster.value = true;
   const user = userEvent.setup();
   render(<AgentsTab />);
-  const hint = screen.getAllByRole("button", { name: /No idle wake/ })[0] as HTMLElement;
+  const hint = screen.getAllByRole("button", { name: /wake is not set up|this tool cannot be woken/ })[0] as HTMLElement;
   const wrap = hint.closest(".agent-wake") as HTMLElement;
   act(() => { hint.focus(); });
   expect(wrap.hasAttribute("data-dismissed")).toBe(false);
@@ -237,7 +259,7 @@ it("Escape dismisses a tooltip that is only hovered", async () => {
   wakeRoster.value = true;
   const user = userEvent.setup();
   render(<AgentsTab />);
-  const hint = screen.getAllByRole("button", { name: /No idle wake/ })[0] as HTMLElement;
+  const hint = screen.getAllByRole("button", { name: /wake is not set up|this tool cannot be woken/ })[0] as HTMLElement;
   const wrap = hint.closest(".agent-wake") as HTMLElement;
   await user.hover(hint);
   await user.keyboard("{Escape}");
@@ -251,7 +273,7 @@ it("Escape still closes the tooltip after hover plus focus, in either order", as
   wakeRoster.value = true;
   const user = userEvent.setup();
   render(<AgentsTab />);
-  const hint = screen.getAllByRole("button", { name: /No idle wake/ })[0] as HTMLElement;
+  const hint = screen.getAllByRole("button", { name: /wake is not set up|this tool cannot be woken/ })[0] as HTMLElement;
   const wrap = hint.closest(".agent-wake") as HTMLElement;
   await user.hover(hint);
   act(() => { hint.focus(); });
@@ -269,12 +291,12 @@ it("Escape still closes the tooltip after hover plus focus, in either order", as
   expect(wrap.hasAttribute("data-dismissed")).toBe(true);
 });
 
-it("keeps the oldest pending action inline and clickable", () => {
+it("keeps the task that waits inline and clickable", () => {
   notListening.value = true;
   render(<AgentsTab taskHref={(id) => `/tasks/${id}`} />);
   const ola = screen.getByText("ola").closest("li") as HTMLElement;
   expect(within(ola).getByRole("link", { name: "Open task T7" }).getAttribute("href")).toBe("/tasks/T7");
-  expect(within(ola).getByText(/Oldest pending action e-41/).classList.contains("agent-alert")).toBe(true);
+  expect(within(ola).getByText(/^Has not picked up/).classList.contains("agent-alert")).toBe(true);
 });
 
 it("hides the page heading visually but keeps it as the focus target", () => {
@@ -294,7 +316,7 @@ it("insets the filter chevron: native select, own arrow, room on the right", () 
   expect(css).toMatch(/\.agents-controls select:focus-visible/);
 });
 
-it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred only by the shared data frame", () => {
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, moved only by the shared page edge", () => {
   const base = /\.agents-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(base).toMatch(/padding-inline:\s*48px/);
   expect(base).not.toMatch(/margin-inline:\s*auto/);
@@ -304,15 +326,46 @@ it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred o
   expect(css).toMatch(/@media \(max-width: 1023px\)\s*\{\s*\.agents-tab\s*\{[^}]*padding-inline:\s*16px/);
 });
 
-it("shows no per-row claims or reviews list and leaves no empty column", () => {
-  render(<AgentsTab />);
+it("says in one line what an agent is doing, with a link to the task, and leaves no empty column", () => {
+  render(<AgentsTab taskHref={(id) => `/tasks/${id}`} />);
+  const doing = (name: string) => screen.getByText(name).closest("li")?.querySelector(".agent-doing") as HTMLElement;
+  expect(doing("bea").textContent).toBe("Building T9 +1 more");
+  expect(within(doing("bea")).getByRole("link", { name: "Open task T9" }).getAttribute("href")).toBe("/tasks/T9");
+  expect(doing("zane").textContent).toBe("Idle");
   expect(screen.queryByText(/Release layout/)).toBeNull();
-  expect(screen.queryByText(/Claim\s/)).toBeNull();
-  expect(screen.queryByText("No open claims or reviews")).toBeNull();
-  expect(document.querySelector(".agent-work")).toBeNull();
-  expect(css).not.toMatch(/agent-work/);
   const wide = /@container agents \(min-width: 47rem\)\s*\{[^}]*grid-template-columns:\s*([^;]*);/s.exec(css)?.[1] ?? "";
   expect(wide.trim().split(/\)\s+/).length).toBe(3);
+});
+
+it("keeps every row when a refresh fails, says how old the oldest is, and Retry asks again", async () => {
+  failing.value = "all";
+  render(<AgentsTab />);
+  expect(screen.getAllByRole("listitem")).toHaveLength(4);
+  const line = screen.getByText(/Agents could not refresh\./);
+  expect(line.textContent).toMatch(/Last updated (28 Dec, )?14:03\./);
+  expect(screen.getByText(/All boards/).textContent).toContain("4 agents");
+  await userEvent.click(within(line).getByRole("button", { name: "Retry" }));
+  expect(failing.refresh).toHaveBeenCalledTimes(2);
+});
+
+it("speaks of the past while the rows are old, and drops a wake that ends meanwhile", () => {
+  vi.useFakeTimers({ now: new Date().setHours(14, 5, 0, 0) });
+  failing.value = "outage";
+  render(<AgentsTab />);
+  const row = (name: string) => screen.getByText(name).closest("li")?.querySelector(".agent-status")?.textContent;
+  expect(row("listener")).toBe("Listening at 14:03");
+  expect(row("sleeper")).toBe("Could start when asked at 14:03");
+  act(() => { vi.advanceTimersByTime(5 * 60_000 + 1000); });
+  expect(row("sleeper")).toMatch(/^Not reachable: wake ran out/);
+  expect(row("listener")).toBe("Listening at 14:03");
+  vi.useRealTimers();
+});
+
+it("keeps the rows of a later page whose refresh fails", () => {
+  failing.value = "older";
+  render(<AgentsTab />);
+  expect(screen.getByText("next")).toBeTruthy();
+  expect(screen.getByText(/Agents could not refresh\./)).toBeTruthy();
 });
 
 it("narrow rows anchor the wake tooltip to the full-width status line, at its start edge", () => {
@@ -344,10 +397,4 @@ it("keeps names as plain text when no agent link builder is wired", () => {
   render(<AgentsTab />);
   expect(screen.queryByRole("link", { name: "zane" })).toBeNull();
   expect(screen.getByText("zane")).toBeTruthy();
-});
-
-it("sizes the roster avatar initials with the shared feed avatar token and normal tracking", () => {
-  const rule = /\.agent-identity \.av\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toMatch(/var\(--feed-avatar-font-size\)/);
-  expect(rule).toMatch(/letter-spacing:\s*normal/);
 });

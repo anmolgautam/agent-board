@@ -39,7 +39,22 @@ describe("palette actions", () => {
       question: "**Ship the fold** with [the checklist](https://example.invalid/checklist)?\n\nUse `v2` &amp; review *today*.",
     };
     const command = makeCommands({ items: [], pending: [item] })[0];
-    expect(command).toMatchObject({ label: "Ship the fold with the checklist? Use v2 & review today.", pending: item });
+    expect(command).toMatchObject({ label: "Ship the fold with the checklist? Use v2 & review *today*.", pending: item });
+  });
+
+  it("keeps questions between agents out of Needs you, but still lets the owner answer one", () => {
+    const question: PendingItem = { ...pending, id: "Q-2", kind: "question.ask", question: "Which port?" };
+    const groups = commandGroups(makeCommands({ items: [], pending: [question, pending] }), "");
+    expect(groups.map(({ label, items }) => [label, items.map(({ label }) => label)])).toEqual([
+      ["Needs you", ["Ship the release?"]], ["Questions between agents", ["Which port?"]],
+    ]);
+  });
+
+  it("finds a task by the title it had before the heading marks and Brief: were left out", () => {
+    const items = [{ id: "T7", title: "Keep long names readable", kind: "task" as const }];
+    const find = (query: string) => commandGroups(makeCommands({ items, pending: [] }), query).flatMap((group) => group.items.map(({ key }) => key));
+    for (const query of ["# Brief: Keep long", "brief: keep", "#Keep", "Keep long names"]) expect(find(query), query).toEqual(["jump:task:T7"]);
+    expect(find("brief: something else")).toEqual([]);
   });
 
   it("copies the recorded merge SHA on completed tasks before considering the review head", () => {

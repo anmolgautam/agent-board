@@ -6,6 +6,7 @@ import pytest
 
 from conftest import BUILDER, COORDINATOR, REVIEWER
 from helpers_server import BoardHTTP, http_board
+from waits import MUST_HAPPEN
 
 
 def _backlog(http: BoardHTTP, task: str, count: int) -> list[str]:
@@ -74,7 +75,7 @@ def test_inbox_beside_a_live_listen_neither_replaces_nor_acks(http_board: BoardH
     for _ in range(3):
         assert http_board.ok("GET", "/inbox", as_agent=REVIEWER) == {"entries": [], "next_after": None}
     posted = _backlog(http_board, task, 1)
-    delivered = listening.get(timeout=6)
+    delivered = listening.get(timeout=MUST_HAPPEN)
     assert not isinstance(delivered, Exception), delivered
     assert "replaced" not in delivered
     assert [entry["id"] for entry in delivered["entries"]] == posted
@@ -87,4 +88,4 @@ def test_raw_wait_by_contrast_displaces_a_live_listen(http_board: BoardHTTP) -> 
     listening = http_board.background_wait(REVIEWER, timeout=5)
     sleep(0.3)
     http_board.ok("GET", "/wait?timeout=1", as_agent=REVIEWER)
-    assert listening.get(timeout=6) == {"replaced": True}
+    assert listening.get(timeout=MUST_HAPPEN) == {"replaced": True}

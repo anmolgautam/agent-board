@@ -77,7 +77,7 @@ interface ActivityTaskContext {
 }
 
 export interface EventPage {
-  items: Array<(TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | SystemEvent) & ActivityTaskContext>;
+  items: Array<(TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["NudgeEvent"] | components["schemas"]["ClaimEndEvent"] | components["schemas"]["TaskMoveEvent"] | components["schemas"]["DocReviewRequestEvent"] | SystemEvent) & ActivityTaskContext>;
   next_cursor: string | null;
 }
 
@@ -163,6 +163,8 @@ export interface PresenceItem {
   team: string | null;
   unread: PresenceCount;
   wake?: PresenceWake | null;
+  /** The visible agent that started this helper. */
+  helper_of?: string | null;
 }
 
 export interface PresenceReview {
@@ -230,7 +232,7 @@ export interface SystemEvent {
   id: string;
   payload: PublicPayload;
   task_id: string | null;
-  type: "claim" | "claim.lost" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "pickup.nudge" | "state.stale" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown";
+  type: "claim" | "claim.reclaimed" | "coordinator.replaced" | "lead.replaced" | "pickup" | "takeover" | "task.parked" | "task.promoted" | "team.replaced" | "unknown" | "claim.released" | "task.own" | "doc.create" | "doc.update" | "doc.restore" | "doc.comment" | "doc.resolve" | "doc.review.verdict";
 }
 
 export interface TaskAssignEvent {
@@ -309,6 +311,13 @@ export interface TaskSummary {
   owner_next?: boolean;
   /** At most one entry for the builder and one for the reviewer; empty when nothing is live. */
   activity?: LiveActivity[];
+  /** The one commit to show for the task. Only the task list serves it, and only for a task that has one. */
+  commit?: TaskCommit | null;
+}
+
+export interface TaskCommit {
+  sha: string;
+  kind: "under_review" | "reviewed" | "merged";
 }
 
 export interface TextEvent {
@@ -364,8 +373,33 @@ export type TaskCatalogGroup = TaskGroup | "open" | "closed" | "open_discussions
 
 export type LaneKey = Exclude<TaskGroup, "backlog" | "done" | "cancelled"> | "merged_today";
 
+/** Everything that waits for the owner, built once by the server. `items` is bounded; the counts are exact unless `capped`. */
+export interface NeedsYou {
+  count: number;
+  /** The board stopped counting: `count` is a lower bound. */
+  capped: boolean;
+  decisions: { count: number; items: OwnerDecision[] };
+  merges: { count: number; items: TaskSummary[] };
+  wake_requests: { count: number; items: WakeRequest[] };
+}
+
+export interface OwnerDecision {
+  asked_at: string;
+  decision_id: string;
+  question: string;
+  task: TaskSummary;
+}
+
+export interface WakeRequest {
+  agent: string;
+  asked_at: string;
+  /** What the owner runs on their computer to approve it. */
+  command: string;
+}
+
 export interface LaneView {
   groups: Array<{ key: LaneKey; count: number; preview: TaskSummary[] }>;
+  needs_you: NeedsYou;
 }
 
 export interface LaneQuery {

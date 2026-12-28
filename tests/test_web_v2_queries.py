@@ -16,6 +16,7 @@ from agent_board.web_api.boards import _pending_page
 from agent_board.web_api.errors import ApiError
 from agent_board.web_api.reader import ReadPool
 from agent_board.web_api.tasks import read_tasks
+from waits import MUST_HAPPEN
 
 
 @pytest.fixture
@@ -111,13 +112,13 @@ def test_queue_limit_and_timeout(pool, monkeypatch):
 
     def blocked(i):
         events[i].set()
-        assert release.wait(2)
+        assert release.wait(MUST_HAPPEN)
 
     async def exercise():
         active = [asyncio.create_task(pool.run(lambda db, i=i: blocked(i))) for i in range(4)]
         try:
             for event in events:
-                assert await asyncio.to_thread(event.wait, 1)
+                assert await asyncio.to_thread(event.wait, MUST_HAPPEN)
             queued = [asyncio.create_task(pool.run(lambda db: ran.append(1))) for _ in range(8)]
             await asyncio.sleep(0)
             with pytest.raises(ApiError) as busy:
@@ -149,7 +150,7 @@ def test_deadline_interrupts_sql(pool, monkeypatch):
     with pytest.raises(ApiError) as busy:
         asyncio.run(pool.run(read))
     assert busy.value.code == "busy"
-    assert interrupted.wait(1)
+    assert interrupted.wait(MUST_HAPPEN)
 
 
 def test_cancelled_job_retains_its_connection_through_cleanup(pool):
@@ -157,14 +158,14 @@ def test_cancelled_job_retains_its_connection_through_cleanup(pool):
 
     def read(db):
         entered.set()
-        assert release.wait(2)
+        assert release.wait(MUST_HAPPEN)
         assert db.in_transaction
         done.set()
 
     async def exercise():
         job = asyncio.create_task(pool.run(read))
         try:
-            assert await asyncio.to_thread(entered.wait, 1)
+            assert await asyncio.to_thread(entered.wait, MUST_HAPPEN)
             job.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await job
@@ -331,16 +332,29 @@ def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_b
     assert groups["stuck"].count == 40 and len(groups["stuck"].preview) == 3
     # The catalog read, the lane read, and the two batched live-activity reads for the lane's preview rows,
     # plus one holder-history lookup per held slot ticket on the page (none on this board).
+    # The needs-you list adds two: the questions of its shown tasks and the open wake requests.
+    # The catalog page adds one: the commit of each of its rows.
     held = 0
-    assert len(statements) == 5 + held
+    assert len(statements) == 8 + held
+    commits, = [sql for sql in statements if "FROM json_each" in sql and "verdicts" in sql]
+    questions, = [sql for sql in statements if "INDEXED BY decisions_open ON" in sql]
+    requests, = [sql for sql in statements if "FROM wake_targets AS w" in sql]
     live = [sql for sql in statements if "slot_tickets" in sql or "FROM tasks t LEFT JOIN claims" in sql]
     assert len(live) == 2
     plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))]
-             for sql in statements if sql not in live]
+             for sql in statements if sql not in (*live, questions, requests, commits)]
     for plan in plans:
         assert any("tasks_by_channel" in step for step in plan)
         assert any("events_by_thread" in step for step in plan)
         assert any("decisions_open" in step for step in plan)
+    question_plan, request_plan = ([row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql)] for sql in (questions, requests))
+    assert [step for step in question_plan if step.startswith("SCAN")] == ["SCAN page VIRTUAL TABLE INDEX 1:"], question_plan
+    assert any("SEARCH d USING INDEX decisions_open" in step for step in question_plan), question_plan
+    commit_plan = [row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + commits)]
+    assert [step for step in commit_plan if step.startswith("SCAN")] == ["SCAN wanted VIRTUAL TABLE INDEX 1:"], commit_plan
+    assert any("SEARCH e USING" in step and "events_by_thread" in step for step in commit_plan), commit_plan
+    # A wake target is one row per agent, so its scan grows with the agents, never with tasks or events.
+    assert [step for step in request_plan if step.startswith("SCAN")] == ["SCAN w"], request_plan
     live_plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))] for sql in live]
     for plan in live_plans:
         # Bounded by the page's ids or agent names: every table is reached by a search, never a scan.

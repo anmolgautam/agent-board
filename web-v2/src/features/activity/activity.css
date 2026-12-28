@@ -1,7 +1,6 @@
 /* Activity, built to the approved mock's #activity state. Colours, radii and sizes come from tokens only. */
 .act {
   max-width: var(--feed-list-width);
-  margin-inline: auto;
   padding: 32px 48px 120px;
   color: var(--t1);
   font-size: var(--fs-13);
@@ -19,13 +18,19 @@
 a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
 .a-id { color: var(--t3); }
 .a-more {
-  grid-row: 1; grid-column: -2 / -1; justify-self: end; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px;
-  border: 0; border-radius: var(--radius-row); background: none; color: var(--t3);
+  grid-row: 1; grid-column: -2 / -1; justify-self: end; margin-inline-end: -12px; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px;
+  border: 0; border-radius: var(--radius-row); background: none; color: var(--t3); white-space: nowrap;
   font: inherit; font-size: var(--fs-12); cursor: pointer;
 }
 .a-more:hover { background: var(--s3); color: var(--t2); }
 .a-chev { width: 14px; height: 14px; transition: transform 0.15s; }
 .a-more[aria-expanded="true"] .a-chev { transform: rotate(180deg); }
+
+/* A number or a time stands on the line of the words beside it. Every line is 24 px high, like the marks. */
+.a-title, .a-id { align-self: baseline; }
+.a-title { line-height: 24px; }
+.act :is(.a-id, .a-age, .a-sha) { line-height: 1; }
+.a-line, .a-age { align-self: baseline; }
 
 /* Marks: colour carries meaning only. */
 .a-owner .a-lead { color: var(--owner); }
@@ -35,10 +40,10 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 
 /* Events */
 .a-evs { margin: 0; padding: 0; list-style: none; }
-.a-ev { display: grid; grid-template-columns: var(--feed-avatar-size) minmax(0, 1fr) auto; column-gap: 10px; align-items: center; margin: 8px 0 0 26px; }
+.a-ev { display: grid; grid-template-columns: var(--feed-avatar-width) minmax(0, 1fr) auto; column-gap: 10px; align-items: start; margin: 8px 0 0 26px; }
 .a-av-sys { color: var(--t3); }
 .a-av-sys .a-ico { width: 12px; height: 12px; }
-.a-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t2); }
+.a-line { min-width: 0; padding-block: calc((24px - 1.45em) / 2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t2); }
 .a-line b { color: var(--t1); font-weight: 600; }
 .a-sha { color: var(--t2); }
 .a-age { color: var(--t3); text-align: right; white-space: nowrap; }
@@ -56,21 +61,22 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 .a-link { border: 0; padding: 0; background: none; font: inherit; color: var(--t2); cursor: pointer; text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
 .a-link:hover { color: var(--t1); }
 .a-sentinel { height: 1px; }
-.a-show { display: block; margin: 10px 0 0 60px; font-size: var(--fs-12); }
+.a-show { display: block; margin: 10px 0 0 72px; font-size: var(--fs-12); }
 .a-stale { margin: 0 0 16px; font-size: var(--fs-12); color: var(--t2); }
 .a-empty { margin: 0; padding: 12px 0; color: var(--t3); }
 
 /* Loading: quiet bars, no spinner. */
 .a-skel { border-radius: var(--radius-row); background: var(--s3); }
 .a-skel-title { width: 46%; height: 12px; margin-left: 26px; }
-.a-skel-line { width: 64%; height: 12px; margin: 12px 0 0 60px; }
+.a-skel-line { width: 64%; height: 12px; margin: 12px 0 0 72px; }
 
 @media (max-width: 1023px) {
-  .act { margin-inline: 0; padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
+  .act { padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
   .a-head { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .a-head .a-id { display: none; }
   .a-ev { margin-left: 0; }
-  .a-show { margin-left: 34px; }
+  .a-line { white-space: normal; }
+  .a-show { margin-left: 46px; }
   .a-skel-title, .a-skel-line { margin-left: 0; }
 }
 

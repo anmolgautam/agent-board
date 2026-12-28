@@ -100,7 +100,7 @@ it("puts a pill beside each person in the task rail who has an activity", () => 
     activity: [running, { ...running, agent: "claude-reviewer", phrase: "reviewing 4e1c2a9", source: "review" }],
   } as unknown as TaskDetail;
   render(<Properties taskId="T9" detail={detail} files={[]} />);
-  const people = screen.getByRole("region", { name: "People" });
+  const people = screen.getByRole("region", { name: "Agents" });
   const after = (name: string) => screen.getByRole("group", { name }).nextElementSibling;
   const builder = after("Builder: codex-builder")?.querySelector(".live-pill");
   expect(builder?.getAttribute("aria-label")).toBe("codex-builder: running the suite, 2 minutes");

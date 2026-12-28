@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const css = ["task.css", "story-glyph.css", "review-trail.css"].map((name) => readFileSync(new URL(name, import.meta.url), "utf8")).join("\n");
 
@@ -78,9 +78,10 @@ it("keeps message bodies indented under the author on phones, as the mock does",
 });
 
 it("on phones the brief's Show full brief control sits under the author, as in the mock, while its text stays indented", () => {
-  const indent = /(?:^|;)\s*padding-left:\s*(\d+)px/.exec(rules(css).find(([selector]) => selector === ".task-body")?.[1] ?? "")?.[1];
+  const body = rules(css).find(([selector]) => selector === ".task-body")?.[1] ?? "";
   const toggle = rules(css).find(([selector]) => selector === ".task-brief > .task-unfold")?.[1] ?? "";
-  expect(/margin-left:\s*(-\d+)px/.exec(toggle)?.[1]).toBe(`-${indent}`);
+  expect(body).toMatch(/padding-left:\s*var\(--mark-indent\)/);
+  expect(toggle).toMatch(/margin-left:\s*calc\(-1 \* var\(--mark-indent\)\)/);
 });
 
 it("lifts the decision card, the page's one card, with the shared card shadow", () => {
@@ -107,4 +108,23 @@ it("defines the mock's card shadow token for both themes", () => {
     "0 1px 0 rgb(40 36 28 / .04), 0 12px 32px -16px rgb(40 36 28 / .22)",
     "inset 0 1px 0 rgb(255 255 255 / .05), 0 16px 40px -20px rgb(0 0 0 / .7)",
   ]);
+});
+
+describe("the column beside the thread", () => {
+  const rule = (selector: string) => new RegExp(`\\n${selector.replace(/[.>]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  const column = rule(".task-rail, .task-rail-stack");
+
+  it("stops where it rests: under the top bar and the page's own space", () => {
+    expect(rule(".task-page")).toMatch(/padding:\s*var\(--task-top\) 48px var\(--task-end\)/);
+    expect(column).toMatch(/top:\s*calc\(var\(--head-h, 0px\) \+ var\(--task-top\)\)/);
+    expect(css.match(/position:\s*sticky/g)).toHaveLength(1);
+  });
+
+  it("scrolls by itself when it is taller than the window, down to its last entry", () => {
+    expect(column).toMatch(/max-height:\s*calc\(100dvh - var\(--head-h, 0px\) - var\(--task-top\) - var\(--task-rail-gap\)\)/);
+    expect(column).toMatch(/overflow:\s*hidden auto/);
+    // The page's empty foot would push a tall column up at the very end.
+    expect(column).toMatch(/margin-block-end:\s*calc\(var\(--task-rail-gap\) - var\(--task-end\) - 1px\)/);
+    expect(rule(".task-rail-stack > .task-rail")).toMatch(/position:\s*static[^}]*max-height:\s*none[^}]*overflow:\s*visible/);
+  });
 });

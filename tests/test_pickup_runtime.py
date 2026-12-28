@@ -13,6 +13,7 @@ from agent_board.store import Store
 from agent_board.store_pickup_due import DueBatch
 from agent_board.store_wake import Deadlines, Reservation, TargetBinding
 from agent_board.wake_codex import WakeResult, run_wake
+from waits import MUST_HAPPEN
 
 _THREAD_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
@@ -53,7 +54,7 @@ def test_start_checks_version_once_and_runs_nudges_without_unsupported_wakes(run
     member = _approved(runtime_store)
     try:
         assert runtime.start()
-        assert observed.wait(5)
+        assert observed.wait(MUST_HAPPEN)
         assert not runtime.start()
         assert runtime.wake_available is (status == "supported")
         if status != "supported":
@@ -118,7 +119,7 @@ def test_runtime_passes_opaque_committed_job_to_injected_runner(
     )
     try:
         assert runtime.start()
-        assert settled.wait(5)
+        assert settled.wait(MUST_HAPPEN)
     finally:
         assert runtime.stop()
     assert calls == ["commit", "notify", "begin", "runner", ("dispatching", outcome)]
@@ -155,7 +156,7 @@ def test_runtime_recovers_before_first_due_transaction(runtime_store, monkeypatc
     )
     try:
         assert runtime.start()
-        assert observed.wait(5)
+        assert observed.wait(MUST_HAPPEN)
     finally:
         assert runtime.stop()
     assert first_due == ["cancelled", "ambiguous"]
@@ -276,7 +277,7 @@ def test_runtime_drives_approved_handshake_without_running_a_real_process(runtim
             reservation = store_wake_delivery.prepare_handshake(runtime_store._db, member.name, now)
         assert reservation is not None
         assert runtime.enqueue_handshake(reservation)
-        assert finished.wait(5)
+        assert finished.wait(MUST_HAPPEN)
     finally:
         assert runtime.stop()
     assert len(calls) == 1
@@ -403,14 +404,14 @@ def test_concurrent_stop_reports_resources_still_in_use_while_cancelling(runtime
     def cancel_and_stop():
         if not entered.is_set():
             entered.set()
-            assert release.wait(5)
+            assert release.wait(MUST_HAPPEN)
         return True
 
     runtime = PickupRuntime(runtime_store, Paths(), lambda: None)
     monkeypatch.setattr(runtime._worker, "stop", cancel_and_stop)
     with ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(runtime.stop)
-        assert entered.wait(5)
+        assert entered.wait(MUST_HAPPEN)
         try:
             assert not runtime.stop()
         finally:

@@ -15,6 +15,7 @@ from agent_board.store import Store
 from agent_board.store_repo import head
 from conftest import BUILDER, COORDINATOR, OWNER, REPLACEMENT, REVIEWER
 from helpers_server import CHANNEL, http_board  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 def test_non_loopback_bind_requires_explicit_test_flag(tmp_path):
@@ -139,7 +140,7 @@ def test_connection_cap_returns_503_and_reuses_released_slots(request, monkeypat
         active = [sockets.enter_context(socket.create_connection(("127.0.0.1", port), timeout=2))
                   for _ in range(2)]
         for _ in active:
-            started.get(timeout=2)
+            started.get(timeout=MUST_HAPPEN)
         # Overload is answered at accept time. Sending a request here can race
         # the listener closing the socket before it reads any client bytes.
         with socket.socket(socket.AF_UNIX) as refused:
@@ -150,7 +151,7 @@ def test_connection_cap_returns_503_and_reuses_released_slots(request, monkeypat
                 assert (reply.status, json.load(reply)) == (503, {"error": "too_many_connections"})
         assert started.empty()
         active[0].shutdown(socket.SHUT_WR)
-        assert finished.wait(2)
+        assert finished.wait(MUST_HAPPEN)
         assert board.ok("GET", "/whoami", as_agent=BUILDER)["name"] == BUILDER
 
 
@@ -200,7 +201,7 @@ def test_request_handlers_run_as_daemon_threads(http_board, monkeypatch):
 
     monkeypatch.setattr(Store, "authenticate", lookup)
     assert http_board.ok("GET", "/whoami", as_agent=BUILDER)["name"] == BUILDER
-    assert threads.get(timeout=2) is True
+    assert threads.get(timeout=MUST_HAPPEN) is True
 
 
 def test_invalid_request_has_only_stable_error_code(http_board, capsys):

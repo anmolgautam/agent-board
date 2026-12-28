@@ -20,6 +20,7 @@ from agent_board.errors import InvalidInput
 from agent_board.mcp_tools import call_tool
 from agent_board.paths import Paths
 from agent_board.store_identity import Session
+from waits import MUST_HAPPEN
 
 
 def test_mcp_ignores_ambient_selector_and_bypasses_cli_dispatch(monkeypatch):
@@ -212,7 +213,7 @@ raise SystemExit(cli.main())
 def _ready_line(stream):
     with selectors.DefaultSelector() as selector:
         selector.register(stream, selectors.EVENT_READ)
-        assert selector.select(timeout=5), "timed out waiting for test process"
+        assert selector.select(timeout=MUST_HAPPEN), "timed out waiting for test process"
     return stream.readline()
 
 

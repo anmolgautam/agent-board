@@ -22,6 +22,7 @@ from helpers_server import http_board  # noqa: F401
 from test_cli import BOARD
 from test_join_cli import join
 from test_pickup_runtime import _THREAD_ID, _approved, runtime_store  # noqa: F401
+from waits import MUST_HAPPEN
 
 _NONCE = "w-0123456789abcdef"
 _OTHER_THREAD = "99999999-2222-3333-4444-5555555589ab"
@@ -72,7 +73,7 @@ def test_only_the_approved_thread_receives_the_live_selector(runtime_store):  # 
         assert runtime.start()
         with runtime_store._write() as now:
             reservation = store_wake_delivery.prepare_handshake(runtime_store._db, member.name, now)
-        assert runtime.enqueue_handshake(reservation) and finished.wait(5)
+        assert runtime.enqueue_handshake(reservation) and finished.wait(MUST_HAPPEN)
     finally:
         assert runtime.stop()
     job, = jobs

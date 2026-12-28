@@ -233,12 +233,40 @@ describe("rows", () => {
     const merged = rowLinks()[7]!;
     expect(within(merged).getByText("T250")).toBeTruthy();
     expect(within(merged).getByText("Keyboard shortcuts in the search palette")).toBeTruthy();
-    expect(within(merged).getByText("Merged")).toBeTruthy();
+    expect(merged.querySelector(".at-word")?.textContent).toBe("Merged");
     expect(within(merged).getByText("9b31e06")).toBeTruthy();
+    expect(within(merged).getByText("Merged: commit 9b31e06c2f")).toBeTruthy();
     expect(within(merged).getByText("52m")).toBeTruthy();
     expect(within(merged).getByText("GB")).toBeTruthy();
-    expect(within(merged).getByText("CC")).toBeTruthy();
+    expect(within(merged).getByText("XC")).toBeTruthy();
     expect(within(merged).getByText("with grok-builder and codex-coordinator")).toBeTruthy();
+  });
+
+  it("gives the full names behind the marks on hover and on the row's focus, and Escape closes them", () => {
+    setup({ rows: [{ ...MOCK_ROWS[0]!, builder: "claude-builder-31", reviewer: "codex-coordinator" }] });
+    const row = rowLinks()[0]!;
+    expect(row.querySelector(".name-tip")?.textContent).toBe("claude-builder-31, codex-coordinator");
+    expect(row.querySelector(".name-tip")?.getAttribute("aria-hidden")).toBe("true");
+    expect(within(row).getByText("with claude-builder-31 and codex-coordinator")).toBeTruthy();
+    act(() => row.focus());
+    const wrap = row.closest("[data-tip]");
+    expect(wrap?.hasAttribute("data-dismissed")).toBe(false);
+    fireEvent.keyDown(row, { key: "Escape" });
+    expect(wrap?.hasAttribute("data-dismissed")).toBe(true);
+  });
+
+  it("says which commit an open task shows, and shows none for a task without one", () => {
+    const commit = { sha: "410715bcafe0", kind: "under_review" } as const;
+    setup({ rows: [{ ...MOCK_ROWS[0]!, commit }, { ...MOCK_ROWS[1]!, commit: null }] });
+    const [open, none] = rowLinks();
+    expect(within(open!).getByText("410715b")).toBeTruthy();
+    expect(within(open!).getByText("Under review: commit 410715bcafe0")).toBeTruthy();
+    expect(none!.querySelector(".at-commit")?.textContent).toBe("");
+  });
+
+  it("calls the builder and the reviewer agents, not people", () => {
+    const { container } = setup();
+    expect([...container.querySelectorAll(".at-head > span")].map((cell) => cell.textContent)).toEqual(["", "Task", "State", "Agents", "Commit"]);
   });
 
   it("gives the age its full time", () => {
@@ -358,11 +386,11 @@ describe("states", () => {
   });
 
   it("keeps the rows when a refresh fails, says so in the footer, and Retry asks again", () => {
-    const { onRetry } = setup({ refreshFailed: true });
+    const { onRetry } = setup({ refreshFailed: true, updatedAt: new Date().setHours(9, 5) });
     expect(rowLinks()).toHaveLength(14);
     const status = screen.getByRole("status");
     expect(status.textContent).toContain("14 of 16");
-    expect(status.textContent).toContain("Could not refresh.");
+    expect(status.textContent).toContain("Could not refresh. Last updated 09:05.");
     fireEvent.click(within(status).getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });

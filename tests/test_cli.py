@@ -15,6 +15,7 @@ from agent_board.errors import Busy
 from agent_board.store import Store
 from helpers_server import CHANNEL, http_board
 from conftest import BUILDER, COORDINATOR, OWNER, REPLACEMENT, REVIEWER, add_worktree
+from waits import MUST_HAPPEN
 
 
 BOARD = Path(sys.executable).with_name("board")
@@ -391,14 +392,14 @@ def test_cli_does_not_poll_again_after_replaced(cli, http_board, monkeypatch, re
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     ) as first:
         try:
-            assert checks.get(timeout=1) == BUILDER
+            assert checks.get(timeout=MUST_HAPPEN) == BUILDER
             replacement = cli.call(BUILDER, "wait", "--for-me", "--timeout", "1s", *replacement_filter)
             assert replacement.returncode == 1 and replacement.stdout.strip() == "timeout"
             result = subprocess.CompletedProcess(first.args, first.wait(timeout=3), *first.communicate())
             cli.check_output(result)
             assert result.returncode == 1 and result.stdout.strip() == "replaced"
             for _ in range(2):  # The replacement checks when it starts and when its time ends.
-                assert checks.get(timeout=1) == BUILDER
+                assert checks.get(timeout=MUST_HAPPEN) == BUILDER
             assert checks.empty()
         finally:
             if first.poll() is None:

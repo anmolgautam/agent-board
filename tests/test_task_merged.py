@@ -16,6 +16,7 @@ from agent_board.store import Store
 from agent_board.store_repo import Repository
 from conftest import BUILDER, COORDINATOR, REVIEWER, add_worktree, init_committed_git
 from helpers_server import CHANNEL, http_board
+from waits import MUST_HAPPEN
 
 
 OWNED = "context/clear.py"
@@ -250,7 +251,7 @@ def test_task_merged_cli_uses_bound_repo(http_board, monkeypatch, capsys, tmp_pa
 
 def _competing_merge(path, task, sha, barrier, results):
     with closing(Store(path, clock=FakeClock(100))) as store:
-        barrier.wait(timeout=15)
+        barrier.wait(timeout=MUST_HAPPEN)
         try:
             event = store.mark_merged(COORDINATOR, task, merge_sha=sha)
         except BoardError as error:
@@ -274,7 +275,7 @@ def test_only_one_distinct_merge_wins_across_processes(reviewed_repo):
         for process in processes:
             process.join(timeout=max(0, deadline - monotonic()))
             assert process.exitcode == 0
-        outcomes = [results.get(timeout=2) for _ in processes]
+        outcomes = [results.get(timeout=MUST_HAPPEN) for _ in processes]
         winner, = [value for value in outcomes if value in candidates]
         assert outcomes.count("cause_reused") == len(candidates) - 1
         recorded, = [event for event in store.read_thread(BUILDER, task) if event.type == "task.done"]
@@ -322,8 +323,8 @@ def _paused_merge(path, task, sha, barrier, results):
     def pause(*args, **kwargs):
         result = git(*args, **kwargs)
         if "merge-base" in args and args[-2] == sha:
-            barrier.wait(timeout=5)
-            barrier.wait(timeout=5)
+            barrier.wait(timeout=MUST_HAPPEN)
+            barrier.wait(timeout=MUST_HAPPEN)
         return result
 
     with closing(Store(path, clock=FakeClock(100))) as store, patch.object(store_repo, "git", side_effect=pause):
@@ -346,10 +347,10 @@ def test_new_pass_between_git_and_write_fences_merge(reviewed_repo):
     process = context.Process(target=_paused_merge, args=(path, task, merged, barrier, results))
     try:
         process.start()
-        barrier.wait(timeout=5)
+        barrier.wait(timeout=MUST_HAPPEN)
         _pass(store, task, claim, new_head)
-        barrier.wait(timeout=5)
-        assert results.get(timeout=5) == "stale_pass"
+        barrier.wait(timeout=MUST_HAPPEN)
+        assert results.get(timeout=MUST_HAPPEN) == "stale_pass"
         process.join(timeout=5)
         assert process.exitcode == 0
         assert store.handoff(BUILDER, task).state == "passed_review"

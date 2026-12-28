@@ -5,6 +5,8 @@ export interface ReadSnapshot<T> {
   data: T | undefined;
   error: ApiError | undefined;
   stale?: boolean;
+  /** When `data` was read, on this tab's clock. A failed refresh keeps it. */
+  updatedAt?: number;
   status: "idle" | "loading" | "success" | "error";
 }
 
@@ -13,6 +15,8 @@ export interface Resource<T> {
   kind: ResourceKind;
   board?: string;
   taskId?: string;
+  /** Some of the answer changes without an event, so the presence poll reads it again too. */
+  polled?: boolean;
   load: (signal: AbortSignal) => Promise<T>;
   watermark?: (data: T) => string | null;
   generation?: (data: T) => string;
@@ -159,7 +163,7 @@ export function createDataCache(onUnauthorized?: () => void, isVisible = true) {
       }
       entry.retryDelay = initialRetryDelay;
       entry.due = 0;
-      notify(entry, { status: "success", data, error: undefined });
+      notify(entry, { status: "success", data, error: undefined, updatedAt: Date.now() });
     } catch (cause) {
       if (!current()) return;
       const error = cause instanceof ApiError ? cause : new ApiError(0, "request_failed", "The read request failed.");
@@ -177,7 +181,10 @@ export function createDataCache(onUnauthorized?: () => void, isVisible = true) {
         entry.dirty = true;
       }
       const data = error.status === 403 || error.status === 404 ? undefined : entry.value.data;
-      notify(entry, { status: "error", data, error, stale: data !== undefined });
+      notify(entry, {
+        status: "error", data, error, stale: data !== undefined,
+        updatedAt: data === undefined ? undefined : entry.value.updatedAt,
+      });
     } finally {
       entry.inFlight = undefined;
       schedule();
@@ -231,7 +238,9 @@ export function createDataCache(onUnauthorized?: () => void, isVisible = true) {
     },
     refresh(key?: string, kind?: ResourceKind) {
       for (const entry of entries.values()) {
-        if ((key === undefined || key === entry.resource.key) && (kind === undefined || kind === entry.resource.kind)) {
+        const { resource } = entry;
+        const wanted = kind === undefined || kind === resource.kind || (kind === "presence" && resource.polled === true);
+        if ((key === undefined || key === resource.key) && wanted) {
           entry.dirty = true;
         }
       }

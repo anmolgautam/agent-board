@@ -13,6 +13,7 @@ from agent_board.store import Store
 from conftest import BUILDER, COORDINATOR, REVIEWER
 from helpers_server import http_board  # noqa: F401
 from test_cli import BOARD, cli  # noqa: F401
+from waits import MUST_HAPPEN
 
 
 @pytest.mark.parametrize(
@@ -111,7 +112,7 @@ def test_a_second_wait_for_the_same_identity_replaces_the_first(cli, http_board,
     with subprocess.Popen([BOARD, "wait", "--timeout", "20s"], env=env, cwd=cli.worktree,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
         try:
-            assert checks.get(timeout=5) == REVIEWER
+            assert checks.get(timeout=MUST_HAPPEN) == REVIEWER
             second = cli.call(REVIEWER, "wait", "--timeout", "1s")
             result = subprocess.CompletedProcess(first.args, first.wait(timeout=5), *first.communicate())
         finally:
@@ -178,7 +179,7 @@ def test_same_wait_ticket_across_modes_and_invalid_body_preserves_it(http_board,
     monkeypatch.setattr(Store, attr, track)
     with ThreadPoolExecutor(1) as pool:
         pending = pool.submit(poll, first_raw, 3)
-        assert observed.wait(1)
+        assert observed.wait(MUST_HAPPEN)
         assert http_board.call("POST", "/wait", as_agent=REVIEWER, body={"mode": "unknown"}).status == 400
         assert not pending.done()
         assert poll(not first_raw, 0.05) == {"timeout": True}
@@ -238,7 +239,7 @@ def test_whoami_does_not_replace_a_running_wait(cli, http_board, monkeypatch):
     with subprocess.Popen([BOARD, "wait", "--timeout", "2s"], env=env, cwd=cli.worktree,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
         try:
-            assert checks.get(timeout=5) == REVIEWER
+            assert checks.get(timeout=MUST_HAPPEN) == REVIEWER
             assert cli.call(REVIEWER, "whoami").returncode == 0
             result = subprocess.CompletedProcess(first.args, first.wait(timeout=5), *first.communicate())
         finally:

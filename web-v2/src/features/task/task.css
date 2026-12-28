@@ -25,7 +25,7 @@
 .task-view .agent-name { color: var(--t1); font-family: inherit; }
 .task-view .agent-name-header { font-weight: 600; }
 /* A mention reads at the author label's size (the view's base), so it never outgrows the 15px body line. */
-.task-view .agent-name.mention-pill.feed-mention { font-size: var(--fs-13); line-height: 1.4; }
+.task-view .agent-name.mention-pill.feed-mention { font-size: var(--fs-13); }
 .task-view .agent-name.mention-pill:not(.feed-mention) { background: var(--task-code-bg); }
 .task-note { padding: 1.25rem; color: var(--t2); }
 .task-mono { font-family: var(--font-mono); font-size: var(--fs-12); font-variant-numeric: tabular-nums; letter-spacing: 0; }
@@ -38,7 +38,12 @@
 
 /* Page: a 680 px reading column on phone and tablet; on desktop the thread fills the page frame (styles.css), with
    the properties rail (--side-w) beside it when there is room. */
-.task-page { display: grid; grid-template-columns: minmax(0, 680px); column-gap: 64px; padding: 40px 48px 120px; }
+.task-page {
+  --task-top: 40px; /* The space under the page's top bar. */
+  --task-end: 120px; /* The empty foot of the page. */
+  --task-rail-gap: 24px; /* What stays free under the column when it is as tall as the window. */
+  display: grid; grid-template-columns: minmax(0, 680px); column-gap: 64px; padding: var(--task-top) 48px var(--task-end);
+}
 .task-thread { min-width: 0; }
 .task-rail { display: none; }
 @media (min-width: 1024px) {
@@ -180,7 +185,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 @media (hover: none) { .task-anchor { opacity: 1; } }
 
 /* Older events fold */
-.task-earlier > summary { display: inline-flex; align-items: center; gap: 8px; height: 28px; margin-left: 32px; padding: 0 10px; list-style: none; border-radius: var(--radius-ctl); color: var(--t3); cursor: pointer; }
+.task-earlier > summary { display: inline-flex; align-items: center; gap: 8px; height: 28px; margin-left: var(--mark-indent); padding: 0 10px; list-style: none; border-radius: var(--radius-ctl); color: var(--t3); cursor: pointer; }
 .task-earlier > summary::-webkit-details-marker { display: none; }
 .task-earlier > summary:hover { background: var(--s3); color: var(--t2); }
 .task-earlier-chev { width: 14px; height: 14px; transition: transform 200ms var(--task-ease); }
@@ -201,23 +206,23 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-tag[data-tone="find"] { color: var(--risk); }
 .task-count { color: var(--t2); }
 .task-count b { color: var(--t1); font-weight: 600; }
-.task-body { margin-top: 8px; padding-left: 32px; color: var(--t2); }
+.task-body { margin-top: 8px; padding-left: var(--mark-indent); color: var(--t2); }
 /* Bodies are the shared Markdown, set at the reading measure. The brief measures its lines from this line height. */
 .task-view .markdown { max-width: var(--measure); line-height: 1.6; }
 .task-body .word-reveal, .task-body > p { font-size: var(--fs-15); line-height: 1.6; }
 .task-sha { font-family: var(--font-mono); font-size: var(--fs-12); font-weight: 400; color: var(--t2); background: var(--task-code-bg); border-radius: var(--radius-row); padding: 1px 5px; overflow-wrap: anywhere; }
-.task-loc { margin: 6px 0 0 32px; font-family: var(--font-mono); font-size: var(--fs-12); color: var(--t3); }
-.task-links { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0 32px; }
+.task-loc { margin: 6px 0 0 var(--mark-indent); font-family: var(--font-mono); font-size: var(--fs-12); color: var(--t3); }
+.task-links { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0 var(--mark-indent); }
 .task-links a { color: var(--t2); text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
 .task-links a:hover { color: var(--t1); text-decoration-color: currentColor; }
-.task-tests { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0 32px; color: var(--t2); font-size: var(--fs-12); }
+.task-tests { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0 var(--mark-indent); color: var(--t2); font-size: var(--fs-12); }
 .task-status { display: inline-flex; align-items: center; gap: 6px; }
-.task-msg .task-attachment-list { margin-left: 32px; margin-top: 12px; }
-.task-replies, .task-answer { display: grid; gap: 16px; margin: 16px 0 0 32px; padding-left: 16px; border-left: 1px solid var(--hair); }
-.task-replies .task-body, .task-answer .task-body { padding-left: 32px; }
+.task-msg .task-attachment-list { margin-left: var(--mark-indent); margin-top: 12px; }
+.task-replies, .task-answer { display: grid; gap: 16px; margin: 16px 0 0 var(--mark-indent); padding-left: 16px; border-left: 1px solid var(--hair); }
+.task-replies .task-body, .task-answer .task-body { padding-left: var(--mark-indent); }
 /* A reply whose parent is folded: the parent's first line, then the reply, on the reply rail. */
-.task-lone { display: grid; gap: 8px; margin-left: 32px; padding-left: 16px; border-left: 1px solid var(--hair); }
-.task-lone .task-body { padding-left: 32px; }
+.task-lone { display: grid; gap: 8px; margin-left: var(--mark-indent); padding-left: 16px; border-left: 1px solid var(--hair); }
+.task-lone .task-body { padding-left: var(--mark-indent); }
 /* A reply that shares the context line above continues the same rail. */
 .task-block > .task-lone[data-continued] { margin-top: 0; padding-top: 16px; }
 .task-context { display: flex; align-items: baseline; gap: 6px; min-width: 0; margin: 0; color: var(--t3); font-size: var(--fs-12); }
@@ -242,19 +247,27 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-unfold .task-mono { color: var(--t3); }
 
 /* One-line system events */
-.task-sys { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 28px; margin: 0; color: var(--t2); }
+.task-sys { display: grid; grid-template-columns: var(--feed-avatar-width) minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 28px; margin: 0; color: var(--t2); }
 .task-sys .agent-name { font-weight: 500; }
 .task-sys time { color: var(--t3); }
 .task-sys-text { min-width: 0; overflow-wrap: anywhere; }
 .task-chatter { color: var(--t3); }
-.task-chatter summary { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; gap: 10px; min-height: 28px; list-style: none; cursor: pointer; border-radius: var(--radius-row); }
+.task-chatter summary { display: grid; grid-template-columns: var(--feed-avatar-width) minmax(0, 1fr); align-items: center; gap: 8px; min-height: 28px; list-style: none; cursor: pointer; border-radius: var(--radius-row); }
 .task-chatter summary::-webkit-details-marker { display: none; }
 .task-chatter-rows { display: grid; gap: 4px; margin-top: 4px; }
 .task-chatter summary:hover { color: var(--t2); }
 .task-chev { width: 14px; height: 14px; justify-self: center; }
 
 /* Properties rail */
-.task-rail { position: sticky; top: 24px; align-self: start; gap: 24px; padding-top: 6px; }
+/* The column never moves: it stops where it rests, under the top bar and the page's own space. Taller than the window,
+   it scrolls by itself. It may use the page's empty foot, or the end of the page would push it up (1 px more,
+   because the page's height can be a fraction). The room on the sides is for the focus ring and the scroll bar. */
+.task-rail, .task-rail-stack {
+  position: sticky; top: calc(var(--head-h, 0px) + var(--task-top)); align-self: start; align-content: start; gap: 24px;
+  max-height: calc(100dvh - var(--head-h, 0px) - var(--task-top) - var(--task-rail-gap));
+  margin-inline: -6px -14px; margin-block-end: calc(var(--task-rail-gap) - var(--task-end) - 1px); padding: 6px 14px 0 6px;
+  overflow: hidden auto; scroll-padding-block: 24px; scrollbar-width: thin;
+}
 .task-prop h4 { margin: 0 0 8px; font-size: var(--fs-12); line-height: 1; font-weight: 600; color: var(--t3); }
 .task-prop ul { display: grid; margin: 0; padding: 0; list-style: none; }
 .task-prop-row { display: flex; align-items: center; gap: 10px; min-height: 28px; min-width: 0; color: var(--t1); }
@@ -304,7 +317,7 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
   .task-replies, .task-answer, .task-lone { margin-left: 0; padding-left: 12px; }
   .task-earlier > summary { margin-left: 0; }
   /* As in the mock: the brief's text keeps its indent, its Show full brief control sits under the author. */
-  .task-brief > .task-unfold { margin-left: -32px; }
+  .task-brief > .task-unfold { margin-left: calc(-1 * var(--mark-indent)); }
   .task-anchor { width: 32px; height: 32px; }
 }
 
@@ -514,8 +527,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 }
 
 /* Replay (finished tasks): the rail holds "At this point" above the properties; the thread lifts the newest row and dims the rest. */
-.task-rail-stack { display: none; position: sticky; top: 24px; align-self: start; gap: 24px; padding-top: 6px; }
-.task-rail-stack > .task-rail { position: static; padding-top: 0; }
+.task-rail-stack { display: none; }
+.task-rail-stack > .task-rail { position: static; max-height: none; margin: 0; padding: 0; overflow: visible; }
 @media (min-width: 1280px) {
   @container (min-width: 960px) {
     .task-rail-stack { display: grid; }

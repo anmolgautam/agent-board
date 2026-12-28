@@ -8,6 +8,7 @@ import pytest
 from agent_board import api, store_eligibility
 from agent_board.errors import CauseReused, InvalidInput, NotAllowed, NotFound, NotInTeam, StaleVerdict, TooLarge
 from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER
+from waits import MUST_HAPPEN
 
 CHANNEL = "#ctx-fix"
 DESK = "claude-desk-2"  # same kind as the reviewer, a different model from the codex builder
@@ -259,7 +260,7 @@ def _verdict_worker(path, task, actor, commit, cause, barrier, results):
 
     store = Store(path, clock=FakeClock(100), busy_timeout=15)
     try:
-        barrier.wait(timeout=15)
+        barrier.wait(timeout=MUST_HAPPEN)
         try:
             event = store.verdict(actor, task, commit, "pass", f"{actor} looked", cause=cause)
         except BoardError as error:

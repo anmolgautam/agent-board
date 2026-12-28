@@ -12,9 +12,9 @@ function Pair({ task }: { task: TaskItem }): ReactElement {
   const label = `Builder ${builder?.name ?? "not assigned"}, reviewer ${reviewer?.name ?? "not assigned"}`;
   return (
     <span role="img" aria-label={label} className="stack flex flex-none items-center gap-1 text-t3">
-      {builder ? <Avatar name={builder.name} className="h-[18px] w-[18px] text-[7.5px]" /> : <span className="av h-[18px] w-[18px]" />}
+      {builder ? <Avatar name={builder.name} /> : <span className="av" />}
       <Icon name="arrow" className="h-2.5 w-2.5" />
-      {reviewer ? <Avatar name={reviewer.name} className="h-[18px] w-[18px] text-[7.5px]" /> : <span className="av h-[18px] w-[18px]" />}
+      {reviewer ? <Avatar name={reviewer.name} /> : <span className="av" />}
     </span>
   );
 }

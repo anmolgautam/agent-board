@@ -1,19 +1,26 @@
 import { useId, useState, type ReactElement, type ReactNode } from "react";
 import { Link, type View } from "../../app/router";
+import { useTip } from "../../lib/use-tip";
 import { LivePill } from "../../components/live-pill";
 import { Avatar } from "../../components/ui/avatar";
-import type { TaskSummary } from "../../data";
+import type { NeedsYou, TaskSummary, WakeRequest } from "../../data";
 import { readStored, storeChoice } from "../../shell-size";
 import { allTasksSearch, DEFAULT_QUERY } from "../all-tasks/query";
 import { Glyph, type GlyphName } from "./glyphs";
 import { rowActivity } from "./live";
-import { laneSections, rowFacts, type LaneGroup, type LaneSection, type TaskFilter } from "./model";
+import { age, countLabel, laneSections, requestRows, rowFacts, type LaneGroup, type LaneSection, type TaskFilter } from "./model";
 import "./lane.css";
 
 /** Draws the five-beat story glyph for a row (U4). `done` asks for the complete line of a merged task. */
 export type GlyphSlot = (task: TaskSummary, done: boolean) => ReactNode;
 
-type RowContext = { selectedTaskId: string | null; lead: string; now: Date; glyph?: GlyphSlot };
+type RowContext = {
+  selectedTaskId: string | null;
+  now: Date;
+  glyph?: GlyphSlot;
+  /** The one list of what waits for the owner: the wake requests, which are no tasks, come from here. */
+  needs?: NeedsYou | null;
+};
 
 type LaneProps = RowContext & {
   /** The lane read. `null` until its first answer: skeleton rows, never a zero. */
@@ -52,6 +59,8 @@ const LEAD: Record<"ask" | "stuck" | "talk", GlyphName> = { ask: "ask", stuck: "
 
 /** All tasks' own URL for a group (`allTasksHref`'s query), through the shell's Link so the board is kept. */
 const filterLink = (filter: TaskFilter) => ({ view: "all" as const, viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group: filter }), hash: "" });
+/** Where all of a group is listed. Needs you holds more than tasks, so its whole list is on the Dashboard. */
+const allLink = (section: LaneSection) => (section.key === "needs_you" ? viewLink("dashboard") : filterLink(section.filter));
 /** A view opened from navigation starts clean: no filter or anchor carried over from the same view. */
 export const viewLink = (view: View) => ({ view, viewQuery: null, hash: "" });
 
@@ -80,8 +89,24 @@ function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSumma
   );
 }
 
-function Empty({ section }: { section: LaneSection }): ReactElement | null {
+function RequestRow({ request, now }: { request: WakeRequest; now: Date }): ReactElement {
+  return (
+    <li>
+      <Link to={viewLink("dashboard")} className="ln-row" data-nav-row="" data-group="needs_you">
+        <Glyph name="agents" className="ln-ico ln-lead" />
+        <span className="ln-title">Wake request from {request.agent}</span>
+        <span className="ln-sub">
+          <span className="ln-meta">Needs your approval</span>
+          <span className="ln-mono ln-age">{age(request.asked_at, now)}</span>
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+function Empty({ section, unsure }: { section: LaneSection; unsure?: boolean }): ReactElement | null {
   if (section.key === "needs_you") {
+    if (unsure) return <p className="ln-empty">Could not check every wake request</p>;
     return (
       <p className="ln-empty">
         <Glyph name="clear" />
@@ -105,8 +130,9 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
   };
   // Needs you at zero says "Nothing waiting" instead of a count and a link to an empty list (the all-clear
   // mock); every other group keeps both. A folded group with nothing in it has nothing to unfold.
-  const clear = section.key === "needs_you" && section.count === 0;
-  const count = clear ? null : <span className="ln-n">{section.count}</span>;
+  const clear = section.key === "needs_you" && section.count === 0 && !ctx.needs?.capped;
+  const count = clear ? null : <span className="ln-n">{countLabel(section.count, section.key === "needs_you" && ctx.needs?.capped)}</span>;
+  const requests = requestRows(section, ctx.needs);
   const toggles = section.folded && section.count > 0;
   const shown = open && (!section.folded || toggles);
   return (
@@ -125,19 +151,20 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
           </span>
         )}
         {!clear ? (
-          <Link to={filterLink(section.filter)} className="ln-all" aria-label={`View all ${section.label}`}>
+          <Link to={allLink(section)} className="ln-all" aria-label={`View all ${section.label}`}>
             View all
           </Link>
         ) : null}
       </h2>
       <div id={bodyId} hidden={!shown}>
         {!shown ? null : section.count === 0 ? (
-          <Empty section={section} />
-        ) : section.rows.length === 0 ? null : (
+          <Empty section={section} unsure={ctx.needs?.capped} />
+        ) : section.rows.length + requests.length === 0 ? null : (
           <ul className="ln-rows">
             {section.rows.map((task) => (
               <LaneRow key={task.id} section={section} task={task} ctx={ctx} />
             ))}
+            {requests.map((request) => <RequestRow key={request.agent} request={request} now={ctx.now} />)}
           </ul>
         )}
       </div>
@@ -157,19 +184,19 @@ export function LaneGroups({ groups, ...ctx }: RowContext & { groups: readonly L
 }
 
 /** Activity and All tasks: group names with counts, each opening its All tasks filter. */
-function FoldedGroups({ groups, activeFilter, view }: { groups: readonly LaneGroup[]; activeFilter: TaskFilter | null; view: View }): ReactElement {
+function FoldedGroups({ groups, needs, activeFilter, view }: { groups: readonly LaneGroup[]; needs?: NeedsYou | null; activeFilter: TaskFilter | null; view: View }): ReactElement {
   return (
     <nav aria-label="Task groups" className="ln-folded">
       {laneSections(groups).map((section) => (
         <Link
           key={section.key}
-          to={filterLink(section.filter)}
+          to={allLink(section)}
           className="ln-glink"
           data-key={section.key}
           aria-current={view === "all" && activeFilter === section.filter ? "true" : undefined}
         >
           <span className="ln-name">{section.label}</span>
-          <span className="ln-n">{section.count}</span>
+          <span className="ln-n">{countLabel(section.count, section.key === "needs_you" && needs?.capped)}</span>
         </Link>
       ))}
     </nav>
@@ -184,6 +211,19 @@ export function LaneSkeleton({ rows = 6 }: { rows?: number }): ReactElement {
         <span key={index} data-skeleton="" className="ln-bone" />
       ))}
     </div>
+  );
+}
+
+/** The first agents at work. A mark is short, so hover, focus and a screen reader give the full names. */
+function WorkingMarks({ names }: { names: readonly string[] }): ReactElement {
+  const list = names.join(", ");
+  return (
+    <span className="ln-marks" {...useTip()}>
+      <button type="button" className="ln-stack" aria-label={`Working: ${list}`}>
+        {names.map((name) => <Avatar key={name} name={name} named className="ln-av" />)}
+      </button>
+      <span className="name-tip" aria-hidden="true">{list}</span>
+    </span>
   );
 }
 
@@ -206,11 +246,7 @@ function Working({ names, more, retry }: { names: readonly string[] | null; more
   return (
     <span className="ln-working">
       {names.length > 0 ? (
-        <span className="ln-stack" aria-hidden="true">
-          {names.slice(0, 3).map((name) => (
-            <Avatar key={name} name={name} className="ln-av" />
-          ))}
-        </span>
+        <WorkingMarks names={names.slice(0, 3)} />
       ) : null}
       {names.length > 0 ? `${names.length}${more ? "+" : ""} working` : more ? "None working on this page" : "No one working"}
       {/* A roster kept after a failed refresh: say it may be out of date, and offer the retry. */}
@@ -251,9 +287,9 @@ export function Lane(props: LaneProps): ReactElement {
       {groups === null ? (
         notice ? null : <LaneSkeleton />
       ) : folded ? (
-        <FoldedGroups groups={groups} activeFilter={activeFilter} view={view} />
+        <FoldedGroups groups={groups} needs={props.needs} activeFilter={activeFilter} view={view} />
       ) : (
-        <LaneGroups groups={groups} selectedTaskId={props.selectedTaskId} lead={props.lead} now={props.now} glyph={props.glyph} />
+        <LaneGroups groups={groups} needs={props.needs} selectedTaskId={props.selectedTaskId} now={props.now} glyph={props.glyph} />
       )}
       <footer className="ln-foot">
         <Working names={working} more={workingMore} retry={workingRetry} />

@@ -3,13 +3,15 @@ import { Link, type Route } from "../../app/router";
 import { DESKTOP_QUERY } from "../../app/use-narrow";
 import { Glyph } from "./glyphs";
 import { viewLink } from "./lane";
-import { filterFrom } from "./model";
+import { countLabel } from "./model";
 import "./lane.css";
 
 type Props = {
   route: Route;
   /** The Needs you count, for the badge. `null` while unknown: no badge. */
   needsCount: number | null;
+  /** The count is a lower bound. */
+  needsMore?: boolean;
   /** The theme control, inside More. `null`: none here (the layout shows it elsewhere). */
   theme: ReactNode;
   /** The board choices, inside More: the phone's only board picker. */
@@ -97,8 +99,13 @@ function More({ current, theme, boards }: { current: boolean; theme: ReactNode; 
 }
 
 /** The phone's only navigation: Workspace, Needs you, Activity, Tasks, More. Every tab is a URL. */
-export function TabBar({ route, needsCount, theme, boards }: Props): ReactElement {
-  const filter = route.view === "all" ? filterFrom(route.viewQuery) : null;
+/** The Dashboard opens with Needs you at its top; a page that was scrolled down goes back there. */
+const showNeeds = () => {
+  const main = document.querySelector(".ab-main");
+  if (main !== null) main.scrollTop = 0;
+};
+
+export function TabBar({ route, needsCount, needsMore, theme, boards }: Props): ReactElement {
   const tab = (on: boolean) => (on ? "page" : undefined);
   return (
     <nav aria-label="Tabs" className="ab-tabbar">
@@ -106,20 +113,20 @@ export function TabBar({ route, needsCount, theme, boards }: Props): ReactElemen
         <Glyph name="work" />
         Workspace
       </Link>
-      <Link to={{ view: "all", viewQuery: "group=needs_you", hash: "" }} className="ab-tab" aria-current={tab(filter === "needs_you")}>
+      <Link to={viewLink("dashboard")} className="ab-tab" onClick={showNeeds} aria-current={tab(route.view === "dashboard")}>
         <Glyph name="inbox" />
         Needs you
-        {needsCount !== null && needsCount > 0 ? <span className="ab-badge">{needsCount}</span> : null}
+        {needsCount !== null && (needsCount > 0 || needsMore) ? <span className="ab-badge">{countLabel(needsCount, needsMore)}</span> : null}
       </Link>
       <Link to={viewLink("activity")} className="ab-tab" aria-current={tab(route.view === "activity")}>
         <Glyph name="pulse" />
         Activity
       </Link>
-      <Link to={viewLink("all")} className="ab-tab" aria-current={tab(route.view === "all" && filter !== "needs_you")}>
+      <Link to={viewLink("all")} className="ab-tab" aria-current={tab(route.view === "all")}>
         <Glyph name="list" />
         Tasks
       </Link>
-      <More current={route.view === "agents" || route.view === "dashboard"} theme={theme} boards={boards} />
+      <More current={route.view === "agents"} theme={theme} boards={boards} />
     </nav>
   );
 }

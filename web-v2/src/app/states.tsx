@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { BoardText } from "../components/ui/board-text";
 import { TaskSourceProvider } from "../features/task";
+import { Link } from "./router";
 import type { TaskState } from "./task-source";
 
 type NoticeProps = { kind: "status" | "alert"; text: string; onRetry?: () => void; retrying?: boolean; compact?: boolean };
@@ -120,6 +121,28 @@ export function StaleNotice({ offline, catchingUp = false, updatedAt, onRetry, r
 export function quoteArg(value: string): string {
   if (/^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/.test(value)) return value;
   return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/** The board counted nothing, but stopped before its last wake request: not an all-clear. */
+export function UnsurePage(): ReactElement {
+  return (
+    <section className="ab-page" aria-labelledby="ab-unsure-h">
+      <h1 id="ab-unsure-h">Not every wake request could be checked.</h1>
+      <p className="ab-lede">No decision and no merge needs you. The Agents page shows each agent that needs your approval.</p>
+      <Link to={{ view: "agents", viewQuery: null, hash: "" }} className="ab-retry">Open Agents</Link>
+    </section>
+  );
+}
+
+/** Only wake requests wait: no task to open, and not an all-clear. */
+export function RequestsPage({ count }: { count: number }): ReactElement {
+  return (
+    <section className="ab-page" aria-labelledby="ab-requests-h">
+      <h1 id="ab-requests-h">{count} wake {count === 1 ? "request needs" : "requests need"} you.</h1>
+      <p className="ab-lede">An agent asks that the board may start it when it is needed. The Dashboard has the command to approve it.</p>
+      <Link to={{ view: "dashboard", viewQuery: null, hash: "" }} className="ab-retry">Open the Dashboard</Link>
+    </section>
+  );
 }
 
 /** A board with no tasks: one line and the command that opens the first one. */

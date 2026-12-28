@@ -13,6 +13,7 @@ from agent_board.server import _Handler, create_server
 from agent_board.server_wait import ShownActions
 from agent_board.store import Store
 from conftest import BUILDER, COORDINATOR, REVIEWER
+from waits import MUST_HAPPEN
 
 
 @pytest.fixture
@@ -164,7 +165,7 @@ def test_complete_write_survives_same_window_poll_during_write(windows, monkeypa
         def stall(handler, *args, **kwargs):
             if handler.path == "/wait" and not started.is_set():
                 started.set()
-                assert release.wait(5)
+                assert release.wait(MUST_HAPPEN)
             elif handler.path == "/wait" and not release.is_set():
                 raise BrokenPipeError()
             return send(handler, *args, **kwargs)
@@ -172,7 +173,7 @@ def test_complete_write_survives_same_window_poll_during_write(windows, monkeypa
         monkeypatch.setattr(_Handler, "_send", stall)
         first = pool.submit(poll_once, board, session)
         try:
-            assert started.wait(5)
+            assert started.wait(MUST_HAPPEN)
             if replacement == "classified":
                 with pytest.raises(BrokenPipeError):
                     poll_once(board, session)
@@ -269,12 +270,12 @@ def test_invalid_poll_preserves_ticket_and_replaced_wait_records_no_report(windo
             observe(handler, observation)
             if handler.command == "POST" and not admitted.is_set():
                 admitted.set()
-                assert release.wait(5)
+                assert release.wait(MUST_HAPPEN)
 
         monkeypatch.setattr(_Handler, "_wait_seen", wait_for_replacement)
         first = pool.submit(poll_once, board, session, seen=[action], timeout=1)
         try:
-            assert admitted.wait(5)
+            assert admitted.wait(MUST_HAPPEN)
             with board._changed:
                 ticket = board._waits[session.name]
             request(board, session, "POST", "/wait", {"mode": "invalid"}, status=400)
@@ -350,13 +351,13 @@ def test_next_same_window_poll_after_send_keeps_receipt(windows, monkeypatch, ne
 
         def hold_ticket(_observation):
             admitted.set()
-            assert release.wait(5)
+            assert release.wait(MUST_HAPPEN)
 
         def poll_after_send(handler, *args, **kwargs):
             nonlocal next_poll
             written = send(handler, *args, **kwargs)
             next_poll = pool.submit(board.wait, session, 0, observe=hold_ticket)
-            assert admitted.wait(5)
+            assert admitted.wait(MUST_HAPPEN)
             if next_poll_finished:
                 release.set()
                 assert action in ids(next_poll.result(timeout=5))

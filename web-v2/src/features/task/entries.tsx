@@ -1,5 +1,5 @@
 import { useClampEnd } from "../../components/clamp-end";
-import { SafeLink } from "../../components/markdown";
+import { markdownLabel, SafeLink } from "../../components/markdown";
 import { AgentName } from "../../components/ui/agent-name";
 import { BoardText } from "../../components/ui/board-text";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
@@ -216,7 +216,7 @@ function Question({ entry, ctx }: { entry: Extract<Entry, { type: "question" }>;
 
 /** The first line of a parent's text, for a reply shown without it. */
 function contextOf(text: string): string {
-  const line = text.split("\n").find((part) => part.trim() !== "") ?? "";
+  const line = markdownLabel(text.split("\n").find((part) => part.trim() !== "") ?? "");
   return line.length > 140 ? ellipsize(line.slice(0, 139)) : line;
 }
 

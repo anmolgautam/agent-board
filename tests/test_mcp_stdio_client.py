@@ -22,6 +22,7 @@ from agent_board.paths import Paths
 from agent_board.server_errors import refusal
 from conftest import BUILDER
 from helpers_server import CHANNEL, BoardHTTP, http_board
+from waits import MUST_HAPPEN
 
 _NAME = "sample-agent"
 _HANDLE = "abcdef123456"
@@ -181,7 +182,7 @@ def test_late_refusal_cannot_invalidate_the_new_connection(monkeypatch: pytest.M
                 return {"ok": True}
             if path == "/slow":
                 delayed_started.set()
-                assert release_delayed.wait(5)
+                assert release_delayed.wait(MUST_HAPPEN)
             raise InvalidInput(reason="connection_unknown")
 
     monkeypatch.setattr(mcp_context, "Client", FakeClient)
@@ -189,7 +190,7 @@ def test_late_refusal_cannot_invalidate_the_new_connection(monkeypatch: pytest.M
     with ThreadPoolExecutor(max_workers=1) as worker:
         delayed = worker.submit(adapter.request, None, "GET", "/slow", {})
         try:
-            assert delayed_started.wait(5)
+            assert delayed_started.wait(MUST_HAPPEN)
             # A keyless read refused this way reopens once and goes through.
             assert adapter.request(None, "GET", "/fast", {}) == {"ok": True}
             assert adapter.request(None, "GET", "/current", {}) == {"ok": True}

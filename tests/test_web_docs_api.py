@@ -14,6 +14,7 @@ from agent_board.store_threads import Boards
 from agent_board.web_api.context import ApiState
 from conftest import BUILDER, COORDINATOR
 from helpers_server import CHANNEL, http_board
+from waits import MUST_HAPPEN
 
 API = "/api/v1/docs"
 OTHER = "other"
@@ -338,7 +339,7 @@ def test_busy_workers_do_not_hold_readers_and_reject_more_compute(api, monkeypat
     def blocker(i, fn):
         def work(*args, **kw):
             started[i].set()
-            assert release.wait(5)
+            assert release.wait(MUST_HAPPEN)
             return fn(*args, **kw)
 
         return work
@@ -350,10 +351,10 @@ def test_busy_workers_do_not_hold_readers_and_reject_more_compute(api, monkeypat
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(api.error, "busy", path) for path in (body, diff)]
         try:
-            assert all(e.wait(2) for e in started)
+            assert all(e.wait(MUST_HAPPEN) for e in started)
             assert api.get("/" + key)["id"] == key
             for j in jobs:
-                j.result(timeout=2)
+                j.result(timeout=MUST_HAPPEN)
             for path in (body, diff):
                 api.error("busy", path)
         finally:

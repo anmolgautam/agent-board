@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskSummary } from "../../data";
-import { ageLabel, people, rowKind, rowTitle, shortSha, stateWord } from "./rows";
+import { ageLabel, people, rowKind, rowTitle, stateWord } from "./rows";
 
 const base: TaskSummary = {
   board: "web", builder: null, id: "T1", latest_event_at: null, latest_event_id: null, reviewer: null, state: "ready", title: "x",
@@ -64,14 +64,6 @@ describe("people", () => {
     expect(people(t({ builder: "grok-builder", reviewer: "codex-coordinator" }))).toEqual(["grok-builder", "codex-coordinator"]);
     expect(people(t({ builder: "a", reviewer: "a" }))).toEqual(["a"]);
     expect(people(t({}))).toEqual([]);
-  });
-});
-
-describe("shortSha", () => {
-  it("shows seven characters", () => {
-    expect(shortSha("9b31e06aa8c1")).toBe("9b31e06");
-    expect(shortSha(null)).toBe("");
-    expect(shortSha(undefined)).toBe("");
   });
 });
 

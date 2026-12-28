@@ -133,6 +133,178 @@
         "title": "CancellationPayload",
         "type": "object"
       },
+      "ClaimEndEvent": {
+        "description": "A claim that ran out or went to another agent.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ClaimEndPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "type": {
+            "enum": [
+              "claim.lost",
+              "state.stale"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "ClaimEndEvent",
+        "type": "object"
+      },
+      "ClaimEndPayload": {
+        "additionalProperties": false,
+        "description": "The agent whose claim ended, or the agent that took it over. Old events may name neither.",
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
+          },
+          "replacement_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacement Agent"
+          }
+        },
+        "required": [
+          "agent",
+          "replacement_agent"
+        ],
+        "title": "ClaimEndPayload",
+        "type": "object"
+      },
       "Code": {
         "description": "The language and contents of a fenced code block.",
         "properties": {
@@ -505,6 +677,28 @@
         "title": "DecisionAskPayload",
         "type": "object"
       },
+      "DecisionList": {
+        "description": "The exact number of open owner decisions and the latest of them.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OwnerDecision"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "items"
+        ],
+        "title": "DecisionList",
+        "type": "object"
+      },
       "DiffLine": {
         "description": "One exact LF field with its role in the edit stream.",
         "properties": {
@@ -749,6 +943,163 @@
           "next_cursor"
         ],
         "title": "DocReplyPage",
+        "type": "object"
+      },
+      "DocReviewRequestEvent": {
+        "description": "A document sent to a reviewer.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/DocReviewRequestPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "type": {
+            "const": "doc.review.request",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "DocReviewRequestEvent",
+        "type": "object"
+      },
+      "DocReviewRequestPayload": {
+        "additionalProperties": false,
+        "description": "The agent asked to review a document.",
+        "properties": {
+          "reviewer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer"
+          }
+        },
+        "required": [
+          "reviewer"
+        ],
+        "title": "DocReviewRequestPayload",
         "type": "object"
       },
       "DocSummary": {
@@ -1189,14 +1540,22 @@
         "discriminator": {
           "mapping": {
             "claim": "#/components/schemas/SystemEvent",
-            "claim.lost": "#/components/schemas/SystemEvent",
+            "claim.lost": "#/components/schemas/ClaimEndEvent",
             "claim.reclaimed": "#/components/schemas/SystemEvent",
+            "claim.released": "#/components/schemas/SystemEvent",
             "coordinator.replaced": "#/components/schemas/SystemEvent",
             "decision.answer": "#/components/schemas/DecisionAnswerEvent",
             "decision.ask": "#/components/schemas/DecisionAskEvent",
+            "doc.comment": "#/components/schemas/SystemEvent",
+            "doc.create": "#/components/schemas/SystemEvent",
+            "doc.resolve": "#/components/schemas/SystemEvent",
+            "doc.restore": "#/components/schemas/SystemEvent",
+            "doc.review.request": "#/components/schemas/DocReviewRequestEvent",
+            "doc.review.verdict": "#/components/schemas/SystemEvent",
+            "doc.update": "#/components/schemas/SystemEvent",
             "lead.replaced": "#/components/schemas/SystemEvent",
             "pickup": "#/components/schemas/SystemEvent",
-            "pickup.nudge": "#/components/schemas/SystemEvent",
+            "pickup.nudge": "#/components/schemas/NudgeEvent",
             "post": "#/components/schemas/TextEvent",
             "pr.opened": "#/components/schemas/PullRequestOpenedEvent",
             "question.answer": "#/components/schemas/QuestionAnswerEvent",
@@ -1204,13 +1563,15 @@
             "review.accept": "#/components/schemas/ReviewAcceptEvent",
             "review.pool": "#/components/schemas/ReviewPoolEvent",
             "review.request": "#/components/schemas/ReviewRequestEvent",
-            "state.stale": "#/components/schemas/SystemEvent",
+            "state.stale": "#/components/schemas/ClaimEndEvent",
             "takeover": "#/components/schemas/SystemEvent",
             "task.assign": "#/components/schemas/TaskAssignEvent",
             "task.cancel": "#/components/schemas/TaskCancelEvent",
             "task.create": "#/components/schemas/TextEvent",
             "task.done": "#/components/schemas/TaskDoneEvent",
             "task.grant": "#/components/schemas/TaskGrantEvent",
+            "task.move": "#/components/schemas/TaskMoveEvent",
+            "task.own": "#/components/schemas/SystemEvent",
             "task.parked": "#/components/schemas/SystemEvent",
             "task.promoted": "#/components/schemas/SystemEvent",
             "team.member": "#/components/schemas/TeamMemberEvent",
@@ -1265,6 +1626,18 @@
           },
           {
             "$ref": "#/components/schemas/TeamMemberEvent"
+          },
+          {
+            "$ref": "#/components/schemas/NudgeEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ClaimEndEvent"
+          },
+          {
+            "$ref": "#/components/schemas/TaskMoveEvent"
+          },
+          {
+            "$ref": "#/components/schemas/DocReviewRequestEvent"
           },
           {
             "$ref": "#/components/schemas/SystemEvent"
@@ -1490,10 +1863,14 @@
             },
             "title": "Groups",
             "type": "array"
+          },
+          "needs_you": {
+            "$ref": "#/components/schemas/NeedsYou"
           }
         },
         "required": [
-          "groups"
+          "groups",
+          "needs_you"
         ],
         "title": "LaneView",
         "type": "object"
@@ -1634,6 +2011,59 @@
         "title": "LiveActivity",
         "type": "object"
       },
+      "MergeList": {
+        "description": "The exact number of tasks ready to merge and the latest of them.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "items"
+        ],
+        "title": "MergeList",
+        "type": "object"
+      },
+      "NeedsYou": {
+        "description": "Everything that waits for the owner. A capped count is a lower bound, also when it is zero.",
+        "properties": {
+          "capped": {
+            "title": "Capped",
+            "type": "boolean"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "decisions": {
+            "$ref": "#/components/schemas/DecisionList"
+          },
+          "merges": {
+            "$ref": "#/components/schemas/MergeList"
+          },
+          "wake_requests": {
+            "$ref": "#/components/schemas/WakeRequestList"
+          }
+        },
+        "required": [
+          "count",
+          "capped",
+          "decisions",
+          "merges",
+          "wake_requests"
+        ],
+        "title": "NeedsYou",
+        "type": "object"
+      },
       "NotListeningItem": {
         "additionalProperties": false,
         "description": "A live agent with pending actions and no open wait past the threshold.",
@@ -1679,6 +2109,163 @@
           "reason"
         ],
         "title": "NotListeningItem",
+        "type": "object"
+      },
+      "NudgeEvent": {
+        "description": "The board reminded an agent to pick up work.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/NudgePayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "type": {
+            "const": "pickup.nudge",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "NudgeEvent",
+        "type": "object"
+      },
+      "NudgePayload": {
+        "additionalProperties": false,
+        "description": "The agent reminded to pick up work, or null when nobody holds the role.",
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "NudgePayload",
         "type": "object"
       },
       "OpenDecision": {
@@ -1786,6 +2373,35 @@
           "pending"
         ],
         "title": "Overview",
+        "type": "object"
+      },
+      "OwnerDecision": {
+        "description": "An open owner decision, its task and a bounded start of its question.",
+        "properties": {
+          "asked_at": {
+            "format": "date-time",
+            "title": "Asked At",
+            "type": "string"
+          },
+          "decision_id": {
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskSummary"
+          }
+        },
+        "required": [
+          "decision_id",
+          "question",
+          "asked_at",
+          "task"
+        ],
+        "title": "OwnerDecision",
         "type": "object"
       },
       "PendingItem": {
@@ -1938,6 +2554,18 @@
           "claims_more": {
             "title": "Claims More",
             "type": "boolean"
+          },
+          "helper_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The visible agent that started this helper.",
+            "title": "Helper Of"
           },
           "kind": {
             "enum": [
@@ -2130,8 +2758,20 @@
       },
       "PresenceWake": {
         "additionalProperties": false,
-        "description": "An agent's public direct wake state and optional recovery reason.",
+        "description": "An agent's public direct wake state, optional recovery reason and the end of a wake that works.",
         "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
           "state": {
             "enum": [
               "pending",
@@ -3581,18 +4221,23 @@
           "type": {
             "enum": [
               "claim",
-              "claim.lost",
               "claim.reclaimed",
               "coordinator.replaced",
               "lead.replaced",
               "pickup",
-              "pickup.nudge",
-              "state.stale",
               "takeover",
               "task.parked",
               "task.promoted",
               "team.replaced",
-              "unknown"
+              "unknown",
+              "claim.released",
+              "task.own",
+              "doc.create",
+              "doc.update",
+              "doc.restore",
+              "doc.comment",
+              "doc.resolve",
+              "doc.review.verdict"
             ],
             "title": "Type",
             "type": "string"
@@ -3932,6 +4577,30 @@
         "title": "TaskCancelEvent",
         "type": "object"
       },
+      "TaskCommit": {
+        "description": "A commit and what the board knows about it.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "under_review",
+              "reviewed",
+              "merged"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "sha": {
+            "title": "Sha",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha",
+          "kind"
+        ],
+        "title": "TaskCommit",
+        "type": "object"
+      },
       "TaskCounts": {
         "additionalProperties": false,
         "description": "Exact counts for every public task state, including zero counts.",
@@ -4028,6 +4697,16 @@
               }
             ],
             "title": "Close Basis"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskCommit"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "coordinator": {
             "anyOf": [
@@ -4508,6 +5187,163 @@
         "title": "TaskGrantEvent",
         "type": "object"
       },
+      "TaskMoveEvent": {
+        "description": "A task handed over to another team or builder.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/TaskMovePayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "type": {
+            "const": "task.move",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "TaskMoveEvent",
+        "type": "object"
+      },
+      "TaskMovePayload": {
+        "additionalProperties": false,
+        "description": "The builder the task went to, when one was named.",
+        "properties": {
+          "builder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Builder"
+          }
+        },
+        "required": [
+          "builder"
+        ],
+        "title": "TaskMovePayload",
+        "type": "object"
+      },
       "TaskPage": {
         "description": "A descending page of visible tasks.",
         "properties": {
@@ -4576,6 +5412,16 @@
               }
             ],
             "title": "Builder"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskCommit"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id": {
             "title": "Id",
@@ -5215,6 +6061,53 @@
           "text"
         ],
         "title": "VerdictPayload",
+        "type": "object"
+      },
+      "WakeRequest": {
+        "description": "An agent that waits for the owner's approval, and the command that gives it.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "asked_at": {
+            "format": "date-time",
+            "title": "Asked At",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "command",
+          "asked_at"
+        ],
+        "title": "WakeRequest",
+        "type": "object"
+      },
+      "WakeRequestList": {
+        "description": "The wake requests an approval can still finish, newest first.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WakeRequest"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "items"
+        ],
+        "title": "WakeRequestList",
         "type": "object"
       }
     }

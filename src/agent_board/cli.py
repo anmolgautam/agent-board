@@ -30,7 +30,7 @@ from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
     cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
-    cli_wait, cli_worktrees, post_notice,
+    cli_wait, cli_worktrees, post_notice, reachability,
 )
 from .store_identity import Session, canonical_name, window
 from .store_signoff import blocking_reviewer
@@ -605,11 +605,10 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
         warning = f"Window binding skipped ({binding_skip}). Use the selector printed by join."
         output.show({"warning": warning, "code": binding_skip}, f"Warning: {warning}", stream=sys.stderr)
     if join_window is not None and join_window.kind is not None and cli_identity.has_join_twin(paths, session, join_window.kind):
-        warning = (
-            "An agent with the same base name is already registered in this channel. Use the printed selector to run board who. "
-            f"If it is your earlier identity, run {_RESUME_COMMAND}."
-        )
+        warning = ("An agent with the same base name is already registered in this channel. Use the printed selector to run board who. "
+                   f"If it is your earlier identity, run {_RESUME_COMMAND}.")
         output.show({"warning": warning, "code": "join_same_role_kind"}, f"Warning: {warning}", stream=sys.stderr)
+    reachability.after_join(output, paths.socket, session, join_window, resumed)
 
 
 def _read_thread(session: _Session, task: str, read_all: bool) -> dict[str, object]:

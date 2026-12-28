@@ -5,17 +5,22 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { DashboardTab } from "./index";
 
-const { presenceDepth, cappedCounts } = vi.hoisted(() => ({
+const { presenceDepth, cappedCounts, failing, lane } = vi.hoisted(() => ({
+  failing: { value: false, refresh: vi.fn() },
+  lane: { requests: [] as { agent: string; command: string; asked_at: string }[], merges: 1, capped: false },
   presenceDepth: { value: 11 },
   cappedCounts: { value: false },
 }));
 
 vi.mock("../../data", () => ({
   useOverview: () => ({
-    status: "success",
+    status: failing.value ? "error" : "success",
+    updatedAt: new Date().setHours(14, 5),
+    refresh: failing.refresh,
     data: {
       counts: {
         done: { count: 40, capped: cappedCounts.value },
@@ -26,7 +31,7 @@ vi.mock("../../data", () => ({
         backlog: { count: 900, capped: true },
         cancelled: { count: 5, capped: cappedCounts.value },
       },
-      pending: { items: [{ id: "D-3", kind: "decision.ask", thread_id: "T8", question: "<b>Release now?</b>" }], next_cursor: null },
+      pending: { items: [{ id: "Q-9", kind: "question.ask", thread_id: "T5", question: "Which port do you use?" }], next_cursor: null },
       activity: { items: [
         { id: "e-2", type: "post", task_id: "T8", created_at: "2026-12-06T08:30:00Z" },
         { id: "e-1", type: "task.done", task_id: "T8", created_at: "2026-12-06T08:00:00Z", payload: { merged_commit: "abc1234" } },
@@ -35,7 +40,15 @@ vi.mock("../../data", () => ({
       tasks: { items: [{ id: "T8", title: "Ship the board" }], next_cursor: null },
     },
   }),
-  useTasks: () => ({ status: "success", data: { items: [{ id: "T9", title: "Approve package" }], next_cursor: null } }),
+  useLane: () => ({
+    status: "success",
+    data: { needs_you: {
+      count: 1 + lane.merges + lane.requests.length, capped: lane.capped,
+      decisions: { count: 1, items: [{ decision_id: "D-3", question: "<b>Release **now**?</b>", asked_at: "2026-12-06T08:00:00Z", task: { id: "T8", title: "Ship the board" } }] },
+      merges: { count: lane.merges, items: [{ id: "T9", title: "Approve package" }] },
+      wake_requests: { count: lane.requests.length, items: lane.requests },
+    } },
+  }),
   usePresence: ({ before }: { before?: string }) => {
     const page = Number(before?.slice(5) ?? 1);
     return {
@@ -52,23 +65,39 @@ afterEach(() => {
   cleanup();
   presenceDepth.value = 11;
   cappedCounts.value = false;
+  failing.value = false;
+  failing.refresh.mockReset();
+  lane.requests = [];
+  lane.merges = 1;
+  lane.capped = false;
 });
+
+it("says when the board could not check every wake request", () => {
+  const { rerender } = render(<DashboardTab />);
+  expect(screen.queryByText(/could not check every wake request/)).toBeNull();
+  lane.capped = true;
+  rerender(<DashboardTab />);
+  const needs = screen.getByRole("region", NEEDS);
+  expect(within(needs).getByRole("heading", { name: "Wake requests" })).toBeTruthy();
+  expect(within(needs).getByText(/The board could not check every wake request\./)).toBeTruthy();
+});
+
+const NEEDS = { name: /^Needs you/ };
 
 it("shows merge work and renders the owner question as text", () => {
   render(<DashboardTab taskHref={(id) => `/workspace/${id}`} />);
-  const needs = screen.getByRole("region", { name: "Needs you" });
+  const needs = screen.getByRole("region", NEEDS);
   expect(within(needs).getByRole("link", { name: "Approve package" }).getAttribute("href")).toBe("/workspace/T9");
   expect(within(needs).getByText("<b>Release now?</b>")).toBeTruthy();
   expect(needs.querySelector("b")).toBeNull();
 });
 
-it("uses board counts independently of the task preview and labels incomplete presence and token data", () => {
+it("uses board counts independently of the task preview and labels incomplete presence", () => {
   render(<DashboardTab />);
   expect(screen.getByRole("progressbar").getAttribute("value")).toBe("40");
   expect(screen.getByRole("progressbar").getAttribute("max")).toBe("53");
   expect(screen.getByText("Showing first 10 agents")).toBeTruthy();
   expect(screen.getByText("10+")).toBeTruthy();
-  expect(screen.getByText("Usage unavailable")).toBeTruthy();
 });
 
 it("shows milestones and excludes ordinary posts", () => {
@@ -109,7 +138,7 @@ it("counts only building, fixing, reviewing and owner-blocked tasks as in flight
 
 it("uses a neutral needs-you badge and forbids side accent stripes in either feature", () => {
   render(<DashboardTab />);
-  const title = screen.getByRole("heading", { name: "Needs you" });
+  const title = screen.getByRole("heading", NEEDS);
   expect(title.querySelector(".dashboard-owner-pill")).toBeTruthy();
   const dashboard = dirname(fileURLToPath(import.meta.url));
   const folders = [dashboard, resolve(dashboard, "../agents")];
@@ -129,7 +158,7 @@ it("hides the page heading visually but keeps it in the document", () => {
   expect(screen.getByText("agent-board")).toBeTruthy();
 });
 
-it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred only by the shared data frame", () => {
+it("shares the header's left edge: 48 px on desktop, 16 px on a phone, moved only by the shared page edge", () => {
   const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "dashboard.css"), "utf8");
   const base = /\.dashboard-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(base).toMatch(/padding-inline:\s*48px/);
@@ -138,4 +167,68 @@ it("shares the header's left edge: 48 px on desktop, 16 px on a phone, centred o
   const styles = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../styles.css"), "utf8");
   expect(styles).toMatch(/\.ab-main:has\(> :is\([^)]*\.dashboard-tab[^)]*\)\)\s*\{[^}]*--frame:\s*var\(--page-max-data\)/);
   expect(css).toMatch(/@media \(max-width: 1023px\)\s*\{\s*\.dashboard-tab\s*\{[^}]*padding-inline:\s*16px/);
+});
+
+it("lists only decisions for the owner under Owner questions, never a question between agents", () => {
+  render(<DashboardTab />);
+  const needs = within(screen.getByRole("region", NEEDS));
+  expect(needs.getByRole("heading", { name: "Owner questions" })).toBeTruthy();
+  expect(needs.getByText("<b>Release now?</b>")).toBeTruthy();
+  expect(screen.queryByText(/Which port/)).toBeNull();
+});
+
+it("has no wake list while nobody waits for approval", () => {
+  render(<DashboardTab />);
+  expect(screen.queryByRole("heading", { name: "Wake requests" })).toBeNull();
+  expect(screen.getByRole("heading", { level: 2, name: "Needs you 2" })).toBeTruthy();
+});
+
+it("gives each wake request the command to copy, says it was copied and keeps the focus", async () => {
+  lane.requests = [{ agent: "codex-builder", command: "board wake approve codex-builder", asked_at: "2026-12-06T08:00:00Z" }];
+  const user = userEvent.setup();
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  render(<DashboardTab />);
+  const needs = within(screen.getByRole("region", NEEDS));
+  expect(needs.getByRole("heading", { name: "Wake requests" })).toBeTruthy();
+  expect(needs.getByText("board wake approve codex-builder").tagName).toBe("CODE");
+  const copy = needs.getByRole("button", { name: "Copy the command for codex-builder" });
+  await user.click(copy);
+  expect(write).toHaveBeenCalledWith("board wake approve codex-builder");
+  expect(needs.getByRole("status").textContent).toBe("Copied");
+  expect(document.activeElement).toBe(copy);
+  write.mockRejectedValue(new Error("denied"));
+  await user.click(copy);
+  expect(needs.getByRole("status").textContent).toBe("Could not copy. Select the command.");
+});
+
+it("says how many it leaves out and where they are", () => {
+  lane.merges = 14;
+  render(<DashboardTab tasksHref="/all?group=needs_you" />);
+  const more = screen.getByText(/Showing 1 of 14\./);
+  expect(within(more).getByRole("link", { name: "All tasks" }).getAttribute("href")).toBe("/all?group=needs_you");
+});
+
+it("has three numbers and no empty box for tokens", () => {
+  render(<DashboardTab />);
+  expect(screen.queryByText(/Tokens/)).toBeNull();
+  expect([...document.querySelectorAll(".dashboard-metrics dt")].map((node) => node.textContent)).toEqual(["Tasks in flight", "Reviews waiting", "Agents online"]);
+  const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "dashboard.css"), "utf8");
+  expect(css.match(/\.dashboard-metrics\s*\{[^}]*repeat\((\d)/g)?.every((rule) => rule.endsWith("3"))).toBe(true);
+});
+
+it("keeps its numbers and lists when a refresh fails, and says how old they are", async () => {
+  failing.value = true;
+  render(<DashboardTab />);
+  expect(screen.getByRole("progressbar").getAttribute("value")).toBe("40");
+  const line = screen.getByText(/Dashboard could not refresh\. Last updated 14:05\./);
+  await userEvent.click(within(line).getByRole("button", { name: "Retry" }));
+  expect(failing.refresh).toHaveBeenCalledTimes(1);
+});
+
+it("starts every title of one list at the same place, after the longest id", () => {
+  const css = readFileSync("src/features/dashboard/dashboard.css", "utf8");
+  expect(/\n\.dashboard-list \{([^}]*)\}/.exec(css)?.[1]).toMatch(/grid-template-columns:\s*max-content minmax\(0, 1fr\)/);
+  const row = /\n\.dashboard-list > li \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(row).toMatch(/grid-column:\s*1 \/ -1/);
+  expect(row).toMatch(/grid-template-columns:\s*subgrid/);
 });

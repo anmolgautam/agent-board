@@ -6,7 +6,7 @@
 import { useLayoutEffect, useMemo } from "react";
 import {
   useBoards, useLane, useOverview, usePresence,
-  type LaneView, type Overview, type PresencePage, type ReadResult, type TaskCounts, type TaskSummary,
+  type LaneView, type NeedsYou, type Overview, type PresencePage, type ReadResult, type TaskCounts, type TaskSummary,
 } from "../data";
 import type { LaneGroup } from "../features/lane/model";
 import { useRetry, type Retryable } from "./retry";
@@ -31,6 +31,8 @@ export type BoardList = {
 export type LaneRead = {
   /** `null` until the lane has answered for the resolved board: skeleton rows, never a zero. */
   groups: LaneGroup[] | null;
+  /** What waits for the owner, from the same answer. */
+  needs: NeedsYou | null;
   /** The latest lane read failed. `groups` keeps what was loaded before, if anything. */
   failed: boolean;
   /** The failure was the board not answering at all (no HTTP status). */
@@ -148,7 +150,7 @@ export function boardlessShell(list: BoardList, waiting: boolean): ShellRead {
     boardsFailed: list.failed,
     boards: list.boards,
     board: null,
-    lane: { groups: null, failed: false, offline: false, stale: false, updatedAt: null, retry: idle, retrying: false, refresh: idle },
+    lane: { groups: null, needs: null, failed: false, offline: false, stale: false, updatedAt: null, retry: idle, retrying: false, refresh: idle },
     allCount: null,
     overview: IDLE_SIDE,
     working: null,
@@ -205,6 +207,7 @@ export function useShell(boardId: string, list: BoardList, reads: BoardReads | n
     board: boardOf(boardId, list),
     lane: {
       groups: laneData?.groups ?? null,
+      needs: laneData?.needs_you ?? null,
       failed,
       offline: failed && lane.error?.status === 0,
       stale: laneData !== undefined && lane.stale === true,

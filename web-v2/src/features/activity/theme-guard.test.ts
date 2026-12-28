@@ -43,3 +43,25 @@ it("leaves focus to the shared --ring outline: no focus rule or outline of its o
   expect(offenders(/outline\s*:|:focus|--ring/, /\.css$/)).toEqual([]);
   expect(offenders(/\b(outline|ring)(-[\w[\]]+)?(?=[\s"'`])|focus:/, /\.tsx$/)).toEqual([]);
 });
+
+it("ends the updates button's arrow where the times below it end, with its click area unchanged", () => {
+  const css = files["./activity.css"].replace(/\/\*[\s\S]*?\*\//g, "");
+  const button = /(?:^|\})\s*\.a-more\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  // 8 px of padding and the 4 px of air inside the 14 px arrow.
+  expect(button).toMatch(/margin-inline-end:\s*-12px/);
+  expect(button).toMatch(/height:\s*24px/);
+  expect(button).toMatch(/padding:\s*0 8px/);
+});
+
+it("never cuts off what happened on a phone: the line takes a second row", () => {
+  const phone = /@media \(max-width: 1023px\) \{([\s\S]*?)\n\}/.exec(files["./activity.css"])?.[1] ?? "";
+  expect(phone).toMatch(/\.a-line \{[^}]*white-space:\s*normal/);
+});
+
+it("sets the task number and the times on the line of the text beside them", () => {
+  const css = files["./activity.css"] ?? "";
+  const rule = (selector: string) => new RegExp(`(?:^|\\n)${selector.replace(/[.,]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  expect(rule(".a-title, .a-id")).toMatch(/align-self:\s*baseline/);
+  expect(rule(".a-line, .a-age")).toMatch(/align-self:\s*baseline/);
+  expect(rule(".a-ev")).toMatch(/align-items:\s*start/);
+});
