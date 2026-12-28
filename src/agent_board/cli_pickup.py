@@ -190,6 +190,11 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             reason = result.get("unavailable_reason")
             explanation = _UNAVAILABLE_WAKE.get(reason) if isinstance(reason, str) else None
             suffix = f" | {explanation}" if explanation else ""
+            wake = _wake_value(result, "wake")
+            if isinstance(reason, str) and reason in cli_opencode.WAITS:
+                suffix = f" | {cli_opencode.WAITS[reason]}"
+                if wake in ("unavailable", "held"):
+                    wake += f" ({reason})"
             if result.get("wake") == "pending":
                 suffix = _pending_approval(result, agent)
             if "binding_state" in result:
@@ -208,7 +213,7 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
                     f"\nPaused {_line(_text(pause, 'task'))}: {_line(_text(pause, 'first'))} / "
                     f"{_line(_text(pause, 'second'))} since {_timestamp(pause.get('since'))}"
                 )
-            return (f"{agent} wake {_wake_value(result, 'wake')}{binding} | "
+            return (f"{agent} wake {wake}{binding} | "
                     f"handshake {_wake_value(result, 'handshake')} | parent route {_wake_value(result, 'parent_route')}{suffix}"), 0
         case "parent-route":
             route = _text(result, "parent_route")

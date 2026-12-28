@@ -62,7 +62,7 @@ def test_every_method_belongs_to_one_board_kind() -> None:
 
 
 def test_sql_conditions_name_exactly_the_methods_that_answer_yes() -> None:
-    assert matching(lambda method: method.tells_coordinator and method.sends) == "='codex_queue'"
+    assert matching(lambda method: method.tells_coordinator and method.sends) == " IN ('codex_queue','opencode_session')"
     assert matching(lambda method: method.kind in ("codex", "claude")) == " IN ('codex_queue','claude_channel')"
     with pytest.raises(UnknownWakeMethod):
         matching(lambda _: False)

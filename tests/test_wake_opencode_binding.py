@@ -7,6 +7,7 @@ import json
 import multiprocessing
 from multiprocessing.synchronize import Event
 from pathlib import Path
+from queue import Queue
 import sqlite3
 from types import SimpleNamespace
 
@@ -53,20 +54,14 @@ class Host:
         return ChatLook(self.pid, self.sub_agent, self.archived, self.title, self.folder)
 
 
-def allow_sending(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Approval waits for the part that sends. These tests check what approval itself does."""
-    monkeypatch.setitem(wake_methods._BY_NAME, METHOD, replace(wake_methods.capabilities(METHOD), sends=True))
-
-
 @pytest.fixture
 def desk(http_board, monkeypatch, tmp_path):
     host = Host(str(tmp_path / "repository"))
     queued = []
-    monkeypatch.setattr(OpenCode, "look", lambda _self, chat: host.look(chat))
+    monkeypatch.setattr(OpenCode, "look", lambda _self, chat, *_, **__: host.look(chat))
     monkeypatch.setattr(PickupRuntime, "enqueue_handshake", lambda _runtime, job: queued.append(job) or True)
     _sql(http_board, "INSERT OR REPLACE INTO board_control(singleton,channel) VALUES (1,?)", CHANNEL)
     _join(http_board, NAME)
-    allow_sending(monkeypatch)
     return SimpleNamespace(board=http_board, host=host, queued=queued, tmp=tmp_path)
 
 
@@ -272,7 +267,7 @@ def test_the_title_is_cleaned_and_cut(desk):
     assert len(title) == 80 and title.startswith("a[2Jbxx") and title.endswith("…")
 
 
-def test_until_sending_exists_the_owner_is_told_so(desk, monkeypatch):
+def test_a_method_that_cannot_send_is_not_approved(desk, monkeypatch):
     _enable(desk)
     monkeypatch.setitem(wake_methods._BY_NAME, METHOD, replace(wake_methods.capabilities(METHOD), sends=False))
     before = _all(desk.board)
@@ -280,11 +275,6 @@ def test_until_sending_exists_the_owner_is_told_so(desk, monkeypatch):
     assert _owner(desk, agent=NAME) == _refused("opencode_not_sending")
     assert _owner(desk, agent=NAME, request="0" * 64) == _refused("opencode_not_sending")
     assert _all(desk.board) == before and len(desk.host.looks) == looked
-
-
-def test_this_version_does_not_send_yet():
-    method = next(method for method in wake_methods.METHODS if method.name == METHOD)
-    assert not method.sends
 
 
 @pytest.mark.parametrize("step", ["show", "approve"])
@@ -508,14 +498,19 @@ def test_codex_availability_says_nothing_about_opencode(desk):
 
 
 def test_a_confirmation_never_reaches_the_codex_program(desk, monkeypatch):
-    ran = []
+    ran, sent = [], Queue()
+    monkeypatch.setattr(OpenCode, "send", lambda _self, chat, notice, text: sent.put((chat, notice, text)) or "accepted")
     monkeypatch.setattr(PickupRuntime, "enqueue_handshake", _ENQUEUE)
     monkeypatch.setattr(PickupRuntime, "_wake_available", True, raising=False)
     monkeypatch.setattr(PickupRuntime, "_dispatch", lambda _runtime, job: ran.append(job))
     _enable(desk)
     shown = _owner(desk, agent=NAME)[1]
-    assert _owner(desk, agent=NAME, request=shown["request"])[1]["handshake"] is None
-    assert ran == [] and _sql(desk.board, "SELECT stage,state FROM wake_attempts") == [("H", "unavailable")]
+    assert _owner(desk, agent=NAME, request=shown["request"])[1]["handshake"] == "queued"
+    chat, notice, text = sent.get(timeout=10)
+    selector = desk.board.tokens[NAME].split(".", 1)[0]
+    assert (ran, chat, len(notice)) == ([], CHAT, 36)
+    prefix = f"Agent Board: to confirm wake for this window run: board --as {selector} wake confirm w-"
+    assert text.startswith(prefix) and _confirm(desk, "w-" + text.removeprefix(prefix)) == (200, {"agent": NAME, "state": "verified"})
 
 
 # Nothing private stays behind.

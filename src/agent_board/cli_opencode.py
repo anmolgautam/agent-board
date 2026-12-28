@@ -17,6 +17,22 @@ _WARNING = (
     "A woken chat then works alone with full rights on this Mac.",
 )
 
+# Why wake waits for this chat now, and what ends that. The reasons come from the board's last look.
+WAITS = {
+    "opencode_stopped": "OpenCode is not running. Open it and the wake is sent.",
+    "opencode_missing": "The OpenCode program was not found. Write its path in BOARD_HOME/opencode-path.",
+    "opencode_guard": "This computer cannot stop the OpenCode command from starting OpenCode. Wake is off for it.",
+    "opencode_version": "This OpenCode version is not supported.",
+    "opencode_not_local": "OpenCode accepts connections from other computers. Set it back to this computer only.",
+    "opencode_unclear": "The board did not understand OpenCode's answer. It asks again in a few minutes.",
+    "opencode_archived": "That chat is archived. Restore it to wake it.",
+    "opencode_moved": "That chat now works in another project. Move it back or enable wake again.",
+    "opencode_gone": "That chat no longer exists. Enable wake again.",
+    "interrupted": "The chat was interrupted. Write in it to let wakes through.",
+    "revert": "Finish or undo the revert in OpenCode.",
+    "notice_unknown": "The last wake cannot be found in the chat. Write in the chat, or enable wake again.",
+}
+
 
 def chat_id(env: Mapping[str, str]) -> str | None:
     """Return the chat id that OpenCode set for this shell, if it has the right form."""

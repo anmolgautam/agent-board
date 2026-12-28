@@ -80,7 +80,7 @@ METHODS = (
         "opencode_session", "opencode", "OpenCode chat", notice_while_open=False, combines_reminder=True,
         reminder_delays=(120.0, 600.0, 1800.0), repeats_submitted=True, sends_after_uncertain=False, needs_connector=False,
         stores_notice_id=True, tells_coordinator=True, needs_project=True, own_lane=True,
-        binding_id=OPENCODE_CHAT, owner_approves=True, sends=False,
+        binding_id=OPENCODE_CHAT, owner_approves=True,
     ),
 )
 _BY_NAME = {method.name: method for method in METHODS}

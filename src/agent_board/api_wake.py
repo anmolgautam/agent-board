@@ -18,7 +18,8 @@ from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
 from .store_wake_binding import binding_status
 from .store_wake_approval import approval_route, post_pending_notice
 from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
-from .wake_methods import DEFAULT_METHOD, KINDS, capabilities, matching, uses_connector
+from .store_wake_hold import QUEUED, UNKNOWN
+from .wake_methods import DEFAULT_METHOD, KINDS, capabilities, is_wake_method, matching, uses_connector
 
 _LOG = logging.getLogger(__name__)
 _CONNECTED = matching(lambda method: method.needs_connector)
@@ -86,6 +87,25 @@ def _delivery_view(db: sqlite3.Connection, target: str, now: float) -> dict[str,
             "expires_at": status["expires_at"]}
 
 
+def _apply_hold(db: sqlite3.Connection, view: dict[str, object], generation: int, reason: str | None) -> None:
+    """Replace the shown state of a binding that waits for its chat, as a disconnected terminal's is replaced."""
+    row = db.execute("SELECT state FROM wake_dispatch WHERE agent=? AND generation=?", (view["agent"], generation)).fetchone()
+    waits = row is not None and row["state"] == "deferred"
+    if reason == "opencode_gone":
+        view["unavailable_reason"] = reason
+    elif reason is not None and (waits or view["wake"] == "approved"):
+        if reason == QUEUED:
+            view["delivery_state"] = "awaiting pickup"
+        elif reason == UNKNOWN:
+            view.update(delivery_state="delivery unknown", unavailable_reason="notice_unknown")
+        else:
+            view.update(wake="unavailable" if reason.startswith("opencode_") else "held", unavailable_reason=reason)
+    elif waits and str(view.get("delivery_state")).startswith("deferred"):
+        view["delivery_state"] = "deferred (waiting to look at the chat)"
+    if view.get("delivery_state") == "uncertain":
+        view["delivery_state"] = "delivery uncertain"
+
+
 def _target(values: dict[str, object], actor: str) -> str:
     value = values.get("agent", actor)
     if not isinstance(value, str):
@@ -96,6 +116,7 @@ def _target(values: dict[str, object], actor: str) -> str:
 def dispatch(
     store: Store, actor: str, handle: str, method: str, path: str, values: dict[str, object],
     *, wake_available: bool, channels: ChannelRegistry | None = None,
+    hold_reason: Callable[[str, int], str | None] = lambda _agent, _generation: None,
 ) -> Reply | api_wake_chat.ChatStep:
     """Validate a wake action under the caller's authenticated scope.
 
@@ -110,7 +131,7 @@ def dispatch(
             target = _target(values, actor)
             view = controls.show(db, actor, target)
             binding = db.execute(
-                """SELECT a.kind, w.method, w.session_handle, w.thread_uuid FROM agents a
+                """SELECT a.kind, w.method, w.session_handle, w.thread_uuid, w.generation FROM agents a
                    LEFT JOIN wake_targets w ON w.agent=a.name WHERE a.name=?""", (target,),
             ).fetchone()
             if uses_connector(binding["method"]):
@@ -134,7 +155,9 @@ def dispatch(
                    WHERE p.paused_at IS NOT NULL AND ? IN (p.agent_low,p.agent_high)
                    ORDER BY p.paused_at,p.thread_id,p.agent_low,p.agent_high LIMIT 50""", (target, target),
             ).fetchall()
-        reply: dict[str, object] = {**view, **(delivery or {})}
+            reply: dict[str, object] = {**view, **(delivery or {})}
+            if is_wake_method(binding["method"]) and capabilities(binding["method"]).own_lane:
+                _apply_hold(db, reply, binding["generation"], hold_reason(target, binding["generation"]))
         if pauses:
             reply["pauses"] = [{"task": f"T{p[0]}", "first": p[1], "second": p[2], "since": p[3]} for p in pauses]
         return reply, None

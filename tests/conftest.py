@@ -102,6 +102,8 @@ def isolated_paths(tmp_path, monkeypatch):
             "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT",
         ):
             monkeypatch.delenv(key, raising=False)
+        # No test may reach the OpenCode of the person who runs the tests. A stand-in is named in the path file.
+        monkeypatch.setattr("agent_board.wake_opencode._PLACES", ())
         yield
 
 

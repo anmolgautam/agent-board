@@ -1,0 +1,364 @@
+"""Send to chats whose host answers slowly, apart from every other wake.
+
+One worker looks at a chat, decides, and sends at most one notice. It holds no lock and no lease while
+the host is asked. Codex and Claude notices never wait for it: they have their own workers.
+"""
+
+from collections import OrderedDict, deque
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass, replace
+import logging
+import secrets
+import sqlite3
+from threading import Condition, Thread, current_thread
+from time import monotonic
+from typing import Protocol
+
+from . import store_wake_delivery, store_wake_dispatch as dispatch, store_wake_hold as holds
+from .errors import BoardError
+from .store import Store
+from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation
+from .wake_codex import _DOORBELL, _HANDSHAKE
+from .wake_opencode import HOST_REASONS, ChatLook, HostUnavailable, SendResult, in_project
+
+ROUND_SECONDS = 15.0
+_LOOK_SECONDS = 10.0
+# One Git check and one send. Less than this left means that the next round starts with this chat.
+_SEND_SECONDS = 4.0
+REST_SECONDS = 30.0
+LOOK_AGAIN_SECONDS = 600.0
+_QUEUE_CAPACITY = 8
+_JOIN_SECONDS = 2.0
+_OUTCOMES: dict[SendResult, dispatch.Outcome] = {"accepted": "sent", "refused": "failed", "unknown": "uncertain"}
+_CONFIRMED: dict[SendResult, DeliveryOutcome] = {"accepted": "sent", "refused": "unavailable", "unknown": "ambiguous"}
+# These can pass by themselves within seconds, so the second look comes soon.
+_MAY_PASS = frozenset({holds.UNKNOWN, "opencode_unclear"})
+_LOG = logging.getLogger(__name__)
+Ready = Callable[[sqlite3.Connection, float], bool]
+
+
+class Chats(Protocol):
+    """Read a chat and send it one notice, or raise ``HostUnavailable``."""
+
+    def look(self, chat_id: str, notice_id: str | None = None, *, seconds: float = ...) -> ChatLook: ...
+
+    def send(self, chat_id: str, notice_id: str, text: str) -> SendResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Hold:
+    """Why one binding waits. It is kept in memory only, and the next look finds it again."""
+
+    generation: int
+    reason: str
+    since: float
+    looked: float
+    look_at: float
+    told: bool = False
+    # The agent called the board after this hold began.
+    used_since: bool = False
+
+
+def new_notice_id() -> str:
+    """Return a random id. A counted one could return after a database is restored, and the host would ignore it."""
+    return f"msg_{secrets.token_hex(16)}"
+
+
+class ChatLane:
+    """Own the one worker that asks the host, and the reasons for the holds it found."""
+
+    def __init__(
+        self, store: Store, chats: Chats, listener_live: Callable[[str, str], bool],
+        deliver: Callable[[dispatch.BindingKey, Ready], bool],
+        settle: Callable[[HandshakeReservation, AttemptState, DeliveryOutcome], None],
+    ) -> None:
+        self._store = store
+        self._chats = chats
+        self._listener_live = listener_live
+        self._deliver = deliver
+        self._settle = settle
+        self._changed = Condition()
+        self._due: OrderedDict[dispatch.BindingKey, bool] = OrderedDict()
+        self._confirmations: deque[HandshakeReservation] = deque()
+        self._holds: OrderedDict[str, Hold] = OrderedDict()
+        self._current: dispatch.BindingKey | None = None
+        self._maintenance = False
+        self._rest_until = 0.0
+        self._down: str | None = None
+        self._stopping = False
+        self._thread: Thread | None = None
+
+    # What other threads call. None of it runs a program or waits for one.
+
+    def start(self) -> bool:
+        """Start the worker with the first binding that needs it."""
+        with self._changed:
+            if self._stopping:
+                return False
+            if self._thread is None:
+                self._thread = Thread(target=self._run, name="wake-chat-lane", daemon=True)
+                self._thread.start()
+            return True
+
+    def offer(self, key: dispatch.BindingKey) -> None:
+        """Queue a due binding once. Its work stays in the database until the lane reaches it."""
+        with self._changed:
+            if key != self._current and key not in self._due and len(self._due) < dispatch.READY_CAPACITY:
+                self._due[key] = False
+                self._changed.notify()
+        self.start()
+
+    def confirm(self, reservation: HandshakeReservation) -> bool:
+        """Queue one confirmation. A person waits for it, so it goes before the notices."""
+        with self._changed:
+            accepted = not self._stopping and len(self._confirmations) < _QUEUE_CAPACITY
+            if accepted:
+                self._confirmations.append(reservation)
+                self._changed.notify()
+        if not accepted:
+            self._settle(reservation, "reserved", "rate_limited")
+            return False
+        return self.start()
+
+    def maintain(self) -> None:
+        """Let the next round look again at what waits. Without a started lane nothing waits."""
+        with self._changed:
+            self._maintenance = self._thread is not None
+            self._changed.notify()
+
+    def seen(self, key: dispatch.BindingKey) -> None:
+        """Note that the bound agent called the board, which is a reason to look again soon."""
+        with self._changed:
+            hold = self._holds.get(key.agent)
+            if hold is not None and hold.generation == key.generation:
+                self._holds[key.agent] = replace(hold, used_since=True, look_at=min(hold.look_at, hold.looked + REST_SECONDS))
+
+    def reason(self, agent: str, generation: int) -> str | None:
+        """Return the last found reason why this binding waits."""
+        with self._changed:
+            hold = self._holds.get(agent)
+        return hold.reason if hold is not None and hold.generation == generation else None
+
+    def send(self, job: dispatch.Dispatch, count: int) -> dispatch.Outcome:
+        """Send one charged notice. Only a delivery that this lane started comes here."""
+        if job.notice_id is None:
+            return "failed"
+        result = self._chats.send(job.binding.thread, job.notice_id, _DOORBELL.format(count=count))
+        if result == "unknown":
+            self._rest(None)
+        return _OUTCOMES[result]
+
+    def stop(self) -> bool:
+        """Stop intake and report whether the worker has ended. A running command ends within its own limit."""
+        with self._changed:
+            self._stopping = True
+            waiting = tuple(self._confirmations)
+            self._confirmations.clear()
+            self._due.clear()
+            self._changed.notify_all()
+            thread = self._thread
+        for reservation in waiting:
+            self._settle(reservation, "reserved", "cancelled")
+        if thread is None:
+            return True
+        if thread is current_thread():
+            return False
+        thread.join(_JOIN_SECONDS)
+        return not thread.is_alive()
+
+    # The worker.
+
+    def _run(self) -> None:
+        while True:
+            with self._changed:
+                while not self._stopping and not self._has_work():
+                    # A rest without a known reason leaves the notices waiting here.
+                    self._changed.wait(max(0.05, self._rest_until - self._store._clock.now()) if self._due else None)
+                if self._stopping:
+                    return
+            self.round()
+
+    def _resting(self) -> bool:
+        return self._store._clock.now() < self._rest_until
+
+    def _has_work(self) -> bool:
+        return bool(self._confirmations or self._maintenance or (self._due and (self._down or not self._resting())))
+
+    def _rest(self, reason: str | None) -> None:
+        with self._changed:
+            self._rest_until, self._down = self._store._clock.now() + REST_SECONDS, reason
+
+    def round(self) -> None:
+        """Serve the waiting confirmations, then the due bindings, oldest first, within one time limit."""
+        ends = monotonic() + ROUND_SECONDS
+        try:
+            self._confirm_waiting(ends)
+            with self._changed:
+                maintenance, self._maintenance = self._maintenance, False
+            if maintenance:
+                self._maintain()
+            while (left := ends - monotonic()) > _SEND_SECONDS and (taken := self._take()) is not None:
+                key, again = taken
+                try:
+                    self._serve(key, min(_LOOK_SECONDS, left - _SEND_SECONDS), again=again)
+                finally:
+                    with self._changed:
+                        self._current = None
+        except BoardError as error:
+            _LOG.warning("wake_lane_failed code=%s", error.code)
+        except sqlite3.Error:
+            _LOG.warning("wake_lane_failed code=storage_error")
+        except Exception:
+            _LOG.error("wake_lane_crashed")
+
+    def _take(self) -> tuple[dispatch.BindingKey, bool] | None:
+        with self._changed:
+            if self._stopping or not self._due or (self._resting() and self._down is None):
+                return None
+            key, again = self._due.popitem(last=False)
+            self._current = key
+            return key, again
+
+    def _serve(self, key: dispatch.BindingKey, seconds: float, *, again: bool) -> None:
+        with self._store._read() as now:
+            before = holds.before_look(self._store._db, key, now, again=again)
+        if before is None:
+            return
+        if self._listener_live(key.agent, before.target.handle):
+            self._deliver(key, lambda _db, _now: False)
+            return
+        if self._resting() and self._down is not None:
+            self._hold(key, self._down)
+            return
+        chat, notice = before.target.thread, before.earlier.notice_id if before.earlier else None
+        try:
+            look = self._chats.look(chat, notice, seconds=seconds)
+        except HostUnavailable as error:
+            self._refused(before, error.reason, again=again)
+            return
+        moved = not look.is_archived and not in_project(look.folder, before.git_dir)
+        earlier_hold = self._holds.get(key.agent)
+        used_since = earlier_hold is not None and earlier_hold.used_since and earlier_hold.reason == holds.UNKNOWN
+        found: list[holds.Decision] = []
+
+        def ready(db: sqlite3.Connection, now: float) -> bool:
+            found[:] = [holds.decide(db, before, look, now, moved=moved, used_since=used_since)]
+            return found[0].next == "send"
+
+        self._deliver(key, ready)
+        if found and found[0].reason is not None:
+            self._remember(key, found[0].reason, soon=look.is_busy and found[0].reason == holds.INTERRUPTED)
+        elif found:
+            self._forget(key)
+
+    def _refused(self, before: holds.Before, reason: str, *, again: bool) -> None:
+        key = before.target.key
+        if reason == "opencode_busy":
+            # The look was cut short, so it says nothing. The binding is still due and comes back.
+            if again:
+                with self._changed:
+                    self._due.setdefault(key, True)
+            self._rest(None)
+        elif reason == "opencode_gone":
+            with self._store._write():
+                ended = holds.end_gone(self._store._db, before.target)
+            if ended:
+                self._remember(key, reason)
+        else:
+            if reason in HOST_REASONS:
+                self._rest(reason)
+            self._hold(key, reason)
+
+    def _hold(self, key: dispatch.BindingKey, reason: str) -> None:
+        with self._store._write() as now:
+            holds.hold(self._store._db, key, reason, now)
+        self._remember(key, reason)
+
+    def _remember(self, key: dispatch.BindingKey, reason: str, *, soon: bool = False) -> None:
+        now = self._store._clock.now()
+        with self._changed:
+            old = self._holds.pop(key.agent, None)
+            if old is not None and old.generation != key.generation:
+                old = None
+            same_kind = old is not None and (old.reason in holds.TOLD) == (reason in holds.TOLD)
+            soon = soon or reason == "opencode_stopped" or (reason in _MAY_PASS and (old is None or old.reason != reason))
+            self._holds[key.agent] = Hold(
+                key.generation, reason, old.since if old is not None and same_kind else now, now,
+                now + (REST_SECONDS if soon else LOOK_AGAIN_SECONDS), told=old is not None and same_kind and old.told,
+            )
+            if len(self._holds) > dispatch.READY_CAPACITY:
+                self._holds.popitem(last=False)
+        _LOG.info("wake_hold agent=%s generation=%d reason=%s", key.agent, key.generation, reason)
+
+    def _forget(self, key: dispatch.BindingKey) -> None:
+        with self._changed:
+            self._holds.pop(key.agent, None)
+
+    def _maintain(self) -> None:
+        with self._store._read() as now:
+            waiting = holds.unsettled(self._store._db, now)
+        late: list[tuple[dispatch.BindingKey, str]] = []
+        with self._changed:
+            for key, _ in waiting:
+                hold = self._holds.get(key.agent)
+                if hold is None or hold.generation != key.generation or hold.look_at <= now:
+                    self._due[key] = True
+                elif hold.reason in holds.TOLD and not hold.told and now - hold.since >= holds.TOLD_AFTER_SECONDS:
+                    late.append((key, hold.reason))
+        for key, reason in late:
+            with self._store._write() as now:
+                holds.tell_coordinator(self._store, key, reason, now)
+            with self._changed:
+                if (hold := self._holds.get(key.agent)) is not None and hold.generation == key.generation:
+                    self._holds[key.agent] = replace(hold, told=True)
+
+    # Confirmations.
+
+    def _confirm_waiting(self, ends: float) -> None:
+        while ends - monotonic() > _SEND_SECONDS:
+            with self._changed:
+                if self._stopping or not self._confirmations:
+                    return
+                reservation = self._confirmations.popleft()
+            try:
+                outcome = self._confirm_one(reservation, min(_LOOK_SECONDS, ends - monotonic() - _SEND_SECONDS))
+            except Exception:
+                # The code was not sent, and startup closes the attempt if this cannot either.
+                _LOG.error("wake_confirmation_crashed")
+                outcome = "failed"
+                with suppress(BoardError, sqlite3.Error):
+                    self._settle(reservation, "reserved", outcome)
+            _LOG.info("wake_attempt agent=%s stage=H outcome=%s", reservation.agent, outcome)
+
+    def _confirm_one(self, reservation: HandshakeReservation, seconds: float) -> DeliveryOutcome:
+        db = self._store._db
+        with self._store._read() as now:
+            current = store_wake_delivery.handshake_is_current(db, reservation, now)
+            row = db.execute(
+                """SELECT w.thread_uuid,w.session_handle,c.git_dir FROM wake_targets w
+                   LEFT JOIN channels c ON c.channel=w.channel AND c.repo_id=w.repo_id WHERE w.agent=?""", (reservation.agent,),
+            ).fetchone()
+        if not current or row is None:
+            self._settle(reservation, "reserved", "cancelled")
+            return "cancelled"
+        try:
+            look = self._chats.look(row["thread_uuid"], seconds=seconds)
+            reason = holds.blocked(look, moved=row["git_dir"] is None or not in_project(look.folder, row["git_dir"]))
+        except HostUnavailable as error:
+            reason = error.reason
+        if reason is not None:
+            self._remember(dispatch.BindingKey(reservation.agent, 0), reason)
+            self._settle(reservation, "reserved", "unavailable")
+            return "unavailable"
+        with self._store._write() as now:
+            chat = store_wake_delivery.begin_handshake(db, reservation, now)
+        if chat is None:
+            return "cancelled"
+        outcome: DeliveryOutcome = "ambiguous"
+        try:
+            text = _HANDSHAKE.format(selector=f"{reservation.agent}@{row['session_handle']}", nonce=reservation.nonce)
+            outcome = _CONFIRMED[self._chats.send(chat, new_notice_id(), text)]
+        finally:
+            self._settle(reservation, "dispatching", outcome)
+        return outcome

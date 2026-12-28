@@ -1,7 +1,7 @@
 """Store doorbell marks and transitions inside the caller's write transaction."""
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import sqlite3
 from typing import Literal, Protocol
@@ -69,6 +69,7 @@ class Dispatch:
     event_id: int
     reminder_notice_id: int | None = None
     grant_id: int | None = None
+    notice_id: str | None = field(default=None, repr=False)
 
 
 def _target(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
@@ -314,6 +315,12 @@ def mark_emitting(db: sqlite3.Connection, attempt: Dispatch, now: float) -> bool
         return False
     db.execute("UPDATE wake_grants SET emitting_at=? WHERE id=?", (now, attempt.grant_id))
     return True
+
+
+def store_notice_id(db: sqlite3.Connection, attempt: Dispatch, notice_id: str) -> Dispatch:
+    """Keep the chosen id with the charge, so that a lost answer or a restart can still find the notice."""
+    db.execute("UPDATE wake_dispatch_attempts SET native_item_id=? WHERE id=?", (notice_id, attempt.attempt_id))
+    return replace(attempt, notice_id=notice_id)
 
 
 def finish(db: sqlite3.Connection, attempt: Dispatch, outcome: Outcome, now: float) -> bool:

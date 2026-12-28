@@ -24,6 +24,8 @@ from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
 from .wake_codex import ConfirmedEnqueue, DoorbellJob, HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
 
+from .store_wake_hold import coordinator_for, is_used
+from .wake_lane import ChatLane, Ready, new_notice_id
 from .wake_methods import ROUTES, bound_kind, capabilities, matching, uses_connector
 from .wake_opencode import OpenCode
 
@@ -71,6 +73,7 @@ class _Doorbells:
         listener_live: Callable[[str, str], bool],
         channel_connected: Callable[[str, str, str], bool],
         send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome | ConfirmedEnqueue],
+        lane: Callable[["_Doorbells"], ChatLane] | None = None,
     ) -> None:
         self._store = store
         self._duties = duties
@@ -82,6 +85,7 @@ class _Doorbells:
         self._next_codex_notice = float("inf")
         self._reconnect_lock = Lock()
         self._next_reconnect: OrderedDict[store_wake_dispatch.BindingKey, float] = OrderedDict()
+        self.lane = lane(self) if lane is not None else None
         self.scheduler = WakeScheduler(self._scan, self.deliver, clock=store._clock.now)
         store.configure_wake_dispatch(duties, self.scheduler.signal)
 
@@ -91,14 +95,7 @@ class _Doorbells:
         if store_wake_dispatch.binding(db, key, now) is None:
             return
         channel = target["channel"]
-        coordinator = db.execute(
-            """SELECT holder.agent FROM team_members m JOIN teams t ON t.channel=m.channel AND t.name=m.team
-               JOIN team_members holder ON holder.channel=t.channel AND holder.agent=t.coordinator
-               WHERE m.channel=? AND m.agent=? AND holder.agent<>m.agent""",
-            (channel, key.agent),
-        ).fetchone()
-        recipient = (coordinator[0] if coordinator else None) or self._store._coordinator(channel)
-        if recipient is None or recipient == key.agent:
+        if (recipient := coordinator_for(self._store, key.agent, channel)) is None:
             return
         for row in store_actions.codex_outstanding_ranges(db, key.agent, key.generation, channel,
                                                            target["newest_event_id"] or 0, missed_by=missed_by):
@@ -162,6 +159,8 @@ class _Doorbells:
                     self._next_maintenance = now + _WAKE_MAINTENANCE_SECONDS
                 if maintenance or notify_due:
                     self._next_codex_notice = self._missed_codex_notices(now)
+        if maintenance and self.lane is not None:
+            self.lane.maintain()
         with self._store._read() as now:
             db = self._store._db
             ready = [key for key in store_wake_dispatch.due(db, now) if budget.available_at(db, key.agent, now) <= now]
@@ -188,12 +187,22 @@ class _Doorbells:
                         ready.append(key)
         return ready[:store_wake_dispatch.READY_CAPACITY]
 
-    def deliver(self, key: store_wake_dispatch.BindingKey) -> bool:
+    def deliver(self, key: store_wake_dispatch.BindingKey, ready: Ready | None = None) -> bool:
+        """Send one due notice. ``ready`` runs first in the leasing transaction and can stop it.
+
+        A method with its own lane is only offered to that lane, which calls back with ``ready``.
+        """
         with self._store._read() as now:
             target = store_wake_dispatch.binding(self._store._db, key, now)
+        if ready is None and target is not None and capabilities(target.method).own_lane:
+            if self.lane is not None:
+                self.lane.offer(key)
+            return False
         listener_live = target is not None and self._listener_live(key.agent, target.handle)
         with self._store._write() as now:
             db = self._store._db
+            if ready is not None and not listener_live and not ready(db, now):
+                return False
             marks = store_wake_dispatch.due_marks(db, key, now)
             target = store_wake_dispatch.binding(db, key, now)
             if target is None or listener_live:
@@ -245,6 +254,8 @@ class _Doorbells:
                         ),
                     )
                 emitting = current and item_count and not listening and store_wake_dispatch.mark_emitting(db, job, now)
+                if emitting and capabilities(target.method).stores_notice_id:
+                    job = store_wake_dispatch.store_notice_id(db, job, new_notice_id())
             if emitting:
                 result = self._send(job, item_count, _DOORBELL_TIMEOUT)
                 if isinstance(result, ConfirmedEnqueue):
@@ -293,9 +304,13 @@ class _Doorbells:
         if active is None:
             return
         key = store_wake_dispatch.BindingKey(session.name, active["generation"])
+        own_lane = capabilities(active["method"]).own_lane
+        if own_lane and self.lane is not None:
+            self.lane.seen(key)
         interval = store_wake.BINDING_RENEW_INTERVAL_SECONDS
         renewal_due = active["expires_at"] <= now + store_wake.BINDING_LEASE_SECONDS - interval
-        reconnect_ready = active["delivery"] == "deferred" and (
+        # A chat with its own lane is looked at again there, and only that look may release its work.
+        reconnect_ready = active["delivery"] == "deferred" and not own_lane and (
             not uses_connector(active["method"]) or (active["thread_uuid"] is not None and self._channel_connected(
                 session.name, session.handle, active["thread_uuid"],
             ))
@@ -357,7 +372,10 @@ class PickupRuntime:
         send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome | ConfirmedEnqueue],
     ) -> None:
         """Supply milestone doorbell routing before the server starts."""
-        self._doorbells = _Doorbells(self._store, duties, count, listener_live, self.channels.connected, send)
+        self._doorbells = _Doorbells(
+            self._store, duties, count, listener_live, self.channels.connected, send,
+            lambda doorbells: ChatLane(self._store, self.chats, listener_live, doorbells.deliver, self._settle),
+        )
 
     def configure_host_wake(self, board: "BoardService") -> None:
         """Connect production socket presence, duty projection and host adapters."""
@@ -396,7 +414,9 @@ class PickupRuntime:
             if channel_outcome == "cancelled":
                 return "cancelled"
             return "uncertain"
-        if ability.own_lane or not self._wake_available:
+        if ability.own_lane:
+            return self.lane.send(job, count) if self.lane is not None else "failed"
+        if not self._wake_available:
             return "deferred"
         result = codex(target, count, timeout)
         if result.outcome == "sent" and result.native_item_id is not None:
@@ -415,6 +435,15 @@ class PickupRuntime:
         """Recheck the durable wake queue after an external committed operation."""
         if self._doorbells is not None:
             self._doorbells.scheduler.signal()
+
+    def hold_reason(self, agent: str, generation: int) -> str | None:
+        """Return why this binding's own lane keeps its work back, if it found a reason."""
+        return self.lane.reason(agent, generation) if self.lane is not None else None
+
+    @property
+    def lane(self) -> ChatLane | None:
+        """The worker for chats whose host answers slowly."""
+        return self._doorbells.lane if self._doorbells is not None else None
 
     def _enabled_reserver(self) -> Reserve | None:
         return self._reserve_connected if self._wake_available or self.channels.active() else None
@@ -458,6 +487,9 @@ class PickupRuntime:
                 store_wake.recover_startup(self._store._db)
                 if self._doorbells is not None:
                     store_wake_dispatch.recover(self._store._db, now)
+                lane = self.lane if is_used(self._store._db) else None
+            if lane is not None:
+                lane.start()
             if not self._worker.start():
                 self._closing = True
                 return False
@@ -494,9 +526,10 @@ class PickupRuntime:
     def _stop_components(self) -> bool:
         scheduler_stopped = self._scheduler.stop()
         wake_stopped = self._doorbells is None or self._doorbells.scheduler.stop()
+        lane_stopped = self.lane is None or self.lane.stop()
         self.channels.close()
         worker_stopped = self._worker.stop()
-        return scheduler_stopped and worker_stopped and wake_stopped
+        return scheduler_stopped and worker_stopped and wake_stopped and lane_stopped
 
     def enqueue_handshake(self, reservation: HandshakeReservation) -> bool:
         """Offer a committed and still-current handshake to the worker."""
@@ -505,10 +538,12 @@ class PickupRuntime:
                 "SELECT method,session_handle,thread_uuid FROM wake_targets WHERE agent=?", (reservation.agent,),
             ).fetchone()
             available = self._wake_available
+            lane = self.lane
+            own_lane = binding is not None and _own_lane(binding["method"])
             if binding is not None and uses_connector(binding["method"]):
                 available = self.channel_connected(reservation.agent, binding["session_handle"], binding["thread_uuid"])
-            elif binding is not None and _own_lane(binding["method"]):
-                available = False
+            elif own_lane:
+                available = lane is not None
             current = store_wake_delivery.handshake_is_current(self._store._db, reservation, now)
         if not available:
             self._settle(reservation, "reserved", "unavailable")
@@ -516,7 +551,7 @@ class PickupRuntime:
         if not current:
             self._cancel(reservation)
             return False
-        return self._worker.submit(reservation)
+        return lane.confirm(reservation) if own_lane and lane is not None else self._worker.submit(reservation)
 
     def _submit(self, reservation: object) -> bool:
         if not isinstance(reservation, store_wake.Reservation):

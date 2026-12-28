@@ -53,6 +53,12 @@ def inside(program: Path, name: str) -> dict[str, object]:
         return _inside(stored, name)
 
 
+def everything(program: Path) -> dict[str, dict[str, object]]:
+    """Return the same for every chat that received something."""
+    with _locked(program.parent) as stored:
+        return dict(stored["inside"])
+
+
 def start_turn(program: Path, name: str) -> None:
     """The person writes in the chat. The old outcome stays until this turn ends, as measured."""
     with _locked(program.parent) as stored:
@@ -202,7 +208,7 @@ def _synthetic(state: dict[str, Any], name: str, data: str | None) -> tuple[str,
             shown["outcome"] = "succeeded"
         return "200 OK", answer
     state["ids"].append(item["id"])
-    if kept["busy"] or "revert" in shown or state.get("in_transit"):
+    if kept["busy"] or shown.get("revert") or state.get("in_transit"):
         if not state.get("in_transit"):
             kept["inbox"].append(item)
     else:

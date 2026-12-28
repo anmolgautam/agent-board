@@ -345,6 +345,7 @@ class _Handler(BaseHTTPRequestHandler):
                         reply = api_wake.dispatch(
                             self.board.store, agent.name, session.handle, self.command, path, values,
                             wake_available=self.board.pickup_runtime.wake_available, channels=self.board.pickup_runtime.channels,
+                            hold_reason=self.board.pickup_runtime.hold_reason,
                         )
                     runtime = self.board.pickup_runtime
                     result = api_wake.complete(self.board.store, reply, runtime.enqueue_handshake, chats=runtime.chats)
