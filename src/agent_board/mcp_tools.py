@@ -356,6 +356,8 @@ def _join(ctx: ToolContext, args: _Row, codex_call: CodexToolCall | None) -> tup
             if mode == "resume" and session.name != name:
                 raise InvalidResponse()
             ctx.client.save(session)
+        if mode == "resume":
+            ctx.client.rebind(f"{name}@{handle}", session, codex_call.thread if codex_call is not None else None)
         # Membership is supplementary. Delivery of an already-persisted join must survive a failed read.
         channels = (fields["channels"][0],) if mode != "resume" else None
         role = args.get("role")

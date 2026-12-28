@@ -92,6 +92,21 @@ def _capacity_line(details: dict[str, object]) -> str:
     return "invalid_input: fd_limit_unavailable. Could not measure open file descriptors."
 
 
+def _lost_selector_line(error: BoardError, args: Namespace) -> str | None:
+    """Say what a chat that lost its selector does next, without naming the newer session."""
+    if args.command == "wake" and args.action == "confirm":
+        if error.code in {"explicit_identity", "no_window"}:
+            return (f"{error.code}: The board does not guess which agent a chat is. Fix: run the whole command from the "
+                    "confirmation message, board --as NAME@HANDLE wake confirm CODE.")
+        if error.code == "session_replaced":
+            return ("session_replaced: This selector's session has ended, and its wake request with it. Fix: with the newest "
+                    "selector printed in this chat, run board --as NAME@HANDLE wake enable again.")
+    if args.command == "join" and args.resume is not None and error.code == "session_replaced":
+        return ("session_replaced: A newer session replaced this one. Fix: use the newest selector printed in this chat, "
+                "or ask the person who launched you for it.")
+    return None
+
+
 def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     """Format a supported code and reason using only fixed text and validated IDs."""
     if isinstance(error, WebRuntimeStartFailed):
@@ -106,6 +121,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         command = f"wake {args.action}" if args.command == "wake" else args.command
         if command in _OWNER_COMMANDS:
             return f"owner_terminal_only: Ask the owner to run {_OWNER_COMMANDS[command]} from a real terminal app."
+    if args is not None and (line := _lost_selector_line(error, args)) is not None:
+        return line
     reason = error_reason(error.code, error.details.get("reason"))
     if reason == "invalid_cursor":
         return why_line(error.code, reason)

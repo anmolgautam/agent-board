@@ -40,6 +40,9 @@ class Fake:
     def load(self, name, handle):
         return self.saved[(name, handle)]
 
+    def rebind(self, old, new, codex_thread):
+        pass
+
 
 @pytest.fixture
 def context():
