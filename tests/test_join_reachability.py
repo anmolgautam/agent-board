@@ -79,6 +79,7 @@ def test_only_the_grok_kind_gets_the_loop_line_with_its_name():
 def test_wakeable_tools_are_told_how_to_enable_wake():
     assert "board wake enable --codex-thread UUID" in reachability.note("codex", "n")
     assert "board wake channel-setup" in reachability.note("claude", "n")
+    assert "board wake enable --opencode" in reachability.note("opencode", "n")
 
 
 @pytest.mark.parametrize("kind", ["grok", "cursor"])

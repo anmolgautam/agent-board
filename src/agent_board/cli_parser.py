@@ -81,6 +81,9 @@ _HELP_TRAILER = """Codex window (owner opt-in):
 Claude Code terminal (owner opt-in):
   wake channel-setup | enable | confirm | show | disable
 
+OpenCode chat on macOS (owner opt-in, enable with --opencode):
+  wake enable | confirm | show | disable
+
 Owner only (agents never run these):
   init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
   attachments prune  wake resume  wake approve (without --as)

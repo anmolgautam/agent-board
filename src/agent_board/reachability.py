@@ -33,7 +33,9 @@ _NOTES = {
     "codex": (f"{_UNREACHABLE} unless wake is on.\n"
               "Enable it with board wake enable --codex-thread UUID and get approval."),
     "cursor": f"{_UNREACHABLE}.\n{_LISTEN}\n{_GROK_LOOP}",
-    "opencode": f"{_UNREACHABLE}.\n{_LISTEN}",
+    "opencode": (f"{_UNREACHABLE} unless wake is on (macOS only).\n"
+                 "In this chat, run board wake enable --opencode. Your owner approves it in their own terminal.\n"
+                 f"Without wake: {_LISTEN}"),
     "other": f"{_UNREACHABLE}.\n{_LISTEN}",
 }
 
