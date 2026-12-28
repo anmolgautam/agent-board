@@ -194,3 +194,32 @@ it("refreshes the open thread promptly while still visiting dirty board lists", 
   expect(calls).toEqual(["discussion", "ready"]);
   cache.dispose();
 });
+
+it("says when the kept data was read, also after a failed refresh", async () => {
+  vi.setSystemTime(new Date("2026-12-28T14:05:00Z"));
+  const cache = createDataCache();
+  const load = vi.fn().mockResolvedValueOnce(1).mockRejectedValue(new ApiError(503, "unavailable", "down"));
+  const rows = resource("a", load);
+  cache.subscribe(rows, () => {});
+  await vi.advanceTimersByTimeAsync(0);
+  const read = Date.now();
+  expect(cache.snapshot(rows).updatedAt).toBe(read);
+  await vi.advanceTimersByTimeAsync(60_000);
+  cache.refresh("a");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cache.snapshot(rows)).toMatchObject({ status: "error", data: 1, updatedAt: read });
+  cache.dispose();
+});
+
+it("a presence poll also reads what changes without an event, and nothing else", async () => {
+  const cache = createDataCache();
+  const [lane, tasks, presence] = [vi.fn(async () => 1), vi.fn(async () => 1), vi.fn(async () => 1)];
+  cache.subscribe({ ...resource("lane", lane), polled: true }, () => {});
+  cache.subscribe(resource("tasks", tasks), () => {});
+  cache.subscribe({ ...resource("presence", presence), kind: "presence" as const }, () => {});
+  await vi.advanceTimersByTimeAsync(0);
+  cache.refresh(undefined, "presence");
+  await vi.advanceTimersByTimeAsync(5000);
+  expect([lane, tasks, presence].map((load) => load.mock.calls.length)).toEqual([2, 1, 2]);
+  cache.dispose();
+});
