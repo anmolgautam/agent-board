@@ -56,7 +56,11 @@ async function open(url: string, done: boolean): Promise<void> {
   localStorage.setItem("ab-lane-merged_today", "open");
   window.history.replaceState(null, "", url);
   render(<DataProvider adapter={board(done)}><App /></DataProvider>);
-  await waitFor(() => expect(document.querySelectorAll(".commit-id a, .commit-id button").length).toBeGreaterThan(0), { timeout: 4000 });
+  // The sidebar can have its links before the page has its content: wait for the page itself, and for every answer.
+  await waitFor(() => {
+    expect(document.querySelector(".ab-main .commit-id")).not.toBeNull();
+    expect(document.querySelectorAll(".commit-id > span.commit-ref").length).toBe(0);
+  }, { timeout: 4000 });
 }
 
 /** The short ids that a sighted reader sees outside the shared component. */
