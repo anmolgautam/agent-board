@@ -171,4 +171,8 @@ def test_the_readme_covers_the_steps_after_the_first_task():
     assert text.index("cancel the suggestion task") < text.index("git merge FULL_COMMIT_ID") < text.index("git fetch . main:demo-work")
     assert text.index("run `board down`") < text.index("then `board uninstall`") < text.index("`pipx uninstall agent-board-cli`")
     assert "If Codex answers `sandbox_denied`" in text and "run `board up` again" in text
+    start = text[text.index("Start in Terminal.app"):text.index("**Open the board.**")]
+    assert "You also need Claude Code and Codex, installed and signed in." in start
+    assert "docs/guide.md#close-a-task-with-one-tool" in start
+    assert "No matching distribution found" in start and "pipx install --python python3.13 agent-board-cli" in start
     assert "git fetch . main:demo-work" in (ROOT / "docs/guide.md").read_text()

@@ -19,7 +19,7 @@ https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
 
 ## Quickstart
 
-Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a project with a committed `main` branch.
+Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a project with a committed `main` branch. You also need Claude Code and Codex, installed and signed in. With only one of them, do steps 1 to 3, then [close a task with one tool](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#close-a-task-with-one-tool).
 
 1. **Install Agent Board from PyPI.**
 
@@ -28,6 +28,8 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
    ```sh
    pipx install agent-board-cli
    ```
+
+   If pipx says `No matching distribution found`, it uses a Python older than 3.12. With Python 3.13 installed, run `pipx install --python python3.13 agent-board-cli`.
 
    The installed command is `board`.
 
