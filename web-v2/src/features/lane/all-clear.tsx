@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { CommitId } from "../../components/ui/commit-id";
 import { Link } from "../../app/router";
 import "./lane.css";
 
@@ -6,16 +7,14 @@ import "./lane.css";
  * One merge today: the task, the merged SHA when the board recorded one, and the board's merge time. `at` is
  * `null` while the lane read serves no merge time: the line then keeps order and SHAs and claims no time.
  */
-export type Merge = { id: string; title: string; sha: string | null; at: string | null };
+export type Merge = { id: string; title: string; sha: string | null; at: string | null; board?: string };
 
 export type MergeMark = Merge & { time: string; x: number; latest: boolean; label: boolean; end: boolean };
 
 /** The day line holds at most this many merges (the Merged today preview is 5). */
 const MAX_MARKS = 12;
-/** Characters of a SHA on the line; the full value is in the link's label. */
-const SHORT_SHA = 7;
-/** A label's width in px (time over a 7-character SHA): the gap two labels need. */
-const LABEL_PX = 60;
+/** A label's width in px (time over a short commit id and its mark): the gap two labels need. */
+const LABEL_PX = 74;
 /** The gap on a desktop-width line (about 660 px), in percent. */
 const DEFAULT_GAP = 9;
 const HOUR = 3_600_000;
@@ -116,19 +115,16 @@ export function AllClear({ merges, total, now }: { merges: readonly Merge[]; tot
           {timed ? <span className="ab-day-tick ln-mono" aria-hidden="true">{marks.start}</span> : null}
           <ul className="ab-day-labs" aria-label={timed ? `Today's merges, ${marks.start} to ${marks.end}` : "Today's merges"}>
             {marks.items.map((mark, index) => (
-              <li key={mark.id}>
+              <li key={mark.id} ref={place(mark.x, index)} className="ab-day-lab" data-end={mark.end ? "" : undefined} data-quiet={mark.label ? undefined : ""}>
                 <Link
                   to={{ view: "workspace", taskId: mark.id }}
-                  ref={place(mark.x, index)}
-                  className="ab-day-lab"
-                  data-end={mark.end ? "" : undefined}
-                  data-quiet={mark.label ? undefined : ""}
                   title={`${mark.id} ${mark.title}`}
-                  aria-label={`${mark.id} ${mark.title}, merged ${timed ? mark.time : "today"}${mark.sha ? `, ${mark.sha}` : ""}`}
+                  aria-label={`${mark.id} ${mark.title}, merged ${timed ? mark.time : "today"}`}
                 >
                   {timed ? <span>{mark.time}</span> : null}
-                  <span>{mark.sha ? mark.sha.slice(0, SHORT_SHA) : mark.id}</span>
+                  {timed && mark.sha ? null : <span>{mark.id}</span>}
                 </Link>
+                {mark.sha ? <CommitId sha={mark.sha} board={mark.board} /> : null}
               </li>
             ))}
           </ul>

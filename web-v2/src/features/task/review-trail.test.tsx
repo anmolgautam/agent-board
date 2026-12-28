@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReviewTrail, ReviewTrailLanding, ReviewTrailRound } from "./api-types";
 import fixture from "./fixture/t71.json";
@@ -128,15 +128,16 @@ it.each([
   expect(within(block()).queryByRole("alert")).toBeNull();
 });
 
-it("shows commits short in mono with the full value on hover, legacy short ids included", async () => {
+it("shows commits short and copies the full value, legacy short ids as they are", async () => {
   const full = "0123456789abcdef0123456789abcdef01234567";
   await open(trail({ rounds: [{ ...findings, requested_commit: "3105c27e", fix_commit: full }, { ...pass, requested_commit: "abc12" }] }));
   const [first, second] = rows();
-  const legacy = within(first).getByText("3105c27");
-  expect(legacy.getAttribute("title")).toBe("3105c27e");
-  expect(legacy.className).toContain("task-mono");
-  expect(within(first).getByText("0123456").getAttribute("title")).toBe(full);
-  expect(within(second).getByText("abc12").getAttribute("title")).toBe("abc12");
+  expect(within(first).getByRole("button", { name: "Copy commit id 3105c27" })).toBeTruthy();
+  expect(within(second).getByRole("button", { name: "Copy commit id abc12" })).toBeTruthy();
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  fireEvent.click(await within(first).findByRole("button", { name: "Copy full commit id 0123456" }));
+  expect(writeText).toHaveBeenCalledWith(full);
 });
 
 it("shows no loose stars when the excerpt was cut inside a bold passage", async () => {

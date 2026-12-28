@@ -3,6 +3,7 @@ import {
   type ReactNode,
 } from "react";
 import { createDataCache, type ReadSnapshot, type Resource } from "./cache";
+import { createCommitLinks } from "./commit-links";
 import { createFixtureAdapter } from "./fixtures";
 import { browserLivePlatform, startLiveClient, type LivePlatform } from "./live";
 import { eventNumber, type StreamStatus } from "./stream-types";
@@ -10,7 +11,8 @@ import type { LaneView, PageQuery, ReadAdapter, ScopeQuery, TasksQuery } from ".
 
 const fixture = createFixtureAdapter();
 const defaultCache = createDataCache();
-const DataContext = createContext({ adapter: fixture, cache: defaultCache });
+const linksOf = (adapter: ReadAdapter, signOut?: () => void) => createCommitLinks((board, commits) => adapter.commitLinks(board, commits), signOut);
+const DataContext = createContext({ adapter: fixture, cache: defaultCache, links: linksOf(fixture) });
 const StreamContext = createContext<StreamStatus>("off");
 
 interface DataProviderProps {
@@ -32,15 +34,15 @@ export function DataProvider({ children, adapter = fixture, live = false, platfo
   useEffect(() => {
     onUnauthorizedRef.current = onUnauthorized;
   }, [onUnauthorized]);
-  const context = useMemo(() => ({
-    adapter,
-    cache: createDataCache(() => {
+  const context = useMemo(() => {
+    const cache = createDataCache(() => {
       stopLive.current?.();
       setStatus("unauthorized");
       if (onUnauthorizedRef.current) onUnauthorizedRef.current();
       else if (typeof window !== "undefined") window.location.replace("/login-required");
-    }, typeof document === "undefined" || document.visibilityState === "visible"),
-  }), [adapter]);
+    }, typeof document === "undefined" || document.visibilityState === "visible");
+    return { adapter, cache, links: linksOf(adapter, cache.signOut) };
+  }, [adapter]);
 
   useEffect(() => {
     const { cache } = context;
@@ -205,6 +207,13 @@ export function usePresence(query: ScopeQuery = {}) {
 /** Read unanswered questions and open decisions. */
 export function usePending(query: ScopeQuery = {}) {
   return useScopedPage("pending", query, readPending);
+}
+
+/** The GitHub address of a commit, null when there is no link, or undefined while the board is asked. */
+export function useCommitLink(board: string | undefined, sha: string): string | null | undefined {
+  const { links } = useContext(DataContext);
+  const subscribe = useCallback((listener: () => void) => links.subscribe(board, sha, listener), [links, board, sha]);
+  return useSyncExternalStore(subscribe, () => links.read(board, sha), () => undefined);
 }
 
 /** Read the board switcher's visible boards. */

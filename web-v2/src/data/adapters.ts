@@ -105,6 +105,7 @@ export function createFetchAdapter(request: typeof fetch = (...args) => fetch(..
     presence: (query, signal) => get("/presence", query, signal),
     pending: (query, signal) => get("/pending", query, signal),
     boards: (query, signal) => get("/boards", query, signal),
+    commitLinks: (board, commits, signal) => get("/commit-links", { board, commits: commits.join(",") }, signal),
     session: (signal) => get("/session", {}, signal),
     bootstrap: (signal) => get("/overview", { live_bootstrap: true }, signal),
   };

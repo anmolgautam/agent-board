@@ -179,22 +179,23 @@ describe("AllClear", () => {
     expect(screen.getByText("Nothing needs you. Two merges today.")).toBeTruthy();
   });
 
-  it("shows a full SHA abbreviated, and keeps the full value in the label", () => {
+  it("shows a full commit id short, as a target next to the link to the task", () => {
     const full = "a1c94e7f0b2d4c6e8a0b1c2d3e4f5a6b7c8d9e0f";
     render(<AllClear merges={[{ id: "T251", title: "Fold", sha: full, at: merges[2]!.at }]} total={1} now={NOW} />);
     const link = screen.getByRole("link");
-    expect(link.textContent).toBe("12:58a1c94e7");
-    expect(link.getAttribute("aria-label")).toBe(`T251 Fold, merged 12:58, ${full}`);
+    expect(link.textContent).toBe("12:58");
+    expect(link.getAttribute("aria-label")).toBe("T251 Fold, merged 12:58");
+    expect(link.closest("li")?.querySelector(".commit-id")?.textContent).toBe("a1c94e7");
   });
 
-  it("draws each merge on the day line as a link to its task, with time and SHA", () => {
+  it("draws each merge on the day line as a link to its task, with its time and commit", () => {
     render(<AllClear merges={merges} total={3} now={NOW} />);
     const line = screen.getByRole("list", { name: "Today's merges, 09:00 to 13:00" });
     const links = within(line).getAllByRole("link");
     expect(links.map((link) => link.getAttribute("href"))).toEqual(["/tasks/T247", "/tasks/T249", "/tasks/T251"]);
-    expect(links[0]!.textContent).toBe("09:47066ff91");
+    expect(links[0]!.closest("li")?.textContent).toBe("09:47066ff91");
     expect(links[2]!.textContent).toBe("12:58T251");
-    expect(links[0]!.getAttribute("aria-label")).toBe("T247 Owner API for attachments, merged 09:47, 066ff91");
+    expect(links[0]!.getAttribute("aria-label")).toBe("T247 Owner API for attachments, merged 09:47");
   });
 
   it("with no merges yet says so and draws no line", () => {
@@ -243,7 +244,7 @@ describe("TabBar keeps the board", () => {
 });
 
 describe("AllClear and TabBar edges", () => {
-  it("AllClear without merge times draws the merges in order with SHAs only, never a time it does not know", () => {
+  it("AllClear without merge times draws the merges in order with number and commit, never a time it does not know", () => {
     const merges = [
       { id: "T1", title: "One", sha: "aaaaaaa1111", at: null },
       { id: "T2", title: "Two", sha: "bbbbbbb2222", at: null },
@@ -251,8 +252,8 @@ describe("AllClear and TabBar edges", () => {
     render(<AllClear merges={merges} total={2} now={new Date(2026, 11, 13, 13, 0)} />);
     expect(screen.getByText("Nothing needs you. Two merges today.")).toBeTruthy();
     const links = screen.getAllByRole("link");
-    expect(links.map((link) => link.getAttribute("aria-label"))).toEqual(["T1 One, merged today, aaaaaaa1111", "T2 Two, merged today, bbbbbbb2222"]);
-    expect(links.map((link) => link.textContent)).toEqual(["aaaaaaa", "bbbbbbb"]);
+    expect(links.map((link) => link.getAttribute("aria-label"))).toEqual(["T1 One, merged today", "T2 Two, merged today"]);
+    expect(links.map((link) => link.closest("li")?.textContent)).toEqual(["T1aaaaaaa", "T2bbbbbbb"]);
     expect(document.querySelector(".ab-day-tick")).toBeNull();
     expect(document.querySelector("[data-latest]")).toBeNull();
     expect(screen.getByRole("list").getAttribute("aria-label")).toBe("Today's merges");

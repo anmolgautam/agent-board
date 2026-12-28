@@ -1,6 +1,7 @@
 import { SafeLink } from "../../components/markdown";
 import { LivePill, type LiveActivity } from "../../components/live-pill";
 import { AgentName } from "../../components/ui/agent-name";
+import { CommitId } from "../../components/ui/commit-id";
 import type { ReactElement } from "react";
 import type { EventAttachment } from "../../data/types";
 import type { TaskDetail } from "./api-types";
@@ -103,7 +104,7 @@ function Review({ detail, requestedCommit }: Pick<PropertiesProps, "detail" | "r
       <ul>
         <li className="task-prop-row">
           <CommitIcon className="task-icon task-prop-icon" />
-          <span className="task-mono">{commit.slice(0, 7)}</span>
+          <CommitId sha={commit} />
           <span className="task-prop-note" data-tone={note === "passed" ? "pass" : undefined}>
             {note}
           </span>
@@ -125,7 +126,7 @@ function PullRequest({ pr }: { pr?: BoardEvent }): ReactElement | null {
           <span className="task-mono">
             <SafeLink href={pr.text}>{number === undefined ? "Opened" : `#${number}`}</SafeLink>
           </span>
-          {pr.sha !== undefined && <span className="task-prop-note task-mono">{pr.sha.slice(0, 7)}</span>}
+          {pr.sha !== undefined && <CommitId sha={pr.sha} className="task-prop-note" />}
         </li>
       </ul>
     </section>

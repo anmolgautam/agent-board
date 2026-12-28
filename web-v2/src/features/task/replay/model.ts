@@ -10,7 +10,8 @@ export type Tone = "n" | "find" | "pass" | "you" | "done";
 /** A piece of a one-line summary; commits are set apart as mono. */
 export interface Segment {
   text: string;
-  mono?: boolean;
+  /** The whole id when the segment is a commit. */
+  sha?: string;
 }
 
 /** The task as of one event: the state, what just happened and the counters. Nothing here is a count of commits or CI checks, which the board does not record. */
@@ -25,7 +26,7 @@ export interface Step {
   line: Segment[];
   /** Review rounds started so far. */
   round: number;
-  /** The last commit sent for review or opened as a PR, shortened. */
+  /** The last commit sent for review or opened as a PR. */
   head: string | null;
   /** Findings verdicts so far, and how many of them a later fix round has answered. */
   found: number;
@@ -82,7 +83,7 @@ function clipExcerpt(text: string): string {
 }
 
 const text = (value: string): Segment => ({ text: value });
-const mono = (value: string): Segment => ({ text: value, mono: true });
+const commit = (sha: string | undefined): Segment => ({ text: short(sha), sha });
 
 /** Work after the claim and before the first review request. */
 const buildWork = (state: Running, tone: Tone): boolean => state.round === 0 && state.word === "Building" && tone !== "you";
@@ -171,12 +172,12 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
         lastRoundOf = round;
         bandLast[band] = stepIndex;
         bandOfStep[stepIndex] = band;
-        state.head = short(event.sha) || state.head;
+        state.head = event.sha || state.head;
         state.fixed += fixesAt.get(event.id) ?? 0;
         state.word = `In review, round ${state.round}`;
         state.wordTone = "n";
         const reviewer = trailByRequest.get(event.id)?.reviewer;
-        line = [text(`${round > 0 ? "Review requested again" : "Review requested"} on `), mono(short(event.sha))];
+        line = [text(`${round > 0 ? "Review requested again" : "Review requested"} on `), commit(event.sha)];
         if (reviewer) line.push(text(` from ${reviewer}`));
         break;
       }
@@ -189,7 +190,7 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
           state.word = "Passed review";
           state.wordTone = "pass";
           state.outcomes.push("pass");
-          line = [text(`${who} passed `), mono(short(event.sha))];
+          line = [text(`${who} passed `), commit(event.sha)];
         } else {
           tone = "find";
           state.word = "Fixing";
@@ -197,7 +198,7 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
           state.found += 1;
           state.outcomes.push("find");
           const excerpt = trailByOutcome.get(event.id)?.findings_excerpt;
-          line = [text(`${who} found issues on `), mono(short(event.sha))];
+          line = [text(`${who} found issues on `), commit(event.sha)];
           if (excerpt) line.push(text(`: ${clipExcerpt(excerpt)}`));
         }
         break;
@@ -223,7 +224,7 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
         }
         break;
       case "pr":
-        state.head = short(event.sha) || state.head;
+        state.head = event.sha || state.head;
         state.word = "PR opened";
         state.wordTone = "n";
         line = [text(`${who} opened a pull request`)];
@@ -233,8 +234,8 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
         state.wordTone = "done";
         if (event.sha !== undefined) {
           state.word = "Merged";
-          state.main = short(event.sha);
-          line = [text(`${who} merged it as `), mono(short(event.sha))];
+          state.main = event.sha;
+          line = [text(`${who} merged it as `), commit(event.sha)];
         } else {
           state.word = "Closed";
           line = [text(`${who} closed it without a merge`)];

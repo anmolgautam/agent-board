@@ -1,4 +1,5 @@
 import { AgentName } from "../../components/ui/agent-name";
+import { CommitId } from "../../components/ui/commit-id";
 import { useMemo, type ReactElement, type ReactNode } from "react";
 import "./review-trail.css";
 import type { LandingStatus, ReviewOutcome, ReviewTrail, ReviewTrailLanding, ReviewTrailRound } from "./api-types";
@@ -51,15 +52,6 @@ function timelineStart(story: Story): string | undefined {
   return story.groups.find((group) => REVIEW_STAGES.has(group.stage))?.anchor;
 }
 
-/** A commit shown short in mono, with the full value as its title. Legacy short ids stay as served. */
-function Sha({ value }: { value: string }): ReactElement {
-  return (
-    <span className="task-mono" title={value}>
-      {value.slice(0, 7)}
-    </span>
-  );
-}
-
 interface Linker {
   /** A link to the milestone holding `eventId`, or the plain content when that event is not loaded. */
   (eventId: string | null, content: ReactNode, label?: string): ReactNode;
@@ -82,7 +74,7 @@ function Fix({ round, link }: { round: ReviewTrailRound; link: Linker }): ReactE
   if (round.fix_commit === null) return <span className="task-trail-fix task-muted">No fix submitted yet</span>;
   return (
     <span className="task-trail-fix">
-      Fix submitted {link(round.fix_request_event_id, <Sha value={round.fix_commit} />, `Fix submitted on ${round.fix_commit.slice(0, 7)}`)}
+      {link(round.fix_request_event_id, "Fix submitted", `Fix submitted on ${round.fix_commit.slice(0, 7)}`)} <CommitId sha={round.fix_commit} />
     </span>
   );
 }
@@ -94,17 +86,13 @@ function Round({ round, number, link }: { round: ReviewTrailRound; number: numbe
   return (
     <li className="task-trail-round" data-outcome={round.outcome}>
       <span className="task-trail-n">
-        {number !== null && (
-          <>
-            <span className="sr-only">Round </span>
-            {number}
-          </>
-        )}
+        {number !== null && link(round.request_event_id, <><span className="sr-only">Round </span>{number}</>, `Round ${number} request on ${short}`)}
       </span>
       <div className="task-trail-main">
         <div className="task-trail-line">
           <span className="task-trail-commit">
-            {link(round.request_event_id, <Sha value={round.requested_commit} />, `${number === null ? "Review" : `Round ${number}`} request on ${short}`)}
+            {number === null && <>{link(round.request_event_id, "Request", `Request on ${short}`)} </>}
+            <CommitId sha={round.requested_commit} />
           </span>
           <span className="task-trail-outcome" data-tone={round.outcome === "pass" || round.outcome === "accepted" ? "pass" : undefined}>
             {link(round.outcome_event_id, label)}
@@ -128,12 +116,12 @@ function Landing({ landing, link }: { landing: ReviewTrailLanding; link: Linker 
         <span className="task-trail-verdict">{LANDING_LABEL[landing.status]}</span>
         {reviewed !== null && (
           <span className="task-trail-fact">
-            {link(landing.pass_event_id, <>Passed <Sha value={reviewed} /></>, `Passed ${reviewed.slice(0, 7)}`)}
+            {link(landing.pass_event_id, "Passed", `Passed ${reviewed.slice(0, 7)}`)} <CommitId sha={reviewed} />
           </span>
         )}
         {merged !== null && (
           <span className="task-trail-fact">
-            {link(landing.close_event_id, <>Merged <Sha value={merged} /></>, `Merged ${merged.slice(0, 7)}`)}
+            {link(landing.close_event_id, "Merged", `Merged ${merged.slice(0, 7)}`)} <CommitId sha={merged} />
           </span>
         )}
         {merged === null && landing.close_event_id !== null && <span className="task-trail-fact">{link(landing.close_event_id, "Closed")}</span>}

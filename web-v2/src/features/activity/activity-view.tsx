@@ -4,6 +4,7 @@ import {
 import { Link } from "../../app/router";
 import { Markdown } from "../../components/markdown";
 import { Avatar } from "../../components/ui/avatar";
+import { CommitId } from "../../components/ui/commit-id";
 import type { PublicEvent } from "../../data";
 import { ActivityRegion } from "./activity-region";
 import { ActivityIcon, type ActivityIconName } from "./icons";
@@ -91,7 +92,7 @@ function EventRow({ event, now, discussion }: EventRowProps): ReactElement {
       <span className="a-line">
         {agent === null ? null : <b>{agent}</b>}
         {agent === null || verb.startsWith("'") ? verb : ` ${verb}`}
-        {line.sha === null ? null : <> <span className="a-sha mono">{line.sha}</span></>}
+        {line.sha === null ? null : <> <CommitId sha={line.sha} board={event.board} className="a-sha" /></>}
       </span>
       {timestamp === null ? null : (
         <time className="a-age mono" dateTime={event.created_at} title={timestamp.title}>{timestamp.label}</time>

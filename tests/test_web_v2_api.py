@@ -20,6 +20,7 @@ def test_read_contract_complete():
             "tasks/{task_id}/events",
             "activity",
             "attachments/{attachment_id}",
+            "commit-links",
             "pending",
             "presence",
             "docs",

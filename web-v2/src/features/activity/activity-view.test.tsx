@@ -103,7 +103,7 @@ describe("task groups", () => {
     view();
     const t248 = group("Attachments on the owner page");
     expect(within(t248).getByText(/merged/)).toBeTruthy();
-    expect(within(t248).getByText("5d0e3b8").className).toContain("mono");
+    expect(within(t248).getByText("5d0e3b8").closest(".commit-id")?.className).toContain("a-sha");
   });
 
   it("shows the date and time before today", () => {

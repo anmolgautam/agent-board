@@ -1,4 +1,5 @@
 import { useState, type ReactElement } from "react";
+import { CommitId } from "../../components/ui/commit-id";
 import { BEAT_LABEL } from "./beats";
 import type { Chapter } from "./chapters";
 import { foldChapter, type Block, type Fold } from "./fold";
@@ -41,7 +42,7 @@ function BlockView({ block, ctx }: { block: Block; ctx: EntryContext }): ReactEl
       {block.mark === "heading" && (
         <h4 id={group.anchor} tabIndex={-1} className="task-sub" data-target={ctx.target === group.anchor}>
           <span>{group.title}</span>
-          {group.sha !== undefined && <span className="task-sha">{group.sha}</span>}
+          {group.sha !== undefined && <CommitId sha={group.sha} className="task-sha" />}
           <Permalink taskId={ctx.taskId} anchor={group.anchor} label={group.title} />
         </h4>
       )}

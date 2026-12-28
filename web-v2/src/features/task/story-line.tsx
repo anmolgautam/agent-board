@@ -1,3 +1,4 @@
+import { CommitId } from "../../components/ui/commit-id";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { BEAT_LABEL, type BeatFact, type BeatNode, type LineTone, type PageBeats } from "./beats";
 import { useMilestoneHref } from "./entries";
@@ -21,11 +22,12 @@ function Fact({ fact }: { fact: BeatFact }): ReactElement {
 
 function BeatView({ node, index, taskId, ripple }: { node: BeatNode; index: number; taskId: string; ripple: boolean }): ReactElement {
   const href = useMilestoneHref();
+  const commit = node.fact?.commit;
   const inner = (
     <>
       <span className="task-beat-node" aria-hidden="true" />
       <span className="task-beat-label">{BEAT_LABEL[node.beat]}</span>
-      {node.fact !== undefined && <Fact fact={node.fact} />}
+      {node.fact !== undefined && commit === undefined && <Fact fact={node.fact} />}
     </>
   );
   return (
@@ -44,6 +46,7 @@ function BeatView({ node, index, taskId, ripple }: { node: BeatNode; index: numb
       ) : (
         <span className="task-beat-hit">{inner}</span>
       )}
+      {commit !== undefined && <span className="task-beat-fact"><CommitId sha={commit} /></span>}
     </li>
   );
 }
