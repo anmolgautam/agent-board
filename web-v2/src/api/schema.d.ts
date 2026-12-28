@@ -976,7 +976,7 @@ export interface components {
             /** Media Type */
             media_type: string;
         };
-        EventItem: components["schemas"]["TextEvent"] | components["schemas"]["ReviewRequestEvent"] | components["schemas"]["VerdictEvent"] | components["schemas"]["QuestionAskEvent"] | components["schemas"]["QuestionAnswerEvent"] | components["schemas"]["DecisionAskEvent"] | components["schemas"]["DecisionAnswerEvent"] | components["schemas"]["TaskAssignEvent"] | components["schemas"]["TaskCancelEvent"] | components["schemas"]["PullRequestOpenedEvent"] | components["schemas"]["TaskDoneEvent"] | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["NudgeEvent"] | components["schemas"]["ClaimEndEvent"] | components["schemas"]["TaskMoveEvent"] | components["schemas"]["DocReviewRequestEvent"] | components["schemas"]["SystemEvent"];
+        EventItem: components["schemas"]["TextEvent"] | components["schemas"]["ReviewRequestEvent"] | components["schemas"]["VerdictEvent"] | components["schemas"]["QuestionAskEvent"] | components["schemas"]["QuestionAnswerEvent"] | components["schemas"]["DecisionAskEvent"] | components["schemas"]["DecisionAnswerEvent"] | components["schemas"]["TaskAssignEvent"] | components["schemas"]["TaskCancelEvent"] | components["schemas"]["PullRequestOpenedEvent"] | components["schemas"]["TaskDoneEvent"] | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["ReviewWithdrawEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["NudgeEvent"] | components["schemas"]["ClaimEndEvent"] | components["schemas"]["TaskMoveEvent"] | components["schemas"]["DocReviewRequestEvent"] | components["schemas"]["SystemEvent"];
         /**
          * EventPage
          * @description A full-item page of visible public events.
@@ -1828,6 +1828,57 @@ export interface components {
             requested_commit: string;
             /** Reviewer */
             reviewer: string | null;
+        };
+        /**
+         * ReviewWithdrawEvent
+         * @description A review request taken back before its verdict.
+         */
+        ReviewWithdrawEvent: {
+            /** Attachments */
+            attachments?: components["schemas"]["EventAttachment"][];
+            /** Author */
+            author: string | null;
+            /** Board */
+            board: string;
+            /** Cause Id */
+            cause_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Owner Next */
+            owner_next?: boolean | null;
+            payload: components["schemas"]["ReviewWithdrawPayload"];
+            /** Task Group */
+            task_group?: string | null;
+            /** Task Id */
+            task_id: string | null;
+            /** Task State */
+            task_state?: ("ready" | "backlog" | "building" | "blocked_owner" | "in_review" | "fixing" | "stale" | "passed_review" | "done" | "cancelled") | null;
+            /** Task Title */
+            task_title?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "review.withdraw";
+        };
+        /**
+         * ReviewWithdrawPayload
+         * @description The review request that was taken back, its commit, and whether the task went to Backlog.
+         */
+        ReviewWithdrawPayload: {
+            /** Commit */
+            commit: string;
+            /** Parked */
+            parked: boolean;
+            /** Reason */
+            reason: string;
+            /** Request */
+            request: string;
         };
         Run: components["schemas"]["TextRun"] | components["schemas"]["IdRun"];
         /**
