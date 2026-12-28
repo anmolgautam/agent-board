@@ -421,7 +421,8 @@ class Client:
             window = self._session
             headers["Authorization"] = f"Bearer {window.name}@{window.handle}.{window.secret}"
         elif self._owner_token is not None:
-            owner_writes = {"/owner/open", "/owner/repo/attach", "/owner/wake/resume", "/down", "/slots/force-release", "/attachments/prune"}
+            owner_writes = {"/owner/open", "/owner/repo/attach", "/owner/wake/approve", "/owner/wake/resume", "/down", "/slots/force-release",
+                            "/attachments/prune"}
             if (method, path) != ("GET", "/slots/who") and (method != "POST" or path not in owner_writes):
                 raise InvalidInput()
             headers["Authorization"] = f"Owner {self._owner_token}"

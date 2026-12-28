@@ -6,6 +6,7 @@ records carry no path, nonce, or thread UUID.
 
 from dataclasses import dataclass
 import hashlib
+import json
 import math
 import re
 import sqlite3
@@ -13,6 +14,7 @@ from typing import cast
 
 from . import store_wake_dispatch
 from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound
+from .store_common import MAX_PAGE_SIZE
 from .store_roles import membership
 from .store_wake_approval import approval_route, pending_since
 from .store_wake_cancel import cancel_reserved
@@ -156,6 +158,53 @@ def approve(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
         ).fetchone() is not None:
             raise NotAllowed(control_channel=channel)
         raise NotAllowed()
+    _approve_pending(db, actor, agent, now)
+
+
+def pending_request(db: sqlite3.Connection, agent: str, now: float) -> dict[str, object]:
+    """Describe the request an approval would apply to, for the owner to read before confirming it.
+
+    ``request`` is an opaque reference to exactly this binding; the chat id and session handle stay here.
+    """
+    _clock(now)
+    _require_pending(db, agent)
+    row = db.execute(
+        "SELECT a.kind,w.method,w.thread_uuid,w.set_at FROM agents a JOIN wake_targets w ON w.agent=a.name WHERE a.name=?", (agent,),
+    ).fetchone()
+    return {
+        "agent": agent, "tool": row["kind"], "method": row["method"],
+        "thread": f"…{row['thread_uuid'][-4:]}" if row["method"] == "codex_queue" else None,
+        "channels": _request_channels(db, agent), "pending_seconds": max(0, int(now - float(row["set_at"]))),
+        "request": _request_reference(db, agent),
+    }
+
+
+def approve_request(db: sqlite3.Connection, actor: str, agent: str, request: str, now: float) -> None:
+    """Approve a pending binding for the owner, only while it is still the request they were shown."""
+    _clock(now)
+    if actor != "owner" or _request_reference(db, agent) != request:
+        raise NotAllowed()
+    _approve_pending(db, actor, agent, now)
+
+
+def _request_channels(db: sqlite3.Connection, agent: str) -> list[str]:
+    rows = db.execute("SELECT channel FROM team_members WHERE agent=? ORDER BY channel LIMIT ?", (agent, MAX_PAGE_SIZE))
+    return [str(row["channel"]) for row in rows]
+
+
+def _request_reference(db: sqlite3.Connection, agent: str) -> str | None:
+    """Digest what identifies this binding, its live session and the channels shown with it."""
+    row = db.execute(
+        "SELECT method,thread_uuid,state,session_handle,set_at,generation,generation_floor FROM wake_targets WHERE agent=?", (agent,),
+    ).fetchone()
+    if row is None:
+        return None
+    parts = [agent, *row, _live_handle(db, agent), _request_channels(db, agent)]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def _require_pending(db: sqlite3.Connection, agent: str) -> None:
+    """Refuse unless this binding may be approved. The lead and the owner share this one rule."""
     target = db.execute("SELECT kind FROM agents WHERE name=?", (agent,)).fetchone()
     binding = db.execute("SELECT state, method FROM wake_targets WHERE agent=?", (agent,)).fetchone()
     if (
@@ -164,6 +213,11 @@ def approve(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
         or not _member_somewhere(db, agent)
     ):
         raise NotAllowed()
+
+
+def _approve_pending(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
+    """Approve the pending binding for an approver the caller has already authorized."""
+    _require_pending(db, agent)
     updated = db.execute(
         """UPDATE wake_targets SET state='approved', approved_by=?, set_at=?
            WHERE agent=? AND state='pending'""",
