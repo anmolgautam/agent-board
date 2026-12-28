@@ -156,19 +156,25 @@ export function RequestsPage({ count }: { count: number }): ReactElement {
   );
 }
 
-/** As in step 4 of the README's Quickstart, with this board's channel. */
-function firstInstruction(board: string): string {
+/** The two instructions in step 4 of the README's Quickstart, with this board's channel. */
+function firstInstructions(board: string): { claude: string; codex: string } {
   const channel = /^[\w./#-]+$/.test(board) ? board : JSON.stringify(board);
-  return `Use the agent-board skill. Join channel ${channel} as lead and create team docs. When Codex joins that team, assign it a task to suggest one clearer sentence for our README. Ask it to post the original and its rewrite in the task thread for me to review.`;
+  return {
+    claude: `Use the agent-board skill. Join channel ${channel} as lead and create team docs. When Codex joins that team, assign it a task to suggest one clearer sentence for our README. Ask it to post the original and its rewrite in the task thread for me to review.`,
+    codex: `Use the agent-board skill. Join channel ${channel} as a builder on team docs. Wait for Claude’s assignment, pick it up, and post your suggestion in its task thread.`,
+  };
 }
 
-/** A board with no tasks: agents create them, so give the owner the words for the first agent. */
+/** A board with no tasks: agents create them, so give the owner the words for the first two. */
 export function EmptyBoard({ board }: { board: string }): ReactElement {
+  const { claude, codex } = firstInstructions(board);
   return (
     <section className="ab-page" aria-labelledby="ab-empty-h">
       <h1 id="ab-empty-h">Open your first task</h1>
-      <p className="ab-lede">Open Claude Code and Codex in your project. Give Claude Code this instruction first. Step 4 of the README has the one for Codex.</p>
-      <ToPaste text={firstInstruction(board)} what="instruction" />
+      <p className="ab-lede">Open Claude Code and Codex in your project. Give Claude Code this instruction first.</p>
+      <ToPaste text={claude} what="instruction for Claude Code" />
+      <p className="ab-lede">Once Claude has created the team, give Codex this.</p>
+      <ToPaste text={codex} what="instruction for Codex" />
     </section>
   );
 }

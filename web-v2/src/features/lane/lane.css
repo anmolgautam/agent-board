@@ -200,6 +200,8 @@
   .ab-hint, .ab-desk { display: none; }
   .ab-page { padding: 40px 20px 0; }
   .ab-page .ab-retry { min-height: 44px; }
+  .ab-cmd { flex-direction: column; align-items: flex-start; }
+  .ab-page .ab-cmd .ab-retry { margin-left: 0; }
   .ab-skeleton { padding: 40px 20px; }
   .ab-stale, .ab-note[data-compact] { padding: 8px 20px; }
   .ab-note { padding: 20px; }
