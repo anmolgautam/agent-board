@@ -27,7 +27,9 @@ class ClaimStore(IdentityStore):
     the ignored argument types are about.
     """
 
-    _ended_claims: list[Claim]
+    @property
+    @abstractmethod
+    def _ended_claims(self) -> list[Claim]: ...
 
     @abstractmethod
     def _task(self, number: int) -> sqlite3.Row: ...

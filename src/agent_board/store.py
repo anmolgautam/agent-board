@@ -32,7 +32,7 @@ from .store_records import (
 from .store_migrate import initialize
 from .store_presence import PresenceActivity
 from .store_slots import SlotLimits
-from .store_tx import LOCAL_SCOPE, Scope, Tx, open_transaction
+from .store_tx import LOCAL_SCOPE, Scope, SqliteTx, Tx, open_transaction
 from . import store_sidebar
 from .store_sidebar import PendingItem
 
@@ -74,8 +74,7 @@ class Store(ClaimStore):
         self._event_fault: Callable[[str], None] | None = None
         self._lock = RLock()
         self._on_claim_end = on_claim_end
-        self._ended_claims: list[Claim] = []
-        self._written: list[store_pickup.Written] = []
+        self._open_write: SqliteTx | None = None
         self._wake_projection: tuple[store_wake_dispatch.DutyQuery, Callable[[], None]] | None = None
         with _translate_busy():
             self._db = sqlite3.connect(
@@ -116,6 +115,16 @@ class Store(ClaimStore):
     def _write(self) -> Iterator[float]:
         with self.transaction(LOCAL_SCOPE, write=True) as tx:
             yield tx.now
+
+    @property
+    def _written(self) -> list[store_pickup.Written]:
+        """The open write's own events, or a throwaway list when no write is open."""
+        return [] if self._open_write is None else self._open_write.written
+
+    @property
+    def _ended_claims(self) -> list[Claim]:
+        """The claims the open write has ended, or a throwaway list when no write is open."""
+        return [] if self._open_write is None else self._open_write.ended_claims
 
     def _reconcile_pickups(self, written: Sequence[store_pickup.Written], now: float) -> None:
         """Settle pickups from a write's own events, as the first step after its work."""
