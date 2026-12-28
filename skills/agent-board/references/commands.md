@@ -56,6 +56,7 @@ The message says what to do. The common ones:
 | `busy` (no reason) | Retry once after a few seconds. |
 | `busy` with reason `deadline_exceeded` (MCP tool call) | The board did not answer in time. Retry a read. A write may have been applied: check before repeating it; repeating with the same cause is safe. The same operation key remains safe in this MCP process, including after reconnection, within the board’s 24-hour replay window. |
 | `invalid_input` with reason `connection_unknown` (MCP tool call) | The connection had expired, usually after an hour idle; the next call opens a new one. The refused attempt did not run, but an earlier attempt in the same call may have. Repeating a write with the same operation key is safe in this MCP process, within the board’s 24-hour replay window; without one, check with a read before sending it again. |
+| `wrong_repo` | This chat runs in another folder than the channel. The message names both. Ask the person who started you to open the chat in the channel's folder. Do not ask for `repo attach` unless the message names it. |
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
 | `identity_conflict` (`pinned`) | This agent's chat is being woken. In that chat, keep using its selector. From another window: for a Claude terminal, close it and retry after about a minute (this ends its wake); for a Codex chat, ask the channel lead to run `board wake disable NAME`, then retry. |

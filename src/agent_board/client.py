@@ -17,7 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote_to_bytes, urlencode
 from urllib.request import HTTPHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from . import BUILD_HEADER, attachment_envelope, build_id
+from . import BUILD_HEADER, attachment_envelope, build_id, wrong_folder
 from .attachment_types import MAX_ATTACHMENT_BYTES, normalize_filename
 from .auth import RotationFailed, RotationPending, Unauthorized
 from .errors import (
@@ -620,6 +620,10 @@ class Client:
             })
         if code == FilesOverlap.code and isinstance(task_id := payload.get("task_id"), str) and re.fullmatch(r"T[1-9][0-9]{0,18}", task_id):
             return FilesOverlap(task_id=task_id)
+        if code == WrongRepo.code:
+            wrong_repo = WrongRepo()
+            wrong_repo.details.update(wrong_folder.public(payload))
+            return wrong_repo
         if code == NotInTeam.code:
             from .store_roles import public_refusal, public_refusal_text
 

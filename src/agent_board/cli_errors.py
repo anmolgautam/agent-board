@@ -3,6 +3,7 @@
 from argparse import Namespace
 import re
 
+from . import wrong_folder
 from .errors import BoardError, error_reason, why_line
 from .web_startup import WebRuntimeStartFailed
 
@@ -120,6 +121,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):
             return f"invalid_input (vague_name). Try {suggestion} with matching role and focus. Reserved tool prefixes and slugs over 27 characters use other."
+    if error.code == "wrong_repo" and (folders := wrong_folder.line(error.details)) is not None:
+        return folders
     if error.code == "owner_terminal_only" and args is not None:
         command = f"wake {args.action}" if args.command == "wake" else args.command
         if command in _OWNER_COMMANDS:

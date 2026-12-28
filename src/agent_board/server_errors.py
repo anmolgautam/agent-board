@@ -3,6 +3,7 @@
 from http import HTTPStatus
 import re
 
+from . import wrong_folder
 from .auth import Unauthorized
 from .store_signoff import blocking_reviewer
 from .errors import recovery_fields
@@ -78,6 +79,8 @@ def refusal(error: BoardError, path: str) -> tuple[HTTPStatus, dict[str, object]
         task_id = error.details.get("task_id")
         if isinstance(task_id, str) and re.fullmatch(r"T[1-9][0-9]{0,18}", task_id):
             details["task_id"] = task_id
+    if isinstance(error, WrongRepo):
+        details.update(wrong_folder.public(error.details))
     if isinstance(error, NotInTeam):
         from .store_roles import public_refusal
 

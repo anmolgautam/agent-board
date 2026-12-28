@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any
 
+from . import wrong_folder
 from .agent_kinds import CHOICES, KINDS, canonical_kind
 from .cli_errors import fix_line
 from .client import InvalidResponse
@@ -692,7 +693,8 @@ def _hint(exc: BoardError, kind: object = None) -> str | None:
         return "Wake is pinned. Resume from the original Codex chat or ask the channel lead to run board wake disable NAME."
     if exc.code == "identity_conflict" and exc.details.get("reason") is None:
         return "Use manual pickup or configure Codex to launch board mcp --host codex and reopen the intended chat."
-    return _HINTS.get(exc.code) or fix_line(exc, None)
+    folders = wrong_folder.line(exc.details) if exc.code == "wrong_repo" else None
+    return folders or _HINTS.get(exc.code) or fix_line(exc, None)
 
 
 def call_tool(
