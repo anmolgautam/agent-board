@@ -61,6 +61,12 @@ def test_an_active_agent_and_a_plain_post_get_no_notice(cli, http_board):
     assert "not_listening" not in cli.data(BUILDER, "post", task, "Progress")
 
 
+def test_the_owner_is_a_person_and_gets_no_notice(cli, http_board):
+    task = _task(http_board, REVIEWER)
+    assert "not_listening" not in cli.data(BUILDER, "post", task, "@owner this is ready")
+    assert cli.data(BUILDER, "post", task, f"@owner @{REVIEWER} this is ready")["not_listening"] == [REVIEWER]
+
+
 def test_a_listening_agent_gets_no_notice_even_when_this_post_ends_its_wait(cli, http_board):
     task = _task(http_board, REVIEWER)
     entries = {}

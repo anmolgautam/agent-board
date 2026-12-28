@@ -60,9 +60,11 @@ def decorate_post(board: "BoardService", path: str, result: dict[str, object]) -
     """Add ``not_listening`` to a post's reply. Call it after the write, outside the board's locks."""
     data = result.get("data")
     mentions = data.get("mentions") if _POST.fullmatch(path) and isinstance(data, dict) else None
-    if isinstance(mentions, list) and mentions:
+    # The owner is a person: no listener to report, and board ask does not reach them.
+    agents = [name for name in mentions if name != "owner"] if isinstance(mentions, list) else []
+    if agents:
         try:
-            if names := not_listening(board.store, mentions, snapshot_activity(board)):
+            if names := not_listening(board.store, agents, snapshot_activity(board)):
                 return {**result, "not_listening": names}
         except BoardError:
             pass  # The post is recorded. A failed notice must not turn its reply into a refusal.
