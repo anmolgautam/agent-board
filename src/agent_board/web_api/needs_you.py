@@ -8,7 +8,8 @@ import sqlite3
 from pydantic import BaseModel
 
 from ..store_threads import BoardScope
-from .boards import WAKE_COLUMNS, WAKE_JOINS, WakeRuntime, presence_wake
+from .boards import WAKE_COLUMNS, WAKE_JOINS, presence_wake
+from .context import WakeRuntime
 from .scope import board_scope_clause
 from .tasks import TaskSummary
 
@@ -112,7 +113,7 @@ def _wake_requests(
     requests: list[WakeRequest] = []
     after: tuple[float, str] | None = None
     for _ in range(WAKE_PAGES):
-        rows = _wake_page(db, scope, board, wake[0], after)
+        rows = _wake_page(db, scope, board, wake.codex_available, after)
         requests += [
             WakeRequest(
                 agent=row["agent"], command=f"board wake approve {row['agent']}",
@@ -143,7 +144,8 @@ def _wake_page(
         SELECT a.name AS agent, w.set_at, {WAKE_COLUMNS}
         FROM wake_targets AS w JOIN agents AS a ON a.name=w.agent {WAKE_JOINS}
         WHERE w.state='pending' AND w.session_handle IS s.handle
-          AND ((a.kind='claude' AND w.method='claude_channel') OR (? AND a.kind='codex' AND w.method='codex_queue'))
+          AND ((a.kind='claude' AND w.method='claude_channel') OR (? AND a.kind='codex' AND w.method='codex_queue')
+               OR (a.kind='opencode' AND w.method='opencode_session'))
           AND EXISTS (SELECT 1 FROM team_members AS m WHERE m.agent=w.agent AND {visible}) {earlier}
         ORDER BY w.set_at DESC, w.agent LIMIT ?
         """,  # noqa: S608 - Trusted columns and a bound board filter.

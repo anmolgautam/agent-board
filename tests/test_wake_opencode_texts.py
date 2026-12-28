@@ -1,5 +1,6 @@
 """The texts about waking an OpenCode chat agree with each other and with the commands."""
 
+import json
 from pathlib import Path
 import re
 
@@ -68,3 +69,20 @@ def test_no_text_still_says_that_opencode_has_no_wake():
             if "active listener" in line or "active-session listener" in line or line.startswith("| Other hosts"):
                 assert "OpenCode" not in line, (path, line)
     assert "Other tools are not woken" not in _text(GUIDE)
+
+
+def test_the_setup_for_opencodes_tools_starts_the_right_process():
+    block = re.search(r"```json\n(\{[^`]*\"servers\"[^`]*)```", (ROOT / "docs/guide.md").read_text())
+    assert block is not None
+    server = json.loads(block[1])["mcp"]["servers"]["agent-board"]
+    assert server["type"] == "local"
+    program, *arguments = server["command"]
+    parsed = cli_parser.parser().parse_args(arguments)
+    assert (program, parsed.command, parsed.host) == ("board", "mcp", "opencode")
+
+
+def test_the_guide_explains_the_words_of_the_owner_page():
+    page = (ROOT / "web-v2/src/features/agents/reach.ts").read_text()
+    guide = (ROOT / "docs/guide.md").read_text()
+    assert 'reason: "wake is on hold"' in page
+    assert "**wake is on hold**" in guide

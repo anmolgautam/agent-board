@@ -14,11 +14,13 @@ from ..board_policy import BoardPolicyContext, resolve_board_policy
 from .. import store_archive
 from ..states import STATES
 from ..store_wake_binding import binding_status
+from ..store_wake_hold import QUEUED
+from ..wake_methods import KINDS as WAKE_KINDS, bound_kind, is_wake_method
 from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOPE
 from ..store_pickup_read import _RESOLVE_TARGETS
 from ..store_presence import ISSUED_AT_SQL, NotListening, PresenceActivity, _status, flag_not_listening, idle_agents
 from ..store_threads import AllBoards, BoardScope, scoped_channels
-from .context import ApiContext, ChannelConnected, OwnerContext
+from .context import DETACHED, ApiContext, OwnerContext, WakeRuntime
 from .errors import ApiError
 from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
 from .scope import board_scope_clause, require_board
@@ -26,7 +28,6 @@ from .tasks import EventPage, TaskPage, TaskState, read_activity, read_tasks
 from .titles import shown_title
 
 router = APIRouter()
-type WakeRuntime = tuple[bool, ChannelConnected | None]
 
 Role = Literal["lead", "coordinator", "helper"]
 Status = Literal["active", "waiting", "quiet", "ended", "not seen"]
@@ -93,7 +94,7 @@ class PresenceWake(_Projection):
 
     state: Literal["pending", "approved", "verified", "off", "stale", "expired", "failed", "unavailable"]
     unavailable_reason: Literal[
-        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable",
+        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable", "wake_on_hold",
     ] | None = None
     expires_at: datetime | None = None
 
@@ -484,13 +485,12 @@ def _utc(value: float | None) -> datetime | None:
 
 def presence_wake(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> PresenceWake | None:
     """Read one agent's wake state from WAKE_COLUMNS and what this server can wake now."""
-    codex_available, channel_connected = runtime
     method, state, kind = row["wake_method"], row["wake_state"], row["kind"]
     if method == "parent":
         return None
     if state in ("off", "stale", "failed"):
         return PresenceWake(state=state)
-    if kind not in ("claude", "codex"):
+    if kind not in WAKE_KINDS:
         return PresenceWake(state="unavailable", unavailable_reason="unsupported_tool")
     readiness = binding_status(state, row["wake_generation"], row["wake_expires_at"], now) if state == "verified" else None
     if readiness == "expired":
@@ -499,20 +499,22 @@ def presence_wake(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> Presenc
         binding = row["wake_binding"]
         if binding is None:
             return PresenceWake(state="unavailable", unavailable_reason="terminal_channel_required")
-        if channel_connected is None or not channel_connected(row["agent"], row["handle"], binding):
+        if runtime.channel_connected is None or not runtime.channel_connected(row["agent"], row["handle"], binding):
             return PresenceWake(state="unavailable", unavailable_reason="channel_disconnected")
-    elif state is not None and not codex_available:
+    elif state is not None and kind == "codex" and not runtime.codex_available:
         return PresenceWake(state="unavailable", unavailable_reason="codex_unavailable")
-    elif state is not None and (method != "codex_queue" or row["wake_replaced"]):
+    elif state is not None and (not is_wake_method(method) or bound_kind(method) != kind or row["wake_replaced"]):
         # Another window holds the name now, so neither an approval nor a wake can reach the bound one.
         return PresenceWake(state="stale")
+    elif state in ("approved", "verified") and runtime.hold_reason(row["agent"], row["wake_generation"]) not in (None, QUEUED):
+        return PresenceWake(state="unavailable", unavailable_reason="wake_on_hold")
     return PresenceWake(state=state or "off", expires_at=_utc(row["wake_expires_at"]) if readiness == "ready" else None)
 
 
 def read_presence(
     db: sqlite3.Connection, scope: BoardScope, *, board: str | None, before: str | None, limit: int,
     now: float, activity: PresenceActivity | None = None,
-    wake: WakeRuntime = (False, None),
+    wake: WakeRuntime = DETACHED,
 ) -> list[PresenceItem]:
     """Page authorized agent names and read their bounded visible work and status."""
     require_board(db, scope, board)

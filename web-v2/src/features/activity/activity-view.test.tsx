@@ -106,6 +106,13 @@ describe("task groups", () => {
     expect(within(t248).getByText("5d0e3b8").closest(".commit-id")?.className).toContain("a-sha");
   });
 
+  it("puts the commit inside the sentence of a review that was taken back", () => {
+    const payload = { request: "e-5", commit: "9b1e44c2aa", reason: "One more fix first.", parked: false };
+    const { container } = view({ events: [ev("review.withdraw", "T7", at(12, 40), payload, "codex-builder")] });
+    expect(container.querySelector(".a-line")?.textContent).toBe("codex-builder took the review of 9b1e44c back");
+    expect(container.querySelector(".a-snip")?.textContent).toBe("One more fix first.");
+  });
+
   it("shows the date and time before today", () => {
     view();
     expect(within(group("Agents join from the CLI")).getByText("Yesterday 18:40")).toBeTruthy();

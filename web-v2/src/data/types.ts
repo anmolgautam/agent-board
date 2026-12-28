@@ -77,7 +77,7 @@ interface ActivityTaskContext {
 }
 
 export interface EventPage {
-  items: Array<(TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["NudgeEvent"] | components["schemas"]["ClaimEndEvent"] | components["schemas"]["TaskMoveEvent"] | components["schemas"]["DocReviewRequestEvent"] | SystemEvent) & ActivityTaskContext>;
+  items: Array<(TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | components["schemas"]["PullRequestOpenedEvent"] | TaskDoneEvent | components["schemas"]["ReviewPoolEvent"] | components["schemas"]["ReviewAcceptEvent"] | components["schemas"]["ReviewWithdrawEvent"] | components["schemas"]["TaskGrantEvent"] | components["schemas"]["TeamMemberEvent"] | components["schemas"]["NudgeEvent"] | components["schemas"]["ClaimEndEvent"] | components["schemas"]["TaskMoveEvent"] | components["schemas"]["DocReviewRequestEvent"] | SystemEvent) & ActivityTaskContext>;
   next_cursor: string | null;
 }
 

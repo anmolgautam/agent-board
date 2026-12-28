@@ -262,7 +262,7 @@ const PULL = /\/pull\/(\d+)/;
 
 /**
  * True for an event whose text the board generated (a claim, an assignment, a review request, a PR,
- * a merge, a close or a cancellation). Those are one-line system rows; text an agent wrote keeps its
+ * a merge, a close, a cancellation or a review taken back). Those are one-line system rows; text an agent wrote keeps its
  * body block.
  */
 export function isSystemEvent(event: BoardEvent): boolean {
@@ -277,6 +277,8 @@ export function isSystemEvent(event: BoardEvent): boolean {
       return event.text === "Merged." || isCloseWithoutMerge(event);
     case "cancel":
       return event.text.startsWith("Cancelled");
+    case "withdraw":
+      return true;
     default:
       return false;
   }
@@ -321,6 +323,13 @@ function SystemText({ event }: { event: BoardEvent }): ReactElement {
         </>
       ) : (
         <>merged {sha}</>
+      );
+    case "withdraw":
+      return (
+        <>
+          took the review of {sha} back
+          <Reason text={event.reason} />
+        </>
       );
     default:
       return (

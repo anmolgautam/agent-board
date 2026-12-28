@@ -9,6 +9,7 @@ from agent_board.store_identity import ensure_channel
 from agent_board.store_threads import AllBoards, Boards
 from agent_board.web_api import needs_you, task_catalog
 from agent_board.web_api.boards import read_presence
+from agent_board.web_api.context import WakeRuntime
 from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER
 from helpers_server import http_board  # noqa: F401
 
@@ -44,7 +45,7 @@ def _wake(board, agent, method, state="pending", *, at=50, window=None):
 
 
 def _lane(board, *, scope=None, channel=BOARD, wake=CONNECTED):
-    return task_catalog.read_lane(board.store._db, scope or AllBoards(), channel, 100, 0, 200, wake=wake)
+    return task_catalog.read_lane(board.store._db, scope or AllBoards(), channel, 100, 0, 200, wake=WakeRuntime(*wake))
 
 
 def _group(lane, key):
@@ -121,10 +122,35 @@ def test_the_agents_page_and_the_list_agree_on_who_needs_approval(board):
     for wake in (CONNECTED, (False, None), (True, None)):
         rows = read_presence(
             board.store._db, AllBoards(), board=BOARD, before=None, limit=50, now=100,
-            wake=wake,
+            wake=WakeRuntime(*wake),
         )
         pending = {row.name for row in rows if row.wake is not None and row.wake.state == "pending"}
         assert pending == {item.agent for item in _lane(board, wake=wake).needs_you.wake_requests.items}
+
+
+def _as_opencode(board, agent):
+    with board.store._write():
+        board.store._db.execute("UPDATE agents SET kind='opencode' WHERE name=?", (agent,))
+
+
+def test_the_owner_is_asked_to_approve_an_opencode_chat(board):
+    _as_opencode(board, BUILDER)
+    _wake(board, BUILDER, "opencode_session")
+    # The chat's service says nothing about Codex or about a terminal channel, so neither can hide the request.
+    for wake in (CONNECTED, (False, None)):
+        requests = _lane(board, wake=wake).needs_you.wake_requests
+        assert [(item.agent, item.command) for item in requests.items] == [(BUILDER, f"board wake approve {BUILDER}")]
+
+
+def test_an_opencode_request_that_approval_cannot_finish_is_left_out(board):
+    _as_opencode(board, BUILDER)
+    _as_opencode(board, REVIEWER)
+    _wake(board, BUILDER, "opencode_session", window="replacedwindow")
+    _wake(board, REVIEWER, "codex_queue")  # The method does not match the tool.
+    assert _lane(board).needs_you.count == 0
+    rows = read_presence(board.store._db, AllBoards(), board=BOARD, before=None, limit=50, now=100, wake=WakeRuntime(*CONNECTED))
+    states = {row.name: row.wake.state for row in rows if row.name in (BUILDER, REVIEWER)}
+    assert states == {BUILDER: "stale", REVIEWER: "stale"}
 
 
 def test_the_list_stays_inside_the_board_and_the_callers_scope(board):
@@ -232,7 +258,7 @@ def test_presence_names_a_helpers_parent_and_the_wake_end(board):
             """UPDATE wake_targets SET state='verified', generation=1, generation_floor=1, expires_at=5000,
                channel=?, repo_id='0123456789abcdef0123456789abcdef' WHERE agent=?""", (BOARD, BUILDER))
     rows = {row.name: row for row in read_presence(
-        board.store._db, AllBoards(), board=BOARD, before=None, limit=50, now=100, wake=CONNECTED,
+        board.store._db, AllBoards(), board=BOARD, before=None, limit=50, now=100, wake=WakeRuntime(*CONNECTED),
     )}
     assert rows[REPLACEMENT].helper_of == BUILDER
     assert rows[BUILDER].helper_of is None

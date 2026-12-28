@@ -24,7 +24,7 @@ def test_presence_schema_exposes_only_public_wake_state_and_reason():
     assert set(wake) == {"state", "unavailable_reason", "expires_at"}
     assert set(wake["state"]["enum"]) == {"pending", "approved", "verified", "off", "stale", "expired", "failed", "unavailable"}
     assert set(wake["unavailable_reason"]["anyOf"][0]["enum"]) == {
-        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable",
+        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable", "wake_on_hold",
     }
 
 

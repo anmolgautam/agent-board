@@ -2840,7 +2840,8 @@
                   "terminal_channel_required",
                   "channel_disconnected",
                   "unsupported_tool",
-                  "codex_unavailable"
+                  "codex_unavailable",
+                  "wake_on_hold"
                 ],
                 "type": "string"
               },
