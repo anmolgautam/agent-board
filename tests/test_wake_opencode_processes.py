@@ -268,8 +268,8 @@ def _states(board: ChatBoard) -> list[str]:
             "SELECT d.state FROM wake_dispatch d JOIN wake_targets w USING(agent,generation) WHERE w.method='opencode_session'")]
 
 
-# 30 chats and the two others make the 32 bindings that a board may have.
-@pytest.mark.parametrize(("chats", "slow", "done"), [(30, 30, _all_held), (4, 0.7, _all_sent)], ids=["32 hanging", "4 slow"])
+# 30 chats and the two others make the 32 bindings that a board may have. Four chats at 1.1 seconds need more than one round.
+@pytest.mark.parametrize(("chats", "slow", "done"), [(30, 30, _all_held), (4, 1.1, _all_sent)], ids=["32 hanging", "4 slow"])
 def test_slow_chats_do_not_delay_codex_and_claude(tmp_path, monkeypatch, chats, slow, done):
     alone, _ = _wake_the_others(tmp_path / "alone", monkeypatch, 0, lambda _: True)
     beside, watch = _wake_the_others(tmp_path / "beside", monkeypatch, chats, done, slow=slow)
