@@ -76,6 +76,6 @@ def stale_review(store: "Store", task: sqlite3.Row, cause: str) -> StaleReview:
     ))
 
 
-def signoff_needs_no_reviewer(db: sqlite3.Connection, task: sqlite3.Row) -> bool:
+def signoff_needs_no_reviewer(store: "Store", task: sqlite3.Row, now: float) -> bool:
     """A stale task cannot ask for a review, and an attached repository proves that the work is merged."""
-    return task["state"] == "stale" and store_repo.bound_git_dir(db, task["channel"]) is not None
+    return store._visible_state(task, now) == "stale" and store_repo.bound_git_dir(store._db, task["channel"]) is not None

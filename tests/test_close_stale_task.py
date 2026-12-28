@@ -103,6 +103,16 @@ def test_the_owners_sign_off_closes_a_merged_stale_task(bench):
     assert store.create_task(COORDINATOR, CHANNEL, "Use the freed file", owned_files=["src/x.py"]).task_id != bench.task
 
 
+def test_a_sign_off_given_before_the_claim_ran_out_still_closes_the_merged_task(bench):
+    merged = _merge_into_main(bench.root, bench.head)
+    answer = bench.signed(merged)
+    bench.store.join("independent", "claude", channels=[CHANNEL], repository=Repository.inspect(bench.root))
+    assert _why(bench.done, merged, answer.id) == "independent_reviewer_available"
+    bench.store._clock.advance(LATE)  # Nothing has recorded the lapse yet.
+    bench.store.join("another", "claude", channels=[CHANNEL], repository=Repository.inspect(bench.root))
+    assert bench.done(merged, answer.id).data["close_basis"] == "owner_signoff"
+
+
 def test_a_sign_off_does_not_close_a_stale_task_before_the_merge(bench):
     bench.go_stale()
     answer = bench.signed(bench.head)

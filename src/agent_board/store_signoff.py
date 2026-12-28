@@ -112,8 +112,9 @@ def check_answer(
         raise InvalidTransition("signoff_needs_builder", why="signoff_needs_builder")
     if not db.execute("SELECT 1 FROM claims WHERE task_id=? LIMIT 1", (task["id"],)).fetchone():
         raise InvalidTransition("signoff_never_claimed", why="signoff_never_claimed")
-    if signoff_needs_no_reviewer(db, task):
+    now = store._clock.now()
+    if signoff_needs_no_reviewer(store, task, now):
         return "owner_signoff"
-    if reviewer := _independent_reviewer(db, task, store._clock.now(), activity):
+    if reviewer := _independent_reviewer(db, task, now, activity):
         raise NotAllowed(f"Independent reviewer available: {reviewer}", why="independent_reviewer_available", reviewer=reviewer)
     return "owner_signoff"
