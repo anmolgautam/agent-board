@@ -38,7 +38,12 @@
 
 /* Page: a 680 px reading column on phone and tablet; on desktop the thread fills the page frame (styles.css), with
    the properties rail (--side-w) beside it when there is room. */
-.task-page { display: grid; grid-template-columns: minmax(0, 680px); column-gap: 64px; padding: 40px 48px 120px; }
+.task-page {
+  --task-top: 40px; /* The space under the page's top bar. */
+  --task-end: 120px; /* The empty foot of the page. */
+  --task-rail-gap: 24px; /* What stays free under the column when it is as tall as the window. */
+  display: grid; grid-template-columns: minmax(0, 680px); column-gap: 64px; padding: var(--task-top) 48px var(--task-end);
+}
 .task-thread { min-width: 0; }
 .task-rail { display: none; }
 @media (min-width: 1024px) {
@@ -254,7 +259,15 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-chev { width: 14px; height: 14px; justify-self: center; }
 
 /* Properties rail */
-.task-rail { position: sticky; top: 24px; align-self: start; gap: 24px; padding-top: 6px; }
+/* The column never moves: it stops where it rests, under the top bar and the page's own space. Taller than the window,
+   it scrolls by itself. It may use the page's empty foot, or the end of the page would push it up (1 px more,
+   because the page's height can be a fraction). The room on the sides is for the focus ring and the scroll bar. */
+.task-rail, .task-rail-stack {
+  position: sticky; top: calc(var(--head-h, 0px) + var(--task-top)); align-self: start; align-content: start; gap: 24px;
+  max-height: calc(100dvh - var(--head-h, 0px) - var(--task-top) - var(--task-rail-gap));
+  margin-inline: -6px -14px; margin-block-end: calc(var(--task-rail-gap) - var(--task-end) - 1px); padding: 6px 14px 0 6px;
+  overflow: hidden auto; scroll-padding-block: 24px; scrollbar-width: thin;
+}
 .task-prop h4 { margin: 0 0 8px; font-size: var(--fs-12); line-height: 1; font-weight: 600; color: var(--t3); }
 .task-prop ul { display: grid; margin: 0; padding: 0; list-style: none; }
 .task-prop-row { display: flex; align-items: center; gap: 10px; min-height: 28px; min-width: 0; color: var(--t1); }
@@ -514,8 +527,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 }
 
 /* Replay (finished tasks): the rail holds "At this point" above the properties; the thread lifts the newest row and dims the rest. */
-.task-rail-stack { display: none; position: sticky; top: 24px; align-self: start; gap: 24px; padding-top: 6px; }
-.task-rail-stack > .task-rail { position: static; padding-top: 0; }
+.task-rail-stack { display: none; }
+.task-rail-stack > .task-rail { position: static; max-height: none; margin: 0; padding: 0; overflow: visible; }
 @media (min-width: 1280px) {
   @container (min-width: 960px) {
     .task-rail-stack { display: grid; }
