@@ -9,7 +9,7 @@ from urllib.request import OpenerDirector, Request
 import pytest
 
 from agent_board import errors
-from agent_board.client import Client
+from agent_board.client import Client, InvalidResponse
 from agent_board.errors import BoardError, IdentityConflict, InvalidInput, InvalidTransition, NotAllowed
 from agent_board.request_context import LOCAL_DEVICE, LOCAL_PERSON, RequestContext
 from agent_board.server_errors import STATUS_BY_CODE, refusal
@@ -58,6 +58,23 @@ def test_a_new_error_has_its_status_and_fixed_text(name: str, code: str, status:
     assert refusal(error("private text", why=code, detail="private"), "/fixture")[:2] == (status, {"error": code, "why": code})
     line = errors.why_line(code, code)
     assert line is not None and line.startswith(f"{code}: ") and " Fix: " in line
+
+
+@pytest.mark.parametrize(("name", "code", "status"), NEW_CODES)
+def test_a_new_error_reaches_the_client_as_its_own_class(
+    monkeypatch: pytest.MonkeyPatch, name: str, code: str, status: int,
+) -> None:
+    error = getattr(errors, name)
+    found, raised = _through_the_wire(monkeypatch, error("private text", why=code, detail="private"))
+    assert (found, type(raised), raised.code, raised.details) == (status, error, code, {"why": code})
+
+
+def test_an_unknown_error_is_still_an_invalid_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Unlisted(BoardError):
+        code = "not_a_listed_code"
+
+    status, raised = _through_the_wire(monkeypatch, Unlisted("private text", why="membership_unchecked"))
+    assert (status, type(raised), raised.details) == (500, InvalidResponse, {})
 
 
 @pytest.mark.parametrize(("error", "reason", "status"), NEW_REASONS)
