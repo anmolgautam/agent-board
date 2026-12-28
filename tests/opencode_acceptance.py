@@ -71,6 +71,7 @@ class Series:
 
     def __init__(self, path: Path) -> None:
         self._path = path
+        self.has_asked = False
 
     def is_clear(self) -> bool:
         """Whether the last run passed. One that was broken off after its question did not."""
@@ -448,6 +449,7 @@ def _ask(setup: Setup, report: Report, text: str) -> int:
         raise RuntimeError("A check before the question failed.")
     # Written first: a run that is broken off from here on may have cost a turn.
     setup.series.write(f"{report.scenario} asked")
+    setup.series.has_asked = True
     return _number(_command(setup.board, setup.asker, "ask", setup.task, setup.target, text)["id"])
 
 
@@ -595,7 +597,12 @@ def main(arguments: list[str]) -> int:
         setup = Setup(
             [given.board], given.asker, given.task, given.target, records, OpenCode(place, Path(folder)),
             given.chat, given.silent, Series(given.log), given.relay, tail=given.quiet if given.scenario == "quiet" else given.tail)
-        report = run(setup, given.scenario)
+        try:
+            report = run(setup, given.scenario)
+        except BaseException:
+            if not setup.series.has_asked:
+                print(STOPPED)
+            raise
     if report.stopped:
         print(STOPPED)
         return 1

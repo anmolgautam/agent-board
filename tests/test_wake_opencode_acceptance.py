@@ -313,7 +313,7 @@ def test_a_chat_or_a_program_that_is_not_ready_stops_before_the_question(quietly
         ({"urls": ["http://0.0.0.0:49374"]}, {"urls": ["http://127.0.0.1:49374"]}, "opencode_not_local"),
     ):
         standin.update(room.program, **change)
-        quietly.stops("wake", reason)
+        quietly.stops("wake", f"the chat is {reason}")
         standin.update(room.program, **undo)
     standin.start_turn(room.program, OTHER_CHAT)
     quietly.stops("wake", "the silent chat is busy")
@@ -415,6 +415,10 @@ def test_the_program_ends_with_an_error_and_a_fixed_sentence(room, tmp_path, cap
         assert acceptance.main([*arguments, *given]) == 1
         shown = capsys.readouterr().out
         assert shown.endswith(f"{acceptance.STOPPED}\n") and "PASS" not in shown
+    # The board refuses a command of a check: here an agent that it does not know.
+    with pytest.raises(SystemExit, match="nobody"):
+        acceptance.main([*arguments, "--silent", CHAT, "--target", "nobody", "--chat", "ses_thirdchat00000Cde56", "wake"])
+    assert capsys.readouterr().out.endswith(f"{acceptance.STOPPED}\n")
     with room.log.open("a") as other:
         fcntl.flock(other, fcntl.LOCK_EX)
         with pytest.raises(SystemExit, match="Another run"):
