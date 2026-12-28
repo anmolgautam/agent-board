@@ -88,6 +88,12 @@ export function eventsFromApi(items: PublicEvent[]): BoardEvent[] {
       case "claim":
         out.push({ ...base, type: "claim", text: "Claimed the task." });
         break;
+      case "pickup.nudge": {
+        const target = item.payload.target;
+        const label = target === null ? "still waits for someone to pick it up" : "was reminded to pick it up";
+        out.push({ ...base, author: target ?? base.author, type: "status", label, text: label });
+        break;
+      }
       default:
         out.push({ ...base, type: "status", label: STATUS_LABEL[item.type] ?? "board event", text: STATUS_LABEL[item.type] ?? item.type });
     }

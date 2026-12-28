@@ -4,9 +4,9 @@
    Focus is the global :focus-visible outline (--ring); selected states add --inset-hairline. No colour literal. */
 
 /* ---------- Shell: lane + content ---------- */
-.ab-shell { --lane-w: 288px; --head-h: 52px; --tabbar-h: 60px; display: grid; grid-template-columns: var(--lane-w) minmax(0, 1fr); height: 100dvh; background: var(--canvas); color: var(--t1); }
+.ab-shell { --lane-w: 288px; --head-h: 52px; --tabbar-h: 60px; --notice-h: 0px; display: grid; grid-template-columns: var(--lane-w) minmax(0, 1fr); height: 100dvh; background: var(--canvas); color: var(--t1); }
 .ab-lane { height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--hair-2) transparent; background: var(--s1); border-right: 1px solid var(--hair); }
-.ab-main { position: relative; min-width: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: var(--head-h); }
+.ab-main { position: relative; min-width: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: calc(var(--head-h) + var(--notice-h, 0px)); }
 .ab-phone-lane { display: none; }
 
 /* ---------- Lane ---------- */
@@ -144,6 +144,7 @@
 .ab-copied { min-height: 20px; margin: 8px 0 0; color: var(--t2); font-size: var(--fs-13); }
 .ab-copied + .ab-retry { margin-top: 4px; }
 .ab-stale { display: flex; align-items: center; gap: 12px; padding: 8px 48px; border-bottom: 1px solid var(--hair); color: var(--t2); font-size: var(--fs-12); background: var(--s1); }
+.ab-main > .ab-stale, .ab-main > .ab-note { position: sticky; top: var(--head-h); z-index: 4; }
 .ab-stale .ln-mono { color: var(--t3); }
 .ab-stale .ab-retry { height: 24px; margin-left: auto; font-size: var(--fs-12); }
 .ln .ab-stale { margin: 8px 0 0; padding: 8px; border: 0; border-radius: var(--radius-ctl); background: var(--s3); }
@@ -192,8 +193,7 @@
   /* The phone header holds the search menu: no backdrop filter (it would trap the fixed dialog inside the
      header) and a layer above the tab bar so the dialog's scrim covers it. */
   .ab-ctx { padding: 0 8px 0 4px; z-index: 20; background: var(--canvas); backdrop-filter: none; }
-  .ab-ctx[data-centred] .ab-where { position: absolute; left: 50%; transform: translateX(-50%); }
-  .ab-ctx:not([data-centred]) .ab-where { padding-left: 12px; }
+  .ab-where { padding-left: 12px; }
   /* As in the mock, a phone header drops a view's count. */
   .ab-ctx .ab-detail .ln-mono { display: none; }
   .ab-back, .ab-phone { display: inline-flex; color: var(--t2); }
@@ -230,6 +230,16 @@
   .ab-boards > button[aria-pressed="true"] { color: var(--t1); font-weight: 500; background: var(--s4); box-shadow: var(--inset-hairline); }
   .ab-boards .ln-lead-name { margin-left: auto; color: var(--t3); font-size: var(--fs-12); }
   .ab-more-theme { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px 6px; border-top: 1px solid var(--hair); margin-top: 2px; color: var(--t3); font-size: var(--fs-12); }
+}
+
+@media (max-width: 799px) {
+  .ln-all { position: relative; }
+  .ln-all::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+}
+
+@media (max-width: 360px) {
+  .ab-tabbar { column-gap: 4px; padding-inline: 2px; }
+  .ab-tab { min-width: 0; padding-inline: 1px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -123,7 +123,7 @@ function header(route: Route, shell: ShellRead, now: Date, actions: ReactNode): 
   }
   const count = route.view === "all" && shell.allCount !== null ? <span className="ln-mono">{shell.allCount}</span> : undefined;
   const feedList = route.view === "activity" || route.view === "all";
-  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} centred={feedList} feedList={feedList} />;
+  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} feedList={feedList} />;
 }
 
 /** Where the shell is, for its frame: the route, the screen and the clock. */
