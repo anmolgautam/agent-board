@@ -1,6 +1,7 @@
 """Start and stop the board from the local CLI."""
 
 from contextlib import ExitStack, suppress
+from errno import EADDRINUSE
 import json
 import os
 from pathlib import Path
@@ -12,17 +13,22 @@ from time import monotonic, sleep
 from . import cli_errors
 from .auth import Unauthorized
 from .client import Client, InvalidResponse, Unreachable
-from .errors import BoardError, Busy, InvalidInput, NoSession
-from .paths import Paths
+from .errors import BoardError, Busy, InvalidInput, MigrationFailed, NoSession, SchemaNew, SchemaOld, SocketPathTooLong
+from .paths import LocalFiles, OwnerFilePermissions, Paths
 from .server import serve
 from .store_identity import Session
-from .web_startup import OWNER_READY_SECONDS, WebRuntimeStartFailed, WebStartupReason
+from .web_startup import DEFAULT_PORT, OWNER_READY_SECONDS, PortInUse, WebRuntimeStartFailed, WebStartupReason
 
 _STOP_SECONDS = 5.0
 _CHECK_SECONDS = 0.05
 _STARTUP_FD_ENV = "_AGENT_BOARD_STARTUP_STATUS_FD"
 _STARTUP_REPORT_BYTES = 512
 _CAPACITY_STARTUP_EXIT = 25
+_PORT_IN_USE_EXIT = 26
+# Exit statuses for the other known reasons. A lost start race (board_running) is not one: the winner may still open.
+_STARTUP_ERRORS: dict[int, type[BoardError]] = {
+    27: SchemaNew, 28: SchemaOld, 29: MigrationFailed, 30: SocketPathTooLong, 31: LocalFiles, 32: OwnerFilePermissions,
+}
 # Environment variables that agent harnesses (or an inherited board window) set in the shells they run.
 AGENT_MARKERS = (
     "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "BOARD_AS",
@@ -89,6 +95,10 @@ def _ensure_listener(paths: Paths) -> None:
             status = child.poll()
             if status == _CAPACITY_STARTUP_EXIT and (error := _capacity_startup_error(read_fd)) is not None:
                 raise error
+            if status == _PORT_IN_USE_EXIT:
+                raise PortInUse(port=DEFAULT_PORT)
+            if status in _STARTUP_ERRORS:
+                raise _STARTUP_ERRORS[status]()
             if status is not None:
                 try:
                     reason = WebStartupReason(status)
@@ -97,7 +107,7 @@ def _ensure_listener(paths: Paths) -> None:
                 else:
                     raise WebRuntimeStartFailed(reason)
             sleep(_CHECK_SECONDS)
-    raise Unreachable()
+    raise Unreachable(log=str(paths.logfile.absolute()))
 
 
 def _text(result: dict[str, object], name: str) -> str:
@@ -246,6 +256,10 @@ def _startup_report_fd() -> int | None:
     return fd
 
 
+def _startup_exit(kind: type[BoardError]) -> int:
+    return next((status for status, known in _STARTUP_ERRORS.items() if known is kind), 3)
+
+
 def _detached() -> int:
     paths = Paths()
     fd = _startup_report_fd()
@@ -278,10 +292,13 @@ def _detached() -> int:
                         return _CAPACITY_STARTUP_EXIT
             return 3
         print(error.code, file=sys.stderr)
-        return 3
-    except OSError:
+        return _startup_exit(type(error))
+    except OSError as error:
+        if error.errno == EADDRINUSE:
+            print(cli_errors.fix_line(PortInUse(port=DEFAULT_PORT), None), file=sys.stderr)
+            return _PORT_IN_USE_EXIT
         print("local_files", file=sys.stderr)
-        return 3
+        return _startup_exit(LocalFiles)
     finally:
         close_report()
     return 0

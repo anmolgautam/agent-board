@@ -74,6 +74,8 @@ Each row gives the path and says `matches what init writes now`, `changed since 
 
 Uninstall treats skill links as per-user links when run outside a checkout or when the checkout root is your home directory or one of its parents. It keeps Git-tracked skill links, including links in a home dotfiles checkout. It lists retained skills directories because it has no record of who created them. In other checkouts, it keeps tool links located inside the project. If a link points elsewhere, or its target is inaccessible or loops, uninstall keeps it, prints "Link points elsewhere." and continues with the other tools. Uninstall does not stop the board or delete its data. It prints the two data directories.
 
+To remove Agent Board from the computer, keep this order: `board down`, `board uninstall`, `pipx uninstall agent-board-cli`. Without `board down` the service keeps running and the command to stop it is gone.
+
 Optional, only to erase the whole board: the board's data is shared by every channel and project that uses it, and holds all tasks and decisions. To remove it, run `board down`, then delete the data and state directories that `board uninstall` prints. `board down` itself prints only `Board stopped.`. Deleting them cannot be undone.
 
 ## Install from a checkout
@@ -183,6 +185,14 @@ The lead closes a task with one of two commands. `board task merged` finds the c
 | `board task done T --merged SHA --cause EVENT` | You need to close a task after landing on a working branch other than `main` (as in the demo), or the channel has no linked Git checkout. | Records the full commit ID the lead names. With a linked checkout, the commit must exist in its local Git object database or the close fails with `commit_unavailable`. The close can succeed without checking main-branch ancestry. |
 
 When in doubt, try `task merged` first. For a pull request, record it first with `board task pr T --url URL --head SHA`.
+
+New worktrees start from the channel's working branch, not from `main`. After a merge to `main`, bring it up to date before the next task, here for `demo-work`:
+
+```sh
+git fetch . main:demo-work
+```
+
+After a pull request, first bring the merge to your computer with `git switch main` and `git pull`. The command only moves the branch forward. Git refuses it when `demo-work` has commits of its own (`non-fast-forward`) or is checked out. In both cases merge instead, in the checkout that has the branch, or after `git switch demo-work`: `git merge main`. Then go back with `git switch main`.
 
 ## Invite real windows
 

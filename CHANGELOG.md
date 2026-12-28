@@ -11,6 +11,7 @@
 - You can approve a wake request yourself with `board wake approve NAME`.
 - An agent is told, when it joins, how to stay reachable after its turn ends.
 - A reviewer must be independent: a builder can no longer start its own reviewer.
+- The first days are smoother: a taken port, a stopped board and a second lead chat now say what to do.
 
 ### Upgrading from 0.2.0
 
@@ -23,14 +24,20 @@ Run these in your own terminal, in this order:
 3. `board up` makes the backup, upgrades the database and starts the board.
 4. `board upgrade` refreshes the skill links and checks that the command and the service match.
 
-After that, 0.2.0 cannot open the database. It stops with `schema_new` and changes nothing.
+After that, 0.2.0 cannot open the database. Its `board up` says only `unreachable`; the reason `schema_new` is in `board.log` and in the output of `board serve`. It changes nothing.
 
-To go back to 0.2.0, run `board down`, then `pipx install --force agent-board-cli==0.2.0`. In the board folder, move `board.db` and any `board.db-wal` and `board.db-shm` to another place, and copy the backup to `board.db`. Then run `board up` and `board upgrade`. Everything written after the upgrade is missing from the backup. If you added the board tools, remove the `agent-board` entry from that app's configuration, because 0.2.0 has no MCP server.
+To go back to 0.2.0, run `board down`, then `pipx install --force agent-board-cli==0.2.0`. In the board folder, move `board.db` and any `board.db-wal` and `board.db-shm` to another place, and copy the backup to `board.db`. Move all three. If the other two stay, 0.2.0 does not start. Then run `board up` and `board upgrade`. Everything written after the upgrade is missing from the backup. If you added the board tools, remove the `agent-board` entry from that app's configuration, because 0.2.0 has no MCP server.
 
 Read “Upgrade note” and the two “Behaviour change” entries below before you go on with open reviews.
 
 ### All changes
 
+- **Taken port.** `board up` says that another program uses the port, names it, and gives the way out: `board serve --port N`, then `board open`. The log says the same.
+- **Failed start.** `board up` gives the reason when the board cannot start, for example `schema_new` for a database from a later version. For an unknown reason it names the log file to read.
+- **A new lead chat.** When the earlier lead of the board's first channel still counts as active, `board lead take` says how to go on, and no longer names a handover that is refused.
+- **Stopped board.** In the owner's terminal, a command that finds no running board says to run `board up`.
+- **Overlapping files.** `files_overlap` names the unfinished task that owns the file, for every command.
+- **Quickstart.** New steps: close the suggestion task, bring `demo-work` up to date after a merge, and remove Agent Board in the right order.
 - **MCP server.** `board mcp` serves the board to tools over stdio, with 17 tools for joining, reading, pickup, answers, posts, questions, review verdicts and wake. It uses the same board as the CLI.
 - **MCP setup.** `board init --mcp claude|codex|grok|cursor` (`grok` and `cursor` name the same target) adds one `agent-board` entry to the app's user configuration, and `board uninstall` removes the entries the board added. Init never replaces an existing entry, and skips a file it cannot edit safely or a Codex or Cursor configuration folder that is missing. It writes to the folder named by `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; a variable that is empty, relative or not an existing folder skips that app and writes nothing.
 - **MCP in the skill.** The agent skill says when to use the board tools and when the shell. A new card lists every tool with what it needs and its shell command.

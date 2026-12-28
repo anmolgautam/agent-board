@@ -1,0 +1,174 @@
+"""What a first-time user meets: a taken port, the second day, a stopped board, an overlap, and the removal order."""
+
+from contextlib import closing
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+
+import pytest
+
+from agent_board import cli_errors, cli_lifecycle
+from agent_board.cli_parser import parser
+from agent_board.client import Unreachable
+from agent_board.errors import BoardError
+from agent_board.paths import Paths
+from agent_board.store import Store
+from agent_board.store_schema import SCHEMA_VERSION
+from conftest import BUILDER, COORDINATOR, OBSERVER
+from helpers_server import CHANNEL, http_board  # noqa: F401  (fixture)
+from test_cli import cli  # noqa: F401  (fixture)
+from test_up_owner import browser, no_agent_markers, run_cli  # noqa: F401  (fixtures)
+
+ROOT = Path(__file__).resolve().parents[1]
+_SERVE_ON = """
+import sys
+from agent_board import cli_lifecycle
+
+serve = cli_lifecycle.serve
+cli_lifecycle.DEFAULT_PORT = {port}
+cli_lifecycle.serve = lambda db, **fields: serve(db, port={port}, **fields)
+sys.exit(cli_lifecycle._detached())
+"""
+
+
+_FAIL = """
+import sys
+from agent_board import cli_lifecycle
+from agent_board.errors import BoardRunning, MigrationFailed, SchemaOld, SocketPathTooLong
+from agent_board.paths import LocalFiles, OwnerFilePermissions
+
+def fail(*args, **kwargs):
+    {failure}
+
+cli_lifecycle.serve = fail
+sys.exit(cli_lifecycle._detached())
+"""
+
+
+def _child(monkeypatch, failure):
+    original = subprocess.Popen
+    monkeypatch.setattr(subprocess, "Popen", lambda args, *positional, **values: original(
+        [*args[:-2], "-c", _FAIL.format(failure=failure)], *positional, **values))
+
+
+def test_up_names_a_taken_port_and_the_way_out(monkeypatch, browser):  # noqa: F811
+    original, children = subprocess.Popen, []
+    with closing(socket.socket()) as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+
+        def spawn(args, *positional, **values):
+            children.append(original([*args[:-2], "-c", _SERVE_ON.format(port=port)], *positional, **values))
+            return children[-1]
+
+        monkeypatch.setattr(subprocess, "Popen", spawn)
+        monkeypatch.setattr(cli_lifecycle, "DEFAULT_PORT", port, raising=False)
+        status, out, err = run_cli(monkeypatch, "up", tty=True)
+    line = (f"port_in_use: Another program uses port {port}. Fix: Run board serve --port N with a free port in its own "
+            "terminal and keep it open. Then run board open in a second terminal.\n")
+    assert (status, out, err) == (3, "", line) and browser == []
+    assert len(children) == 1 and children[0].poll() is not None
+    logged = "".join(path.read_text() for path in Paths().state.glob("*.log"))
+    assert line in logged and "local_files" not in logged
+
+
+def test_up_says_that_the_database_is_from_a_later_version(monkeypatch, browser):  # noqa: F811
+    paths = Paths()
+    paths.prepare_home()
+    with closing(sqlite3.connect(paths.db)) as db:
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
+    assert run_cli(monkeypatch, "up", tty=True) == (
+        3, "", "schema_new Start the board with a version that supports this database.\n")
+    assert "schema_new" in paths.logfile.read_text() and browser == []
+
+
+@pytest.mark.parametrize("error", ["SchemaOld", "MigrationFailed", "SocketPathTooLong", "LocalFiles", "OwnerFilePermissions", "OSError"])
+def test_up_passes_on_a_known_startup_reason(monkeypatch, browser, error):  # noqa: F811
+    _child(monkeypatch, f"raise {error}('PRIVATE-DETAIL')")
+    status, out, err = run_cli(monkeypatch, "up", tty=True)
+    code = "local_files" if error == "OSError" else getattr(cli_lifecycle, error).code
+    assert (status, out) == (3, "") and err.startswith(code + " ") and "PRIVATE" not in err
+
+
+@pytest.mark.parametrize("failure", ["raise RuntimeError('PRIVATE-DETAIL')", "raise BoardRunning()"])
+def test_up_names_the_log_for_any_other_failed_start(monkeypatch, browser, failure):  # noqa: F811
+    monkeypatch.setattr(cli_lifecycle, "OWNER_READY_SECONDS", 1.5)
+    _child(monkeypatch, failure)
+    assert run_cli(monkeypatch, "up", tty=True) == (
+        3, "", f"unreachable: The board did not start. Fix: Read the last lines of {Paths().logfile.absolute()}.\n")
+
+
+def test_foreground_serve_names_the_taken_port(cli, http_board):  # noqa: F811
+    port = http_board.origin.rsplit(":", 1)[1]
+    refused = cli.call(None, "serve", "--port", port, extra={"BOARD_STATE": cli.env["BOARD_STATE"] + "/other"})
+    assert refused.returncode == 3 and f"Another program uses port {port}." in refused.stderr
+
+
+def _control(store):
+    store._db.execute("INSERT OR REPLACE INTO board_control(singleton, channel) VALUES (1, ?)", (CHANNEL,))
+    return store._db.execute("SELECT generation FROM channels WHERE channel=?", (CHANNEL,)).fetchone()[0]
+
+
+def _refusal(call, *args, **values):
+    with pytest.raises(BoardError) as refused:
+        call(*args, **values)
+    return refused.value
+
+
+def test_a_new_chat_is_told_how_to_go_on_as_lead(board):
+    generation = _control(board.store)
+    taken = _refusal(board.store.lead_take, OBSERVER, CHANNEL)
+    handover = _refusal(board.store.lead_take, OBSERVER, CHANNEL, replace=True, expect=f"{COORDINATOR}:{generation}")
+    assert (taken.code, handover.code) == ("lead_taken", "not_allowed")
+    for error in (taken, handover):
+        line = cli_errors.fix_line(error, None)
+        assert "still counts as active" in line and "Continue that chat" in line
+        assert "board join NAME --resume HANDLE --kind KIND" in line and "new channel" in line
+        assert "--replace" not in line
+
+
+def test_a_replaceable_lead_keeps_the_handover_hint(board):
+    assert board.store._db.execute("SELECT channel FROM board_control").fetchone() is None
+    assert "why" not in _refusal(board.store.lead_take, OBSERVER, CHANNEL).details
+
+
+def test_the_lead_text_reaches_the_command_line(cli, http_board):  # noqa: F811
+    with closing(Store(http_board.database, clock=http_board.clock)) as store:
+        generation = _control(store)
+    for extra in ((), ("--replace", "--expect", f"{COORDINATOR}:{generation}")):
+        refused = cli.call(OBSERVER, "lead", "take", CHANNEL, *extra)
+        assert refused.returncode == 3 and "still counts as active" in refused.stderr
+
+
+@pytest.mark.parametrize("command", [["open"], ["down"], ["who"]])
+@pytest.mark.parametrize("flags", [{"socket_refused": True}, {"socket_absent": True}])
+def test_a_stopped_board_names_the_next_step(monkeypatch, command, flags):
+    args = parser().parse_args(command)
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    assert cli_errors.fix_line(Unreachable(**flags), args).endswith("Fix: Run board up.")
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: False)
+    assert "ask the owner to run board up" in cli_errors.fix_line(Unreachable(**flags), args)
+    assert "ask the owner to run board up" in cli_errors.fix_line(Unreachable(**flags), None)
+
+
+def test_an_overlap_names_the_other_task(cli, http_board, tmp_path):  # noqa: F811
+    brief = tmp_path / "brief.md"
+    brief.write_text("Change one sentence")
+    command = ("task", "create", CHANNEL, "--brief", str(brief), "--team", "claude", "--builder", BUILDER, "--owned-file", "README.md")
+    first = cli.data(COORDINATOR, *command)["task_id"]
+    refused = cli.call(COORDINATOR, *command)
+    assert refused.returncode == 3
+    assert f"files_overlap: Unfinished task {first} owns a file of this task." in refused.stderr
+    assert "board task cancel T --reason R" in refused.stderr
+    cli.ok(COORDINATOR, "task", "cancel", first, "--reason", "Answered on the thread")
+    cli.ok(COORDINATOR, *command)
+
+
+def test_the_readme_covers_the_steps_after_the_first_task():
+    text = (ROOT / "README.md").read_text()
+    assert text.index("cancel the suggestion task") < text.index("git merge FULL_COMMIT_ID") < text.index("git fetch . main:demo-work")
+    assert text.index("run `board down`") < text.index("then `board uninstall`") < text.index("`pipx uninstall agent-board-cli`")
+    assert "If Codex answers `sandbox_denied`" in text and "run `board up` again" in text
+    assert "git fetch . main:demo-work" in (ROOT / "docs/guide.md").read_text()

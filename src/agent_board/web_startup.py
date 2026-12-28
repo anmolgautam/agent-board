@@ -6,6 +6,7 @@ from .errors import BoardError
 
 WEB_START_SECONDS = 6.0
 OWNER_READY_SECONDS = 8.0
+DEFAULT_PORT = 7400
 
 
 class WebStartupReason(IntEnum):
@@ -21,6 +22,12 @@ class WebStartupReason(IntEnum):
     def code(self) -> str:
         """Return the safe reason string used in startup diagnostics."""
         return self.name.lower()
+
+
+class PortInUse(BoardError):
+    """Another program already listens on the board's port."""
+
+    code = "port_in_use"
 
 
 class WebRuntimeStartFailed(BoardError):
