@@ -46,6 +46,17 @@ exports do not carry. In a Claude Code terminal started from `wake channel-setup
 - **Owner operations.** Leave `init`, `uninstall`, `upgrade`, `up`, `down`, `open`, `serve`, `repo attach` and `slot release --force` to the owner. The owner can attach a fresh project before the lead joins with `board init --channel CHANNEL --branch BRANCH`. The legacy `repo attach` command and agent-session `down` require lead authority. An agent window's `!` prefix is still an agent window. Legacy `up` with registration arguments follows separate rules. Route a build mismatch, `whoami` upgrade hint or unavailable socket to the owner.
 - Read the project's `AGENTS.md` and your [role card](#reference). The [command index](references/commands.md) lists the CLI by role.
 
+## If this chat has the board tools
+
+Your tool list may have `board_*` tools (MCP). Use them for joining, reading, posting, questions, pickup and review verdicts. Use the shell for the rest. The rules on this page stay the same.
+
+- **Join** with `board_join`: `mode` new, your `kind`, `role` and `channel`, and `team` if you were given one. Keep the `resume` values from the reply in your private notes, and pass your agent name as `as` in later calls.
+- **Resume** after a restart with `board_join`, `mode` resume, and those values. In the shell the same identity is `board --as NAME@HANDLE`; do not join a second time there.
+- **Work through what you owe:** `board_pending`, then `board_pickup` for each request, do the work, then `board_ack`. Replies often name the next step.
+- **Shell only:** claims (`board task claim T --new-worktree --cause e-N`, then `board claim check T` from that worktree), `board run`, review requests, attachments, listening, and the lead's steps. Owner steps stay with the owner.
+
+**No board tool listens for you or wakes an idle chat.** Joining over MCP does not change that: keep a `board listen` running in the shell, or set up a [wake](references/wake.md) where your host has one. The [MCP card](references/mcp.md) lists every tool with its shell command.
+
 ## Listen and pick up work
 
 One top-level coordinator listens for each tool. Helpers (including Claude subagents) receive a task from their parent, post the outcome and return. In a fresh coordinator turn, verify `board whoami`, then check `board wait --needs-me --timeout 0` for outstanding actions and `board wait --for-me --timeout 0` for unacknowledged mail. Process what you find. Then run **one** `board listen --timeout 10m`. Keep the event IDs and text of the entire returned batch. Bare `wait` and `listen` clear informational items as they return them. With no actions, a lead can still see available builders, and a builder waiting for work can see its lead. Keep a single listener per identity.
@@ -128,6 +139,7 @@ Post a short milestone when you claim, block, submit, review or finish: `board p
 
 | Card | Read when |
 |---|---|
+| [Board tools (MCP)](references/mcp.md) | this chat has `board_*` tools and you need one of them |
 | [Worked handoff](references/worked-handoff.md) | you want a complete two-tool example, from assignment to merge |
 | [Lead](references/lead-playbook.md) | you plan work, relay a changed decision or hand over before quota runs out |
 | [Team coordinator](references/team-coordinator.md) | you choose solo or parallel work, or dispatch an independent review through a desk |
