@@ -15,8 +15,11 @@ const Board = createContext<string | undefined>(undefined);
 /** The board whose repository holds the commits inside, for every `CommitId` that does not name one. */
 export const CommitBoard = Board.Provider;
 
-/** An id with no link: a button that copies the whole id, and says so only once that worked. */
-function CopyCommit({ sha, onHold }: { sha: string; onHold: (held: boolean) => void }): ReactElement {
+/**
+ * An id with no link: a button that copies the whole id, and says so only once that worked. With `take` it
+ * replaces a link that had the focus, and takes the focus over.
+ */
+function CopyCommit({ sha, take, onHold }: { sha: string; take: boolean; onHold: (held: boolean) => void }): ReactElement {
   const [state, copy] = useCopy(sha);
   const [near, setNear] = useState(false);
   const [end, setEnd] = useState(false);
@@ -33,6 +36,7 @@ function CopyCommit({ sha, onHold }: { sha: string; onHold: (held: boolean) => v
       <button
         type="button"
         className="commit-ref"
+        autoFocus={take}
         aria-label={`Copy ${sha.length < 40 ? "" : "full "}commit id ${sha.slice(0, 7)}`}
         aria-description={NO_LINK}
         onFocus={() => { come(); onHold(true); }}
@@ -69,15 +73,24 @@ export function CommitId({ sha, kind, board, className = "" }: CommitIdProps): R
   const url = useCommitLink(board ?? around, sha);
   // A link that comes in late must not take the button away from a reader who is on it.
   const [held, setHeld] = useState(false);
+  const [onLink, setOnLink] = useState(false);
   const short = sha.slice(0, 7);
   return (
     <span className={`commit-id ${className}`}>
       {url === undefined ? (
         <span className="commit-ref"><code>{short}</code><span className="commit-mark" aria-hidden="true" /></span>
       ) : url === null || held ? (
-        <CopyCommit sha={sha} onHold={setHeld} />
+        <CopyCommit sha={sha} take={onLink} onHold={(on) => { setHeld(on); setOnLink(false); }} />
       ) : (
-        <a className="commit-ref" href={url} target="_blank" rel="noopener noreferrer" aria-label={`Open commit ${short} on GitHub`}>
+        <a
+          className="commit-ref"
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Open commit ${short} on GitHub`}
+          onFocus={() => setOnLink(true)}
+          onBlur={() => setOnLink(false)}
+        >
           <code>{short}</code>
           <span className="commit-mark" aria-hidden="true">↗</span>
         </a>

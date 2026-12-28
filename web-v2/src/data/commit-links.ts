@@ -12,6 +12,10 @@ const MAX_QUERY = 2000;
 const COLLECT_MS = 50;
 /** A commit without a link can get one after a push: ask again while it is on the page. */
 const AGAIN_MS = 60_000;
+/** A link can go wrong when the repository's address or its remote branches change: check it too, but less often. */
+const CHECK_MS = 300_000;
+/** Once an id is due, take along those that are due this soon, so that ids from different moments share a question. */
+const TOGETHER_MS = 5_000;
 const KEPT = 2000;
 
 /** The address when it has the finished shape for exactly this commit. Anything else is no link. */
@@ -41,7 +45,9 @@ export function createCommitLinks(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let due = Infinity;
 
-  const waiting = (entry: Entry): boolean => entry.listeners.size > 0 && !entry.asking && (entry.url ?? null) === null;
+  const waiting = (entry: Entry): boolean => entry.listeners.size > 0 && !entry.asking;
+  /** In the background only an id that has no answer at all is asked. */
+  const allowed = (entry: Entry): boolean => waiting(entry) && (entry.url === undefined || document.visibilityState !== "hidden");
 
   function wake(delay: number): void {
     const at = Date.now() + delay;
@@ -50,9 +56,8 @@ export function createCommitLinks(
     due = at;
     timer = setTimeout(() => {
       due = Infinity;
-      const fresh = [...entries.values()].some((entry) => waiting(entry) && entry.url === undefined);
-      if (document.visibilityState === "hidden" && !fresh) wake(AGAIN_MS);
-      else void ask();
+      if ([...entries.values()].some(allowed)) void ask();
+      else wake(AGAIN_MS);
     }, delay);
   }
 
@@ -68,7 +73,7 @@ export function createCommitLinks(
   function questions(): Entry[][] {
     const boards = new Map<string, Entry[][]>();
     for (const entry of entries.values()) {
-      if (!waiting(entry) || entry.next > Date.now()) continue;
+      if (!allowed(entry) || entry.next > Date.now() + TOGETHER_MS) continue;
       const parts = boards.get(entry.board) ?? [[]];
       boards.set(entry.board, parts);
       const room = MAX_QUERY - encodeURIComponent(entry.board).length;
@@ -94,10 +99,12 @@ export function createCommitLinks(
       }
       const found = new Map(items.map((item) => [item.commit, item.url]));
       for (const entry of part) {
-        const url = githubCommit(found.get(entry.sha), entry.sha);
+        // A failed read and an id that the server left out are no answer: what was known stays.
+        const answered = found.has(entry.sha);
+        const url = answered ? githubCommit(found.get(entry.sha), entry.sha) : entry.url ?? null;
         const changed = entry.url !== url;
         entry.asking = false;
-        entry.next = Date.now() + AGAIN_MS;
+        entry.next = Date.now() + (answered && url !== null ? CHECK_MS : AGAIN_MS);
         entry.url = url;
         if (changed) for (const listener of entry.listeners) listener();
       }

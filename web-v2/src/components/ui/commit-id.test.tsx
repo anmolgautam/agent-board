@@ -87,6 +87,34 @@ it("keeps the copy button under the reader's focus when a link comes in", async 
   }
 });
 
+it("keeps the reader's place when the link under the focus becomes a copy button", async () => {
+  vi.useFakeTimers();
+  try {
+    let url: string | null = address;
+    const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => ({ commit, url })) }) };
+    render(<DataProvider adapter={adapter}><CommitId sha={sha} board="one" /><CommitId sha={sha} board="one" /></DataProvider>);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    act(() => screen.getAllByRole("link")[1].focus());
+    url = null;
+    await act(() => vi.advanceTimersByTimeAsync(301_000));
+    const buttons = screen.getAllByRole("button", { name: "Copy full commit id 5984b0b" });
+    expect(buttons).toHaveLength(2);
+    expect(document.activeElement).toBe(buttons[1]);
+    expect(screen.getAllByText("No GitHub link found")).toHaveLength(1);
+    // Only once: a later change must not pull the reader back.
+    act(() => buttons[1].blur());
+    url = address;
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(screen.getAllByRole("link")).toHaveLength(2);
+    url = null;
+    await act(() => vi.advanceTimersByTimeAsync(301_000));
+    expect(screen.getAllByRole("button")).toHaveLength(2);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("offers a short old id as it is, and never asks for its link", async () => {
   const adapter = show(address, { sha: "5984b0b" });
   fireEvent.click(await screen.findByRole("button", { name: "Copy commit id 5984b0b" }));

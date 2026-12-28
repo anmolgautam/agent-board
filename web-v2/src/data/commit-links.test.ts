@@ -124,6 +124,107 @@ it("does not ask from a page in the background", async () => {
   expect(load).toHaveBeenCalledTimes(2);
 });
 
+const MINUTE = 60_000;
+const other = (sha: string): string => `https://github.com/other/place/commit/${sha}`;
+
+it("checks a link again after five minutes: it can change to another repository, or go", async () => {
+  let url: ((sha: string) => string) | null = link;
+  const { load, links } = setup(async (_, commits) => ({ items: commits.map((commit) => ({ commit, url: url?.(commit) ?? null })) }));
+  const changed = vi.fn();
+  links.subscribe("one", id(1), changed);
+  await settle();
+  url = other;
+  await vi.advanceTimersByTimeAsync(4 * MINUTE);
+  expect(load).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(MINUTE);
+  expect(links.read("one", id(1))).toBe(other(id(1)));
+  url = null;
+  await vi.advanceTimersByTimeAsync(5 * MINUTE);
+  expect(links.read("one", id(1))).toBeNull();
+  expect(changed).toHaveBeenCalledTimes(3);
+  expect(load).toHaveBeenCalledTimes(3);
+});
+
+it("asks at once for a link that comes back to the page after its time, and not before", async () => {
+  let url: ((sha: string) => string) | null = link;
+  const { load, links } = setup(async (_, commits) => ({ items: commits.map((commit) => ({ commit, url: url?.(commit) ?? null })) }));
+  links.subscribe("one", id(1), () => {})();
+  await settle();
+  const leave = links.subscribe("one", id(1), () => {});
+  await settle();
+  leave();
+  url = null;
+  await vi.advanceTimersByTimeAsync(4 * MINUTE);
+  links.subscribe("one", id(1), () => {})();
+  await settle();
+  expect(load).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(60 * MINUTE);
+  expect(load).toHaveBeenCalledTimes(1);
+  links.subscribe("one", id(1), () => {});
+  await settle();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(links.read("one", id(1))).toBeNull();
+});
+
+it.each([
+  ["a failed read", () => { throw new TypeError("down"); }],
+  ["a busy server", () => { throw new ApiError(503, "busy", "Try again."); }],
+  ["an id that the server left out", () => ({ items: [] })],
+])("keeps the last answer after %s, and tries again after a minute", async (_, fail) => {
+  let mode: "yes" | "fail" | "no" = "yes";
+  const { load, links } = setup(async (_board, commits) => mode === "fail" ? fail()
+    : { items: commits.map((commit) => ({ commit, url: mode === "yes" ? link(commit) : null })) });
+  const changed = vi.fn();
+  links.subscribe("one", id(1), changed);
+  await settle();
+  mode = "fail";
+  await vi.advanceTimersByTimeAsync(5 * MINUTE);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(links.read("one", id(1))).toBe(link(id(1)));
+  expect(changed).toHaveBeenCalledTimes(1);
+  mode = "no";
+  await vi.advanceTimersByTimeAsync(MINUTE + 1_000);
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(links.read("one", id(1))).toBeNull();
+});
+
+it("takes a wrong address as an answer, and removes the link", async () => {
+  let url = link(id(1));
+  const { links } = setup(async () => ({ items: [{ commit: id(1), url }] }));
+  links.subscribe("one", id(1), () => {});
+  await settle();
+  url = `https://example.net/example/board/commit/${id(1)}`;
+  await vi.advanceTimersByTimeAsync(5 * MINUTE + 1_000);
+  expect(links.read("one", id(1))).toBeNull();
+});
+
+it("does not check a link from a page in the background, also when a new id comes in", async () => {
+  const { load, links } = setup();
+  links.subscribe("one", id(1), () => {});
+  await settle();
+  const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  await vi.advanceTimersByTimeAsync(20 * MINUTE);
+  expect(load).toHaveBeenCalledTimes(1);
+  links.subscribe("one", id(2), () => {});
+  await settle();
+  expect(load.mock.calls.map(([, commits]) => commits)).toEqual([[id(1)], [id(2)]]);
+  seen.mockRestore();
+  await vi.advanceTimersByTimeAsync(MINUTE + 1_000);
+  expect(load.mock.calls.slice(2).flatMap(([, commits]) => commits)).toContain(id(1));
+});
+
+it.each([["all have a link", 200, 15], ["half have one", 100, 39], ["none has one", 0, 55]])(
+  "asks a limited number of times in ten minutes for 200 rows when %s", async (_, linked, reads) => {
+    const { load, links } = setup(async (_board, commits) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return { items: commits.map((commit) => ({ commit, url: parseInt(commit, 16) <= linked ? link(commit) : null })) };
+    });
+    for (let n = 1; n <= 200; n += 1) links.subscribe("one", id(n), () => {});
+    await vi.advanceTimersByTimeAsync(10 * MINUTE + 5_000);
+    expect(load.mock.calls.length).toBe(reads);
+  },
+);
+
 it("signs out when the owner's session ended", async () => {
   const { links, signOut } = setup(async () => { throw new ApiError(401, "unauthorized", "Sign in."); });
   links.subscribe("one", id(1), () => {});
