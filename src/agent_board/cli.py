@@ -426,25 +426,36 @@ class _Session:
     def _forget(self, task: str, claim_id: str) -> None:
         self.paths.delete_claim(_text(self.identity(), "name"), task, claim_id)
 
-    def save(self, claim: dict[str, object]) -> None:
+    def save(self, claim: dict[str, object]) -> bool:
+        """Record a claim. False: another saved claim was kept, because the board did not say which is live."""
         agent = _text(self.identity(), "name")
         if _text(claim, "agent") != agent:
             raise InvalidResponse()
         task = _text(claim, "task_id")
         saved = SavedClaim(_text(claim, "id"), _text(claim, "worktree"))
 
-        def is_live() -> bool:
+        def status() -> bool | None:
+            """Whether the board says this claim is live; None when it gave no usable answer."""
             try:
                 live = self.task_request("POST", task, "claim/status", claim_id=saved.claim_id)
+                return _text(live, "worktree") == saved.worktree
             except ClaimLost:
                 return False
             except BoardError:
-                return True  # The claim was just granted; a board that cannot answer now does not undo it.
-            return _text(live, "worktree") == saved.worktree
+                return None
 
-        self.paths.save_claim(agent, task, saved, is_live=is_live)
-        if not is_live():
+        answers: list[bool | None] = []
+
+        def may_replace() -> bool:
+            answers.append(status())
+            return answers[-1] is True  # A failed request is never proof that a claim is live.
+
+        self.paths.save_claim(agent, task, saved, is_live=may_replace)
+        if answers == [None]:
+            return False
+        if status() is False:
             self._forget(task, saved.claim_id)
+        return True
 
     def check_claim(self, task: str, *, action: str = "claim/check") -> dict[str, object]:
         saved = self.saved_claim(task)
@@ -857,8 +868,10 @@ def _execute(args: argparse.Namespace, paths: Paths, output: _Output) -> int:
             return _task(args, session, output)
         case "takeover":
             claim = cli_worktrees.acquire(args, session)
-            session.save(claim)
+            recorded = session.save(claim)
             output.show(claim, _claim_line(claim))
+            if not recorded:
+                cli_claim.warn_unrecorded(output, args.task)
         case "claim" | "renew":
             claim = session.check_claim(args.task) if command == "claim" else session.task_request(
                 "POST", args.task, "renew", claim_id=session.require_claim_id(args.task),

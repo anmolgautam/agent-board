@@ -7,7 +7,7 @@ import re
 import sys
 from typing import TYPE_CHECKING
 
-from .cli_claim import warn_wake_ended
+from .cli_claim import warn_unrecorded, warn_wake_ended
 from .client import Client, InvalidResponse, Unreachable
 from .errors import BoardError, ClaimChanged, ClaimLost
 from .paths import LocalFiles
@@ -142,10 +142,11 @@ def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> Non
     public = {"name": actor, "handle": replacement.handle, "prefix": prefix}
     active = _Session(Client(paths.socket, replacement), paths)
     # The claim and the new window are recorded. Only a lost claim may still fail the command.
-    unchecked = None
+    saved, unchecked = False, None
     try:
-        active.save(claim)
-        active.check_claim(args.task)
+        saved = active.save(claim)
+        if saved:  # Otherwise the file holds another claim, which a check would test and could forget.
+            active.check_claim(args.task)
     except ClaimLost as error:
         error.details["reclaim_lost"] = True
         raise
@@ -154,10 +155,11 @@ def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> Non
     except OSError:
         unchecked = LocalFiles.code
     output.show({"claim": claim, "session": public}, f"{_claim_line(claim)}\n{prefix}")
-    if unchecked:
-        output.show({"warning": "claim_unchecked", "code": unchecked},
-                    f"Warning: {unchecked}: The claim is yours, but it could not be checked. "
-                    f"Run {prefix} task claim {args.task} from the worktree.", stream=sys.stderr)
+    if not saved:
+        warn_unrecorded(output, args.task, prefix)
+    elif unchecked:
+        warning = f"The claim is yours and recorded, but it could not be checked ({unchecked})."
+        output.show({"warning": warning, "code": unchecked}, f"Warning: {warning}", stream=sys.stderr)
     warn_wake_ended(output, active.client, prefix)
 
 
