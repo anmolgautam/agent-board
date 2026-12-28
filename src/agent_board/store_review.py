@@ -181,7 +181,7 @@ def _reviewer_set_by(store: "Store", task: "Row", reviewer: str) -> str | None:
 def _pair_record(store: "Store", task: "Row", reviewer: str, connection: str | None) -> dict[str, EventValue]:
     """Describe the reviewer and builder from the board's own rows, never from the request.
 
-    Call it only after the connection check passed: a known connection is then one no builder shared.
+    Call it only after the connection check passed: no builder is then known to share the connection.
     """
     reviewing, building = store._agent(reviewer), store._agent(task["builder"])
     return {
@@ -190,7 +190,7 @@ def _pair_record(store: "Store", task: "Row", reviewer: str, connection: str | N
         "reviewer_set_by": _reviewer_set_by(store, task, reviewing.name),
         "shared_parent": reviewing.joined_by is not None and reviewing.joined_by == building.joined_by,
         "basis": "different_tool",
-        "connection_evidence": "unknown" if connection is None else "none_shared",
+        "connection_evidence": eligibility.connection_evidence(store._db, task, connection),
     }
 
 

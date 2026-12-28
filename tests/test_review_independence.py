@@ -501,6 +501,7 @@ def test_a_verdict_from_an_earlier_holders_connection_is_refused(board):
 def test_only_builders_writes_on_this_task_count(board):
     task, claim = board.start()
     _builder_posts(board, task, author=OBSERVER)
+    _builder_posts(board, task, "c-00000000000e")
     other = board.create()
     _builder_posts(board, other)
     request = _request(board, task, claim)
@@ -514,6 +515,36 @@ def test_a_verdict_without_a_connection_is_recorded_as_unknown(board):
     request = _request(board, task, claim)
     with _through(None):
         assert _verdict(board, REVIEWER, task, request).data["connection_evidence"] == "unknown"
+
+
+@pytest.mark.parametrize("writer", [None, BUILDER, REPLACEMENT, OBSERVER], ids=["none", "builder", "holder", "other"])
+@pytest.mark.parametrize("settle", ["verdict", "accept"])
+def test_separate_is_recorded_only_when_a_builders_own_connection_is_known(board, settle, writer):
+    task, claim = board.start()
+    _former_holder(board, task, REPLACEMENT)
+    _builder_posts(board, task, None)
+    _builder_posts(board, board.create())
+    if writer is not None:
+        _builder_posts(board, task, author=writer)
+    request = _request(board, task, claim)
+    with _through(REVIEWER_CONNECTION):
+        if settle == "verdict":
+            data = _verdict(board, REVIEWER, task, request).data
+        else:
+            board.store.post(REVIEWER, task, "Read it")
+            data = _accept(board, task)["data"]
+    assert data["connection_evidence"] == ("none_shared" if writer in (BUILDER, REPLACEMENT) else "unknown")
+
+
+def test_a_replay_keeps_the_evidence_recorded_first(board):
+    task, claim = board.start()
+    request = _request(board, task, claim)
+    with _through(REVIEWER_CONNECTION):
+        recorded = _verdict(board, REVIEWER, task, request, result="findings")
+    assert recorded.data["connection_evidence"] == "unknown"
+    _builder_posts(board, task)
+    with _through(REVIEWER_CONNECTION):
+        assert _verdict(board, REVIEWER, task, request, result="findings") == recorded
 
 
 def test_accept_checks_the_review_post_and_not_the_leads_request(board):
@@ -596,11 +627,12 @@ def test_accept_still_reports_no_post_when_only_ineligible_kinds_posted(board):
 
 def test_the_connection_check_reads_only_this_tasks_events(board):
     task, _ = board.start()
-    plan = " ".join(row["detail"] for row in board.store._db.execute(
-        f"EXPLAIN QUERY PLAN {store_eligibility.SHARED_CONNECTION_SQL}", {"task": int(task[1:]), "connection": BUILDER_CONNECTION},
-    ))
-    assert "SEARCH e USING INDEX events_by_thread (thread_id=?)" in plan
-    assert "SCAN" not in plan
+    for connection in (BUILDER_CONNECTION, None):
+        plan = " ".join(row["detail"] for row in board.store._db.execute(
+            f"EXPLAIN QUERY PLAN {store_eligibility.BUILDER_CONNECTION_SQL}", {"task": int(task[1:]), "connection": connection},
+        ))
+        assert "SEARCH e USING INDEX events_by_thread (thread_id=?)" in plan
+        assert "SCAN" not in plan
 
 
 # A recorded verdict is replayed before any rule runs.
