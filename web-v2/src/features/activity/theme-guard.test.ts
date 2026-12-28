@@ -57,3 +57,11 @@ it("never cuts off what happened on a phone: the line takes a second row", () =>
   const phone = /@media \(max-width: 1023px\) \{([\s\S]*?)\n\}/.exec(files["./activity.css"])?.[1] ?? "";
   expect(phone).toMatch(/\.a-line \{[^}]*white-space:\s*normal/);
 });
+
+it("sets the task number and the times on the line of the text beside them", () => {
+  const css = files["./activity.css"] ?? "";
+  const rule = (selector: string) => new RegExp(`(?:^|\\n)${selector.replace(/[.,]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  expect(rule(".a-title, .a-id")).toMatch(/align-self:\s*baseline/);
+  expect(rule(".a-line, .a-age")).toMatch(/align-self:\s*baseline/);
+  expect(rule(".a-ev")).toMatch(/align-items:\s*start/);
+});

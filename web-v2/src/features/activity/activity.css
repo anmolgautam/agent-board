@@ -26,6 +26,12 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 .a-chev { width: 14px; height: 14px; transition: transform 0.15s; }
 .a-more[aria-expanded="true"] .a-chev { transform: rotate(180deg); }
 
+/* A number or a time stands on the line of the words beside it. Every line is 24 px high, like the marks. */
+.a-title, .a-id { align-self: baseline; }
+.a-title { line-height: 24px; }
+.act :is(.a-id, .a-age, .a-sha) { line-height: 1; }
+.a-line, .a-age { align-self: baseline; }
+
 /* Marks: colour carries meaning only. */
 .a-owner .a-lead { color: var(--owner); }
 .a-stuck .a-lead { color: var(--stuck); }
@@ -34,10 +40,10 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 
 /* Events */
 .a-evs { margin: 0; padding: 0; list-style: none; }
-.a-ev { display: grid; grid-template-columns: var(--feed-avatar-width) minmax(0, 1fr) auto; column-gap: 10px; align-items: center; margin: 8px 0 0 26px; }
+.a-ev { display: grid; grid-template-columns: var(--feed-avatar-width) minmax(0, 1fr) auto; column-gap: 10px; align-items: start; margin: 8px 0 0 26px; }
 .a-av-sys { color: var(--t3); }
 .a-av-sys .a-ico { width: 12px; height: 12px; }
-.a-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t2); }
+.a-line { min-width: 0; padding-block: calc((24px - 1.45em) / 2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t2); }
 .a-line b { color: var(--t1); font-weight: 600; }
 .a-sha { color: var(--t2); }
 .a-age { color: var(--t3); text-align: right; white-space: nowrap; }
