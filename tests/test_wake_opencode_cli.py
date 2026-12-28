@@ -78,7 +78,7 @@ def test_a_shell_without_a_chat_id_sends_nothing(shell, desk, monkeypatch, value
 
 
 @pytest.mark.parametrize(("change", "text"), [
-    ({"pid": 1}, "This chat runs in its own private OpenCode server, which the board cannot reach. "
+    ({"pid": 10**9}, "This chat runs in its own private OpenCode server, which the board cannot reach. "
                  "Fix: Reopen it without --standalone, then enable again."),
     ({"sub_agent": True}, "This is a sub-agent's chat. Fix: Enable wake from the main chat."),
     ({"folder": "/"}, "This chat works in another project than your channel. "
