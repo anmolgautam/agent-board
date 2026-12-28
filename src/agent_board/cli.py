@@ -929,8 +929,10 @@ def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
 
 def _serve_mcp(paths: Paths, *, host: str | None = None) -> int:
     from .mcp_context import StdioClient, ToolContext
-    from .mcp_stdio import serve_stdio
+    from .mcp_stdio import serve_opencode, serve_stdio
 
+    if host == "opencode":
+        return serve_opencode(paths)
     cwd = str(Path.cwd())
     trusted_codex = host == "codex"
     kind = "codex" if trusted_codex else detect_window(os.environ).kind

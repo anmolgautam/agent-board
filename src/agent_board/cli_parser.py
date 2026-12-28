@@ -383,7 +383,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument("--as", dest="selector", metavar="NAME@HANDLE")
     commands = parser.add_subparsers(required=True, dest="command", metavar="COMMAND", parser_class=_Parser)
     mcp = _command(commands, "mcp", "serve board tools over stdio")
-    mcp.add_argument("--host", choices=("codex",), help="select the Codex stdio path for an owner-configured launcher")
+    mcp.add_argument("--host", choices=("codex", "opencode"), help="name the app that starts this command, so that each chat acts only as its own agents")
     _doc_commands(commands)
 
     init = _command(commands, "init", "set up a Git repository and install the agent-board skill")

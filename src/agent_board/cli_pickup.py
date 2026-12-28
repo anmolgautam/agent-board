@@ -149,6 +149,11 @@ def _pending_approval(result: dict[str, object], agent: str) -> str:
             f"With the owner's assent, they run board wake approve {agent}. {owner}")
 
 
+def wake_text(action: str, result: dict[str, object]) -> str:
+    """Return what the wake command prints for this answer of the board."""
+    return _wake_format(action, result)[0].strip()
+
+
 def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
     agent = _line(_text(result, "agent"))
     match action:

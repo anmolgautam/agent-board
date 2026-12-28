@@ -1,0 +1,307 @@
+"""``board mcp --host opencode``: one process serves every chat of a project, and each chat only its own agents."""
+
+from dataclasses import replace
+import json
+import os
+import re
+import sys
+
+import pytest
+
+from agent_board import mcp_chats, mcp_stdio, window_files
+from agent_board.client import Client
+from agent_board.mcp_context import Binding, ToolContext
+from agent_board.mcp_tools import _TOOLS, call_tool
+from agent_board.paths import Paths
+from agent_board.store_identity import Session
+from agent_board.window import detect_window
+from conftest import OWNER
+from helpers_server import CHANNEL, http_board  # noqa: F401
+from mcp_harness import McpProcess, child_env
+from test_mcp_tools import Fake
+from test_wake_opencode_binding import CHAT, NAME, OTHER_CHAT, _all, _owner, _row, _session, _sql, desk  # noqa: F401
+from test_wake_opencode_cli import shell  # noqa: F401
+
+SUB_AGENT = "ses_helperchat0000Eef78"
+KEY = "ai.opencode/sessionID"
+ARGUMENTS = {
+    "board_join": {"mode": "new", "kind": "opencode", "role": "builder", "channel": CHANNEL},
+    "board_wake_confirm": {"nonce": "w-123456789abcdef0"}, "board_pickup": {"event": "e-1"},
+    "board_answer": {"question": "Q-1", "text": "Yes"}, "board_ack": {"ids": ["e-1"]}, "board_read": {"target": "T1"},
+    "board_handoff": {"task": "T1"}, "board_post": {"task": "T1", "text": "Hello"},
+    "board_ask": {"task": "T1", "target": NAME, "text": "Ready?"},
+    "board_review": {"task": "T1", "cause": "e-1", "commit": "a" * 40, "result": "pass", "text": "Fine"},
+}
+
+
+class Tools:
+    """One tool process. ``call`` sends what OpenCode sends: the tool, its arguments and the calling chat's id."""
+
+    def __init__(self, folder, monkeypatch, env=None, **options):
+        monkeypatch.chdir(folder)
+        self.contexts = mcp_chats.open_contexts(Paths(), env or {}, **options)
+
+    def send(self, tool, args, meta):
+        params = {"name": tool, "arguments": args, **({} if meta is None else {"_meta": meta})}
+        reply = mcp_stdio._dispatch(mcp_stdio._Request(1, "tools/call", params), self.contexts)
+        return json.loads(reply["result"]["content"][0]["text"])
+
+    def call(self, chat, tool, **args):
+        return self.send(f"board_{tool}", args, {KEY: chat, "progressToken": 1})
+
+    def join(self, chat, **args):
+        reply = self.call(chat, "join", **{**ARGUMENTS["board_join"], **args})
+        assert reply["ok"], reply
+        return reply["data"]
+
+
+@pytest.fixture
+def tools(desk, monkeypatch):  # noqa: F811
+    desk.host.pid = os.getppid()
+    made = Tools(desk.board.repo, monkeypatch)
+    yield made
+    made.contexts.close()
+
+
+def _refused(reply, reason=None):
+    assert (reply["ok"], reply["error"], reply["reason"]) == (False, "identity_conflict", reason)
+    assert reply.keys() == {"ok", "error", "reason", "fix"}
+    return reply["fix"]
+
+
+def test_two_chats_in_one_process_have_their_own_agents(tools):
+    first, second = tools.join(CHAT)["as"], tools.join(OTHER_CHAT)["as"]
+    assert first != second
+    for chat, own, other in ((CHAT, first, second), (OTHER_CHAT, second, first)):
+        listed = tools.call(chat, "status")
+        assert [bound["as"] for bound in listed["data"]["bound"]] == [own] and listed["waiting"] == f"Waiting for you: {own} 0"
+        assert tools.call(chat, "status", **{"as": own})["data"]["identity"]["name"] == own
+        for tool in _TOOLS.keys() - {"board_join"}:
+            assert "bound agent names" in _refused(
+                tools.send(tool, {**ARGUMENTS.get(tool, {}), "as": other}, {KEY: chat}), "not_bound_here"), tool
+        assert _refused(tools.call(chat, "join", mode="helper", kind="opencode", role="builder", channel=CHANNEL, **{"as": other}),
+                        "not_bound_here")
+
+
+@pytest.mark.parametrize("meta", [
+    None, {}, {"progressToken": 1}, {KEY: None}, {KEY: ""}, {KEY: "ses_short"}, {KEY: [CHAT]}, {"sessionID": CHAT},
+    {"threadId": "11111111-2222-3333-4444-5555555589ab"}, [CHAT],
+])
+def test_a_call_without_a_chat_id_gets_nothing_that_belongs_to_an_agent(tools, desk, monkeypatch, meta):  # noqa: F811
+    name = tools.join(CHAT)["as"]
+    before = _all(desk.board)
+    with monkeypatch.context() as patch:
+        patch.setattr(Client, "request", lambda *_, **__: pytest.fail("asked the board"))
+        for tool in _TOOLS:
+            args = ARGUMENTS.get(tool, {}) if tool == "board_join" else {**ARGUMENTS.get(tool, {}), "as": name}
+            fix = _refused(tools.send(tool, args, meta))
+            assert "OpenCode did not say which chat" in fix and "board join" in fix and name not in fix, tool
+        _refused(tools.send("board_status", {}, meta))
+    assert _all(desk.board) == before
+    listed = mcp_stdio._dispatch(mcp_stdio._Request(1, "tools/list", {}), tools.contexts)
+    assert {tool["name"] for tool in listed["result"]["tools"]} == set(_TOOLS)
+
+
+def test_a_sub_agent_gets_nothing_of_its_parent(tools, desk):  # noqa: F811
+    joined = tools.join(CHAT)
+    name, handle = joined["as"], joined["resume"]["handle"]
+    assert tools.call(SUB_AGENT, "status")["data"] == {"bound": []}
+    for tool in ("inbox", "pending", "wake_show", "wake_enable", "wake_disable"):
+        _refused(tools.call(SUB_AGENT, tool, **{"as": name}), "not_bound_here")
+    # The parent may have told it the handle. The agent still belongs to the chat that joined.
+    fix = _refused(tools.call(SUB_AGENT, "join", mode="resume", kind="opencode", name=name, handle=handle), "not_bound_here")
+    assert "another chat" in fix
+    assert tools.call(CHAT, "status", **{"as": name})["ok"]
+    desk.host.sub_agent = True
+    own = tools.join(SUB_AGENT)["as"]
+    reply = tools.call(SUB_AGENT, "wake_enable", **{"as": own})
+    assert (reply["reason"], reply["fix"]) == (
+        "opencode_sub_agent", "invalid_transition: This is a sub-agent's chat. Fix: Enable wake from the main chat.")
+
+
+def test_an_agent_that_moved_on_the_board_can_be_resumed_in_its_new_chat(tools, desk):  # noqa: F811
+    joined = tools.join(CHAT)
+    name, handle = joined["as"], joined["resume"]["handle"]
+    moved = Client(Paths().socket, Paths().read_session(f"{name}@{handle}")).request(
+        "POST", "/join", name=name, kind="opencode", resume=handle, cwd=str(desk.board.repo))
+    Paths().save_session(Session(moved["name"], moved["handle"], moved["secret"]))
+    reply = tools.call(OTHER_CHAT, "join", mode="resume", kind="opencode", name=name, handle=moved["handle"])
+    assert reply["ok"] and tools.call(OTHER_CHAT, "status", **{"as": name})["ok"]
+    _refused(tools.call(CHAT, "status", **{"as": name}), "not_bound_here")
+
+
+def test_an_id_in_the_arguments_is_ignored(tools, desk):  # noqa: F811
+    name = tools.join(CHAT)["as"]
+    for key, value in ((KEY, OTHER_CHAT), ("sessionID", OTHER_CHAT), ("opencode_session", OTHER_CHAT), ("_meta", {KEY: OTHER_CHAT})):
+        reply = tools.send("board_wake_enable", {"as": name, key: value}, {KEY: CHAT})
+        assert reply["ok"] and reply["data"]["thread"] == "…ab12", key
+        assert _row(desk.board, name)[0][2] == CHAT
+        assert not tools.send("board_status", {"as": name, key: CHAT}, {KEY: OTHER_CHAT})["ok"]
+        _refused(tools.send("board_status", {key: value}, None))
+
+
+def test_another_chat_id_in_the_process_refuses_only_the_binding(desk, monkeypatch):  # noqa: F811
+    desk.host.pid = os.getppid()
+    inherited = Tools(desk.board.repo, monkeypatch, {"OPENCODE_SESSION_ID": OTHER_CHAT})
+    name = inherited.join(CHAT)["as"]
+    before = _all(desk.board)
+    for tool, args in (("wake_enable", {}), ("wake_confirm", {"nonce": "w-123456789abcdef0"})):
+        fix = _refused(inherited.call(CHAT, tool, **{"as": name, **args}))
+        assert "another chat's id" in fix and OTHER_CHAT not in fix
+    assert _all(desk.board) == before and inherited.call(CHAT, "wake_show", **{"as": name})["ok"]
+    same = Tools(desk.board.repo, monkeypatch, {"OPENCODE_SESSION_ID": CHAT})
+    name = same.join(CHAT)["as"]
+    assert same.call(CHAT, "wake_enable", **{"as": name})["data"]["state"] == "pending"
+
+
+def test_the_tool_and_the_command_do_the_same(tools, shell, desk, monkeypatch):  # noqa: F811
+    """One table of steps, done once with the board command and once with the tools, by the same agent."""
+    selector = desk.board.tokens[NAME].split(".", 1)[0]
+    joined = tools.call(CHAT, "join", mode="resume", kind="opencode", name=NAME, handle=selector.split("@")[1])
+    assert joined["ok"], joined
+    selector = f"{NAME}@{joined['data']['resume']['handle']}"
+    chat = [CHAT]
+
+    def by_command(action, *values):
+        monkeypatch.setenv("OPENCODE_SESSION_ID", chat[0])
+        words = {"enable": ("--opencode",), "disable": (NAME,)}.get(action, values)
+        status, out, err = shell("--as", selector, "wake", action, *words, selected=False)
+        data = json.loads(shell("--as", selector, "--json", "wake", "show", selected=False)[1])
+        # The tools give no advice with a plain refusal, for any host.
+        text = (out or err).strip().removesuffix(" Check your board identity and role.")
+        return text, data
+
+    def by_tool(action, *values):
+        monkeypatch.delenv("OPENCODE_SESSION_ID", raising=False)
+        reply = tools.call(CHAT, f"wake_{action}", **{"as": NAME, **({"nonce": values[0]} if values else {})})
+        return reply["next"] if reply["ok"] else reply["fix"] or reply["error"], tools.call(CHAT, "wake_show", **{"as": NAME})["data"]
+
+    def approve():
+        shown = _owner(desk, agent=NAME)[1]
+        assert _owner(desk, agent=NAME, request=shown["request"])[0] == 200
+
+    steps = (
+        ("private", lambda: setattr(desk.host, "pid", 10**9), "enable"),
+        ("sub-agent", lambda: (setattr(desk.host, "pid", os.getppid()), setattr(desk.host, "sub_agent", True)), "enable"),
+        ("stopped", lambda: (setattr(desk.host, "sub_agent", False), setattr(desk.host, "reason", "opencode_stopped")), "enable"),
+        ("nothing", lambda: setattr(desk.host, "reason", None), "show"),
+        ("pending", lambda: None, "enable"),
+        ("waiting", lambda: None, "show"),
+        ("approved", approve, "show"),
+        ("moved", lambda: setattr(desk.host, "folder", "/"), "confirm"),
+        ("verified", lambda: setattr(desk.host, "folder", str(desk.board.repo)), "confirm"),
+        ("ready", lambda: None, "show"),
+        ("off", lambda: None, "disable"),
+        ("after", lambda: None, "show"),
+        ("kept", lambda: None, "enable"),
+        ("wrong nonce", lambda: desk.queued.append(replace(desk.queued[-1], nonce="w-0000000000000000")), "confirm"),
+    )
+    results = []
+    for way in (by_command, by_tool):
+        _sql(desk.board, "DELETE FROM wake_targets WHERE agent=?", NAME)
+        desk.board.clock.advance(4000)
+        desk.queued.clear()
+        found = {}
+        for label, prepare, action in steps:
+            prepare()
+            text, shown = way(action, *([desk.queued[-1].nonce] if action == "confirm" else []))
+            stored = _sql(desk.board, "SELECT method,thread_uuid,state,approved_by,nonce_hash IS NULL FROM wake_targets WHERE agent=?", NAME)
+            found[label] = (text, shown, stored)
+        results.append(found)
+    command, tool = results
+    for label, *_ in steps:
+        text, shown, stored = command[label]
+        assert _untimed(tool[label][0]) == _untimed(text), label
+        assert {key: value for key, value in tool[label][1].items() if not key.endswith("_at")} == {
+            key: shown[key] for key in tool[label][1] if not key.endswith("_at")}, label
+        assert tool[label][2] == stored, label
+    assert command["pending"][0].endswith(f"The owner runs board wake approve {NAME} in their own terminal.")
+    assert "verified" in command["verified"][0] and "wake off" in command["off"][0]
+
+
+def _untimed(text):
+    return re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", "TIME", text)
+
+
+def test_a_review_from_another_chat_is_not_the_builders_connection(tools, desk):  # noqa: F811
+    first, second = tools.join(CHAT)["as"], tools.join(OTHER_CHAT)["as"]
+    task = desk.board.create()["task_id"]
+    for chat, name in ((CHAT, first), (OTHER_CHAT, second)):
+        assert tools.call(chat, "post", **{"as": name}, task=task, text="Hello")["ok"]
+    used = dict(_sql(desk.board, "SELECT author,connection FROM events WHERE author IN (?,?) AND type='post'", first, second))
+    assert len(set(used.values())) == 2 and None not in used.values()
+
+
+def test_a_join_can_be_repeated_after_a_lost_reply(tools, desk, monkeypatch):  # noqa: F811
+    real = Client.request
+
+    def lost(self, method, path, **fields):
+        reply = real(self, method, path, **fields)
+        if path == "/join":
+            monkeypatch.setattr(Client, "request", real)
+            raise OSError("lost")
+        return reply
+
+    before = len(_sql(desk.board, "SELECT name FROM agents"))
+    monkeypatch.setattr(Client, "request", lost)
+    assert not tools.call(CHAT, "join", **ARGUMENTS["board_join"], op_key="same-key-1")["ok"]
+    tools.call(CHAT, "join", **ARGUMENTS["board_join"], op_key="same-key-1")
+    assert len(_sql(desk.board, "SELECT name FROM agents")) == before + 1
+
+
+def test_the_number_of_chats_is_bounded_and_silent_ones_make_room() -> None:
+    now, closed = [0.0], []
+    contexts = mcp_chats.ChatContexts(
+        lambda chat: (ToolContext(None, "", "", "", "opencode", opencode_chat=chat), lambda: closed.append(chat)),
+        clock=lambda: now[0])
+    names = [f"ses_numbered{number:012d}" for number in range(mcp_chats.MAX_CHATS + 1)]
+
+    def join(chat):
+        return json.loads(contexts.call("board_join", {"mode": "new", "kind": "opencode"}, {KEY: chat}, budget=10_000)["content"][0]["text"])
+
+    for chat in names[:-1]:
+        assert join(chat)["error"] == "not_git_root"
+        now[0] += 1
+    assert (join(names[-1])["reason"], closed) == ("limit_reached", [])
+    # The first chat calls again, so the second one is now silent the longest.
+    contexts.call("board_status", {}, {KEY: names[0]}, budget=10_000)
+    now[0] += mcp_chats.SILENT_SECONDS
+    assert join(names[-1])["error"] == "not_git_root" and closed == [names[1]]
+    contexts.close()
+    assert len(closed) == mcp_chats.MAX_CHATS + 1
+
+
+def test_a_real_tool_process_reports_the_service_above_it(desk, tmp_path):  # noqa: F811
+    desk.host.pid = os.getpid()
+    argv = (sys.executable, "-m", "agent_board.cli", "mcp", "--host", "opencode")
+    child = McpProcess(desk.board.repo, child_env(extra={"CODEX_THREAD_ID": "11111111-2222-3333-4444-5555555589ab"}), tmp_path / "mcp.log", argv=argv)
+    try:
+        child.initialize()
+
+        def call(chat, tool, args):
+            reply = child.request("tools/call", {"name": tool, "arguments": args, "_meta": {KEY: chat}})
+            return json.loads(reply["content"][0]["text"])
+
+        name = call(CHAT, "board_join", ARGUMENTS["board_join"])["data"]["as"]
+        assert call(CHAT, "board_wake_enable", {"as": name})["data"]["state"] == "pending"
+        assert call(OTHER_CHAT, "board_status", {})["data"] == {"bound": []}
+        assert child.close() == 0
+    finally:
+        child.kill()
+    assert _row(desk.board, name)[0][2] == CHAT
+
+
+def test_a_plain_tool_process_names_the_way_to_wake_an_opencode_chat() -> None:
+    context = ToolContext(Fake(), "/project", "/project", "/project/.git", None)
+    context.bindings[NAME] = Binding(Session(NAME, "123456789abc", "proof"), "opencode", "builder", ("demo",), None)
+    reply = json.loads(call_tool(context, "board_wake_enable", {"as": NAME})["content"][0]["text"])
+    assert reply["data"]["state"] == "setup_required" and "board wake enable --opencode" in reply["data"]["setup"]
+
+
+def test_a_resume_also_moves_the_selection_of_the_chats_shell(tools, desk):  # noqa: F811
+    paths, key = Paths(), detect_window({"OPENCODE_SESSION_ID": CHAT}).key
+    selector = desk.board.tokens[NAME].split(".", 1)[0]
+    paths.save_session(_session(desk.board, NAME))
+    window_files.bind_primary(paths, key, "board", selector)
+    reply = tools.call(CHAT, "join", mode="resume", kind="opencode", name=NAME, handle=selector.split("@")[1])
+    assert window_files.selector_for_name(paths, key, NAME) == f"{NAME}@{reply['data']['resume']['handle']}" != selector

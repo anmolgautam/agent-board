@@ -1,6 +1,6 @@
 """Connection-local identity and transport contract for board tools."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -99,8 +99,9 @@ def _within(deadline: float | None, why: str = "deadline_exceeded") -> Iterator[
 class StdioClient:
     """One lazily opened board connection shared by the stdio worker threads."""
 
-    def __init__(self, paths: Paths) -> None:
+    def __init__(self, paths: Paths, window_env: Mapping[str, str] | None = None) -> None:
         self._paths = paths
+        self._window_env = window_env
         self._proof: str | None = None
         self._closed = False
         self._lock = RLock()
@@ -183,9 +184,10 @@ class StdioClient:
         """Move the host window's saved entry to a resumed session; a skip is logged with its code.
 
         ``codex_thread`` is the thread the Codex host reported for this call, since the server
-        process has no such marker of its own. Other hosts put theirs in the environment.
+        process has no such marker of its own. OpenCode's chat is known from the start. Other hosts
+        put theirs in the environment.
         """
-        env = os.environ if codex_thread is None else {"CODEX_THREAD_ID": codex_thread}
+        env = {"CODEX_THREAD_ID": codex_thread} if codex_thread is not None else self._window_env or os.environ
         cli_identity.rebind_window(env, self._paths, old, new)
 
     def _release(self, proof: str) -> None:
@@ -245,6 +247,9 @@ class ToolContext:
     host_kind: str | None
     connection_id: str | Callable[[], str] = field(default_factory=lambda: "c-" + secrets.token_hex(6))
     trusted_codex_transport: bool = field(default=False, kw_only=True)
+    # The OpenCode chat this context belongs to, as the host named it, and the one the process inherited.
+    opencode_chat: str | None = field(default=None, kw_only=True, repr=False)
+    inherited_chat: str | None = field(default=None, kw_only=True, repr=False)
     bindings: dict[str, Binding] = field(default_factory=dict, init=False)
     enrollment: RLock = field(default_factory=RLock, init=False)
 
