@@ -43,29 +43,35 @@ it("offline says so; with no good update yet it names none; a retry in flight ig
 
 const README = readFileSync(resolve(__dirname, "../../../README.md"), "utf8");
 
-it("an empty board gives the sentence to paste into Claude Code, in the README's words", async () => {
+const boxes = () => screen.getAllByText(/^Use the agent-board skill\./).map((node) => node.textContent ?? "");
+
+it("an empty board gives both README instructions, first for Claude Code, then for Codex", async () => {
   const user = userEvent.setup();
   const writeText = vi.spyOn(navigator.clipboard, "writeText");
   render(<EmptyBoard board="demo" />);
   expect(screen.getByRole("heading", { level: 1, name: "Open your first task" })).toBeTruthy();
-  const sentence = screen.getByText(/^Use the agent-board skill\./).textContent ?? "";
-  expect(sentence).toContain("Join channel demo as lead");
-  expect(README).toContain(`> ${sentence}\n`);
+  const [claude, codex, ...rest] = boxes();
+  expect(rest).toEqual([]);
+  expect(claude).toContain("Join channel demo as lead");
+  expect(codex).toContain("Join channel demo as a builder on team docs");
+  for (const instruction of [claude, codex]) expect(README).toContain(`> ${instruction}\n`);
   expect(screen.getByText(/Give Claude Code this instruction first/)).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Copy the instruction" }));
-  expect(writeText).toHaveBeenCalledWith(sentence);
-  expect(screen.getByRole("status").textContent).toBe("Copied");
+  expect(screen.getByText("Once Claude has created the team, give Codex this.")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Copy the instruction for Claude Code" }));
+  expect(writeText).toHaveBeenLastCalledWith(claude);
+  await user.click(screen.getByRole("button", { name: "Copy the instruction for Codex" }));
+  expect(writeText).toHaveBeenLastCalledWith(codex);
 });
 
-it("an empty board names its own channel, and shows no command that the owner cannot run", () => {
-  render(<EmptyBoard board="web-2" />);
-  expect(screen.getByText(/Join channel web-2 as lead and create team docs\./)).toBeTruthy();
-  expect(document.body.textContent).not.toMatch(/board task|brief\.md/);
-});
-
-it("puts a channel name with spaces in quotes, so that the sentence stays clear", () => {
-  render(<EmptyBoard board="Release Train" />);
-  expect(screen.getByText(/Join channel "Release Train" as lead/)).toBeTruthy();
+it.each([["web-2", "web-2"], ["Release Train", '"Release Train"']])("sends both agents to the channel on the page: %s", (board, named) => {
+  render(<EmptyBoard board={board} />);
+  const inReadme = (text: string) => text.replace(`Join channel ${named} as`, "Join channel demo as");
+  expect(boxes()).toHaveLength(2);
+  for (const instruction of boxes()) {
+    expect(instruction).toContain(`Join channel ${named} as`);
+    expect(README).toContain(`> ${inReadme(instruction)}\n`);
+  }
+  expect(document.body.textContent).not.toMatch(/demo|README has|board task|brief\.md/);
 });
 
 it("an error says what happened and what to do, with Retry", async () => {
