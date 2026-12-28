@@ -65,14 +65,8 @@ def acknowledge(
     return AckReport(count, len(numbers) - matched, still_open)
 
 
-def add_missing_results(db: sqlite3.Connection, actor: str, clause: str, args: tuple[str | int, ...]) -> None:
-    """Give a bound parent an entry for each listed helper result that matches a bulk ack's inbox filter."""
+def add_missing_results(db: sqlite3.Connection, actor: str, *, types: Collection[str] | None, task: int | None) -> None:
+    """Give a bound parent an entry for each listed helper result that a bulk ack's filters match."""
     channel = _bound_channel(db, actor)
-    if channel is None:
-        return
-    results = _of_type(db, store_actions.parent_duty_ids(db, actor, channel))
-    matching = db.execute(
-        "SELECT event_id FROM (SELECT value AS event_id FROM json_each(?)) AS inbox WHERE 1" + clause,
-        (json.dumps(sorted(results)), *args),
-    )
-    store_actions.add_receipts(db, actor, {row[0] for row in matching})
+    if channel is not None:
+        store_actions.add_result_receipts(db, actor, channel, types=types, task=task)

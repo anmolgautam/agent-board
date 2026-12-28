@@ -179,7 +179,9 @@ def rebind_window(env: Mapping[str, str], paths: Paths, old: str, new: Session) 
     if key is None:
         return None
     try:
-        if not window_files.rebind(paths, key, old, f"{new.name}@{new.handle}"):
+        selector = f"{new.name}@{new.handle}"
+        # A chat with a live wake gets its own session back: nothing was replaced, but an older entry may remain.
+        if old == selector or not window_files.rebind(paths, key, old, selector):
             _catch_up(paths, key, new)
     except BoardError as error:
         code = error.code

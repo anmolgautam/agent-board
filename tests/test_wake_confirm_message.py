@@ -1,5 +1,6 @@
 """The Codex wake confirmation names its agent, and a lost selector gets one usable next step."""
 
+from contextlib import closing
 import os
 from pathlib import Path
 import subprocess
@@ -15,6 +16,7 @@ from agent_board.mcp_tools import call_tool
 from agent_board.paths import Paths
 from agent_board.pickup_runtime import PickupRuntime
 from agent_board.wake_codex import HandshakeJob, WakeResult, run_wake
+from agent_board.store import Store
 from agent_board.window import detect_window
 from helpers_server import http_board  # noqa: F401
 from test_cli import BOARD
@@ -111,7 +113,7 @@ def test_confirm_with_a_replaced_selector_says_the_binding_must_be_enabled_again
     join("join", name, "--kind", "codex", "--resume", handle, cwd=http_board.repo)
     reply = _in_window("--as", old, "wake", "confirm", _NONCE, cwd=http_board.repo)
     assert reply.returncode == 3 and reply.stderr.count("\n") == 1
-    assert reply.stderr.startswith("session_replaced: ") and "wake enable" in reply.stderr
+    assert reply.stderr.startswith("session_replaced: ") and "wake enable --codex-thread UUID" in reply.stderr
     assert "newest selector" in reply.stderr and _NONCE not in reply.stderr
 
 
@@ -161,6 +163,47 @@ def test_a_late_rebind_never_moves_the_entry_back_to_an_ended_session(http_board
     assert _saved(paths) == third
     assert cli_identity.rebind_window(_ENV, paths, first, ended) == "session_replaced"
     assert _saved(paths) == third
+
+
+def _mcp_resume(http_board, paths, selector):  # noqa: F811
+    name, handle = selector.split("@")
+    context = ToolContext(StdioClient(paths), str(http_board.repo), str(http_board.repo), str(Path(http_board.repo) / ".git"),
+                          "codex", trusted_codex_transport=True)
+    call = context.pin_codex_call({"threadId": _THREAD_ID, "x-codex-turn-metadata": {
+        "thread_id": _THREAD_ID, "sandbox": "seatbelt", "sandbox_mode": "workspace-write"}})
+    reply = call_tool(context, "board_join", {"mode": "resume", "kind": "codex", "name": name, "handle": handle}, codex_call=call)
+    assert not reply.get("isError"), reply
+    session = context.bindings[name].session
+    return f"{session.name}@{session.handle}"
+
+
+def test_a_pinned_resume_that_keeps_its_session_repairs_a_stale_entry(http_board, codex_window):  # noqa: F811
+    """A chat with a live wake gets its own session back, and that must still update the older entry."""
+    paths, first = codex_window
+    name, handle = first.split("@")
+    second = join("join", name, "--kind", "codex", "--resume", handle, cwd=http_board.repo)
+    with closing(Store(http_board.database, clock=http_board.clock)) as store, store._write() as now:
+        store._db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,
+                                        generation,generation_floor,channel,repo_id,expires_at)
+               SELECT ?,'codex_queue',?,'verified',?,?,1,1,m.channel,coalesce(c.repo_id,'fixture'),?
+               FROM team_members m JOIN channels c ON c.channel=m.channel WHERE m.agent=?""",
+            (name, _THREAD_ID, second.split("@")[1], now, now + 100_000, name),
+        )
+    assert _saved(paths) == first
+    assert _mcp_resume(http_board, paths, second) == second
+    assert _saved(paths) == second
+    assert _mcp_resume(http_board, paths, second) == second and _saved(paths) == second
+
+
+def test_an_ended_session_never_takes_the_entry_as_its_own_successor(http_board, codex_window):  # noqa: F811
+    paths, first = codex_window
+    name, handle = first.split("@")
+    second = join("join", name, "--kind", "codex", "--resume", handle, cwd=http_board.repo)
+    ended = paths.read_session(second)
+    join("join", name, "--kind", "codex", "--resume", second.split("@")[1], cwd=http_board.repo)
+    assert cli_identity.rebind_window(_ENV, paths, second, ended) == "session_replaced"
+    assert _saved(paths) == first
 
 
 @pytest.mark.parametrize("unsafe", [False, True])

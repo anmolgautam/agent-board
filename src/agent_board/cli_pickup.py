@@ -39,6 +39,9 @@ class _ChannelDisconnected(_ChannelNotConnected):
     hint = _UNAVAILABLE_WAKE["channel_disconnected"]
 
 
+_REQUEST_AGAIN = "request wake again with board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID)"
+
+
 class _OwnerApprovalStopped(BoardError):
     """The owner's approval ended without a state change."""
 
@@ -49,7 +52,10 @@ class _WakeNotPending(_OwnerApprovalStopped):
     """The named agent has no request that can be approved."""
 
     code = "wake_not_pending"
-    hint = "No wake request from that agent is waiting for approval. Check the name with board who, or ask the agent to run board wake enable."
+    hint = (
+        "No wake request from that agent is waiting for approval. Check the name with board who, or ask the agent to run "
+        "board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID)."
+    )
 
 
 class _WakeNotConfirmed(_OwnerApprovalStopped):
@@ -152,9 +158,9 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
                 case "verified":
                     return f"wake verified for {agent}", 0
                 case "failed":
-                    return "wake confirm failed; run board wake enable again", 1
+                    return f"wake confirm failed; {_REQUEST_AGAIN}", 1
                 case "expired":
-                    return "wake handshake expired; run board wake enable again", 1
+                    return f"wake handshake expired; {_REQUEST_AGAIN}", 1
             raise InvalidResponse()
         case "disable":
             approval = _text(result, "approval")

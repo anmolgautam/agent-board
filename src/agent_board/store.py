@@ -676,7 +676,10 @@ class Store(ClaimStore):
         with self._write() as now:
             self._agent(actor)
             if self._wake_schema:
-                store_ack.add_missing_results(self._db, actor, clause, args)
+                store_ack.add_missing_results(
+                    self._db, actor, types=None if event_types is None else {stored_event_type(kind) for kind in event_types},
+                    task=None if task_id is None else _id_number(task_id, "T"),
+                )
             newest = self._db.execute("SELECT max(event_id) FROM inbox WHERE agent=? AND acked_at IS NULL", (actor,)).fetchone()[0]
             count = self._db.execute(
                 "UPDATE inbox SET acked_at=? WHERE agent=? AND acked_at IS NULL AND event_id<=?" + clause,

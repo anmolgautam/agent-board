@@ -100,7 +100,8 @@ def _lost_selector_line(error: BoardError, args: Namespace) -> str | None:
                     "confirmation message, board --as NAME@HANDLE wake confirm CODE.")
         if error.code == "session_replaced":
             return ("session_replaced: This selector's session has ended, and its wake request with it. Fix: with the newest "
-                    "selector printed in this chat, run board --as NAME@HANDLE wake enable again.")
+                    "selector printed in this chat, request wake again with board --as NAME@HANDLE wake enable --codex-thread UUID "
+                    "(Claude Code: --claude-channel UUID).")
     if args.command == "join" and args.resume is not None and error.code == "session_replaced":
         return ("session_replaced: A newer session replaced this one. Fix: use the newest selector printed in this chat, "
                 "or ask the person who launched you for it.")

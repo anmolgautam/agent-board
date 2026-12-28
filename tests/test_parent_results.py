@@ -259,6 +259,66 @@ def test_ack_all_ends_uncopied_results_within_its_filters(board, filters, left):
     assert all(_row(board, parent.name, events[name]) is None for name in left)
 
 
+def _filtered_ack(board, name, unrelated, result, filters):
+    """Return a filtered ack's count, its SQLite work in steps, and the plan of each receipt insert."""
+    store = board.store
+    parent = store.join(f"{name}-parent", "codex", channels=[CHANNEL], team="claude")
+    helper = store.join(f"{name}-helper", "codex", parent=parent)
+    busy = board.create()
+    others = [_answer(board, helper, busy) for _ in range(unrelated)]
+    others += [_question(board, helper, parent) for _ in range(5)]
+    event = result(board, helper)
+    with store._write():
+        store._db.execute("UPDATE wake_targets SET thread_uuid=agent")
+    _binding(board, parent)
+    before = _duties(board, parent.name)
+    steps, statements = [], []
+    store._db.set_progress_handler(lambda: steps.append(1) and 0, 50)
+    store._db.set_trace_callback(statements.append)
+    try:
+        count = store.ack_all(parent.name, task_id=event.task_id, **filters)
+    finally:
+        store._db.set_trace_callback(None)
+        store._db.set_progress_handler(None, 0)
+    assert _duties(board, parent.name) == [number for number in before if number != _number(event)]
+    assert store._db.execute("SELECT count(*) FROM inbox WHERE agent=?", (parent.name,)).fetchone()[0] == 1
+    plans = ["\n".join(row["detail"] for row in store._db.execute("EXPLAIN QUERY PLAN " + sql))
+             for sql in statements if "INSERT INTO inbox" in sql]
+    assert others
+    with store._write():  # Free the shared test checkout for the next call.
+        store._db.execute("UPDATE claims SET worktree=? WHERE agent=?", (f"/released/{name}", helper.name))
+    return count, len(steps), plans
+
+
+@pytest.mark.parametrize(("result", "kind", "seek"), [
+    (_answer, "question.answer", "events_by_thread (thread_id=?"),
+    (_verdict, "verdict", "tasks_by_channel_state (channel=? AND state=? AND id=?"),
+], ids=["answer", "verdict"])
+@pytest.mark.parametrize("typed", [False, True], ids=["task", "task-and-type"])
+def test_a_filtered_ack_does_no_work_for_unrelated_open_duties(board, result, kind, seek, typed):
+    filters = {"event_types": [kind]} if typed else {}
+    few, few_steps, _ = _filtered_ack(board, "few", 5, result, filters)
+    many, many_steps, plans = _filtered_ack(board, "many", 200, result, filters)
+    assert few == many == 1
+    assert many_steps <= few_steps * 1.5
+    plan, = set(plans)  # The trace repeats the statement for each trigger it fires.
+    assert seek in plan
+    # Every table is sought by key. Read whole: the one-row channel list, the parent chain and "c", the matches found.
+    scanned = {line.split()[1] for line in plan.splitlines() if line.startswith("SCAN ")}
+    assert scanned <= {"json_each", "visible", "lineage", "child", "c"}
+
+
+def test_an_ack_of_other_types_adds_no_receipt(board):
+    parent, helper = _parent_helper(board)
+    event = _question(board, helper, parent)
+    statements = []
+    board.store._db.set_trace_callback(statements.append)
+    assert board.store.ack_all(parent.name, event_types=["question.ask"]) in (0, 1)
+    board.store._db.set_trace_callback(None)
+    assert not [sql for sql in statements if "INSERT INTO inbox" in sql]
+    assert _number(event) in _duties(board, parent.name)
+
+
 def test_counts_drop_and_no_wake_follows_a_cleared_result(tmp_path):
     board = RecoveryBoard(tmp_path / "board.sqlite", "codex_queue")
     store, parent = board.store, board.window
