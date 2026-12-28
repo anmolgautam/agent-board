@@ -72,11 +72,12 @@ it("keeps a row title on one line with an ellipsis on phones too, as the mock do
   }
 });
 
-it("uses the same bounded desktop measure as Activity", () => {
+it("keeps Activity on the feed measure and puts All tasks in the shared data frame", () => {
   const styles = readFileSync(new URL("../../styles.css", dir), "utf8");
   const activity = readFileSync(new URL("../activity/activity.css", dir), "utf8");
   expect(styles).toMatch(/--feed-list-width:\s*776px/);
-  expect(styles).toMatch(/\.ab-ctx\[data-feed-list\]\s*\{[^}]*var\(--feed-list-width\)/);
+  expect(styles).toMatch(/\.ab-main:has\(> \.act\)\s*\{[^}]*--frame:\s*var\(--feed-list-width\)/);
   expect(activity).toMatch(/\.act\s*\{[^}]*max-width:\s*var\(--feed-list-width\)[^}]*margin-inline:\s*auto/);
-  expect(files["./all-tasks.css"]).toMatch(/\.at-page\s*\{[^}]*max-width:\s*var\(--feed-list-width\)[^}]*margin-inline:\s*auto/);
+  expect(styles).toMatch(/\.ab-main:has\(> :is\([^)]*\.at-page[^)]*\)\)\s*\{[^}]*--frame:\s*var\(--page-max-data\)/);
+  expect(files["./all-tasks.css"]).not.toMatch(/max-width:\s*var\(--feed-list-width\)/);
 });

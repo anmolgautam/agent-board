@@ -10,8 +10,11 @@ actions a page or timeout left out (`backlog`). The client keeps no record of it
 from __future__ import annotations
 
 from argparse import Namespace
+from collections.abc import Iterator
+from contextlib import contextmanager
 import os
 import re
+import signal
 import sys
 from time import monotonic, sleep
 from typing import TYPE_CHECKING
@@ -20,7 +23,7 @@ from urllib.error import URLError
 from . import cli_ack
 from .cli_identity import resolve_acting
 from .client import Client, InvalidResponse, Unreachable
-from .errors import IdentityConflict, InvalidInput, NotAllowed
+from .errors import BoardError, IdentityConflict, InvalidInput, NotAllowed
 from .paths import Paths
 from .release import RESTART_COMMAND
 from .store_identity import canonical_name, window
@@ -28,7 +31,7 @@ from .store_identity import canonical_name, window
 if TYPE_CHECKING:
     from .cli import _Output, _Session
 
-COMMANDS = frozenset({"wait", "listen", "ack", "pickup", "whoami"})
+COMMANDS = frozenset({"wait", "listen", "ack", "pickup", "whoami", "pending"})
 EXIT_TIMEOUT = 1
 EXIT_ERROR = 3
 EXIT_REPLACED = 4
@@ -53,6 +56,16 @@ def dispatch(args: Namespace, session: _Session, output: _Output) -> int:
     """Run one of ``COMMANDS`` for the selected window and return its exit status."""
     if args.command in {"ack", "pickup"}:
         return cli_ack.run(args, session.client, output)
+    if args.command == "pending":
+        page = session.client.request("GET", "/pending", mode="wake", after=args.after, limit=args.limit)
+        text, _ = render(page, directed=True, restart_for=_woken_claude_name(session.client, page))
+        lines = [text or "No pending actions."]
+        if page.get("next_after"):
+            lines.append(f"Continue with board pending --after {page['next_after']}")
+        if page.get("receipt_status"):
+            lines.append(f"Wake receipt: {page['receipt_status']}")
+        output.show(page, "\n".join(lines))
+        return 0
     if args.command == "whoami":
         return whoami(session, output)
     total = float(args.timeout_total if args.command == "wait" else args.timeout)
@@ -90,7 +103,7 @@ def wait(client: Client, output: _Output, *, total: float, mode: str) -> int:
             output.show(result, _REPLACED_LINE)
             return EXIT_REPLACED
         if result.get("timeout") is not True:
-            text, _ = render(result, directed=mode == "directed")
+            text, _ = render(result, directed=mode == "directed", restart_for=_woken_claude_name(client, result))
             output.show(result, text)
             return 0
         # A server that ends a poll early must not cause a busy retry loop.
@@ -129,16 +142,44 @@ def whoami(session: _Session, output: _Output) -> int:
 
     agent = session.with_saved_claims()
     pending = session.client.request("GET", "/pending")
-    text, _ = render(pending)
+    text, _ = render(pending, restart_for=_woken_claude_name(session.client, pending))
     output.show({**agent, "pending": pending.get("entries")}, f"{_identity_line(agent)}\n{text or 'no pending actions'}")
     return 0
 
 
-def render(result: dict[str, object], *, directed: bool = False) -> tuple[str, list[str]]:
+def _woken_claude_name(client: Client, page: dict[str, object]) -> str | None:
+    """Return the caller's name when a stale duty is shown to a chat with a ready Claude channel binding.
+
+    Recovering that claim from this terminal changes the handle and ends its wake, so its stale line
+    names the lead's restart instead. Only a page with a stale duty pays the extra ``GET /wake`` read;
+    any failure keeps the ordinary line.
+    """
+    entries = page.get("entries")
+    if not isinstance(entries, list) or not any(
+            isinstance(entry, dict) and entry.get("delivery") == "action"
+            and isinstance(kind := entry.get("type"), str) and kind in _STALE for entry in entries):
+        return None
+    try:
+        wake = client.request("GET", "/wake")
+    except BoardError:
+        return None
+    agent = wake.get("agent")
+    if not isinstance(agent, str) or wake.get("method") != "claude_channel" or wake.get("binding_state") != "ready":
+        return None
+    try:
+        return canonical_name(agent)
+    except (InvalidInput, NotAllowed):
+        return None
+
+
+def render(
+    result: dict[str, object], *, directed: bool = False, restart_for: str | None = None,
+) -> tuple[str, list[str]]:
     """Render a page and return its text and the action ids it shows.
 
     Every event line starts with its id, and each action is followed by its clear line. Each
     action entry also gains a ``clear`` field, so the JSON form carries the same command.
+    ``restart_for`` names a woken Claude chat whose stale claim line asks the lead for a restart.
     """
     from .cli import _event, _record, _records, _routed_helpers
 
@@ -156,7 +197,7 @@ def render(result: dict[str, object], *, directed: bool = False) -> tuple[str, l
         if delivery == "action":
             event["clear"] = (
                 f"dispatch the original request to the named helper, then board ack {event_id} for your copy"
-                if directed and helpers else clear_line(event)
+                if directed and helpers else clear_line(event, restart_for=restart_for)
             )
             lines.append(f"{_event_id(event)} clear: {event['clear']}")
             actions.append(_event_id(event))
@@ -182,8 +223,12 @@ def _agent_name(value: object) -> str:
         raise InvalidResponse() from error
 
 
-def clear_line(event: dict[str, object]) -> str:
-    """Return the command that clears one action, from fixed text and validated ids only."""
+def clear_line(event: dict[str, object], *, restart_for: str | None = None) -> str:
+    """Return the command that clears one action, from fixed text and validated ids only.
+
+    With ``restart_for`` (a validated agent name) a stale claim names the lead's restart, which keeps
+    the identity, instead of a recovery that changes the handle; every other line is the same.
+    """
     event_id = _event_id(event)
     data = event.get("data")
     values = data if isinstance(data, dict) else {}
@@ -217,6 +262,12 @@ def clear_line(event: dict[str, object]) -> str:
             return f"{fallback}; stop editing {task}"
         case "post":
             return f'reply with board post {task} "..." --cause {event_id}, or {fallback}'
+        case kind if kind in _STALE and restart_for is not None:
+            # A question to the lead is a pickup duty; a post would ring nobody. It is complete as printed.
+            return (f'board ask {task} lead "Please run board task assign {task} --builder {restart_for} --restart '
+                    f'--cause {event_id}" --cause {event_id}, then wait for the lead\'s notice; '
+                    "if refused with no_route, no other agent leads this channel, so tell your user; "
+                    "recovering the claim yourself ends this terminal's wake")
         case kind if kind in _STALE:
             return f"board task claim {task} from your worktree; if refused, post once and wait for the lead"
     return fallback
@@ -233,6 +284,23 @@ def _event_id(event: dict[str, object]) -> str:
     return event_id
 
 
+@contextmanager
+def _prompt_interrupt() -> Iterator[None]:
+    """Keep Ctrl-C prompt while the main thread sits in a long blocking read.
+
+    Python runs a signal handler between bytecodes. A SIGINT that lands just before the read
+    starts is only noted, and its handler waits for the read to return, up to a whole long poll.
+    A once-a-second timer breaks into the read so the noted handler runs.
+    """
+    previous = signal.signal(signal.SIGALRM, lambda *_: None)
+    signal.setitimer(signal.ITIMER_REAL, 1, 1)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def execute(args: Namespace, paths: Paths, output: _Output) -> int:
     """Stream deliveries one flushed line at a time; exit 4 when another wait replaces this one."""
     from .cli import _event
@@ -246,10 +314,11 @@ def execute(args: Namespace, paths: Paths, output: _Output) -> int:
     output.hide(session.secret)
     client = Client(paths.socket, session)
     events = client.wait_stream(after=args.after, page_size=args.page_size or 16, timeout=args.timeout, retry_delay=args.retry_delay or 1)
-    for event in events:
-        if event == _REPLACED:
-            # Same exit as a plain wait, so two follow loops for one identity do not trade places forever.
-            output.show(event, _REPLACED_LINE)
-            return EXIT_REPLACED
-        output.show(event, f"{_event(event, short=True)} [cursor {event['cursor']}]")
+    with _prompt_interrupt():
+        for event in events:
+            if event == _REPLACED:
+                # Same exit as a plain wait, so two follow loops for one identity do not trade places forever.
+                output.show(event, _REPLACED_LINE)
+                return EXIT_REPLACED
+            output.show(event, f"{_event(event, short=True)} [cursor {event['cursor']}]")
     return 0

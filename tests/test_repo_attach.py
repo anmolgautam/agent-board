@@ -35,6 +35,20 @@ def attach(board, agent, *args, cwd=None, as_json=True):
     return subprocess.run(command, cwd=cwd or board.repo, env=env, capture_output=True, text=True, timeout=10)
 
 
+_REFUSALS = {
+    "not_allowed": "not_allowed Check your board identity and role.",
+    "branch_required": "branch_required: A working branch is required. Fix: pass --branch B (not main).",
+    "wrong_repo": "wrong_repo Use a checkout of the channel repository. Its lead binds the channel with board repo attach.",
+    "wrong_branch": "wrong_branch Use the channel's bound working branch.",
+}
+
+
+def assert_json_refusal(reply, code):
+    """With --json, stderr is one object whose message is exactly the line text mode prints."""
+    assert reply.returncode == 3 and reply.stdout == ""
+    assert json.loads(reply.stderr) == {"error": code, "reason": None, "message": _REFUSALS[code]}
+
+
 def agent_attach(board, agent, *args):
     """Run `repo attach` from an agent window: BOARD_AS set, no terminal."""
     return invoke("repo", "attach", *args, identity=selector(board, agent), cwd=board.repo)
@@ -77,17 +91,17 @@ def test_lead_attaches_its_channel_without_minting_anything(http_board, logins):
 
 def test_non_lead_cannot_attach_before_or_after_the_lead(http_board):
     early = attach(http_board, BUILDER, "--branch", "working")
-    assert early.returncode == 3 and early.stderr.startswith("not_allowed")
+    assert_json_refusal(early, "not_allowed")
     assert binding(http_board)[2] is None
     assert attach(http_board, COORDINATOR, "--branch", "working").returncode == 0
     late = attach(http_board, BUILDER, "--branch", "working")
-    assert late.returncode == 3 and late.stderr.startswith("not_allowed")
+    assert_json_refusal(late, "not_allowed")
 
 
 @pytest.mark.parametrize("branch", ["main", "master", "HEAD"])
 def test_attach_refuses_a_trunk_branch(http_board, branch):
     refused = attach(http_board, COORDINATOR, "--branch", branch)
-    assert refused.returncode == 3 and refused.stderr.startswith("branch_required")
+    assert_json_refusal(refused, "branch_required")
     assert binding(http_board)[2] is None
 
 
@@ -105,7 +119,7 @@ def test_attaching_a_different_repo_is_refused(http_board, tmp_path):
     other = tmp_path / "other-repo"
     init_committed_git(other)
     refused = attach(http_board, COORDINATOR, "--branch", "working", cwd=other)
-    assert refused.returncode == 3 and refused.stderr.startswith("wrong_repo")
+    assert_json_refusal(refused, "wrong_repo")
     assert binding(http_board)[0] == str(http_board.repo.resolve())
 
 
@@ -139,7 +153,7 @@ def test_first_attach_needs_an_explicit_branch_even_on_a_feature_checkout(http_b
 
     git(http_board.repo, "checkout", "-q", "-b", "feature")
     refused = attach(http_board, COORDINATOR)
-    assert refused.returncode == 3 and refused.stderr.startswith("branch_required")
+    assert_json_refusal(refused, "branch_required")
     assert binding(http_board)[2] is None
 
 
@@ -149,7 +163,7 @@ def test_reattach_without_a_branch_keeps_the_bound_one(http_board):
     assert again.returncode == 0, again.stderr
     assert json.loads(again.stdout)["branch"] == "working"
     other = attach(http_board, COORDINATOR, "--branch", "other")
-    assert other.returncode == 3 and other.stderr.startswith("wrong_branch")
+    assert_json_refusal(other, "wrong_branch")
     assert binding(http_board)[2] == "working"
 
 
@@ -188,4 +202,7 @@ def test_wrong_repo_hint_points_the_lead_to_repo_attach(http_board, tmp_path):
     other = tmp_path / "elsewhere"
     init_committed_git(other)
     refused = attach(http_board, COORDINATOR, "--branch", "working", cwd=other)
-    assert refused.stderr.startswith("wrong_repo") and "board repo attach" in refused.stderr
+    assert_json_refusal(refused, "wrong_repo")
+    text = attach(http_board, COORDINATOR, "--branch", "working", cwd=other, as_json=False)
+    assert text.returncode == 3 and text.stderr == _REFUSALS["wrong_repo"] + "\n"
+    assert "board repo attach" in text.stderr

@@ -1,0 +1,733 @@
+== bootstrap
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT 1 FROM agents WHERE name='owner'"
+sql "INSERT INTO agents(name,kind,channels,owner_hash) VALUES ('owner','owner','[\"#trace\"]','9dcfeb053c1f71bac229a331555842cfdf8832b0df9cbc202dd77131265c85e8')"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply 'b20ad332f27752dcfdc8c9c003b7df7acafb4f9ff593ac99380fa558acceba76'
+== join ctx-lead
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "INSERT INTO channels(channel) VALUES ('#trace') ON CONFLICT(channel) DO NOTHING"
+sql "INSERT INTO channels(channel) VALUES ('#trace') ON CONFLICT(channel) DO NOTHING"
+sql "\n        INSERT INTO threads(channel, kind, name)\n        SELECT '#trace', 'room', 'leads' WHERE NOT EXISTS (\n            SELECT 1 FROM threads WHERE channel='#trace' AND name='leads'\n        )\n    "
+sql "\n        INSERT INTO threads(channel, kind, name)\n        SELECT '#trace', 'room', 'leads' WHERE NOT EXISTS (\n            SELECT 1 FROM threads WHERE channel='#trace' AND name='leads'\n        )\n    "
+sql "INSERT INTO teams(channel,name) VALUES ('#trace','claude') ON CONFLICT DO NOTHING"
+sql "SELECT coordinator AS holder,generation FROM teams WHERE channel='#trace' AND name='claude'"
+sql "SELECT 1 FROM agents WHERE name='ctx-lead'"
+sql "INSERT INTO agents(name,kind,channels,joined_by) VALUES ('ctx-lead','claude','[\"#trace\"]',NULL)"
+sql "INSERT INTO team_members(channel,agent,team) VALUES('#trace','ctx-lead','claude')"
+sql "UPDATE teams SET coordinator='ctx-lead',generation=generation+1 WHERE channel='#trace' AND name='claude'"
+sql "\n        INSERT INTO inbox(agent,event_id,handover)\n        SELECT 'ctx-lead', event_id, 1 FROM (\n            SELECT q.ask_event_id AS event_id FROM questions q JOIN threads th ON th.id=q.thread_id\n            LEFT JOIN tasks ft ON ft.id=th.id\n            WHERE th.kind IN ('task','room') AND th.channel='#trace' AND q.answer_event_id IS NULL AND ft.state IS NOT 'cancelled' AND\n            (('claude' IS NULL AND q.route='lead') OR (q.route='team' AND q.route_name='claude'))\n            UNION SELECT d.ask_event_id FROM decisions d JOIN tasks t ON t.id=d.task_id\n            WHERE 'claude' IS NULL AND t.channel='#trace' AND d.answer_event_id IS NULL AND t.state!='cancelled'\n            UNION SELECT v.event_id FROM tasks t JOIN verdicts v ON v.request_id=t.review_request_id\n            WHERE 'claude' IS NULL AND t.channel='#trace' AND t.state='passed_review' AND v.result='pass'\n            UNION SELECT e.id FROM tasks t JOIN claims c ON c.task_id=t.id AND c.superseded=0\n            JOIN events e ON e.thread_id=t.id AND e.type='claim.stale'\n                AND json_extract(e.data,'$.claim_id')='c-' || c.id\n            LEFT JOIN teams g ON g.channel=t.channel AND g.name=t.team\n            WHERE t.channel='#trace' AND t.state='stale'\n              AND (t.team='claude' OR ('claude' IS NULL AND g.coordinator IS NULL))\n        ) WHERE event_id IS NOT NULL\n        ON CONFLICT(agent,event_id) DO UPDATE SET acked_at=NULL,rowid=CASE WHEN EXISTS (\n    SELECT 1 FROM pickups p WHERE p.request_id=excluded.event_id AND p.closed_at IS NULL\n) THEN excluded.rowid ELSE inbox.rowid END\n    "
+clock
+sql "INSERT OR IGNORE INTO sessions(name,handle,secret_hash,last_seen) VALUES ('ctx-lead','5c2ed91ec112','9d5441c1f542db474309c07a47749a877b531f64f2940253c4d290f4b14a591d',100)"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Session(name='ctx-lead', handle='5c2ed91ec112')
+== join codex-builder-1
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "INSERT INTO channels(channel) VALUES ('#trace') ON CONFLICT(channel) DO NOTHING"
+sql "\n        INSERT INTO threads(channel, kind, name)\n        SELECT '#trace', 'room', 'leads' WHERE NOT EXISTS (\n            SELECT 1 FROM threads WHERE channel='#trace' AND name='leads'\n        )\n    "
+sql "SELECT coordinator AS holder,generation FROM teams WHERE channel='#trace' AND name='claude'"
+sql "SELECT 1 FROM agents WHERE name='codex-builder-1'"
+sql "INSERT INTO agents(name,kind,channels,joined_by) VALUES ('codex-builder-1','codex','[\"#trace\"]',NULL)"
+sql "INSERT INTO team_members(channel,agent,team) VALUES('#trace','codex-builder-1','claude')"
+clock
+sql "INSERT OR IGNORE INTO sessions(name,handle,secret_hash,last_seen) VALUES ('codex-builder-1','c2e8d602ecfb','42ad6739c6a9eaa5572181fdcd9c314470dea00819f59d263624a45503b52c92',100)"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Session(name='codex-builder-1', handle='c2e8d602ecfb')
+== join claude-reviewer
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "INSERT INTO channels(channel) VALUES ('#trace') ON CONFLICT(channel) DO NOTHING"
+sql "\n        INSERT INTO threads(channel, kind, name)\n        SELECT '#trace', 'room', 'leads' WHERE NOT EXISTS (\n            SELECT 1 FROM threads WHERE channel='#trace' AND name='leads'\n        )\n    "
+sql "SELECT coordinator AS holder,generation FROM teams WHERE channel='#trace' AND name='claude'"
+sql "SELECT 1 FROM agents WHERE name='claude-reviewer'"
+sql "INSERT INTO agents(name,kind,channels,joined_by) VALUES ('claude-reviewer','claude','[\"#trace\"]',NULL)"
+sql "INSERT INTO team_members(channel,agent,team) VALUES('#trace','claude-reviewer','claude')"
+clock
+sql "INSERT OR IGNORE INTO sessions(name,handle,secret_hash,last_seen) VALUES ('claude-reviewer','113de27a949b','ed324852ee2f4d6975e3019784ca13a20c92002c1e098930d67ceefdbe68f2f1',100)"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Session(name='claude-reviewer', handle='113de27a949b')
+== join codex-builder-2
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "INSERT INTO channels(channel) VALUES ('#trace') ON CONFLICT(channel) DO NOTHING"
+sql "\n        INSERT INTO threads(channel, kind, name)\n        SELECT '#trace', 'room', 'leads' WHERE NOT EXISTS (\n            SELECT 1 FROM threads WHERE channel='#trace' AND name='leads'\n        )\n    "
+sql "SELECT coordinator AS holder,generation FROM teams WHERE channel='#trace' AND name='claude'"
+sql "SELECT 1 FROM agents WHERE name='codex-builder-2'"
+sql "INSERT INTO agents(name,kind,channels,joined_by) VALUES ('codex-builder-2','codex','[\"#trace\"]',NULL)"
+sql "INSERT INTO team_members(channel,agent,team) VALUES('#trace','codex-builder-2','claude')"
+clock
+sql "INSERT OR IGNORE INTO sessions(name,handle,secret_hash,last_seen) VALUES ('codex-builder-2','08eb9b053cea','b8ce10dbe1e6c008a168b39d5ee41aa24435b2cd3581e230b021d7913e1a320c',100)"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Session(name='codex-builder-2', handle='08eb9b053cea')
+== join observer
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "INSERT INTO channels(channel) VALUES ('#trace') ON CONFLICT(channel) DO NOTHING"
+sql "\n        INSERT INTO threads(channel, kind, name)\n        SELECT '#trace', 'room', 'leads' WHERE NOT EXISTS (\n            SELECT 1 FROM threads WHERE channel='#trace' AND name='leads'\n        )\n    "
+sql "SELECT coordinator AS holder,generation FROM teams WHERE channel='#trace' AND name='claude'"
+sql "SELECT 1 FROM agents WHERE name='observer'"
+sql "INSERT INTO agents(name,kind,channels,joined_by) VALUES ('observer','claude','[\"#trace\"]',NULL)"
+sql "INSERT INTO team_members(channel,agent,team) VALUES('#trace','observer','claude')"
+clock
+sql "INSERT OR IGNORE INTO sessions(name,handle,secret_hash,last_seen) VALUES ('observer','e4d8cbbf543e','148ddaeecca884e2909618a62e4e408e478b903111ec0f6c4e0ab19c4a649f66',100)"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Session(name='observer', handle='e4d8cbbf543e')
+== lead
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='ctx-lead'"
+sql "SELECT lead AS holder,generation FROM channels WHERE channel='#trace'"
+sql "\n            SELECT 1 FROM claims c JOIN tasks t ON t.id=c.task_id\n            WHERE t.channel='#trace' AND c.agent='ctx-lead' AND c.superseded=0 AND t.state NOT IN (SELECT value FROM json_each('[\"cancelled\", \"done\"]')) LIMIT 1\n        "
+sql "UPDATE channels SET lead='ctx-lead',generation=generation+1 WHERE channel='#trace'"
+sql "\n        INSERT INTO inbox(agent,event_id,handover)\n        SELECT 'ctx-lead', event_id, 1 FROM (\n            SELECT q.ask_event_id AS event_id FROM questions q JOIN threads th ON th.id=q.thread_id\n            LEFT JOIN tasks ft ON ft.id=th.id\n            WHERE th.kind IN ('task','room') AND th.channel='#trace' AND q.answer_event_id IS NULL AND ft.state IS NOT 'cancelled' AND\n            ((NULL IS NULL AND q.route='lead') OR (q.route='team' AND q.route_name=NULL))\n            UNION SELECT d.ask_event_id FROM decisions d JOIN tasks t ON t.id=d.task_id\n            WHERE NULL IS NULL AND t.channel='#trace' AND d.answer_event_id IS NULL AND t.state!='cancelled'\n            UNION SELECT v.event_id FROM tasks t JOIN verdicts v ON v.request_id=t.review_request_id\n            WHERE NULL IS NULL AND t.channel='#trace' AND t.state='passed_review' AND v.result='pass'\n            UNION SELECT e.id FROM tasks t JOIN claims c ON c.task_id=t.id AND c.superseded=0\n            JOIN events e ON e.thread_id=t.id AND e.type='claim.stale'\n                AND json_extract(e.data,'$.claim_id')='c-' || c.id\n            LEFT JOIN teams g ON g.channel=t.channel AND g.name=t.team\n            WHERE t.channel='#trace' AND t.state='stale'\n              AND (t.team=NULL OR (NULL IS NULL AND g.coordinator IS NULL))\n        ) WHERE event_id IS NOT NULL\n        ON CONFLICT(agent,event_id) DO UPDATE SET acked_at=NULL,rowid=CASE WHEN EXISTS (\n    SELECT 1 FROM pickups p WHERE p.request_id=excluded.event_id AND p.closed_at IS NULL\n) THEN excluded.rowid ELSE inbox.rowid END\n    "
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply 'ctx-lead'
+== create
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='ctx-lead'"
+sql "SELECT coordinator AS holder,generation FROM teams WHERE channel='#trace' AND name='claude'"
+sql "SELECT coordinator AS holder,generation FROM teams WHERE channel='#trace' AND name='claude'"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT * FROM agents WHERE name='claude-reviewer'"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='claude-reviewer'"
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "PRAGMA user_version"
+sql "\n        SELECT CASE\n    WHEN m.team IS NULL OR t.team IS NULL OR m.team!=t.team THEN 'not_in_team'\n    WHEN ch.lead='codex-builder-1' THEN 'lead_cannot_build'\n    WHEN reviewer_agent.kind=builder_agent.kind AND (reviewer_agent.kind <> 'other' OR tool_slug(reviewer_agent.tool_name) = tool_slug(builder_agent.tool_name)) THEN 'not_allowed'\n    WHEN 0 AND t.builder IS NOT NULL AND t.builder!='codex-builder-1' THEN 'not_allowed'\n    WHEN EXISTS (SELECT 1 FROM claims own WHERE own.agent=t.reviewer AND own.task_id=t.id) THEN 'same_builder'\n    WHEN EXISTS (\n        WITH RECURSIVE parents(name, step) AS (\n            SELECT joined_by, 1 FROM agents WHERE name=t.reviewer AND joined_by IS NOT NULL\n            UNION ALL\n            SELECT child.joined_by, parents.step + 1 FROM parents JOIN agents child ON child.name=parents.name\n            WHERE child.joined_by IS NOT NULL AND parents.step <= 8\n        ) SELECT 1 FROM parents WHERE parents.step > 8 OR parents.name='codex-builder-1' OR EXISTS (SELECT 1 FROM claims held WHERE held.agent=parents.name AND held.task_id=t.id)) THEN 'builder_helper'\n    END FROM (SELECT NULL id,'#trace' channel,'claude' team,'claude-reviewer' reviewer,NULL builder) t\n        \n    JOIN channels ch ON ch.channel=t.channel\n    LEFT JOIN team_members m ON m.channel=t.channel AND m.agent='codex-builder-1'\n    LEFT JOIN agents builder_agent ON builder_agent.name='codex-builder-1'\n    LEFT JOIN agents reviewer_agent ON reviewer_agent.name=t.reviewer\n\n    "
+sql "\n        SELECT id, owned_files FROM tasks AS t\n        WHERE channel = '#trace' AND id IS NOT NULL\n          AND state != 'backlog' AND state NOT IN (SELECT value FROM json_each('[\"cancelled\", \"done\"]'))\n          AND owned_files != '[]'\n          AND (NOT 0 OR state != 'ready' OR EXISTS (\n              SELECT 1 FROM claims WHERE task_id = t.id AND superseded = 0\n          ))\n        "
+sql "INSERT INTO threads(channel,kind) VALUES ('#trace', 'task')"
+sql "INSERT INTO threads(channel,kind) VALUES ('#trace', 'task')"
+sql "\n            INSERT INTO tasks(id,channel,builder,reviewer,owned_files,state,team,task_group,brief_path)\n            VALUES(2,'#trace','codex-builder-1','claude-reviewer','[\"context/clear.py\"]','ready','claude',NULL,NULL)\n        "
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id = 2"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 2 AND type IN ('task.create', 'post')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'task.create', 'ctx-lead', 'ready', 100, NULL, '{\"text\": \"Clear old tool results\", \"owned_files\": [\"context/clear.py\"], \"builder\": \"codex-builder-1\", \"reviewer\": \"claude-reviewer\", \"team\": \"claude\", \"group\": null, \"brief_path\": null}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'task.create', 'ctx-lead', 'ready', 100, NULL, '{\"text\": \"Clear old tool results\", \"owned_files\": [\"context/clear.py\"], \"builder\": \"codex-builder-1\", \"reviewer\": \"claude-reviewer\", \"team\": \"claude\", \"group\": null, \"brief_path\": null}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'task.create', 'ctx-lead', 'ready', 100, NULL, '{\"text\": \"Clear old tool results\", \"owned_files\": [\"context/clear.py\"], \"builder\": \"codex-builder-1\", \"reviewer\": \"claude-reviewer\", \"team\": \"claude\", \"group\": null, \"brief_path\": null}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 1)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 1)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 1)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 1)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 1)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 1)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[1]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[1]')) ORDER BY event_id, agent"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=1 AND thread_id=2"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=2"
+sql "SELECT * FROM pickups WHERE thread_id=2 AND closed_at IS NULL AND kind='assignment'"
+sql "INSERT INTO pickups(request_id,thread_id,kind,key,armed_at,paused_at,paused_s,stage,next_due,wake_due) VALUES (1,2,'assignment','T2',100,NULL,0.0,0,220,220)"
+sql "SELECT * FROM pickups WHERE thread_id=2 AND closed_at IS NULL"
+sql "WITH selected AS (\n            SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,t.channel FROM pickups p\n            JOIN events e ON e.id=p.request_id AND e.thread_id=p.thread_id\n            JOIN threads t ON t.id=e.thread_id\n            WHERE p.id=1 AND p.closed_at IS NULL\n        )\n, targets AS (\n    SELECT s.*, CASE\n        WHEN s.kind='review' AND s.slot=0 THEN coalesce(task.reviewer, (\n            SELECT json_extract(e.data,'$.reviewer') FROM events e\n            WHERE e.id=s.request_id AND e.thread_id=s.thread_id AND e.type='doc.review.request'\n        ))\n        WHEN s.kind='question' AND q.route='agent' THEN q.route_name\n        WHEN s.kind='question' AND q.route='lead' THEN ch.lead\n        WHEN s.kind='question' AND q.route='team' THEN question_team.coordinator\n        WHEN s.kind='assignment' AND s.slot=0 THEN coalesce(task.builder, task_team.coordinator)\n        WHEN s.kind='decision' AND s.slot=0 THEN coalesce(claim_member.agent, team_member.agent, ch.lead)\n        WHEN s.kind!='question' THEN s.target\n    END AS resolved\n    FROM selected s\n    LEFT JOIN tasks task ON task.id=s.thread_id AND s.kind IN ('review','assignment','decision') AND s.slot=0\n    LEFT JOIN questions q ON s.kind='question' AND q.id=CAST(substr(s.key,3) AS INTEGER)\n                         AND s.key='Q-'||q.id AND q.ask_event_id=s.request_id AND q.thread_id=s.thread_id\n                         AND (0 OR q.answer_event_id IS NULL)\n    LEFT JOIN channels ch ON ch.channel=s.channel AND (q.route='lead' OR s.kind='decision')\n    LEFT JOIN teams question_team ON question_team.channel=s.channel AND question_team.name=q.route_name\n                                 AND q.route='team'\n    LEFT JOIN teams task_team ON task_team.channel=s.channel AND task_team.name=task.team\n                             AND s.kind IN ('assignment','decision')\n    LEFT JOIN claims claim ON claim.task_id=task.id AND claim.superseded=0 AND s.kind='decision'\n    LEFT JOIN team_members claim_member ON claim_member.channel=s.channel AND claim_member.agent=claim.agent\n    LEFT JOIN team_members team_member ON team_member.channel=s.channel AND team_member.agent=task_team.coordinator\n)\nSELECT targets.*, member.agent AS current_target\nFROM targets\nLEFT JOIN team_members member ON member.channel=targets.channel AND member.agent=targets.resolved\n"
+sql "UPDATE pickups SET target='codex-builder-1' WHERE id=1"
+sql "\n    WITH RECURSIVE lineage(name, joined_by, team) AS (\n        SELECT a.name,a.joined_by,m.team FROM agents a CROSS JOIN team_members m ON m.agent=a.name\n        WHERE a.name='codex-builder-1' AND m.channel='#trace' AND a.joined_by IS NOT NULL\n        UNION\n        SELECT a.name,a.joined_by,m.team FROM lineage child CROSS JOIN agents a ON a.name=child.joined_by\n        CROSS JOIN team_members m ON m.agent=a.name AND m.channel='#trace' AND m.team=child.team\n    ) SELECT name FROM lineage WHERE joined_by IS NULL LIMIT 1\n"
+sql "\n        SELECT parent_member.agent\n        FROM events e JOIN threads t ON t.id=e.thread_id\n        JOIN team_members child_member ON child_member.channel=t.channel AND child_member.agent='codex-builder-1'\n        JOIN inbox delivery ON delivery.event_id=e.id AND delivery.agent=child_member.agent\n        JOIN agents child ON child.name=child_member.agent\n        JOIN team_members parent_member ON parent_member.channel=t.channel AND parent_member.agent=child.joined_by\n        LEFT JOIN wake_targets preference ON preference.agent=child.name\n        WHERE e.id=1 AND t.channel='#trace' AND e.author IS NOT parent_member.agent AND (\n            preference.method='parent' OR\n            (1 AND child.kind='claude' AND coalesce(preference.method,'')!='none'\n             AND NOT (coalesce(preference.method,'')='claude_channel' AND preference.state IN ('pending','approved','verified')))\n        )\n        "
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Event(id='e-1', task_id='T2', type='task.create', author='ctx-lead', state='ready', created_at=100.0, cause=None, data={'text': 'Clear old tool results', 'owned_files': ['context/clear.py'], 'builder': 'codex-builder-1', 'reviewer': 'claude-reviewer', 'team': 'claude', 'group': None, 'brief_path': None}, recipients=('claude-reviewer', 'codex-builder-1'), subject='T2')
+== claim
+lock
+sql "BEGIN"
+clock
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "COMMIT"
+unlock
+lock
+sql "BEGIN"
+clock
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SELECT id,type,data FROM events WHERE thread_id=2 AND type IN ('task.move','claim') ORDER BY id DESC LIMIT 1"
+sql "COMMIT"
+unlock
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SAVEPOINT task_action"
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "PRAGMA user_version"
+sql "\n        SELECT CASE\n    WHEN m.team IS NULL OR t.team IS NULL OR m.team!=t.team THEN 'not_in_team'\n    WHEN ch.lead='codex-builder-1' THEN 'lead_cannot_build'\n    WHEN reviewer_agent.kind=builder_agent.kind AND (reviewer_agent.kind <> 'other' OR tool_slug(reviewer_agent.tool_name) = tool_slug(builder_agent.tool_name)) THEN 'not_allowed'\n    WHEN 1 AND t.builder IS NOT NULL AND t.builder!='codex-builder-1' THEN 'not_allowed'\n    WHEN EXISTS (SELECT 1 FROM claims own WHERE own.agent=t.reviewer AND own.task_id=t.id) THEN 'same_builder'\n    WHEN EXISTS (\n        WITH RECURSIVE parents(name, step) AS (\n            SELECT joined_by, 1 FROM agents WHERE name=t.reviewer AND joined_by IS NOT NULL\n            UNION ALL\n            SELECT child.joined_by, parents.step + 1 FROM parents JOIN agents child ON child.name=parents.name\n            WHERE child.joined_by IS NOT NULL AND parents.step <= 8\n        ) SELECT 1 FROM parents WHERE parents.step > 8 OR parents.name='codex-builder-1' OR EXISTS (SELECT 1 FROM claims held WHERE held.agent=parents.name AND held.task_id=t.id)) THEN 'builder_helper'\n    END FROM (SELECT 2 id,'#trace' channel,'claude' team,'claude-reviewer' reviewer,'codex-builder-1' builder) t\n        \n    JOIN channels ch ON ch.channel=t.channel\n    LEFT JOIN team_members m ON m.channel=t.channel AND m.agent='codex-builder-1'\n    LEFT JOIN agents builder_agent ON builder_agent.name='codex-builder-1'\n    LEFT JOIN agents reviewer_agent ON reviewer_agent.name=t.reviewer\n\n    "
+sql "\n        SELECT id, owned_files FROM tasks AS t\n        WHERE channel = '#trace' AND id IS NOT 2\n          AND state != 'backlog' AND state NOT IN (SELECT value FROM json_each('[\"cancelled\", \"done\"]'))\n          AND owned_files != '[]'\n          AND (NOT 1 OR state != 'ready' OR EXISTS (\n              SELECT 1 FROM claims WHERE task_id = t.id AND superseded = 0\n          ))\n        "
+sql "SELECT id,type,data FROM events WHERE thread_id=2 AND type IN ('task.move','claim') ORDER BY id DESC LIMIT 1"
+sql "\n            SELECT claims.worktree FROM claims JOIN tasks ON tasks.id = claims.task_id\n            WHERE claims.superseded=0 AND tasks.state NOT IN (SELECT value FROM json_each('[\"cancelled\", \"done\"]'))\n              AND (NULL IS NULL OR claims.id<>NULL)\n        "
+sql "UPDATE tasks SET builder = 'codex-builder-1', worktree = '<root>/checkout', state = 'building' WHERE id = 2"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id = 2"
+sql "INSERT INTO claims(task_id, agent, worktree, lease_until) VALUES (2, 'codex-builder-1', '<root>/checkout', 700)"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 2 AND type IN ('task.create', 'post')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'claim', 'codex-builder-1', 'building', 100, NULL, '{\"claim_id\": \"c-1\", \"agent\": \"codex-builder-1\", \"worktree\": \"<root>/checkout\", \"lease_until\": 700}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'claim', 'codex-builder-1', 'building', 100, NULL, '{\"claim_id\": \"c-1\", \"agent\": \"codex-builder-1\", \"worktree\": \"<root>/checkout\", \"lease_until\": 700}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'claim', 'codex-builder-1', 'building', 100, NULL, '{\"claim_id\": \"c-1\", \"agent\": \"codex-builder-1\", \"worktree\": \"<root>/checkout\", \"lease_until\": 700}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 2)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 2)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 2)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 2)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 2)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 2)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[2]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[2]')) ORDER BY event_id, agent"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=2 AND thread_id=2"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=2"
+sql "SELECT * FROM pickups WHERE thread_id=2 AND closed_at IS NULL"
+sql "WITH selected AS (\n            SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,t.channel FROM pickups p\n            JOIN events e ON e.id=p.request_id AND e.thread_id=p.thread_id\n            JOIN threads t ON t.id=e.thread_id\n            WHERE p.id=1 AND p.closed_at IS NULL\n        )\n, targets AS (\n    SELECT s.*, CASE\n        WHEN s.kind='review' AND s.slot=0 THEN coalesce(task.reviewer, (\n            SELECT json_extract(e.data,'$.reviewer') FROM events e\n            WHERE e.id=s.request_id AND e.thread_id=s.thread_id AND e.type='doc.review.request'\n        ))\n        WHEN s.kind='question' AND q.route='agent' THEN q.route_name\n        WHEN s.kind='question' AND q.route='lead' THEN ch.lead\n        WHEN s.kind='question' AND q.route='team' THEN question_team.coordinator\n        WHEN s.kind='assignment' AND s.slot=0 THEN coalesce(task.builder, task_team.coordinator)\n        WHEN s.kind='decision' AND s.slot=0 THEN coalesce(claim_member.agent, team_member.agent, ch.lead)\n        WHEN s.kind!='question' THEN s.target\n    END AS resolved\n    FROM selected s\n    LEFT JOIN tasks task ON task.id=s.thread_id AND s.kind IN ('review','assignment','decision') AND s.slot=0\n    LEFT JOIN questions q ON s.kind='question' AND q.id=CAST(substr(s.key,3) AS INTEGER)\n                         AND s.key='Q-'||q.id AND q.ask_event_id=s.request_id AND q.thread_id=s.thread_id\n                         AND (0 OR q.answer_event_id IS NULL)\n    LEFT JOIN channels ch ON ch.channel=s.channel AND (q.route='lead' OR s.kind='decision')\n    LEFT JOIN teams question_team ON question_team.channel=s.channel AND question_team.name=q.route_name\n                                 AND q.route='team'\n    LEFT JOIN teams task_team ON task_team.channel=s.channel AND task_team.name=task.team\n                             AND s.kind IN ('assignment','decision')\n    LEFT JOIN claims claim ON claim.task_id=task.id AND claim.superseded=0 AND s.kind='decision'\n    LEFT JOIN team_members claim_member ON claim_member.channel=s.channel AND claim_member.agent=claim.agent\n    LEFT JOIN team_members team_member ON team_member.channel=s.channel AND team_member.agent=task_team.coordinator\n)\nSELECT targets.*, member.agent AS current_target\nFROM targets\nLEFT JOIN team_members member ON member.channel=targets.channel AND member.agent=targets.resolved\n"
+sql "UPDATE pickups SET closed_at=100,closed_reason='picked',pickup_event_id=2,next_due=NULL,wake_due=NULL WHERE id=1 AND closed_at IS NULL"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Claim(id='c-1', task_id='T2', agent='codex-builder-1', worktree='<root>/checkout', lease_until=700)
+== ask
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SELECT * FROM claims WHERE task_id = 2 AND superseded = 0"
+sql "SAVEPOINT task_action"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT * FROM agents WHERE name='ctx-lead'"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='ctx-lead'"
+sql "SELECT COUNT(*) FROM questions WHERE thread_id = 2 AND answer_event_id IS NULL"
+sql "INSERT INTO questions(thread_id, asker, target, question, route, route_name) VALUES (2, 'codex-builder-1', 'ctx-lead', 'Per tool or overall?', 'agent', 'ctx-lead')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'question.ask', 'codex-builder-1', 'building', 100, NULL, '{\"question_id\": \"Q-1\", \"target\": \"ctx-lead\", \"question\": \"Per tool or overall?\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'question.ask', 'codex-builder-1', 'building', 100, NULL, '{\"question_id\": \"Q-1\", \"target\": \"ctx-lead\", \"question\": \"Per tool or overall?\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'question.ask', 'codex-builder-1', 'building', 100, NULL, '{\"question_id\": \"Q-1\", \"target\": \"ctx-lead\", \"question\": \"Per tool or overall?\"}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 3)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 3)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 3)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[3]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[3]')) ORDER BY event_id, agent"
+sql "UPDATE questions SET ask_event_id = 3 WHERE id = 1"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=3 AND thread_id=2"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=2"
+sql "SELECT 1 FROM questions WHERE id=1 AND thread_id=2 AND ask_event_id=3"
+sql "INSERT INTO pickups(request_id,thread_id,kind,key,armed_at,paused_at,paused_s,stage,next_due,wake_due) VALUES (3,2,'question','Q-1',100,NULL,0.0,0,220,220)"
+sql "SELECT * FROM pickups WHERE thread_id=2 AND closed_at IS NULL"
+sql "WITH selected AS (\n            SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,t.channel FROM pickups p\n            JOIN events e ON e.id=p.request_id AND e.thread_id=p.thread_id\n            JOIN threads t ON t.id=e.thread_id\n            WHERE p.id=2 AND p.closed_at IS NULL\n        )\n, targets AS (\n    SELECT s.*, CASE\n        WHEN s.kind='review' AND s.slot=0 THEN coalesce(task.reviewer, (\n            SELECT json_extract(e.data,'$.reviewer') FROM events e\n            WHERE e.id=s.request_id AND e.thread_id=s.thread_id AND e.type='doc.review.request'\n        ))\n        WHEN s.kind='question' AND q.route='agent' THEN q.route_name\n        WHEN s.kind='question' AND q.route='lead' THEN ch.lead\n        WHEN s.kind='question' AND q.route='team' THEN question_team.coordinator\n        WHEN s.kind='assignment' AND s.slot=0 THEN coalesce(task.builder, task_team.coordinator)\n        WHEN s.kind='decision' AND s.slot=0 THEN coalesce(claim_member.agent, team_member.agent, ch.lead)\n        WHEN s.kind!='question' THEN s.target\n    END AS resolved\n    FROM selected s\n    LEFT JOIN tasks task ON task.id=s.thread_id AND s.kind IN ('review','assignment','decision') AND s.slot=0\n    LEFT JOIN questions q ON s.kind='question' AND q.id=CAST(substr(s.key,3) AS INTEGER)\n                         AND s.key='Q-'||q.id AND q.ask_event_id=s.request_id AND q.thread_id=s.thread_id\n                         AND (0 OR q.answer_event_id IS NULL)\n    LEFT JOIN channels ch ON ch.channel=s.channel AND (q.route='lead' OR s.kind='decision')\n    LEFT JOIN teams question_team ON question_team.channel=s.channel AND question_team.name=q.route_name\n                                 AND q.route='team'\n    LEFT JOIN teams task_team ON task_team.channel=s.channel AND task_team.name=task.team\n                             AND s.kind IN ('assignment','decision')\n    LEFT JOIN claims claim ON claim.task_id=task.id AND claim.superseded=0 AND s.kind='decision'\n    LEFT JOIN team_members claim_member ON claim_member.channel=s.channel AND claim_member.agent=claim.agent\n    LEFT JOIN team_members team_member ON team_member.channel=s.channel AND team_member.agent=task_team.coordinator\n)\nSELECT targets.*, member.agent AS current_target\nFROM targets\nLEFT JOIN team_members member ON member.channel=targets.channel AND member.agent=targets.resolved\n"
+sql "UPDATE pickups SET target='ctx-lead' WHERE id=2"
+sql "\n    WITH RECURSIVE lineage(name, joined_by, team) AS (\n        SELECT a.name,a.joined_by,m.team FROM agents a CROSS JOIN team_members m ON m.agent=a.name\n        WHERE a.name='ctx-lead' AND m.channel='#trace' AND a.joined_by IS NOT NULL\n        UNION\n        SELECT a.name,a.joined_by,m.team FROM lineage child CROSS JOIN agents a ON a.name=child.joined_by\n        CROSS JOIN team_members m ON m.agent=a.name AND m.channel='#trace' AND m.team=child.team\n    ) SELECT name FROM lineage WHERE joined_by IS NULL LIMIT 1\n"
+sql "\n        SELECT parent_member.agent\n        FROM events e JOIN threads t ON t.id=e.thread_id\n        JOIN team_members child_member ON child_member.channel=t.channel AND child_member.agent='ctx-lead'\n        JOIN inbox delivery ON delivery.event_id=e.id AND delivery.agent=child_member.agent\n        JOIN agents child ON child.name=child_member.agent\n        JOIN team_members parent_member ON parent_member.channel=t.channel AND parent_member.agent=child.joined_by\n        LEFT JOIN wake_targets preference ON preference.agent=child.name\n        WHERE e.id=3 AND t.channel='#trace' AND e.author IS NOT parent_member.agent AND (\n            preference.method='parent' OR\n            (1 AND child.kind='claude' AND coalesce(preference.method,'')!='none'\n             AND NOT (coalesce(preference.method,'')='claude_channel' AND preference.state IN ('pending','approved','verified')))\n        )\n        "
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Event(id='e-3', task_id='T2', type='question.ask', author='codex-builder-1', state='building', created_at=100.0, cause=None, data={'question_id': 'Q-1', 'target': 'ctx-lead', 'question': 'Per tool or overall?'}, recipients=('ctx-lead',), subject='T2')
+== answer
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='ctx-lead'"
+sql "SELECT q.*, t.kind AS thread_kind\n           FROM questions q JOIN threads t ON t.id=q.thread_id WHERE q.id=1"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='ctx-lead'"
+sql "SELECT * FROM claims WHERE task_id = 2 AND superseded = 0"
+sql "SAVEPOINT task_action"
+sql "SELECT q.*, t.kind AS thread_kind\n           FROM questions q JOIN threads t ON t.id=q.thread_id WHERE q.id=1"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT * FROM agents WHERE name='ctx-lead'"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"codex-builder-1\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'question.answer', 'ctx-lead', 'building', 100, 3, '{\"question_id\": \"Q-1\", \"answer\": \"Overall\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'question.answer', 'ctx-lead', 'building', 100, 3, '{\"question_id\": \"Q-1\", \"answer\": \"Overall\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'question.answer', 'ctx-lead', 'building', 100, 3, '{\"question_id\": \"Q-1\", \"answer\": \"Overall\"}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 4)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 4)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 4)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[4]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[4]')) ORDER BY event_id, agent"
+sql "UPDATE questions SET answer_event_id = 4 WHERE id = 1"
+sql "UPDATE questions SET answer_event_id = 4 WHERE id = 1"
+sql "UPDATE questions SET answer_event_id = 4 WHERE id = 1"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=4 AND thread_id=2"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=2"
+sql "SELECT asker FROM questions WHERE thread_id=2 AND answer_event_id=4"
+sql "\n    WITH RECURSIVE lineage(name, joined_by, team) AS (\n        SELECT a.name,a.joined_by,m.team FROM agents a CROSS JOIN team_members m ON m.agent=a.name\n        WHERE a.name='codex-builder-1' AND m.channel='#trace' AND a.joined_by IS NOT NULL\n        UNION\n        SELECT a.name,a.joined_by,m.team FROM lineage child CROSS JOIN agents a ON a.name=child.joined_by\n        CROSS JOIN team_members m ON m.agent=a.name AND m.channel='#trace' AND m.team=child.team\n    ) SELECT name FROM lineage WHERE joined_by IS NULL LIMIT 1\n"
+sql "SELECT * FROM pickups WHERE thread_id=2 AND closed_at IS NULL"
+sql "WITH selected AS (\n            SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,t.channel FROM pickups p\n            JOIN events e ON e.id=p.request_id AND e.thread_id=p.thread_id\n            JOIN threads t ON t.id=e.thread_id\n            WHERE p.id=2 AND p.closed_at IS NULL\n        )\n, targets AS (\n    SELECT s.*, CASE\n        WHEN s.kind='review' AND s.slot=0 THEN coalesce(task.reviewer, (\n            SELECT json_extract(e.data,'$.reviewer') FROM events e\n            WHERE e.id=s.request_id AND e.thread_id=s.thread_id AND e.type='doc.review.request'\n        ))\n        WHEN s.kind='question' AND q.route='agent' THEN q.route_name\n        WHEN s.kind='question' AND q.route='lead' THEN ch.lead\n        WHEN s.kind='question' AND q.route='team' THEN question_team.coordinator\n        WHEN s.kind='assignment' AND s.slot=0 THEN coalesce(task.builder, task_team.coordinator)\n        WHEN s.kind='decision' AND s.slot=0 THEN coalesce(claim_member.agent, team_member.agent, ch.lead)\n        WHEN s.kind!='question' THEN s.target\n    END AS resolved\n    FROM selected s\n    LEFT JOIN tasks task ON task.id=s.thread_id AND s.kind IN ('review','assignment','decision') AND s.slot=0\n    LEFT JOIN questions q ON s.kind='question' AND q.id=CAST(substr(s.key,3) AS INTEGER)\n                         AND s.key='Q-'||q.id AND q.ask_event_id=s.request_id AND q.thread_id=s.thread_id\n                         AND (1 OR q.answer_event_id IS NULL)\n    LEFT JOIN channels ch ON ch.channel=s.channel AND (q.route='lead' OR s.kind='decision')\n    LEFT JOIN teams question_team ON question_team.channel=s.channel AND question_team.name=q.route_name\n                                 AND q.route='team'\n    LEFT JOIN teams task_team ON task_team.channel=s.channel AND task_team.name=task.team\n                             AND s.kind IN ('assignment','decision')\n    LEFT JOIN claims claim ON claim.task_id=task.id AND claim.superseded=0 AND s.kind='decision'\n    LEFT JOIN team_members claim_member ON claim_member.channel=s.channel AND claim_member.agent=claim.agent\n    LEFT JOIN team_members team_member ON team_member.channel=s.channel AND team_member.agent=task_team.coordinator\n)\nSELECT targets.*, member.agent AS current_target\nFROM targets\nLEFT JOIN team_members member ON member.channel=targets.channel AND member.agent=targets.resolved\n"
+sql "UPDATE pickups SET closed_at=100,closed_reason='picked',pickup_event_id=4,next_due=NULL,wake_due=NULL WHERE id=2 AND closed_at IS NULL"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Event(id='e-4', task_id='T2', type='question.answer', author='ctx-lead', state='building', created_at=100.0, cause='e-3', data={'question_id': 'Q-1', 'answer': 'Overall'}, recipients=('codex-builder-1',), subject='T2')
+== post
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SELECT * FROM claims WHERE task_id = 2 AND superseded = 0"
+sql "SAVEPOINT task_action"
+sql "SELECT * FROM claims WHERE task_id = 2 AND superseded = 0"
+sql "UPDATE claims SET lease_until = 700 WHERE task_id = 2 AND superseded = 0"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 2 AND type IN ('task.create', 'post')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT name FROM agents WHERE name IN ('claude-reviewer')"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'post', 'codex-builder-1', 'building', 100, NULL, '{\"text\": \"@claude-reviewer ready soon\", \"mentions\": [\"claude-reviewer\"]}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'post', 'codex-builder-1', 'building', 100, NULL, '{\"text\": \"@claude-reviewer ready soon\", \"mentions\": [\"claude-reviewer\"]}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'post', 'codex-builder-1', 'building', 100, NULL, '{\"text\": \"@claude-reviewer ready soon\", \"mentions\": [\"claude-reviewer\"]}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 5)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 5)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 5)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 5)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 5)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 5)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[5]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[5]')) ORDER BY event_id, agent"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=5 AND thread_id=2"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=2"
+sql "SELECT * FROM pickups WHERE thread_id=2 AND closed_at IS NULL"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Event(id='e-5', task_id='T2', type='post', author='codex-builder-1', state='building', created_at=100.0, cause=None, data={'text': '@claude-reviewer ready soon', 'mentions': ['claude-reviewer']}, recipients=('claude-reviewer', 'ctx-lead'), subject='T2')
+== review request
+lock
+sql "BEGIN"
+clock
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SELECT * FROM claims WHERE task_id = 2 AND superseded = 0"
+sql "SELECT * FROM claims WHERE task_id = 2 AND superseded = 0"
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "COMMIT"
+unlock
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SELECT * FROM claims WHERE task_id = 2 AND superseded = 0"
+sql "SAVEPOINT task_action"
+sql "SELECT * FROM claims WHERE task_id = 2 AND superseded = 0"
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "UPDATE tasks SET state = 'in_review', resume_state = NULL WHERE id = 2"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id = 2"
+sql "UPDATE claims SET lease_until = NULL WHERE task_id = 2 AND superseded = 0"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 2 AND type IN ('task.create', 'post')"
+sql "SELECT id, data FROM events WHERE thread_id=2 AND type='review.pool' ORDER BY id DESC LIMIT 1"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'review.request', 'codex-builder-1', 'in_review', 100, NULL, '{\"commit\": \"abcdef0000000000000000000000000000000000\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'review.request', 'codex-builder-1', 'in_review', 100, NULL, '{\"commit\": \"abcdef0000000000000000000000000000000000\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'review.request', 'codex-builder-1', 'in_review', 100, NULL, '{\"commit\": \"abcdef0000000000000000000000000000000000\"}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 6)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 6)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 6)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 6)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 6)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 6)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[6]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[6]')) ORDER BY event_id, agent"
+sql "UPDATE tasks SET review_commit = 'abcdef0000000000000000000000000000000000', review_request_id = 6 WHERE id = 2"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=6 AND thread_id=2"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=2"
+sql "SELECT * FROM pickups WHERE thread_id=2 AND closed_at IS NULL AND kind='review'"
+sql "INSERT INTO pickups(request_id,thread_id,kind,key,armed_at,paused_at,paused_s,stage,next_due,wake_due) VALUES (6,2,'review','abcdef0000000000000000000000000000000000',100,NULL,0.0,0,220,220)"
+sql "SELECT * FROM pickups WHERE thread_id=2 AND closed_at IS NULL"
+sql "WITH selected AS (\n            SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,t.channel FROM pickups p\n            JOIN events e ON e.id=p.request_id AND e.thread_id=p.thread_id\n            JOIN threads t ON t.id=e.thread_id\n            WHERE p.id=3 AND p.closed_at IS NULL\n        )\n, targets AS (\n    SELECT s.*, CASE\n        WHEN s.kind='review' AND s.slot=0 THEN coalesce(task.reviewer, (\n            SELECT json_extract(e.data,'$.reviewer') FROM events e\n            WHERE e.id=s.request_id AND e.thread_id=s.thread_id AND e.type='doc.review.request'\n        ))\n        WHEN s.kind='question' AND q.route='agent' THEN q.route_name\n        WHEN s.kind='question' AND q.route='lead' THEN ch.lead\n        WHEN s.kind='question' AND q.route='team' THEN question_team.coordinator\n        WHEN s.kind='assignment' AND s.slot=0 THEN coalesce(task.builder, task_team.coordinator)\n        WHEN s.kind='decision' AND s.slot=0 THEN coalesce(claim_member.agent, team_member.agent, ch.lead)\n        WHEN s.kind!='question' THEN s.target\n    END AS resolved\n    FROM selected s\n    LEFT JOIN tasks task ON task.id=s.thread_id AND s.kind IN ('review','assignment','decision') AND s.slot=0\n    LEFT JOIN questions q ON s.kind='question' AND q.id=CAST(substr(s.key,3) AS INTEGER)\n                         AND s.key='Q-'||q.id AND q.ask_event_id=s.request_id AND q.thread_id=s.thread_id\n                         AND (0 OR q.answer_event_id IS NULL)\n    LEFT JOIN channels ch ON ch.channel=s.channel AND (q.route='lead' OR s.kind='decision')\n    LEFT JOIN teams question_team ON question_team.channel=s.channel AND question_team.name=q.route_name\n                                 AND q.route='team'\n    LEFT JOIN teams task_team ON task_team.channel=s.channel AND task_team.name=task.team\n                             AND s.kind IN ('assignment','decision')\n    LEFT JOIN claims claim ON claim.task_id=task.id AND claim.superseded=0 AND s.kind='decision'\n    LEFT JOIN team_members claim_member ON claim_member.channel=s.channel AND claim_member.agent=claim.agent\n    LEFT JOIN team_members team_member ON team_member.channel=s.channel AND team_member.agent=task_team.coordinator\n)\nSELECT targets.*, member.agent AS current_target\nFROM targets\nLEFT JOIN team_members member ON member.channel=targets.channel AND member.agent=targets.resolved\n"
+sql "UPDATE pickups SET target='claude-reviewer' WHERE id=3"
+sql "\n    WITH RECURSIVE lineage(name, joined_by, team) AS (\n        SELECT a.name,a.joined_by,m.team FROM agents a CROSS JOIN team_members m ON m.agent=a.name\n        WHERE a.name='claude-reviewer' AND m.channel='#trace' AND a.joined_by IS NOT NULL\n        UNION\n        SELECT a.name,a.joined_by,m.team FROM lineage child CROSS JOIN agents a ON a.name=child.joined_by\n        CROSS JOIN team_members m ON m.agent=a.name AND m.channel='#trace' AND m.team=child.team\n    ) SELECT name FROM lineage WHERE joined_by IS NULL LIMIT 1\n"
+sql "\n        SELECT parent_member.agent\n        FROM events e JOIN threads t ON t.id=e.thread_id\n        JOIN team_members child_member ON child_member.channel=t.channel AND child_member.agent='claude-reviewer'\n        JOIN inbox delivery ON delivery.event_id=e.id AND delivery.agent=child_member.agent\n        JOIN agents child ON child.name=child_member.agent\n        JOIN team_members parent_member ON parent_member.channel=t.channel AND parent_member.agent=child.joined_by\n        LEFT JOIN wake_targets preference ON preference.agent=child.name\n        WHERE e.id=6 AND t.channel='#trace' AND e.author IS NOT parent_member.agent AND (\n            preference.method='parent' OR\n            (1 AND child.kind='claude' AND coalesce(preference.method,'')!='none'\n             AND NOT (coalesce(preference.method,'')='claude_channel' AND preference.state IN ('pending','approved','verified')))\n        )\n        "
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Event(id='e-6', task_id='T2', type='review.request', author='codex-builder-1', state='in_review', created_at=100.0, cause=None, data={'commit': 'abcdef0000000000000000000000000000000000'}, recipients=('claude-reviewer', 'ctx-lead'), subject='T2')
+== verdict
+lock
+sql "BEGIN"
+clock
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='claude-reviewer'"
+sql "SELECT result_event_id FROM action_results WHERE agent = 'claude-reviewer' AND cause = 6 AND action = 'verdict'"
+sql "SELECT id, data FROM events WHERE thread_id=2 AND type='review.pool' ORDER BY id DESC LIMIT 1"
+sql "PRAGMA user_version"
+sql "\n        SELECT CASE\n            WHEN builder_agent.name='claude-reviewer' OR EXISTS (SELECT 1 FROM claims own WHERE own.agent='claude-reviewer' AND own.task_id=t.id)\n                THEN 'same_builder'\n            WHEN reviewer_agent.kind=builder_agent.kind AND (reviewer_agent.kind <> 'other' OR tool_slug(reviewer_agent.tool_name) = tool_slug(builder_agent.tool_name)) THEN 'reviewer_kind'\n            WHEN EXISTS (\n        WITH RECURSIVE parents(name, step) AS (\n            SELECT joined_by, 1 FROM agents WHERE name='claude-reviewer' AND joined_by IS NOT NULL\n            UNION ALL\n            SELECT child.joined_by, parents.step + 1 FROM parents JOIN agents child ON child.name=parents.name\n            WHERE child.joined_by IS NOT NULL AND parents.step <= 8\n        ) SELECT 1 FROM parents WHERE parents.step > 8 OR parents.name=builder_agent.name OR EXISTS (SELECT 1 FROM claims held WHERE held.agent=parents.name AND held.task_id=t.id)) THEN 'builder_helper'\n        END FROM tasks t JOIN agents reviewer_agent ON reviewer_agent.name='claude-reviewer'\n        LEFT JOIN agents builder_agent ON builder_agent.name=coalesce(NULL, t.builder)\n        WHERE t.id=2\n    "
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "COMMIT"
+unlock
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='claude-reviewer'"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='claude-reviewer'"
+sql "SAVEPOINT task_action"
+sql "SELECT result_event_id FROM action_results WHERE agent = 'claude-reviewer' AND cause = 6 AND action = 'verdict'"
+sql "SELECT id, data FROM events WHERE thread_id=2 AND type='review.pool' ORDER BY id DESC LIMIT 1"
+sql "PRAGMA user_version"
+sql "\n        SELECT CASE\n            WHEN builder_agent.name='claude-reviewer' OR EXISTS (SELECT 1 FROM claims own WHERE own.agent='claude-reviewer' AND own.task_id=t.id)\n                THEN 'same_builder'\n            WHEN reviewer_agent.kind=builder_agent.kind AND (reviewer_agent.kind <> 'other' OR tool_slug(reviewer_agent.tool_name) = tool_slug(builder_agent.tool_name)) THEN 'reviewer_kind'\n            WHEN EXISTS (\n        WITH RECURSIVE parents(name, step) AS (\n            SELECT joined_by, 1 FROM agents WHERE name='claude-reviewer' AND joined_by IS NOT NULL\n            UNION ALL\n            SELECT child.joined_by, parents.step + 1 FROM parents JOIN agents child ON child.name=parents.name\n            WHERE child.joined_by IS NOT NULL AND parents.step <= 8\n        ) SELECT 1 FROM parents WHERE parents.step > 8 OR parents.name=builder_agent.name OR EXISTS (SELECT 1 FROM claims held WHERE held.agent=parents.name AND held.task_id=t.id)) THEN 'builder_helper'\n        END FROM tasks t JOIN agents reviewer_agent ON reviewer_agent.name='claude-reviewer'\n        LEFT JOIN agents builder_agent ON builder_agent.name=coalesce(NULL, t.builder)\n        WHERE t.id=2\n    "
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "UPDATE tasks SET state = 'passed_review', resume_state = NULL WHERE id = 2"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id = 2"
+sql "UPDATE claims SET lease_until = NULL WHERE task_id = 2 AND superseded = 0"
+sql "SELECT * FROM agents WHERE name='claude-reviewer'"
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "SELECT author FROM (\n                   SELECT id, author, json_extract(data,'$.reviewer') AS named,\n                          lag(json_extract(data,'$.reviewer')) OVER (ORDER BY id) AS previous\n                   FROM events WHERE thread_id=2 AND type IN ('task.create','task.assign','task.move','review.pool')\n               ) WHERE named IS NOT previous ORDER BY id DESC LIMIT 1"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 2 AND type IN ('task.create', 'post')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'verdict', 'claude-reviewer', 'passed_review', 100, 6, '{\"commit\": \"abcdef0000000000000000000000000000000000\", \"result\": \"pass\", \"text\": \"Looks right\", \"reviewer_kind\": \"claude\", \"reviewer_tool\": null, \"builder\": \"codex-builder-1\", \"builder_kind\": \"codex\", \"builder_tool\": null, \"reviewer_set_by\": \"ctx-lead\", \"shared_parent\": false, \"basis\": \"different_tool\", \"connection_evidence\": \"unknown\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'verdict', 'claude-reviewer', 'passed_review', 100, 6, '{\"commit\": \"abcdef0000000000000000000000000000000000\", \"result\": \"pass\", \"text\": \"Looks right\", \"reviewer_kind\": \"claude\", \"reviewer_tool\": null, \"builder\": \"codex-builder-1\", \"builder_kind\": \"codex\", \"builder_tool\": null, \"reviewer_set_by\": \"ctx-lead\", \"shared_parent\": false, \"basis\": \"different_tool\", \"connection_evidence\": \"unknown\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'verdict', 'claude-reviewer', 'passed_review', 100, 6, '{\"commit\": \"abcdef0000000000000000000000000000000000\", \"result\": \"pass\", \"text\": \"Looks right\", \"reviewer_kind\": \"claude\", \"reviewer_tool\": null, \"builder\": \"codex-builder-1\", \"builder_kind\": \"codex\", \"builder_tool\": null, \"reviewer_set_by\": \"ctx-lead\", \"shared_parent\": false, \"basis\": \"different_tool\", \"connection_evidence\": \"unknown\"}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 7)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 7)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 7)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 7)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 7)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 7)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[7]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[7]')) ORDER BY event_id, agent"
+sql "INSERT INTO verdicts(request_id, event_id, commit_sha, result) VALUES (6, 7, 'abcdef0000000000000000000000000000000000', 'pass')"
+sql "INSERT INTO action_results(agent, cause, action, result_event_id) VALUES ('claude-reviewer', 6, 'verdict', 7)"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=7 AND thread_id=2"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=2"
+sql "\n    WITH RECURSIVE lineage(name, joined_by, team) AS (\n        SELECT a.name,a.joined_by,m.team FROM agents a CROSS JOIN team_members m ON m.agent=a.name\n        WHERE a.name='codex-builder-1' AND m.channel='#trace' AND a.joined_by IS NOT NULL\n        UNION\n        SELECT a.name,a.joined_by,m.team FROM lineage child CROSS JOIN agents a ON a.name=child.joined_by\n        CROSS JOIN team_members m ON m.agent=a.name AND m.channel='#trace' AND m.team=child.team\n    ) SELECT name FROM lineage WHERE joined_by IS NULL LIMIT 1\n"
+sql "SELECT * FROM pickups WHERE thread_id=2 AND closed_at IS NULL"
+sql "WITH selected AS (\n            SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,t.channel FROM pickups p\n            JOIN events e ON e.id=p.request_id AND e.thread_id=p.thread_id\n            JOIN threads t ON t.id=e.thread_id\n            WHERE p.id=3 AND p.closed_at IS NULL\n        )\n, targets AS (\n    SELECT s.*, CASE\n        WHEN s.kind='review' AND s.slot=0 THEN coalesce(task.reviewer, (\n            SELECT json_extract(e.data,'$.reviewer') FROM events e\n            WHERE e.id=s.request_id AND e.thread_id=s.thread_id AND e.type='doc.review.request'\n        ))\n        WHEN s.kind='question' AND q.route='agent' THEN q.route_name\n        WHEN s.kind='question' AND q.route='lead' THEN ch.lead\n        WHEN s.kind='question' AND q.route='team' THEN question_team.coordinator\n        WHEN s.kind='assignment' AND s.slot=0 THEN coalesce(task.builder, task_team.coordinator)\n        WHEN s.kind='decision' AND s.slot=0 THEN coalesce(claim_member.agent, team_member.agent, ch.lead)\n        WHEN s.kind!='question' THEN s.target\n    END AS resolved\n    FROM selected s\n    LEFT JOIN tasks task ON task.id=s.thread_id AND s.kind IN ('review','assignment','decision') AND s.slot=0\n    LEFT JOIN questions q ON s.kind='question' AND q.id=CAST(substr(s.key,3) AS INTEGER)\n                         AND s.key='Q-'||q.id AND q.ask_event_id=s.request_id AND q.thread_id=s.thread_id\n                         AND (0 OR q.answer_event_id IS NULL)\n    LEFT JOIN channels ch ON ch.channel=s.channel AND (q.route='lead' OR s.kind='decision')\n    LEFT JOIN teams question_team ON question_team.channel=s.channel AND question_team.name=q.route_name\n                                 AND q.route='team'\n    LEFT JOIN teams task_team ON task_team.channel=s.channel AND task_team.name=task.team\n                             AND s.kind IN ('assignment','decision')\n    LEFT JOIN claims claim ON claim.task_id=task.id AND claim.superseded=0 AND s.kind='decision'\n    LEFT JOIN team_members claim_member ON claim_member.channel=s.channel AND claim_member.agent=claim.agent\n    LEFT JOIN team_members team_member ON team_member.channel=s.channel AND team_member.agent=task_team.coordinator\n)\nSELECT targets.*, member.agent AS current_target\nFROM targets\nLEFT JOIN team_members member ON member.channel=targets.channel AND member.agent=targets.resolved\n"
+sql "UPDATE pickups SET closed_at=100,closed_reason='picked',pickup_event_id=7,next_due=NULL,wake_due=NULL WHERE id=3 AND closed_at IS NULL"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Event(id='e-7', task_id='T2', type='verdict', author='claude-reviewer', state='passed_review', created_at=100.0, cause='e-6', data={'commit': 'abcdef0000000000000000000000000000000000', 'result': 'pass', 'text': 'Looks right', 'reviewer_kind': 'claude', 'reviewer_tool': None, 'builder': 'codex-builder-1', 'builder_kind': 'codex', 'builder_tool': None, 'reviewer_set_by': 'ctx-lead', 'shared_parent': False, 'basis': 'different_tool', 'connection_evidence': 'unknown'}, recipients=('codex-builder-1', 'ctx-lead'), subject='T2')
+== close
+lock
+sql "BEGIN"
+clock
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='ctx-lead'"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT * FROM agents WHERE name='ctx-lead'"
+sql "SELECT result_event_id FROM action_results WHERE agent = 'ctx-lead' AND cause = 7 AND action = 'task.done'"
+sql "SELECT e.type FROM events e JOIN threads t ON t.id=e.thread_id WHERE e.id=7\n           AND e.type IN ('decision.answer','question.answer')\n           AND EXISTS (SELECT 1 FROM team_members m WHERE m.channel=t.channel AND m.agent='ctx-lead')"
+sql "SELECT event_id FROM verdicts WHERE request_id = 6 AND result = 'pass'"
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "COMMIT"
+unlock
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='ctx-lead'"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='ctx-lead'"
+sql "SAVEPOINT task_action"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT * FROM agents WHERE name='ctx-lead'"
+sql "SELECT result_event_id FROM action_results WHERE agent = 'ctx-lead' AND cause = 7 AND action = 'task.done'"
+sql "SELECT e.type FROM events e JOIN threads t ON t.id=e.thread_id WHERE e.id=7\n           AND e.type IN ('decision.answer','question.answer')\n           AND EXISTS (SELECT 1 FROM team_members m WHERE m.channel=t.channel AND m.agent='ctx-lead')"
+sql "SELECT event_id FROM verdicts WHERE request_id = 6 AND result = 'pass'"
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "SELECT e.thread_id, t.channel FROM events e JOIN threads t ON t.id = e.thread_id WHERE e.id = 7"
+sql "SELECT result_event_id FROM action_results WHERE agent = 'ctx-lead' AND cause = 7 AND action = 'task.done'"
+sql "UPDATE tasks SET state = 'done', merged_commit = 'abcdef0000000000000000000000000000000000' WHERE id = 2"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id = 2"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 2 AND type IN ('task.create', 'post')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'task.done', 'ctx-lead', 'done', 100, 7, '{\"text\": \"merged\", \"merged_commit\": \"abcdef0000000000000000000000000000000000\", \"close_basis\": \"lead_recorded\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'task.done', 'ctx-lead', 'done', 100, 7, '{\"text\": \"merged\", \"merged_commit\": \"abcdef0000000000000000000000000000000000\", \"close_basis\": \"lead_recorded\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'task.done', 'ctx-lead', 'done', 100, 7, '{\"text\": \"merged\", \"merged_commit\": \"abcdef0000000000000000000000000000000000\", \"close_basis\": \"lead_recorded\"}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 8)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 8)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 8)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 8)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 8)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 8)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[8]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[8]')) ORDER BY event_id, agent"
+sql "SELECT * FROM claims WHERE task_id = 2 AND superseded = 0"
+sql "INSERT INTO action_results(agent, cause, action, result_event_id) VALUES ('ctx-lead', 7, 'task.done', 8)"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=8 AND thread_id=2"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=2"
+sql "UPDATE pickups SET closed_at=100,closed_reason='done',next_due=NULL,wake_due=NULL\n               WHERE thread_id=2 AND closed_at IS NULL"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+hook claim_end c-1
+reply Event(id='e-8', task_id='T2', type='task.done', author='ctx-lead', state='done', created_at=100.0, cause='e-7', data={'text': 'merged', 'merged_commit': 'abcdef0000000000000000000000000000000000', 'close_basis': 'lead_recorded'}, recipients=('claude-reviewer', 'codex-builder-1'), subject='T2')
+== create
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='ctx-lead'"
+sql "SELECT coordinator AS holder,generation FROM teams WHERE channel='#trace' AND name='claude'"
+sql "SELECT coordinator AS holder,generation FROM teams WHERE channel='#trace' AND name='claude'"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT * FROM agents WHERE name='claude-reviewer'"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='claude-reviewer'"
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "PRAGMA user_version"
+sql "\n        SELECT CASE\n    WHEN m.team IS NULL OR t.team IS NULL OR m.team!=t.team THEN 'not_in_team'\n    WHEN ch.lead='codex-builder-1' THEN 'lead_cannot_build'\n    WHEN reviewer_agent.kind=builder_agent.kind AND (reviewer_agent.kind <> 'other' OR tool_slug(reviewer_agent.tool_name) = tool_slug(builder_agent.tool_name)) THEN 'not_allowed'\n    WHEN 0 AND t.builder IS NOT NULL AND t.builder!='codex-builder-1' THEN 'not_allowed'\n    WHEN EXISTS (SELECT 1 FROM claims own WHERE own.agent=t.reviewer AND own.task_id=t.id) THEN 'same_builder'\n    WHEN EXISTS (\n        WITH RECURSIVE parents(name, step) AS (\n            SELECT joined_by, 1 FROM agents WHERE name=t.reviewer AND joined_by IS NOT NULL\n            UNION ALL\n            SELECT child.joined_by, parents.step + 1 FROM parents JOIN agents child ON child.name=parents.name\n            WHERE child.joined_by IS NOT NULL AND parents.step <= 8\n        ) SELECT 1 FROM parents WHERE parents.step > 8 OR parents.name='codex-builder-1' OR EXISTS (SELECT 1 FROM claims held WHERE held.agent=parents.name AND held.task_id=t.id)) THEN 'builder_helper'\n    END FROM (SELECT NULL id,'#trace' channel,'claude' team,'claude-reviewer' reviewer,NULL builder) t\n        \n    JOIN channels ch ON ch.channel=t.channel\n    LEFT JOIN team_members m ON m.channel=t.channel AND m.agent='codex-builder-1'\n    LEFT JOIN agents builder_agent ON builder_agent.name='codex-builder-1'\n    LEFT JOIN agents reviewer_agent ON reviewer_agent.name=t.reviewer\n\n    "
+sql "\n        SELECT id, owned_files FROM tasks AS t\n        WHERE channel = '#trace' AND id IS NOT NULL\n          AND state != 'backlog' AND state NOT IN (SELECT value FROM json_each('[\"cancelled\", \"done\"]'))\n          AND owned_files != '[]'\n          AND (NOT 0 OR state != 'ready' OR EXISTS (\n              SELECT 1 FROM claims WHERE task_id = t.id AND superseded = 0\n          ))\n        "
+sql "INSERT INTO threads(channel,kind) VALUES ('#trace', 'task')"
+sql "INSERT INTO threads(channel,kind) VALUES ('#trace', 'task')"
+sql "\n            INSERT INTO tasks(id,channel,builder,reviewer,owned_files,state,team,task_group,brief_path)\n            VALUES(3,'#trace','codex-builder-1','claude-reviewer','[\"context/second.py\"]','ready','claude',NULL,NULL)\n        "
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id = 3"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 3 AND type IN ('task.create', 'post')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'task.create', 'ctx-lead', 'ready', 100, NULL, '{\"text\": \"Second change\", \"owned_files\": [\"context/second.py\"], \"builder\": \"codex-builder-1\", \"reviewer\": \"claude-reviewer\", \"team\": \"claude\", \"group\": null, \"brief_path\": null}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'task.create', 'ctx-lead', 'ready', 100, NULL, '{\"text\": \"Second change\", \"owned_files\": [\"context/second.py\"], \"builder\": \"codex-builder-1\", \"reviewer\": \"claude-reviewer\", \"team\": \"claude\", \"group\": null, \"brief_path\": null}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'task.create', 'ctx-lead', 'ready', 100, NULL, '{\"text\": \"Second change\", \"owned_files\": [\"context/second.py\"], \"builder\": \"codex-builder-1\", \"reviewer\": \"claude-reviewer\", \"team\": \"claude\", \"group\": null, \"brief_path\": null}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 9)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 9)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 9)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 9)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 9)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 9)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[9]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[9]')) ORDER BY event_id, agent"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=9 AND thread_id=3"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=3"
+sql "SELECT * FROM pickups WHERE thread_id=3 AND closed_at IS NULL AND kind='assignment'"
+sql "INSERT INTO pickups(request_id,thread_id,kind,key,armed_at,paused_at,paused_s,stage,next_due,wake_due) VALUES (9,3,'assignment','T3',100,NULL,0.0,0,220,220)"
+sql "SELECT * FROM pickups WHERE thread_id=3 AND closed_at IS NULL"
+sql "WITH selected AS (\n            SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,t.channel FROM pickups p\n            JOIN events e ON e.id=p.request_id AND e.thread_id=p.thread_id\n            JOIN threads t ON t.id=e.thread_id\n            WHERE p.id=4 AND p.closed_at IS NULL\n        )\n, targets AS (\n    SELECT s.*, CASE\n        WHEN s.kind='review' AND s.slot=0 THEN coalesce(task.reviewer, (\n            SELECT json_extract(e.data,'$.reviewer') FROM events e\n            WHERE e.id=s.request_id AND e.thread_id=s.thread_id AND e.type='doc.review.request'\n        ))\n        WHEN s.kind='question' AND q.route='agent' THEN q.route_name\n        WHEN s.kind='question' AND q.route='lead' THEN ch.lead\n        WHEN s.kind='question' AND q.route='team' THEN question_team.coordinator\n        WHEN s.kind='assignment' AND s.slot=0 THEN coalesce(task.builder, task_team.coordinator)\n        WHEN s.kind='decision' AND s.slot=0 THEN coalesce(claim_member.agent, team_member.agent, ch.lead)\n        WHEN s.kind!='question' THEN s.target\n    END AS resolved\n    FROM selected s\n    LEFT JOIN tasks task ON task.id=s.thread_id AND s.kind IN ('review','assignment','decision') AND s.slot=0\n    LEFT JOIN questions q ON s.kind='question' AND q.id=CAST(substr(s.key,3) AS INTEGER)\n                         AND s.key='Q-'||q.id AND q.ask_event_id=s.request_id AND q.thread_id=s.thread_id\n                         AND (0 OR q.answer_event_id IS NULL)\n    LEFT JOIN channels ch ON ch.channel=s.channel AND (q.route='lead' OR s.kind='decision')\n    LEFT JOIN teams question_team ON question_team.channel=s.channel AND question_team.name=q.route_name\n                                 AND q.route='team'\n    LEFT JOIN teams task_team ON task_team.channel=s.channel AND task_team.name=task.team\n                             AND s.kind IN ('assignment','decision')\n    LEFT JOIN claims claim ON claim.task_id=task.id AND claim.superseded=0 AND s.kind='decision'\n    LEFT JOIN team_members claim_member ON claim_member.channel=s.channel AND claim_member.agent=claim.agent\n    LEFT JOIN team_members team_member ON team_member.channel=s.channel AND team_member.agent=task_team.coordinator\n)\nSELECT targets.*, member.agent AS current_target\nFROM targets\nLEFT JOIN team_members member ON member.channel=targets.channel AND member.agent=targets.resolved\n"
+sql "UPDATE pickups SET target='codex-builder-1' WHERE id=4"
+sql "\n    WITH RECURSIVE lineage(name, joined_by, team) AS (\n        SELECT a.name,a.joined_by,m.team FROM agents a CROSS JOIN team_members m ON m.agent=a.name\n        WHERE a.name='codex-builder-1' AND m.channel='#trace' AND a.joined_by IS NOT NULL\n        UNION\n        SELECT a.name,a.joined_by,m.team FROM lineage child CROSS JOIN agents a ON a.name=child.joined_by\n        CROSS JOIN team_members m ON m.agent=a.name AND m.channel='#trace' AND m.team=child.team\n    ) SELECT name FROM lineage WHERE joined_by IS NULL LIMIT 1\n"
+sql "\n        SELECT parent_member.agent\n        FROM events e JOIN threads t ON t.id=e.thread_id\n        JOIN team_members child_member ON child_member.channel=t.channel AND child_member.agent='codex-builder-1'\n        JOIN inbox delivery ON delivery.event_id=e.id AND delivery.agent=child_member.agent\n        JOIN agents child ON child.name=child_member.agent\n        JOIN team_members parent_member ON parent_member.channel=t.channel AND parent_member.agent=child.joined_by\n        LEFT JOIN wake_targets preference ON preference.agent=child.name\n        WHERE e.id=9 AND t.channel='#trace' AND e.author IS NOT parent_member.agent AND (\n            preference.method='parent' OR\n            (1 AND child.kind='claude' AND coalesce(preference.method,'')!='none'\n             AND NOT (coalesce(preference.method,'')='claude_channel' AND preference.state IN ('pending','approved','verified')))\n        )\n        "
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Event(id='e-9', task_id='T3', type='task.create', author='ctx-lead', state='ready', created_at=100.0, cause=None, data={'text': 'Second change', 'owned_files': ['context/second.py'], 'builder': 'codex-builder-1', 'reviewer': 'claude-reviewer', 'team': 'claude', 'group': None, 'brief_path': None}, recipients=('claude-reviewer', 'codex-builder-1'), subject='T3')
+== claim
+lock
+sql "BEGIN"
+clock
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=3"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "COMMIT"
+unlock
+lock
+sql "BEGIN"
+clock
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=3"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SELECT id,type,data FROM events WHERE thread_id=3 AND type IN ('task.move','claim') ORDER BY id DESC LIMIT 1"
+sql "COMMIT"
+unlock
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=3"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SAVEPOINT task_action"
+sql "SELECT git_dir FROM channels WHERE channel='#trace'"
+sql "PRAGMA user_version"
+sql "\n        SELECT CASE\n    WHEN m.team IS NULL OR t.team IS NULL OR m.team!=t.team THEN 'not_in_team'\n    WHEN ch.lead='codex-builder-1' THEN 'lead_cannot_build'\n    WHEN reviewer_agent.kind=builder_agent.kind AND (reviewer_agent.kind <> 'other' OR tool_slug(reviewer_agent.tool_name) = tool_slug(builder_agent.tool_name)) THEN 'not_allowed'\n    WHEN 1 AND t.builder IS NOT NULL AND t.builder!='codex-builder-1' THEN 'not_allowed'\n    WHEN EXISTS (SELECT 1 FROM claims own WHERE own.agent=t.reviewer AND own.task_id=t.id) THEN 'same_builder'\n    WHEN EXISTS (\n        WITH RECURSIVE parents(name, step) AS (\n            SELECT joined_by, 1 FROM agents WHERE name=t.reviewer AND joined_by IS NOT NULL\n            UNION ALL\n            SELECT child.joined_by, parents.step + 1 FROM parents JOIN agents child ON child.name=parents.name\n            WHERE child.joined_by IS NOT NULL AND parents.step <= 8\n        ) SELECT 1 FROM parents WHERE parents.step > 8 OR parents.name='codex-builder-1' OR EXISTS (SELECT 1 FROM claims held WHERE held.agent=parents.name AND held.task_id=t.id)) THEN 'builder_helper'\n    END FROM (SELECT 3 id,'#trace' channel,'claude' team,'claude-reviewer' reviewer,'codex-builder-1' builder) t\n        \n    JOIN channels ch ON ch.channel=t.channel\n    LEFT JOIN team_members m ON m.channel=t.channel AND m.agent='codex-builder-1'\n    LEFT JOIN agents builder_agent ON builder_agent.name='codex-builder-1'\n    LEFT JOIN agents reviewer_agent ON reviewer_agent.name=t.reviewer\n\n    "
+sql "\n        SELECT id, owned_files FROM tasks AS t\n        WHERE channel = '#trace' AND id IS NOT 3\n          AND state != 'backlog' AND state NOT IN (SELECT value FROM json_each('[\"cancelled\", \"done\"]'))\n          AND owned_files != '[]'\n          AND (NOT 1 OR state != 'ready' OR EXISTS (\n              SELECT 1 FROM claims WHERE task_id = t.id AND superseded = 0\n          ))\n        "
+sql "SELECT id,type,data FROM events WHERE thread_id=3 AND type IN ('task.move','claim') ORDER BY id DESC LIMIT 1"
+sql "\n            SELECT claims.worktree FROM claims JOIN tasks ON tasks.id = claims.task_id\n            WHERE claims.superseded=0 AND tasks.state NOT IN (SELECT value FROM json_each('[\"cancelled\", \"done\"]'))\n              AND (NULL IS NULL OR claims.id<>NULL)\n        "
+sql "UPDATE tasks SET builder = 'codex-builder-1', worktree = '<root>/checkout', state = 'building' WHERE id = 3"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id = 3"
+sql "INSERT INTO claims(task_id, agent, worktree, lease_until) VALUES (3, 'codex-builder-1', '<root>/checkout', 700)"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 3 AND type IN ('task.create', 'post')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'claim', 'codex-builder-1', 'building', 100, NULL, '{\"claim_id\": \"c-2\", \"agent\": \"codex-builder-1\", \"worktree\": \"<root>/checkout\", \"lease_until\": 700}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'claim', 'codex-builder-1', 'building', 100, NULL, '{\"claim_id\": \"c-2\", \"agent\": \"codex-builder-1\", \"worktree\": \"<root>/checkout\", \"lease_until\": 700}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'claim', 'codex-builder-1', 'building', 100, NULL, '{\"claim_id\": \"c-2\", \"agent\": \"codex-builder-1\", \"worktree\": \"<root>/checkout\", \"lease_until\": 700}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 10)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 10)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 10)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 10)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 10)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 10)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[10]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[10]')) ORDER BY event_id, agent"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=10 AND thread_id=3"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=3"
+sql "SELECT * FROM pickups WHERE thread_id=3 AND closed_at IS NULL"
+sql "WITH selected AS (\n            SELECT p.request_id,p.thread_id,p.kind,p.slot,p.key,p.target,t.channel FROM pickups p\n            JOIN events e ON e.id=p.request_id AND e.thread_id=p.thread_id\n            JOIN threads t ON t.id=e.thread_id\n            WHERE p.id=4 AND p.closed_at IS NULL\n        )\n, targets AS (\n    SELECT s.*, CASE\n        WHEN s.kind='review' AND s.slot=0 THEN coalesce(task.reviewer, (\n            SELECT json_extract(e.data,'$.reviewer') FROM events e\n            WHERE e.id=s.request_id AND e.thread_id=s.thread_id AND e.type='doc.review.request'\n        ))\n        WHEN s.kind='question' AND q.route='agent' THEN q.route_name\n        WHEN s.kind='question' AND q.route='lead' THEN ch.lead\n        WHEN s.kind='question' AND q.route='team' THEN question_team.coordinator\n        WHEN s.kind='assignment' AND s.slot=0 THEN coalesce(task.builder, task_team.coordinator)\n        WHEN s.kind='decision' AND s.slot=0 THEN coalesce(claim_member.agent, team_member.agent, ch.lead)\n        WHEN s.kind!='question' THEN s.target\n    END AS resolved\n    FROM selected s\n    LEFT JOIN tasks task ON task.id=s.thread_id AND s.kind IN ('review','assignment','decision') AND s.slot=0\n    LEFT JOIN questions q ON s.kind='question' AND q.id=CAST(substr(s.key,3) AS INTEGER)\n                         AND s.key='Q-'||q.id AND q.ask_event_id=s.request_id AND q.thread_id=s.thread_id\n                         AND (0 OR q.answer_event_id IS NULL)\n    LEFT JOIN channels ch ON ch.channel=s.channel AND (q.route='lead' OR s.kind='decision')\n    LEFT JOIN teams question_team ON question_team.channel=s.channel AND question_team.name=q.route_name\n                                 AND q.route='team'\n    LEFT JOIN teams task_team ON task_team.channel=s.channel AND task_team.name=task.team\n                             AND s.kind IN ('assignment','decision')\n    LEFT JOIN claims claim ON claim.task_id=task.id AND claim.superseded=0 AND s.kind='decision'\n    LEFT JOIN team_members claim_member ON claim_member.channel=s.channel AND claim_member.agent=claim.agent\n    LEFT JOIN team_members team_member ON team_member.channel=s.channel AND team_member.agent=task_team.coordinator\n)\nSELECT targets.*, member.agent AS current_target\nFROM targets\nLEFT JOIN team_members member ON member.channel=targets.channel AND member.agent=targets.resolved\n"
+sql "UPDATE pickups SET closed_at=100,closed_reason='picked',pickup_event_id=10,next_due=NULL,wake_due=NULL WHERE id=4 AND closed_at IS NULL"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Claim(id='c-2', task_id='T3', agent='codex-builder-1', worktree='<root>/checkout', lease_until=700)
+== close without merge
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='ctx-lead'"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=3"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='ctx-lead'"
+sql "SELECT * FROM claims WHERE task_id = 3 AND superseded = 0"
+sql "SAVEPOINT task_action"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "SELECT * FROM agents WHERE name='ctx-lead'"
+sql "UPDATE tasks SET state = 'done', resume_state = NULL WHERE id = 3"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id = 3"
+sql "SELECT * FROM claims WHERE task_id = 3 AND superseded = 0"
+sql "UPDATE claims SET superseded=1, lease_until=NULL WHERE id=2"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"codex-builder-1\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'claim.lost', NULL, 'done', 100, NULL, '{\"claim_id\": \"c-2\", \"agent\": \"codex-builder-1\"}', 'system', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'claim.lost', NULL, 'done', 100, NULL, '{\"claim_id\": \"c-2\", \"agent\": \"codex-builder-1\"}', 'system', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'claim.lost', NULL, 'done', 100, NULL, '{\"claim_id\": \"c-2\", \"agent\": \"codex-builder-1\"}', 'system', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 11)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 11)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 11)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[11]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[11]')) ORDER BY event_id, agent"
+sql "UPDATE wake_attempts SET state='cancelled'\n           WHERE state='reserved' AND pickup_id IN (SELECT id FROM pickups WHERE thread_id=3)"
+sql "UPDATE pickups SET closed_at=100,closed_reason='done',next_due=NULL,wake_due=NULL\n           WHERE thread_id=3 AND closed_at IS NULL"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 3 AND type IN ('task.create', 'post')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'task.done', 'ctx-lead', 'done', 100, NULL, '{\"text\": \"closed without merge\", \"merged_commit\": null, \"reason\": \"Not needed\", \"close_basis\": \"closed_unmerged\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'task.done', 'ctx-lead', 'done', 100, NULL, '{\"text\": \"closed without merge\", \"merged_commit\": null, \"reason\": \"Not needed\", \"close_basis\": \"closed_unmerged\"}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (3, 'task.done', 'ctx-lead', 'done', 100, NULL, '{\"text\": \"closed without merge\", \"merged_commit\": null, \"reason\": \"Not needed\", \"close_basis\": \"closed_unmerged\"}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 12)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 12)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 12)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 12)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 12)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('codex-builder-1', 12)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[12]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[12]')) ORDER BY event_id, agent"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=11 AND thread_id=3"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=12 AND thread_id=3"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=3"
+sql "UPDATE pickups SET closed_at=100,closed_reason='done',next_due=NULL,wake_due=NULL\n               WHERE thread_id=3 AND closed_at IS NULL"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=100 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+hook claim_end c-2
+reply Event(id='e-12', task_id='T3', type='task.done', author='ctx-lead', state='done', created_at=100.0, cause=None, data={'text': 'closed without merge', 'merged_commit': None, 'reason': 'Not needed', 'close_basis': 'closed_unmerged'}, recipients=('claude-reviewer', 'codex-builder-1'), subject='T3')
+== touch_seen
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "UPDATE sessions SET last_seen=105.0\n                   WHERE name='codex-builder-1' AND handle='c2e8d602ecfb' AND ended_at IS NULL AND (last_seen IS NULL OR last_seen < 105.0)"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=105 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply True
+== ack
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "SELECT max(event_id) FROM inbox WHERE agent='codex-builder-1' AND acked_at IS NULL"
+sql "UPDATE inbox SET acked_at=105 WHERE agent='codex-builder-1' AND acked_at IS NULL AND event_id<=12"
+sql "SELECT EXISTS (SELECT 1 FROM wake_reminders INDEXED BY wake_reminders_active\n                          WHERE state IN ('queued','sent'))\n               OR EXISTS (SELECT 1 FROM wake_dispatch WHERE state='sent')"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=105 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply 7
+== failing write
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "SELECT 1 FROM agents WHERE name='owner'"
+sql "ROLLBACK"
+unlock
+refused AlreadyExists {"details": {}}
+== keyed post
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "DELETE FROM op_keys WHERE rowid IN (SELECT rowid FROM op_keys WHERE created_at <= -86295 ORDER BY created_at LIMIT 256)"
+sql "SELECT digest, result_json, created_at FROM op_keys WHERE actor='codex-builder-1' AND op='post' AND key='retry-1'"
+sql "SELECT count(*) FROM op_keys"
+sql "SELECT * FROM agents WHERE name='codex-builder-1'"
+sql "SELECT tasks.*, 'task' AS kind FROM tasks WHERE id=2"
+sql "SELECT team FROM team_members WHERE channel='#trace' AND agent='codex-builder-1'"
+sql "SAVEPOINT task_action"
+sql "SELECT DISTINCT author FROM events WHERE thread_id = 2 AND type IN ('task.create', 'post')"
+sql "SELECT lead FROM channels WHERE channel='#trace'"
+sql "\n        SELECT agent FROM team_members\n        WHERE channel = '#trace' AND agent IN (SELECT value FROM json_each('[\"claude-reviewer\", \"codex-builder-1\", \"ctx-lead\"]'))\n        UNION ALL SELECT 'owner'\n        "
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'post', 'codex-builder-1', 'done', 105, NULL, '{\"text\": \"Once\", \"mentions\": []}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'post', 'codex-builder-1', 'done', 105, NULL, '{\"text\": \"Once\", \"mentions\": []}', 'unknown', NULL)"
+sql "INSERT INTO events(thread_id, type, author, state, created_at, cause, data, via, connection)\n                   VALUES (2, 'post', 'codex-builder-1', 'done', 105, NULL, '{\"text\": \"Once\", \"mentions\": []}', 'unknown', NULL)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 13)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 13)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('claude-reviewer', 13)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 13)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 13)"
+sql "INSERT INTO inbox(agent, event_id) VALUES ('ctx-lead', 13)"
+sql "SELECT e.*, t.kind FROM events e JOIN threads t ON t.id=e.thread_id\n           WHERE e.id IN (SELECT value FROM json_each('[13]'))"
+sql "SELECT event_id, agent FROM inbox WHERE handover = 0\n           AND event_id IN (SELECT value FROM json_each('[13]')) ORDER BY event_id, agent"
+sql "RELEASE task_action"
+sql "SELECT id,type,author,cause,data,0 AS assignment_changed FROM events WHERE id=13 AND thread_id=2"
+sql "SELECT th.id,th.channel,t.state,t.resume_state,t.review_request_id,t.review_commit,t.reviewer,t.builder,t.team FROM threads th LEFT JOIN tasks t ON t.id=th.id WHERE th.id=2"
+sql "UPDATE pickups SET closed_at=105,closed_reason='done',next_due=NULL,wake_due=NULL\n               WHERE thread_id=2 AND closed_at IS NULL"
+sql "INSERT INTO op_keys(actor, op, key, digest, event_id, result_json, created_at) VALUES ('codex-builder-1', 'post', 'retry-1', 'd88f6d8372f4d54ecfa210948ad8f8fccf83984881e298b673c8f1a941e2aa33', 13, '{\"id\":\"e-13\"}', 105)"
+sql "\n    SELECT d.agent,d.generation,CASE WHEN w.state='off' THEN 'revoked' ELSE 'expired' END AS terminal_state\n    FROM wake_targets w\n    CROSS JOIN wake_dispatch d INDEXED BY wake_dispatch_active_binding ON d.agent=w.agent\n    LEFT JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL\n    LEFT JOIN channels c ON c.channel=w.channel AND c.git_dir IS NOT NULL\n    WHERE d.state NOT IN ('expired','revoked','failed') AND\n      (d.generation<>w.generation OR w.state<>'verified' OR w.expires_at<=105 OR s.handle IS NULL OR c.repo_id IS NOT w.repo_id)\n    LIMIT 64\n"
+sql "COMMIT"
+unlock
+reply Event(id='e-13', task_id='T2', type='post', author='codex-builder-1', state='done', created_at=105.0, cause=None, data={'text': 'Once', 'mentions': []}, recipients=('claude-reviewer', 'ctx-lead'), subject='T2')
+== repeated request key
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "DELETE FROM op_keys WHERE rowid IN (SELECT rowid FROM op_keys WHERE created_at <= -86295 ORDER BY created_at LIMIT 256)"
+sql "SELECT digest, result_json, created_at FROM op_keys WHERE actor='codex-builder-1' AND op='post' AND key='retry-1'"
+sql "ROLLBACK"
+unlock
+refused Replayed {"result": {"id": "e-13"}}
+== request key with other content
+lock
+sql "BEGIN IMMEDIATE"
+clock
+sql "DELETE FROM op_keys WHERE rowid IN (SELECT rowid FROM op_keys WHERE created_at <= -86295 ORDER BY created_at LIMIT 256)"
+sql "SELECT digest, result_json, created_at FROM op_keys WHERE actor='codex-builder-1' AND op='post' AND key='retry-1'"
+sql "ROLLBACK"
+unlock
+refused InvalidInput {"details": {"reason": "op_key_reused"}}
+lock
+unlock

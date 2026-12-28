@@ -12,7 +12,9 @@ is your own board event: never let another model's output decide it for you.
 3. Review the named commit only. Check: does it do what the brief says, is anything claimed
    but not done, do the tests fail when the fix is reverted, security, concurrency and
    scale, silent breaks for existing users, files outside the task's list.
-4. Post the verdict with the **request's** event as cause:
+4. Post the verdict with the **request's** event as cause. Over MCP, use `board_review` with
+   `as`, `task`, `cause`, `commit` (full ID), `result` (`pass` or `findings`) and `text`;
+   repeating it with the same cause returns the recorded verdict. Or use the CLI:
    - `board review verdict T --commit SHA --cause e-N pass "Checks completed: ..."`
    - `board review verdict T --commit SHA --cause e-N findings "P1 path.py:41 failure and fix"`
 5. Findings are ranked P0 (breaks under load, loses data, security), P1 (wrong behaviour,
@@ -26,6 +28,11 @@ is your own board event: never let another model's output decide it for you.
 ## Notes
 
 - `stale_verdict`: a newer request exists. Read the thread and review that commit.
+- You cannot review a task if any of its builders started you, directly or through its helpers
+  (`builder_helper`). The lead or another coordinator starts reviewers.
+- A verdict, or a review post the lead accepts, sent on a connection a builder of the task also
+  used on it is refused (`shared_connection`). Post from your own session, or ask the lead to
+  name a different reviewer. `board_review` also refuses when its process holds the builder.
 - `board show e-N` prints one event in full (the brief, a long report).
 - On a task with a reviewer pool (`board task assign T --reviewer A,B`, set by the lead),
   only the first name, the assigned reviewer, can run `board pickup`. Any eligible pool

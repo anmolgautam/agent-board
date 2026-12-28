@@ -130,7 +130,8 @@ def _settle(client: Client, results: list[dict[str, object]]) -> None:
             result["line"] = f"{result['line']}; still owed: {owed}"
         elif task and event_id in pending:
             result.update(result="not_cleared", line=(
-                f"{event_id} not cleared: your claim on {task} is stale. Fix: board task claim {task} from your worktree"))
+                f"{event_id} not cleared: your claim on {task} is stale. "
+                "Fix: do its clear: step (board pending shows it)"))
         elif skipped and event_id in pending:
             result.update(result="not_cleared", line=(
                 f"{event_id} not cleared: it is not in your inbox yet. "

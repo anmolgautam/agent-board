@@ -11,27 +11,38 @@ from .store_wake_delivery import DeliveryOutcome
 
 POLL_SECONDS = 25.0
 LEASE_SECONDS = 2 * POLL_SECONDS
+# Recent connector processes per binding, kept to tell a relaunch from the same process polling again.
+_INSTANCE_MEMORY = 1024
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
 class ChannelNotice:
-    """The only two forms of content that can cross the channel."""
+    """A persisted attempt with one permitted channel payload."""
 
     attempt_id: int
     event_number: int | None = None
     nonce: str | None = None
+    count: int | None = None
+    generation: int | None = None
 
     def __post_init__(self) -> None:
-        if (self.event_number is None) == (self.nonce is None):
+        if sum(value is not None for value in (self.event_number, self.nonce, self.count)) != 1:
             raise InvalidInput()
+        if (self.count is None) != (self.generation is None):
+            raise InvalidInput()
+        for value in (self.count, self.generation):
+            if value is not None and (type(value) is not int or not 1 <= value < 1 << 63):
+                raise InvalidInput()
         if self.event_number is not None and (type(self.event_number) is not int or self.event_number < 1):
             raise InvalidInput()
         if self.nonce is not None and not re.fullmatch(r"w-[0-9a-f]{16}", self.nonce):
             raise InvalidInput()
 
-    def payload(self) -> dict[str, str]:
-        """Return a fixed-shape event reference or one-use handshake."""
+    def payload(self) -> dict[str, str | int]:
+        """Return only a tagged count, legacy event reference or one-use handshake payload."""
+        if self.count is not None:
+            return {"count": self.count}
         if self.nonce is not None:
             return {"confirm": self.nonce}
         return {"event_id": f"e-{self.event_number}"}
@@ -42,6 +53,7 @@ class Offer:
     """An in-flight dispatch, settled on the board's write to the connector."""
 
     notice: ChannelNotice
+    # Tracks a possible handoff for timeout classification; the DB gates the socket write.
     taken: bool = False
     outcome: DeliveryOutcome | None = None
 
@@ -66,6 +78,7 @@ class ChannelRegistry:
         self._clock = clock
         self._changed = Condition()
         self._leases: dict[str, Connector] = {}
+        self._instances: dict[str, str] = {}
         self._closed = False
 
     def register(self, actor: str, handle: str, binding: str, instance: str, *, capacity: int) -> Connector:
@@ -93,7 +106,17 @@ class ChannelRegistry:
                 raise InvalidTransition()
             lease.expires = now + LEASE_SECONDS
             lease.polling = True
+            self._instances.pop(binding, None)
+            self._instances[binding] = instance
+            if len(self._instances) > _INSTANCE_MEMORY:
+                del self._instances[next(iter(self._instances))]
             return lease
+
+    def relaunched(self, binding: str, instance: str) -> bool:
+        """Report whether a different connector process last polled for this binding."""
+        with self._changed:
+            previous = self._instances.get(binding)
+            return previous is not None and previous != instance
 
     def active(self) -> bool:
         """Return whether any terminal can currently receive a wake."""
@@ -105,6 +128,12 @@ class ChannelRegistry:
         with self._changed:
             lease = self._leases.get(binding)
             return bool(lease and (lease.actor, lease.handle) == (actor, handle) and lease.expires > self._clock())
+
+    def holds(self, actor: str, handle: str) -> bool:
+        """Report whether any connector holds a current lease for this exact window."""
+        with self._changed:
+            now = self._clock()
+            return any((lease.actor, lease.handle) == (actor, handle) and lease.expires > now for lease in self._leases.values())
 
     def receive(
         self, lease: Connector, *, timeout: float = POLL_SECONDS, disconnected: Callable[[], bool] | None = None,
@@ -149,7 +178,11 @@ class ChannelRegistry:
                 self._changed.wait_for(lambda: offer.outcome is not None or self._closed, timeout)
                 if offer.outcome is not None:
                     return offer.outcome
-                return "ambiguous" if offer.taken else "timeout"
+                if offer.taken:
+                    return "ambiguous"
+                if notice.generation is not None and (self._closed or not lease.polling):
+                    return "unavailable"
+                return "timeout"
             finally:
                 if lease.offer is offer:
                     lease.offer = None

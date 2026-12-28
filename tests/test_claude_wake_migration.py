@@ -12,9 +12,10 @@ from test_store_wake import _attempt, _pickup
 
 
 def history(db):
+    targets = "rowid, agent, method, thread_uuid, state, session_handle, approved_by, nonce_hash, nonce_until, set_at"
     return [
-        db.execute(f"SELECT rowid, * FROM {name} ORDER BY rowid").fetchall()
-        for name in ("wake_targets", "pickups", "wake_attempts")
+        db.execute(f"SELECT {columns} FROM {name} ORDER BY rowid").fetchall()
+        for name, columns in (("wake_targets", targets), ("pickups", "rowid, *"), ("wake_attempts", "rowid, *"))
     ]
 
 

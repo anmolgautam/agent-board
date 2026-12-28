@@ -2,9 +2,11 @@
 
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from itertools import batched
 import json
+import logging
+import sqlite3
 import math
 from pathlib import Path
 import re
@@ -12,12 +14,16 @@ import select
 import socket
 from typing import TYPE_CHECKING, cast
 
-from .errors import InvalidInput, NotAllowed, NotFound, TooManyWaiters
+from . import store_wake_recovery as recovery
+from . import store_wake_dispatch, store_wake_drains as drains
+from .errors import BoardError, InvalidInput, NotAllowed, NotFound, TooManyWaiters
 from .presence import SeenObservation, WaitEpisode, WaitTicket, waiting_since
 from .store import Store
 from . import api_pickup, api_wake, lease_presence, server_presence, store_actions, store_directed, store_roster, store_threads
 from .store_common import MAX_PAGE_SIZE, _id_number, _optional_event_id, thread_subject
 from .store_identity import Session
+from .store_wake import renew_binding_lease
+from .store_wake_controls import binding_generation
 from .store_wake_delivery import DeliveryOutcome
 from .store_records import _PUBLIC_TYPES
 
@@ -227,6 +233,204 @@ def _action_payload(store: Store, actor: str, page: store_actions.ClassifiedPage
         row["delivery"] = entry.delivery
     actions = [entry.event.id for entry in page.entries if entry.delivery == "action"]
     return ActionPage(payload, actions, page.reported, page.pending_count, page.roster)
+
+
+def respond_pending(
+    board: "BoardService", session: Session, query: Mapping[str, str], send: Callable[[dict[str, object]], bool],
+) -> bool:
+    """Send ordinary pending duties or a bounded wake page for the current session."""
+    store = board.store
+    if query.get("mode") != "wake":
+        if query:
+            raise InvalidInput()
+        with store.authenticated(session) as agent:
+            entries = store.pending_actions(agent.name)
+        return send(api_pickup.wait_payload(store, session.name, entries, actions=True))
+
+    sent = False
+
+    def write_page(payload: dict[str, object]) -> bool:
+        nonlocal sent
+        sent = send(payload)
+        return sent
+
+    try:
+        drain_pending(store, session, query, write_page)
+    except (BoardError, sqlite3.Error):
+        if not sent:
+            raise
+        logging.getLogger(__name__).warning("wake_receipt_write_failed")
+    board.pickup_runtime.signal_wake()
+    return sent
+
+
+@dataclass(frozen=True, slots=True)
+class _WakePage:
+    held: drains.Reservation
+    saved: drains.Positions
+    previous_ceiling: int | None
+    positions: drains.Positions
+    ceiling: int
+    quota: drains.Quota | None
+    observed: int | None
+
+
+def _wake_positions(db: sqlite3.Connection, binding: drains.Binding) -> tuple[drains.Positions, int]:
+    row = db.execute(
+        """SELECT coalesce(d.received_event_id,0),coalesce(p.after_event_id,0),coalesce(p.through_event_id,0)
+           FROM wake_dispatch d LEFT JOIN wake_older_pass p USING(agent,generation)
+           WHERE d.agent=? AND d.generation=?""", (binding.agent, binding.generation),
+    ).fetchone()
+    return (drains.Positions(row[0], row[1]), row[2]) if row else (drains.Positions(0, 0), 0)
+
+
+def _wake_rows(store: Store, agent: str, channel: str, ids: list[int], *, bound: bool) -> list[dict[str, object]]:
+    helpers = store_actions.wake_parent_duties(store._db, agent, channel, ids) if bound else {}
+    rows = []
+    for number, event in zip(ids, store._events(ids), strict=True):
+        row = asdict(event)
+        row["delivery"] = "action"
+        if number in helpers:
+            row.update(helpers[number])
+        rows.append(row)
+    return rows
+
+
+def _legacy_positions(db: sqlite3.Connection, binding: drains.Binding) -> drains.Positions:
+    # Keep the reservation fence's existing older coordinate untouched. The
+    # legacy compatibility path never consults the independent older pass.
+    row = db.execute(
+        """SELECT coalesce(d.received_event_id,0),coalesce(r.older_after,0) FROM wake_dispatch d
+           LEFT JOIN wake_read_drains r USING(agent,generation) WHERE d.agent=? AND d.generation=?""",
+        (binding.agent, binding.generation),
+    ).fetchone()
+    return drains.Positions(row[0], row[1]) if row else drains.Positions(0, 0)
+
+
+def _bound_wake_page(
+    store: Store, binding: drains.Binding, channel: str, cursor: str | None, limit: int,
+) -> tuple[_WakePage, dict[str, object]]:
+    db = store._db
+    db.execute(
+        """INSERT INTO wake_dispatch(agent,generation,state) VALUES (?,?,'idle')
+           ON CONFLICT(agent,generation) DO NOTHING""", (binding.agent, binding.generation),
+    )
+    if cursor is not None and cursor.startswith("e-"):
+        saved = _legacy_positions(db, binding)
+        if not saved.forward or cursor != f"e-{saved.forward}":
+            raise InvalidInput(reason="invalid_cursor")
+        held = drains.reserve(db, store._clock, binding, None, saved)
+        ids = store_actions.wake_duty_ids(db, binding.agent, channel, after=saved.forward, limit=limit)
+        positions = drains.Positions(ids[-1] if ids else saved.forward, saved.older)
+        page = _WakePage(held, saved, None, positions, 0, None,
+                         recovery.read_snapshot(db, binding.agent, binding.generation))
+        return page, {"entries": _wake_rows(store, binding.agent, channel, ids, bound=True), "next_after": None}
+    saved, previous_ceiling = _wake_positions(db, binding)
+    ceiling = previous_ceiling
+    older_start = saved.older
+    # The entire older pass has one ceiling. Only a fresh drain can start the
+    # next pass; items read in this response never reappear in its continuation.
+    if cursor is None and older_start >= ceiling:
+        ceiling, older_start = saved.forward, 0
+    start = drains.Positions(saved.forward, older_start)
+    held = drains.reserve(db, store._clock, binding, cursor, start)
+
+    def read(after: int, size: int, through: int | None = None) -> list[int]:
+        if through is not None and after >= through:
+            return []
+        ids = store_actions.wake_duty_ids(db, binding.agent, channel, after=after, limit=size)
+        return ids if through is None else [item for item in ids if item <= through]
+
+    forward, older = read(start.forward, limit), read(start.older, limit, ceiling)
+    split = drains.split_quota(held.quota, len(forward), len(older), page_size=limit)
+    new_ids, old_ids = forward[:split.forward], older[:split.older]
+    fpos = new_ids[-1] if new_ids else start.forward
+    opos = old_ids[-1] if old_ids else start.older
+    more_old = len(older) > len(old_ids) or bool(len(older) == limit and read(opos, 1, ceiling))
+    if not more_old:
+        opos = ceiling
+    outstanding = split.after
+    if outstanding and not more_old and len(forward) == len(new_ids) and not read(fpos, 1):
+        outstanding = None
+    page = _WakePage(held, saved, previous_ceiling, drains.Positions(fpos, opos), ceiling, outstanding,
+                     recovery.read_snapshot(db, binding.agent, binding.generation))
+    return page, {"entries": _wake_rows(store, binding.agent, channel, new_ids + old_ids, bound=True),
+                  "next_after": held.next_token if outstanding else None}
+
+
+def _settle_wake_page(store: Store, session: Session, channel: str, page: _WakePage, now: float) -> None:
+    binding, db = page.held.binding, store._db
+    if binding_generation(db, session.name, channel, now) != binding.generation:
+        drains.release(db, page.held)
+        return
+    if page.previous_ceiling is None:
+        positions_match = _legacy_positions(db, binding) == page.saved
+    else:
+        positions_match = _wake_positions(db, binding) == (page.saved, page.previous_ceiling)
+    if not positions_match:
+        drains.release(db, page.held)
+        return
+    drains.settle(db, store._clock, page.held, page.positions, page.quota)
+    if page.ceiling:
+        db.execute(
+            """INSERT INTO wake_older_pass(agent,generation,after_event_id,through_event_id) VALUES (?,?,?,?)
+               ON CONFLICT(agent,generation) DO UPDATE SET after_event_id=excluded.after_event_id,
+               through_event_id=excluded.through_event_id""",
+            (binding.agent, binding.generation, page.positions.older or None, page.ceiling),
+        )
+    recovery.read_completed(db, session.name, binding.generation, page.observed, now)
+    if page.positions.forward > page.saved.forward:
+        if not store_wake_dispatch.receipt(db, session.name, session.handle, page.positions.forward, now):
+            raise InvalidInput(reason="invalid_cursor")
+        target = store_wake_dispatch.binding(db, store_wake_dispatch.BindingKey(session.name, binding.generation), now)
+        if target:
+            recovery.watch(db, session.name, binding.generation, channel, target.method, None, page.positions.forward, now)
+    renew_binding_lease(db, session.name, session.handle, now)
+
+
+def drain_pending(
+    store: Store, session: Session, query: Mapping[str, str], send: Callable[[dict[str, object]], bool],
+) -> None:
+    """Write one actionable page, settling only a current bound reader's delivered positions."""
+    if query.get("mode") != "wake" or query.keys() - {"mode", "after", "limit"}:
+        raise InvalidInput()
+    try:
+        limit = max(1, min(drains.PAGE_SIZE, int(query.get("limit", "50"))))
+    except ValueError as exc:
+        raise InvalidInput() from exc
+    cursor = query.get("after")
+    page = None
+    with store._write() as now:
+        agent = store.authenticate(session)
+        channel = agent.channels[0]
+        generation = binding_generation(store._db, agent.name, channel, now)
+        if generation:
+            page, payload = _bound_wake_page(store, drains.Binding(agent.name, generation), channel, cursor, limit)
+        else:
+            if cursor and not cursor.startswith("e-"):
+                raise InvalidInput(reason="invalid_cursor")
+            after = _id_number(cursor, "e-") if cursor is not None else 0
+            ids = store_actions.wake_duty_ids(store._db, agent.name, channel, after=after, limit=limit, include_parent_duties=False)
+            more = len(ids) == limit and store_actions.wake_duty_ids(
+                store._db, agent.name, channel, after=ids[-1], limit=1, include_parent_duties=False,
+            )
+            payload = {"entries": _wake_rows(store, agent.name, channel, ids, bound=False),
+                       "next_after": f"e-{ids[-1]}" if more else None,
+                       "receipt_status": "unbound" if generation == 0 else "binding_unavailable"}
+    written = False
+    try:
+        written = send(payload)
+    finally:
+        if page is not None:
+            try:
+                with store._write() as now:
+                    if written:
+                        _settle_wake_page(store, session, channel, page, now)
+                    else:
+                        drains.release(store._db, page.held)
+            except (BoardError, sqlite3.Error):
+                # The caller may have written the page. Never write a second response.
+                logging.getLogger(__name__).warning("wake_receipt_write_failed")
 
 
 def wait_timeout(query: dict[str, str]) -> float:

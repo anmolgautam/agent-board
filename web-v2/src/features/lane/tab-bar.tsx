@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Link, type Route } from "../../app/router";
+import { DESKTOP_QUERY } from "../../app/use-narrow";
 import { Glyph } from "./glyphs";
 import { viewLink } from "./lane";
 import { filterFrom } from "./model";
@@ -31,7 +32,7 @@ function More({ current, theme, boards }: { current: boolean; theme: ReactNode; 
     const onDown = (event: PointerEvent) => {
       if (!wrap.current?.contains(event.target as Node)) setOpen(false);
     };
-    const desktop = typeof matchMedia === "function" ? matchMedia("(min-width: 1024px)") : null;
+    const desktop = typeof matchMedia === "function" ? matchMedia(DESKTOP_QUERY) : null;
     const onWide = () => {
       if (desktop?.matches) setOpen(false);
     };

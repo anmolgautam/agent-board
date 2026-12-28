@@ -20,7 +20,6 @@ import sqlite3
 from threading import BoundedSemaphore, Condition, Event, Lock, Thread, current_thread, local, main_thread
 from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
-from urllib.parse import parse_qs
 
 from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
 from . import attachment_envelope, server_attachments, server_connection
@@ -57,17 +56,7 @@ _RESPONSE_WRITE_SECONDS = 5.0
 _WAIT_RECHECK_SECONDS = 1.0
 _SEEN_FLUSH_SECONDS = 30.0
 _WAIT_EVENT_TYPES = api.INBOX_EVENT_TYPES
-
-
-def _query(raw: str) -> dict[str, str]:
-    try:
-        values = parse_qs(raw, keep_blank_values=True, strict_parsing=True, max_num_fields=8,
-                          errors="strict")
-    except ValueError as error:
-        raise InvalidInput() from error
-    if any(len(items) != 1 for items in values.values()):
-        raise InvalidInput()
-    return {key: items[0] for key, items in values.items()}
+_query = server_connection.parse_query
 
 
 # The deadline is per connection, which equals per request while the server speaks HTTP/1.0.
@@ -198,12 +187,13 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(response.body)
 
     def _service(self) -> dict[str, object]:
-        url = self.board.origin + "/"
-        return {"url": url, "login_hint": OWNER_SIGN_IN}
+        return {"url": self.board.origin + "/", "login_hint": OWNER_SIGN_IN}
 
     def _request_proof(self) -> Session:
         proof = session_proof(self.headers)
         lease_presence.renew_due(self.board.store, proof)
+        if isinstance(self.board.pickup_runtime, PickupRuntime):
+            self.board.pickup_runtime.binding_seen(proof)
         return proof
 
     def _up(self, values: dict[str, object]) -> dict[str, object]:
@@ -297,7 +287,8 @@ class _Handler(BaseHTTPRequestHandler):
                 raise InvalidInput()
             values: dict[str, object] = self._body(size) if write else dict(query)
             # Checked after the body is read: an early refusal would reset a client still sending it.
-            scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
+            discover_pending = not write and path == "/pending" and query.get("mode") != "wake"
+            scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path, refresh=not discover_pending))
             if not write and path.startswith("/attachments/"):
                 if query:
                     raise InvalidInput()
@@ -320,7 +311,7 @@ class _Handler(BaseHTTPRequestHandler):
             elif write and path == "/join":
                 proof = session_proof(self.headers) if "Authorization" in self.headers else None
                 result = self.board.join(values, proof)
-                if proof is not None and "resume" in values:
+                if proof is not None and "resume" in values and result.get("handle") != proof.handle:
                     self.board.retire_window(proof)
             elif write and path == "/up":
                 result = self._up(values)
@@ -340,6 +331,12 @@ class _Handler(BaseHTTPRequestHandler):
             elif write and path == "/slots/force-release":
                 host = self.board.auth.owner_for_proof(self._owner_token())
                 result = dispatch(self.board.store, host, "POST", "/slots/release", values)
+            elif write and path == "/owner/wake/resume":
+                from .store_wake_resume import resume
+
+                host = self.board.auth.owner_for_proof(self._owner_token())
+                result = resume(self.board.store, host.name, values)
+                self.board.pickup_runtime.signal_wake()
             elif write and path == "/down":
                 if values:
                     raise InvalidInput()
@@ -357,9 +354,14 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 # A suite heartbeat proves liveness only after its held ticket matches.
                 suite_heartbeat = write and path == "/slots/renew" and values.get("name") == "suite"
-                session = session_proof(self.headers) if suite_heartbeat else self._request_proof()
+                session = session_proof(self.headers) if suite_heartbeat or path == "/pending" else self._request_proof()
                 if not write and path == "/who":
                     result = server_presence.who(self.board, session, query)
+                elif not write and path == "/pending":
+                    sent = server_wait.respond_pending(self.board, session, query, lambda payload: self._send(
+                        HTTPStatus.OK, server_attachments.decorate_page(self.board.store, session.name, payload),
+                    ))
+                    return
                 elif write and path == "/wake/channel/next":
                     server_wait.channel_poll(
                         self.board, session, values, lambda payload: self._send(HTTPStatus.OK, payload),
@@ -953,6 +955,9 @@ def create_server(
             paths.socket.chmod(0o600)
             server.unix = unix
             server.pickup_runtime = _make_runtime(store, paths, server.notify_waiters)
+            if isinstance(server.pickup_runtime, PickupRuntime):
+                server.pickup_runtime.configure_host_wake(server)
+                store.configure_channel_pin(server.pickup_runtime.channels.holds)
             server.listeners = listeners.pop_all()
             server.resources = resources.pop_all()
             return server

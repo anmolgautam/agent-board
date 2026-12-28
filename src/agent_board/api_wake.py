@@ -5,18 +5,83 @@ from hashlib import sha256
 import logging
 import sqlite3
 
-from . import store_wake, store_wake_controls as controls
+from . import store_wake_dispatch, store_wake, store_wake_controls as controls
+from . import store_wake_recovery as recovery
+from . import store_wake_permission as permission
+from . import store_wake_budget as budget
 from .api import _Fields
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store import Store
 from .store_identity import canonical_name
 from .store_pickup_read import target_for
 from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
+from .store_wake_binding import binding_status
 from .store_wake_approval import approval_route, post_pending_notice
 from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
 
 _LOG = logging.getLogger(__name__)
 Reply = tuple[dict[str, object], HandshakeReservation | None]
+_PROMPT_OPEN = " (permission prompt open)"
+_HELD_LABELS = {label: label + _PROMPT_OPEN for label in ("stalled", "needs owner")}
+
+
+def _delivery_label(
+    state: str | None, recovery_status: str | None, now: float, *,
+    sent_at: float | None, received_at: float | None, reported_at: float | None,
+) -> str | None:
+    """Return the owner-facing delivery label for one dispatch row, or None when there is nothing to show.
+
+    A recovery status wins over the delivery state. While a permission hold is in force the label
+    is the hold's own; once it lapses, a prompt reported and never cleared is named on every label.
+    """
+    delivery: str | None
+    if state == "sent":
+        delivery = "awaiting pickup" if sent_at is not None and now - sent_at >= 60 else "sent (pickup unconfirmed)"
+    elif state == "idle":
+        delivery = "received" if received_at is not None else None
+    else:
+        delivery = {"dispatching": "queued", "needs_permission": "needs permission",
+                    "deferred": "deferred (waiting for the window)", "expired": None,
+                    "revoked": None}.get(state or "", state)
+    if state == "needs_permission" and recovery_status in _HELD_LABELS:
+        # Owner decision: an escalated duty keeps its label and also names the open prompt.
+        return _HELD_LABELS[recovery_status]
+    label = recovery_status or delivery
+    if label and state != "needs_permission" and reported_at is not None:
+        # Owner decision: once the hold lapses, every label names the prompt reported and never cleared.
+        label += _PROMPT_OPEN
+    return label
+
+
+def _delivery_view(db: sqlite3.Connection, target: str, now: float) -> dict[str, object] | None:
+    """Read one agent's binding and delivery fields for ``wake show``; None when it was never bound.
+
+    Recovery statuses, the budget hold and the reported prompt describe a live binding only, so they
+    are read only while the dispatcher's own check says the generation is current.
+    """
+    status = db.execute(
+        """SELECT w.state,w.generation,w.expires_at,w.channel,w.method,d.newest_event_id,d.state AS delivery,d.sent_at,d.received_at,
+                  d.permission_reported_at
+           FROM wake_targets w LEFT JOIN wake_dispatch d USING(agent,generation)
+           WHERE w.agent=? AND (w.repo_id IS NOT NULL OR w.generation_floor>0)""", (target,),
+    ).fetchone()
+    if status is None:
+        return None
+    current = bool(status["generation"]) and store_wake_dispatch.binding(
+        db, store_wake_dispatch.BindingKey(target, status["generation"]), now) is not None
+    recovery_status = None
+    if current:
+        recovery_status = recovery.status(db, target, status["generation"], status["channel"], status["method"],
+                                          status["newest_event_id"] or 0, now)
+        if (recovery_status is None and status["delivery"] in ("queued", "deferred", "sent", "uncertain")
+                and budget.available_at(db, target, now) > now):
+            recovery_status = "budget held"
+    label = _delivery_label(status["delivery"], recovery_status, now, sent_at=status["sent_at"],
+                            received_at=status["received_at"],
+                            reported_at=status["permission_reported_at"] if current else None)
+    return {"binding_state": binding_status(status["state"], status["generation"], status["expires_at"], now),
+            "delivery_state": label, "sent_at": status["sent_at"], "received_at": status["received_at"],
+            "expires_at": status["expires_at"]}
 
 
 def _target(values: dict[str, object], actor: str) -> str:
@@ -38,7 +103,7 @@ def dispatch(
     db = store._db
     if (method, path) == ("GET", "/wake"):
         _Fields(values, optional=("agent",))
-        with store._read():
+        with store._read() as now:
             target = _target(values, actor)
             view = controls.show(db, actor, target)
             binding = db.execute(
@@ -58,7 +123,18 @@ def dispatch(
                 view["wake"] = "unavailable"
             if view["wake"] == "pending":
                 view.update(approval_route(db))
-        return dict(view), None
+            delivery = _delivery_view(db, target, now)
+            pauses = db.execute(
+                """SELECT p.thread_id,p.agent_low,p.agent_high,p.paused_at FROM wake_dispatch_pauses p
+                   JOIN tasks t ON t.id=p.thread_id
+                   JOIN team_members m ON m.channel=t.channel AND m.agent=?
+                   WHERE p.paused_at IS NOT NULL AND ? IN (p.agent_low,p.agent_high)
+                   ORDER BY p.paused_at,p.thread_id,p.agent_low,p.agent_high LIMIT 50""", (target, target),
+            ).fetchall()
+        reply: dict[str, object] = {**view, **(delivery or {})}
+        if pauses:
+            reply["pauses"] = [{"task": f"T{p[0]}", "first": p[1], "second": p[2], "since": p[3]} for p in pauses]
+        return reply, None
     if method != "POST":
         raise NotFound()
     if path == "/wake/enable":
@@ -93,6 +169,18 @@ def dispatch(
             raise InvalidInput()
         with store._write() as now:
             state = store_wake.confirm(db, actor, handle, nonce, now)
+        return {"agent": actor, "state": state}, None
+    if path == "/wake/permission":
+        # Kind only: the hook never sends prompt text, tool input or paths.
+        fields = _Fields(values, required=("binding",), optional=("state",))
+        given = fields.optional("state")
+        state = "waiting" if given is None else given
+        if state not in ("waiting", "clear"):
+            raise InvalidInput()
+        report = permission.report if state == "waiting" else permission.clear
+        with store._write() as now:
+            if not report(db, actor, handle, fields.text("binding"), now):
+                raise NotAllowed()
         return {"agent": actor, "state": state}, None
     if path == "/wake/disable":
         _Fields(values, optional=("agent",))
@@ -133,24 +221,40 @@ def register_channel(
 ) -> Connector:
     """Check membership and persisted ownership before admitting a live poll."""
     fields = _Fields(values, required=("binding", "instance"))
-    binding = fields.text("binding")
+    binding, instance = fields.text("binding"), fields.text("instance")
+    relaunched = channels.relaunched(binding, instance)
     with store._read():
         db = store._db
         store_wake._require_live_kind(db, actor, handle, "claude")
         holder = db.execute("SELECT agent,session_handle,method FROM wake_targets WHERE thread_uuid=?", (binding,)).fetchone()
         if holder is not None and (holder["agent"], holder["session_handle"], holder["method"]) != (actor, handle, "claude_channel"):
             raise NotAllowed()
-        return channels.register(actor, handle, binding, fields.text("instance"), capacity=capacity)
+        lease = channels.register(actor, handle, binding, instance, capacity=capacity)
+    if relaunched:
+        # Only an admitted new connector process proves the old prompt is gone. The lease is
+        # already polling, so a failed release is only logged: the hold's deadline still resumes
+        # reminders, and the label keeps naming the prompt until the next clear, bound read or board write.
+        try:
+            with store._write() as now:
+                permission.clear(store._db, actor, handle, binding, now)
+        except (BoardError, sqlite3.Error):
+            _LOG.warning("wake_permission_release_failed")
+    return lease
 
 
 def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> bool:
-    """Recheck the attempt and target after waiting, just before writing the doorbell."""
-    with store._read() as now:
+    """Consume the persisted authorization once, just before the connector write."""
+    with store._write() as now:
         db = store._db
+        if notice.generation is not None:
+            return store_wake_dispatch.channel_notice_current(
+                db, notice.attempt_id, store_wake_dispatch.BindingKey(lease.actor, notice.generation),
+                lease.handle, lease.binding, now,
+            ) and budget.take_channel(db, "dispatch_attempt_id", notice.attempt_id)
         row = db.execute(
             """SELECT a.stage,a.pickup_id,w.state,w.nonce_hash,w.nonce_until FROM wake_attempts a
                JOIN wake_targets w ON w.agent=a.agent
-               WHERE a.id=? AND a.agent=? AND a.state='dispatching' AND w.method='claude_channel'
+               WHERE a.id=? AND a.agent=? AND a.state='dispatching' AND w.method='claude_channel' AND w.generation=0
                  AND w.session_handle=? AND w.thread_uuid=? AND w.approved_by IS NOT NULL""",
             (notice.attempt_id, lease.actor, lease.handle, lease.binding),
         ).fetchone()
@@ -159,7 +263,7 @@ def current_notice(store: Store, lease: Connector, notice: ChannelNotice) -> boo
         if notice.nonce is not None:
             return bool(row["stage"] == "H" and row["state"] == "approved" and row["nonce_until"]
                         and row["nonce_until"] > now and row["nonce_hash"] == sha256(notice.nonce.encode()).hexdigest()
-                        and store_wake._member_somewhere(db, lease.actor))
+                        and store_wake._member_somewhere(db, lease.actor)) and budget.take_channel(db, "legacy_attempt_id", notice.attempt_id)
         return bool(row["stage"] in ("W", "1") and row["state"] == "verified"
                     and target_for(db, row["pickup_id"]) == lease.actor
-                    and store_wake._dispatch_current(db, lease.actor, row["pickup_id"]))
+                    and store_wake._dispatch_current(db, lease.actor, row["pickup_id"])) and budget.take_channel(db, "legacy_attempt_id", notice.attempt_id)

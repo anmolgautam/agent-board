@@ -36,7 +36,7 @@ def test_archived_v13_matches_fresh_keeps_history_and_reads_old_rows_as_unknown(
     with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(fresh)) as new:
         store_migrate.initialize(db, path, 101)
         store_migrate.initialize(new, fresh, 101)
-        assert db.execute("PRAGMA user_version").fetchone() == (14,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         schema = "SELECT type,name,sql FROM sqlite_schema ORDER BY type,name"
         assert db.execute(schema).fetchall() == new.execute(schema).fetchall()
         assert db.execute("SELECT count(*) FROM events").fetchone() == (2,)
@@ -79,14 +79,14 @@ def test_failed_v14_migration_preserves_v13_and_can_retry(tmp_path: Path, denied
         assert db.execute("SELECT 1 FROM sqlite_schema WHERE name IN ('op_keys','connections')").fetchone() is None
         assert "via" not in {row[1] for row in db.execute("PRAGMA table_info(events)")}
         store_migrate.initialize(db, path, 103)
-        assert db.execute("PRAGMA user_version").fetchone() == (14,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
 
 
 def test_migrated_store_writes_new_events_with_provenance(tmp_path: Path) -> None:
     path = tmp_path / "live.sqlite"
     v13(path)
     with closing(Store(path, clock=FakeClock(200))) as store:
-        assert store._db.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert store._db.execute("PRAGMA user_version").fetchone()[0] == store_schema.SCHEMA_VERSION
         assert [(row.via, row.connection) for row in read_provenance(store._db, [1, 2]).values()] == [
             ("unknown", None), ("unknown", None),
         ]

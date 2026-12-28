@@ -39,10 +39,13 @@ def _reviewer(store: "Store", channel: str, name: str) -> str:
     return agent.name
 
 
-def _checked_builder(store: "Store", name: str, channel: str, team: str | None, reviewer: str | None) -> str:
+def _checked_builder(
+    store: "Store", name: str, channel: str, team: str | None, reviewer: str | None, *, task: int | None = None,
+) -> str:
+    """Return the canonical builder name; ``task`` is an existing task, whose earlier holders count too."""
     builder = store._agent(canonical_name(name)).name
     with explain_not_allowed("reviewer_kind"):
-        eligibility.check(store._db, builder, channel, team, reviewer)
+        eligibility.check(store._db, builder, channel, team, reviewer, assigning=task)
     return builder
 
 
@@ -50,6 +53,8 @@ def _place(
     store: "Store", actor: str, channel: str, task: sqlite3.Row, team: str | None, name: str, role: str,
 ) -> tuple[str, dict[str, str] | None]:
     agent = store._agent(canonical_name(name)).name
+    if role == "reviewer":
+        eligibility.check_past_builders(store._db, agent, task)
     current = roles.membership(store._db, channel, agent)
     if team is not None and current == team:
         return agent, None
@@ -163,7 +168,7 @@ def set_queue_state(store: "Store", actor: str, task_id: str, state: str, cause:
                 raise InvalidTransition("Close open questions before parking the task", state=previous, action=action)
         else:
             if task["builder"] is not None:
-                _checked_builder(store, task["builder"], task["channel"], task["team"], task["reviewer"])
+                _checked_builder(store, task["builder"], task["channel"], task["team"], task["reviewer"], task=task["id"])
             eligibility.check_files(store._db, task["channel"], json.loads(task["owned_files"]), exclude=task["id"])
         updated = store._set_state(task, next_state)
         event = store._append(
@@ -328,8 +333,8 @@ def _bind(
         bound = _checked_builder(store, builder, channel, target, assigned)
     elif bound and team is not None and claim_id is None:
         bound = _checked_builder(store, bound, channel, target, assigned)
-    elif bound and assigned and eligibility.same_model(store._db, bound, assigned):
-        raise NotAllowed()
+    if bound and assigned:
+        eligibility.check_reviewer(store._db, assigned, task, bound)
     if not recovery and not changes and (bound, assigned, target) == (task["builder"], task["reviewer"], task["team"]):
         raise InvalidInput("Nothing would change", why="noop_assign")
     if not parked and (builder is not None or team is not None):
@@ -422,12 +427,14 @@ def _relocate(
         elif builder is None or canonical_name(builder) == old["agent"]:
             raise InvalidInput("The task is already on that team", why="same_team")
     assigned = _reviewer(store, channel, reviewer) if reviewer is not None else task["reviewer"]
+    if reviewer is not None and assigned is not None:
+        eligibility.check_past_builders(store._db, assigned, task)
     bound = None
     if builder is not None:
-        bound = _checked_builder(store, builder, channel, team, assigned)
+        bound = _checked_builder(store, builder, channel, team, assigned, task=task["id"])
     elif task["builder"]:
         try:
-            bound = _checked_builder(store, task["builder"], channel, team, assigned)
+            bound = _checked_builder(store, task["builder"], channel, team, assigned, task=task["id"])
         except (LeadCannotBuild, NotInTeam, NotAllowed):
             bound = None
     state = "backlog" if task["state"] == "backlog" else "ready"

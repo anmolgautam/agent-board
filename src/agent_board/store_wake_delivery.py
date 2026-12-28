@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 from typing import Literal
 
+from . import store_wake_budget as budget
 from . import store_wake
 from .store_pickup_read import target_for
 from .store_wake_cancel import cancel_reserved
@@ -41,6 +42,8 @@ def finish_delivery(
         "UPDATE wake_attempts SET state=? WHERE id=? AND state=?",
         (outcome, attempt_id, expected),
     )
+    if updated.rowcount and outcome in ("cancelled", "rate_limited", "unavailable"):
+        budget.refund(db, "legacy_attempt_id", attempt_id)
     return updated.rowcount == 1
 
 
@@ -59,12 +62,15 @@ def begin_reminder(
         SELECT p.request_id, w.thread_uuid, w.method, w.session_handle
         FROM wake_attempts a JOIN pickups p ON p.id=a.pickup_id
         JOIN wake_targets w ON w.agent=a.agent
-        WHERE a.id=? AND a.agent=? AND p.id=?
+        WHERE a.id=? AND a.agent=? AND p.id=? AND w.generation=0
         """,
         (reservation.attempt_id, reservation.agent, reservation.pickup_id),
     ).fetchone()
     if row is None or row["thread_uuid"] is None:
         finish_delivery(db, reservation.attempt_id, "dispatching", "cancelled")
+        return None
+    if not budget.acquire(db, reservation.agent, "legacy_attempt_id", reservation.attempt_id, now):
+        finish_delivery(db, reservation.attempt_id, "dispatching", "rate_limited")
         return None
     return ReminderDelivery(row["request_id"], row["thread_uuid"], row["method"], row["session_handle"])
 
@@ -136,4 +142,9 @@ def begin_handshake(db: sqlite3.Connection, reservation: HandshakeReservation, n
         "UPDATE wake_attempts SET state='dispatching' WHERE id=? AND state='reserved'",
         (reservation.attempt_id,),
     )
-    return thread_id if updated.rowcount == 1 else None
+    if not updated.rowcount:
+        return None
+    if not budget.acquire(db, reservation.agent, "legacy_attempt_id", reservation.attempt_id, now):
+        finish_delivery(db, reservation.attempt_id, "dispatching", "rate_limited")
+        return None
+    return thread_id

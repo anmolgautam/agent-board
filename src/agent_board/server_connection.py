@@ -13,6 +13,7 @@ import hashlib
 from hmac import compare_digest
 import re
 import secrets
+from urllib.parse import parse_qs
 
 from .errors import BoardError, Busy, InvalidInput
 from .store import Store
@@ -20,7 +21,9 @@ from .store_records import Provenance, bind_provenance, reset_provenance
 
 CONNECTION_HEADER = "X-Board-Connection"
 IDLE_SECONDS = 30 * 60
-PRUNE_SECONDS = 7 * 24 * 3600
+# A row idle this long is dead: its proof is refused and the next open deletes it. This bounds a
+# row left by a killed client or an open whose reply was lost, which the client cannot close.
+PRUNE_SECONDS = 3600
 TOUCH_SECONDS = 60
 # Last use is persisted at most once a minute, so a connection expires 30 to 31 minutes after
 # its last request: never early, at most one touch interval late.
@@ -39,6 +42,18 @@ _REASONS: dict[str, frozenset[str]] = {
 }
 _NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 _HANDLE = re.compile(r"[a-z0-9]{1,32}")
+
+
+def parse_query(raw: str) -> dict[str, str]:
+    """Decode a bounded query string and reject repeated or malformed fields."""
+    try:
+        values = parse_qs(raw, keep_blank_values=True, strict_parsing=True, max_num_fields=8,
+                          errors="strict")
+    except ValueError as error:
+        raise InvalidInput() from error
+    if any(len(items) != 1 for items in values.values()):
+        raise InvalidInput()
+    return {key: items[0] for key, items in values.items()}
 
 
 def limit_reached() -> Busy:
@@ -96,12 +111,17 @@ def _known(store: Store, connection: str, secret: str, now: float) -> float:
     return float(row["last_used"])
 
 
-def verify(store: Store, raw: str) -> str:
-    """Check a connection proof and refresh its last use; an idle one revives only into a free slot."""
+def verify(store: Store, raw: str, *, refresh: bool = True) -> str:
+    """Check a connection proof and optionally renew its activity."""
     connection, secret = _parse(raw)
     # Most requests only read. The write lock is taken at most once a minute per connection.
     with store._read() as now:
-        if now - _known(store, connection, secret, now) < TOUCH_SECONDS:
+        last_used = _known(store, connection, secret, now)
+        if now - last_used < TOUCH_SECONDS:
+            return connection
+        if not refresh:
+            if last_used <= now - EXPIRY_SECONDS and _live(store, now) >= MAX_LIVE:
+                raise limit_reached()
             return connection
     with store._write() as now:
         last_used = _known(store, connection, secret, now)
@@ -129,13 +149,13 @@ def proof(headers: Message) -> str | None:
 
 
 @contextmanager
-def request_scope(store: Store, headers: Message, path: str) -> Iterator[None]:
+def request_scope(store: Store, headers: Message, path: str, *, refresh: bool = True) -> Iterator[None]:
     """Bind the request's transport for event writes and always reset it afterwards."""
     raw = proof(headers)
     if path in {"/connections", "/connections/close"} or raw is None:
         value = Provenance("cli", None)
     else:
-        value = Provenance("mcp", verify(store, raw))
+        value = Provenance("mcp", verify(store, raw, refresh=refresh))
     token = bind_provenance(value)
     try:
         yield

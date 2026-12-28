@@ -8,6 +8,8 @@ from time import monotonic
 
 from . import store_pickup_due
 from .errors import BoardError
+from .pickup_worker import PickupWorker
+from .store_wake_dispatch import BindingKey, COALESCE_SECONDS, READY_CAPACITY
 from .store_pickup_due import DueBatch
 
 _LOG = logging.getLogger(__name__)
@@ -123,3 +125,98 @@ class PickupScheduler:
                     self._submit(job)
             except Exception:  # callback outcome is ambiguous, never resubmit
                 _LOG.error("pickup_cancel_failed" if stopping else "pickup_submit_failed")
+
+
+
+class WakeScheduler:
+    """Offer committed due bindings to a bounded pool without duplicating an active key."""
+
+    def __init__(
+        self, scan: Callable[[], list[BindingKey]], dispatch: Callable[[BindingKey], bool | None], *,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        self._scan = scan
+        self._dispatch = dispatch
+        self._clock = clock
+        self._pulse = Event()
+        self._stop = Event()
+        self._lifecycle = Lock()
+        self._ready_lock = Lock()
+        self._ready: set[BindingKey] = set()
+        self._backoff_until: dict[BindingKey, float] = {}
+        self._thread: Thread | None = None
+        self._pool = PickupWorker(self._deliver, self._untrack, self._untrack, workers=4, capacity=READY_CAPACITY)
+
+    def start(self) -> bool:
+        """Start one scheduler and its worker pool."""
+        with self._lifecycle:
+            if self._thread is not None or self._stop.is_set() or not self._pool.start():
+                return False
+            self._thread = Thread(target=self._loop, name="wake-scheduler", daemon=True)
+            self._thread.start()
+            return True
+
+    def signal(self) -> None:
+        """Recheck the durable queue after a write commits."""
+        self._pulse.set()
+
+    def stop(self) -> bool:
+        """Stop intake and report whether callbacks have released their resources."""
+        with self._lifecycle:
+            self._stop.set()
+            self.signal()
+            thread = self._thread
+        if thread is current_thread():
+            return False
+        if thread is not None:
+            thread.join(_SHUTDOWN)
+        stopped = self._pool.stop()
+        return stopped and (thread is None or not thread.is_alive())
+
+    def tick(self) -> None:
+        """Offer the next bounded set of due jobs to the worker pool."""
+        if self._stop.is_set():
+            return
+        try:
+            due = self._scan()
+        except BoardError as error:
+            _LOG.warning("wake_tick_failed code=%s", error.code)
+            return
+        except sqlite3.Error:
+            _LOG.warning("wake_tick_failed code=storage_error")
+            return
+        except Exception:  # keep the durable queue available after an injected scan failure
+            _LOG.error("wake_tick_crashed")
+            return
+        with self._ready_lock:
+            now = self._clock()
+            self._backoff_until = {key: until for key, until in self._backoff_until.items() if until > now}
+        for key in due:
+            with self._ready_lock:
+                if key in self._ready or key in self._backoff_until or self._stop.is_set():
+                    continue
+                self._ready.add(key)
+            if not self._pool.submit(key):
+                break
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self._pulse.clear()
+            self.tick()
+            self._pulse.wait(COALESCE_SECONDS)
+
+    def _deliver(self, key: BindingKey) -> None:
+        settled = None
+        try:
+            settled = self._dispatch(key)
+        finally:
+            with self._ready_lock:
+                self._ready.discard(key)
+                if not settled and len(self._backoff_until) < READY_CAPACITY:
+                    self._backoff_until[key] = self._clock() + COALESCE_SECONDS
+            if settled:
+                self.signal()
+
+    def _untrack(self, key: BindingKey) -> None:
+        with self._ready_lock:
+            self._ready.discard(key)

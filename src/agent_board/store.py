@@ -1,41 +1,41 @@
 """SQLite storage for the Agent Board pilot."""
 
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 import json
 from pathlib import Path
 import sqlite3
 from threading import RLock
 from time import monotonic
-from typing import cast
 
 from . import store_pr, store_reclaim, store_repo, store_review, store_transfer
 from .store_repo import Repository
-from . import store_actions, store_attachments
+from . import store_actions, store_attachments, store_wake_dispatch
 from .attachment_files import BlobFiles
 from . import store_discussion, store_eligibility, store_pickup, store_pickup_action, store_roles, store_tasks, store_threads
 from .clock import Clock, RealClock
 from .errors import (
-    AlreadyClaimed, BoardError, CauseReused, ClaimLost, InvalidInput,
-    NoClaim, NotAllowed, NotFound, NotInTeam, TooLarge, WorktreeInUse, WorktreeMismatch, explain_not_allowed,
+    BoardError, CauseReused, InvalidInput, NotAllowed, NotFound, TooLarge, explain_not_allowed,
 )
+from .store_claims import ClaimStore
 from .store_common import (
     MAX_BRIEF_BYTES as MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES as MAX_MESSAGE_BYTES,
-    MAX_PAGE_SIZE as MAX_PAGE_SIZE, _canonical, _check_message, _check_sequence, _check_text,
-    thread_subject, _id_number, _limit, _new_id, _translate_busy, worktree_contains,
+    MAX_PAGE_SIZE as MAX_PAGE_SIZE, _check_message, _check_sequence, _check_text,
+    thread_subject, _id_number, _limit, _new_id, _translate_busy,
 )
-from .store_identity import Agent as Agent, IdentityStore, Session
+from .store_identity import Agent as Agent, Session
 from .store_records import (
     Claim as Claim, Decision as Decision, Event as Event, EventValue as EventValue,
     Handoff as Handoff, MoveSnapshot, Question as Question, Startup, TaskOverview, TaskSummary as TaskSummary,
-    current_provenance, note_event, note_session, op_key_begin, op_key_commit, read_events, stored_event_type,
+    current_provenance, note_event, note_session, read_events, stored_event_type,
 )
 from .store_migrate import initialize
 from .store_presence import PresenceActivity
 from .store_slots import SlotLimits
+from .store_tx import LOCAL_SCOPE, Scope, Tx, open_transaction
 from . import store_sidebar
 from .store_sidebar import PendingItem
-from .states import closed_states_json, is_closed, lease_runs, transition
+from .states import lease_runs
 
 LEASE_SECONDS = 600
 FINDINGS_GRACE_SECONDS = 1800
@@ -58,7 +58,7 @@ def open_read_connection(path: str | Path, *, busy_timeout: float = 5.0) -> sqli
     return db
 
 
-class Store(IdentityStore):
+class Store(ClaimStore):
     """One SQLite connection, with serialized transactions and an injectable clock."""
 
     def __init__(
@@ -78,6 +78,7 @@ class Store(IdentityStore):
         self._on_claim_end = on_claim_end
         self._ended_claims: list[Claim] = []
         self._written: list[store_pickup.Written] = []
+        self._wake_projection: tuple[store_wake_dispatch.DutyQuery, Callable[[], None]] | None = None
         with _translate_busy():
             self._db = sqlite3.connect(
                 path, timeout=busy_timeout, isolation_level=None, check_same_thread=False,
@@ -86,7 +87,8 @@ class Store(IdentityStore):
                 self._db.row_factory = sqlite3.Row
                 initialize(self._db, Path(path), self._clock.now())
                 # Historical stores used to seed upgrades in tests predate the v14 provenance columns.
-                self._provenance = self._db.execute("PRAGMA user_version").fetchone()[0] >= 14
+                version = self._db.execute("PRAGMA user_version").fetchone()[0]
+                self._provenance, self._wake_schema = version >= 14, version >= 15
                 store_actions.install(self._db)
             except (sqlite3.Error, BoardError):
                 self._db.close()
@@ -103,26 +105,23 @@ class Store(IdentityStore):
         note_session(session)
         return session
 
+    def configure_wake_dispatch(self, duties: store_wake_dispatch.DutyQuery, signal: Callable[[], None]) -> None:
+        """Connect transaction-end wake projection to the runtime scheduler."""
+        with self._lock:
+            self._wake_projection = duties, signal
+
+    def transaction(self, scope: Scope, *, write: bool) -> AbstractContextManager[Tx]:
+        """Open one transaction in a workspace; a write commits on success and then runs its hooks."""
+        return open_transaction(self, scope, write=write)
+
     @contextmanager
     def _write(self) -> Iterator[float]:
-        with _translate_busy(), self._lock:
-            try:
-                with self._db:
-                    self._db.execute("BEGIN IMMEDIATE")
-                    now = self._clock.now()
-                    op_key = op_key_begin(self._db, now, self.authenticate)
-                    yield now
-                    if self._written:
-                        store_pickup.reconcile(self._db, self._written, now)
-                    if op_key is not None:
-                        op_key_commit(self._db, op_key, now)
-                ended = tuple(self._ended_claims)
-            finally:
-                self._ended_claims.clear()
-                self._written.clear()
-        if self._on_claim_end is not None:
-            for claim in ended:
-                self._on_claim_end(claim)
+        with self.transaction(LOCAL_SCOPE, write=True) as tx:
+            yield tx.now
+
+    def _reconcile_pickups(self, written: Sequence[store_pickup.Written], now: float) -> None:
+        """Settle pickups from a write's own events, as the first step after its work."""
+        store_pickup.reconcile(self._db, written, now)
 
     @staticmethod
     def _is_host(actor: str) -> bool:
@@ -401,9 +400,8 @@ class Store(IdentityStore):
 
     @contextmanager
     def _read(self) -> Iterator[float]:
-        with _translate_busy(), self._lock, self._db:
-            self._db.execute("BEGIN")
-            yield self._clock.now()
+        with self.transaction(LOCAL_SCOPE, write=False) as tx:
+            yield tx.now
 
     def list_tasks(
         self, actor: str, channel: str, *, limit: int = MAX_PAGE_SIZE, snapshot: bool = False,
@@ -454,69 +452,6 @@ class Store(IdentityStore):
             holder, pending = store_sidebar.sidebar_pending(self._db, store_threads.AllBoards(), (channel,))[channel]
             return holder, self._events([item.event_number for item in pending])
 
-    def _current_claim(self, task: sqlite3.Row) -> sqlite3.Row | None:
-        row: sqlite3.Row | None = self._db.execute(
-            "SELECT * FROM claims WHERE task_id = ? AND superseded = 0", (task["id"],),
-        ).fetchone()
-        return row
-
-    @staticmethod
-    def _claim_record(row: sqlite3.Row) -> Claim:
-        return Claim(
-            f"c-{row['id']}", f"T{row['task_id']}", row["agent"], row["worktree"], row["lease_until"],
-        )
-
-    @staticmethod
-    def _claim_data(claim: Claim) -> dict[str, EventValue]:
-        return {
-            "claim_id": claim.id, "agent": claim.agent, "worktree": claim.worktree,
-            "lease_until": claim.lease_until,
-        }
-
-    @staticmethod
-    def _claim_from_event(event: Event) -> Claim:
-        return Claim(
-            cast(str, event.data["claim_id"]), cast(str, event.task_id), cast(str, event.data["agent"]),
-            cast(str, event.data["worktree"]), cast(float, event.data["lease_until"]),
-        )
-
-    def _verify_resume_worktree(self, actor: str, cwd: str | Path | None, now: float) -> None:
-        checkout = Path(_canonical(cwd)) if cwd is not None else None
-        worktrees = self._db.execute("""
-            SELECT claims.worktree FROM claims JOIN tasks ON tasks.id = claims.task_id
-            WHERE claims.superseded = 0 AND claims.agent = ?
-            AND tasks.state IN ('building', 'fixing') AND claims.lease_until > ?
-        """, (actor, now))
-        required = False
-        for row in worktrees:
-            if checkout is not None and worktree_contains(row["worktree"], checkout):
-                return
-            required = True
-        if required:
-            raise WorktreeMismatch()
-
-    def _check_worktree_available(self, worktree: str, *, except_claim: int | None = None) -> None:
-        worktrees = self._db.execute("""
-            SELECT claims.worktree FROM claims JOIN tasks ON tasks.id = claims.task_id
-            WHERE claims.superseded=0 AND tasks.state NOT IN (SELECT value FROM json_each(?))
-              AND (? IS NULL OR claims.id<>?)
-        """, (closed_states_json(), except_claim, except_claim))
-        if any(store_repo.worktrees_overlap(row["worktree"], worktree) for row in worktrees):
-            raise WorktreeInUse()
-
-    def _retire_claim(
-        self, task: sqlite3.Row, row: sqlite3.Row, now: float, *, replacement: tuple[str, str] | None = None,
-    ) -> None:
-        claim = self._claim_record(row)
-        self._db.execute("UPDATE claims SET superseded=1, lease_until=NULL WHERE id=?", (row["id"],))
-        if replacement is None:
-            self._append(task, "claim.lost", None, now, {"claim_id": claim.id, "agent": claim.agent}, targets=(claim.agent,))
-        else:
-            agent, checkout = replacement
-            self._append(task, "claim.lost", None, now, {"claim_id": claim.id, "replacement_agent": agent, "replacement_worktree": checkout})
-        if not any(end.id == claim.id for end in self._ended_claims):
-            self._ended_claims.append(claim)
-
     def _new_claim(self, task: sqlite3.Row, actor: str, worktree: str, now: float) -> Claim:
         deadline = now + LEASE_SECONDS
         number = _new_id(self._db.execute(
@@ -538,29 +473,6 @@ class Store(IdentityStore):
             "UPDATE claims SET lease_until = ? WHERE task_id = ? AND superseded = 0",
             (now + seconds if lease_runs(task["state"]) else None, task["id"]),
         )
-
-    def _expired_claim(self, task: sqlite3.Row, now: float) -> sqlite3.Row | None:
-        if lease_runs(task["state"]):
-            claim = self._current_claim(task)
-            if claim is not None and claim["lease_until"] is not None and now >= claim["lease_until"]:
-                return claim
-        return None
-
-    def _visible_state(self, task: sqlite3.Row, now: float) -> str:
-        return "stale" if self._expired_claim(task, now) is not None else str(task["state"])
-
-    def _expire(self, task: sqlite3.Row, now: float) -> sqlite3.Row:
-        claim = self._expired_claim(task, now)
-        if claim is None:
-            return task
-
-        previous = task["state"]
-        task = self._set_state(task, transition(previous, "expire"), resume_state=previous)
-        self._set_lease(task, now)
-        ended = self._claim_record(claim)
-        self._append(task, "state.stale", None, now, self._claim_data(ended))
-        self._ended_claims.append(ended)
-        return task
 
     def _select_thread(
         self, actor: str, task_id: str | None, ready_channel: str | None, decision_id: str | None, question_id: str | None,
@@ -611,87 +523,6 @@ class Store(IdentityStore):
         if refusal is not None:
             raise refusal
 
-    def _require_claim(
-        self, task: sqlite3.Row, *, actor: str | None, claim_id: str | None,
-    ) -> sqlite3.Row:
-        claim = self._current_claim(task)
-        if (
-            claim is not None and task["state"] != "stale" and not is_closed(task["state"])
-            and (actor is None or actor == claim["agent"])
-            and (claim_id == f"c-{claim['id']}" or (actor is None and claim_id is None))
-        ):
-            return claim
-        if claim is not None and not is_closed(task["state"]):
-            originally_held = self._db.execute(
-                """SELECT 1 FROM claims WHERE task_id = ? AND superseded = 1
-                   AND (? IS NULL OR 'c-' || id = ?) AND (? IS NULL OR agent = ?) LIMIT 1""",
-                (task["id"], claim_id, claim_id, actor, actor),
-            ).fetchone()
-            if originally_held:
-                raise ClaimLost(agent=claim["agent"], worktree=claim["worktree"])
-        raise ClaimLost()
-
-    def _renew_if_held(self, task: sqlite3.Row, actor: str, claim_id: str | None, now: float) -> None:
-        if claim_id is None:
-            return
-        try:
-            self._require_claim(task, actor=actor, claim_id=claim_id)
-        except ClaimLost:
-            return
-        self._set_lease(task, now)
-
-    def claim(
-        self, actor: str, task_id: str | None = None, *,
-        worktree: str | Path, ready_channel: str | None = None, cause: str | None = None, public: bool = False,
-        generated: bool = False, proof: Session | None = None,
-    ) -> Claim:
-        """Claim a named task or the oldest ready task assigned to this builder in a channel."""
-        if (task_id is None) == (ready_channel is None):
-            raise InvalidInput("Specify a task or a ready channel", why="task_or_channel")
-        if cause is not None and task_id is None:
-            raise InvalidInput("A caused claim must name its task", why="cause_needs_task")
-        path = _canonical(worktree)
-        prepared = store_repo.checkout_preflight(self, actor, task_id, ready_channel, path, public=public)
-        continuation = store_transfer.prepare_continuation(self, actor, task_id, ready_channel, path)
-        with self._thread_write(actor, task_id, ready_channel=ready_channel, proof=proof) as (task, now):
-            payload: dict[str, EventValue] = {"worktree": path}
-            if generated:
-                payload["generated"] = True
-            cause_number, saved = self._cause(task, actor, "claim", cause, payload)
-            if saved is not None:
-                if bool(saved.data.get("generated")) != generated:
-                    raise CauseReused()
-                return self._claim_from_event(saved)
-            store_repo.validate_acquisition(self._db, task, actor, path, prepared, cause_number,
-                                            public=public, generated=generated)
-            if task["state"] not in {"ready", "stale"} and not is_closed(task["state"]) and self._current_claim(task) is not None:
-                raise AlreadyClaimed()
-            try:
-                store_eligibility.check(self._db, actor, task["channel"], task["team"], task["reviewer"],
-                                        named=task["builder"], first=True)
-            except NotInTeam:
-                raise store_roles.membership_refusal(self._db, task, actor, "builder") from None
-            store_eligibility.check_files(self._db, task["channel"], json.loads(task["owned_files"]),
-                                          exclude=task["id"], reservations_only=True)
-            state = transition(task["state"], "claim")
-            base = store_transfer.fence_continuation(self, task, path, continuation)
-            if base is not None:
-                payload["base"] = base
-            if task["review_request_id"] and self._db.execute(
-                "SELECT 1 FROM verdicts WHERE request_id=? AND result='findings'", (task["review_request_id"],)
-            ).fetchone():
-                state = "fixing"
-            self._check_worktree_available(path)
-            self._db.execute(
-                "UPDATE tasks SET builder = ?, worktree = ?, state = ? WHERE id = ?",
-                (actor, path, state, task["id"]),
-            )
-            task = self._task(task["id"])
-            claim = self._new_claim(task, actor, path, now)
-            event = self._append(task, "claim", actor, now, {**self._claim_data(claim), **payload}, cause=cause_number)
-            self._record_result(actor, event, cause_number)
-            return claim
-
     def renew(self, actor: str, task_id: str, claim_id: str) -> Claim:
         """Refresh the matching claim's lease if the task is in an editing state."""
         with self._thread_write(actor, task_id) as (task, now):
@@ -699,33 +530,6 @@ class Store(IdentityStore):
             self._set_lease(task, now)
             lease_until = now + LEASE_SECONDS if lease_runs(task["state"]) else None
             return Claim(claim.id, claim.task_id, claim.agent, claim.worktree, lease_until)
-
-    def claim_check(self, actor: str, task_id: str, claim_id: str) -> Claim:
-        """Check the resume claim and refresh its editing lease, or report its replacement."""
-        try:
-            return self.renew(actor, task_id, claim_id)
-        except NotFound as error:
-            raise ClaimLost() from error
-
-    def claim_status(self, actor: str, task_id: str, claim_id: str | None) -> Claim:
-        """Inspect a saved claim without renewing it, or report a former claim's replacement."""
-        with self._read() as now:
-            self._agent(actor)
-            try:
-                task = store_threads.lookup(self, actor, task_id, discussion=False)
-            except NotFound as error:
-                raise ClaimLost() from error
-            if claim_id is None:
-                recorded = self._db.execute(
-                    """SELECT 1 FROM claims WHERE task_id = ? AND agent = ?
-                       AND (superseded = 1 OR ? OR lease_until <= ?)
-                       LIMIT 1""", (task["id"], actor, task["state"] == "stale" or is_closed(task["state"]), now),
-                ).fetchone()
-                if recorded is None:
-                    raise NoClaim()
-            if self._expired_claim(task, now) is not None:
-                raise ClaimLost()
-            return self._claim_record(self._require_claim(task, actor=actor, claim_id=claim_id))
 
     attachment_startup_maintenance = store_attachments.attachment_startup_maintenance
     clean_attachment_staging = store_attachments.clean_attachment_staging
@@ -795,22 +599,6 @@ class Store(IdentityStore):
         except NotAllowed as error:
             raise NotFound("Unknown event", why="unknown_event") from error
 
-
-    def expire_due(self, limit: int = MAX_PAGE_SIZE) -> int:
-        """Expire up to 50 due editing claims in one transaction and return the count."""
-        size = _limit(limit)
-        with self._write() as now:
-            # Q-185's tasks_by_state made SQLite sort all active tasks. Start from claims_due in lease order.
-            tasks = self._db.execute(
-                """SELECT tasks.* FROM claims CROSS JOIN tasks ON tasks.id = claims.task_id
-                   WHERE claims.superseded = 0 AND claims.lease_until <= ?
-                   AND tasks.state IN ('building', 'fixing')
-                   ORDER BY claims.lease_until, claims.id LIMIT ?""",
-                (now, size),
-            ).fetchall()
-            for task in tasks:
-                self._expire(task, now)
-            return len(tasks)
 
     @staticmethod
     def _inbox_filter(
@@ -889,6 +677,8 @@ class Store(IdentityStore):
             self._agent(actor)
             matched = self._db.execute("SELECT count(*) FROM inbox" + condition, args).fetchone()[0]
             count = self._db.execute("UPDATE inbox SET acked_at=?" + condition + " AND acked_at IS NULL", (now, *args)).rowcount
+            if count and self._wake_schema:
+                store_actions.ack_progress(self._db, actor, now)
             return count, len(numbers) - matched
 
     def ack_all(
@@ -899,12 +689,13 @@ class Store(IdentityStore):
         with self._write() as now:
             self._agent(actor)
             newest = self._db.execute("SELECT max(event_id) FROM inbox WHERE agent=? AND acked_at IS NULL", (actor,)).fetchone()[0]
-            if newest is None:
-                return 0
-            return self._db.execute(
+            count = self._db.execute(
                 "UPDATE inbox SET acked_at=? WHERE agent=? AND acked_at IS NULL AND event_id<=?" + clause,
                 (now, actor, newest, *args),
             ).rowcount
+            if count and self._wake_schema:
+                store_actions.ack_progress(self._db, actor, now)
+            return count
 
     def review_request(
         self, actor: str, task_id: str, claim_id: str, commit: str, *, cause: str | None = None,

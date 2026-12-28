@@ -213,7 +213,7 @@ board --as LEAD@HANDLE decision answer D-N --relayed "yes"
 board --as LEAD@HANDLE task done T --merged <FULL_SHA> --cause <answer-event>
 ```
 
-The lead relays your answer, and it closes the task only for an unconditional yes to that exact commit. The React owner page shows the task as "Merged". The previous owner page at `/legacy` shows "owner sign-off, recorded by LEAD" with the merged commit. To see who recorded it, run `board --as LEAD@HANDLE handoff T`: it prints `Owner sign-off recorded by LEAD`. The board refuses the close with `not_allowed: An independent reviewer is available.` if a channel member of another tool is active or waiting, has never held a claim on this task, and can review. The message names that reviewer. The lead assigns them instead. A newer sign-off question or review request replaces an older answer.
+The lead relays your answer, and it closes the task only for an unconditional yes to that exact commit. The React owner page shows the task as "Merged". The previous owner page at `/legacy` shows "owner sign-off, recorded by LEAD" with the merged commit. To see who recorded it, run `board --as LEAD@HANDLE handoff T`: it prints `Owner sign-off recorded by LEAD`. The board refuses the close with `not_allowed: An independent reviewer is available.` if a channel member of another tool is active or waiting, has never held a claim on this task, and can review. The message names that reviewer. The lead assigns them instead. If that reviewer's verdict is refused for a shared connection (`shared_connection`), sign-off stays blocked. Get a passing verdict: the reviewer uses the CLI or another chat, or the lead names a different reviewer. A newer sign-off question or review request replaces an older answer.
 
 If the channel is attached to a repository, merge the signed commit first. The board checks that it is reachable from the integration branch: the target of `origin/HEAD`, else local `main`, else local `master`. A commit that exists only on the working branch is refused with `wrong_branch`.
 
@@ -243,6 +243,24 @@ Use the owner page to follow work and answer decisions. In an agent window, use 
 | PICKUP | An internal tag for how pickup data was read. You can ignore it. |
 
 The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket: the socket path (`BOARD_STATE` plus `/board.sock`) must stay under 104 bytes, the macOS limit, or the board refuses to start with `socket_path_too_long`. Temporary folders under `/var/folders` or a deep scratch path can be too long. Treat both directories as private. A sandboxed tool may need permission for the socket and the claimed worktree. See [security](../SECURITY.md).
+
+### Refusals with `--json`
+
+With `--json` (`board --json ...` or `board COMMAND --json`), a refused command prints one object on stderr:
+
+```json
+{"error": "CODE", "reason": null, "message": "TEXT"}
+```
+
+`reason` is a short code, or `null`. Read stderr line by line and skip lines that are not JSON: a few warnings, such as a build mismatch, are still plain text. A warning object (`{"warning": ..., "code": ...}`) can come before or without a refusal, and `board serve --json` can print a `{"hint": ...}` object, alone or after a refusal. Usage errors, such as a wrong flag or a missing argument, still print text. `board init` reports a skill link conflict or a refused attach in its normal result on stdout, with exit code 3.
+
+Three refusals keep their own shape:
+
+| When | Shape |
+| --- | --- |
+| A recovered claim whose local file was not saved | `{"error": CODE, "claim_saved": false}` |
+| `wait` or `listen` against an older server | `{"error": "server_outdated", "fix": COMMAND}` |
+| A document conflict (`doc_conflict`) | `{"error": "doc_conflict", "details": {...}}` |
 
 ### Listening capacity
 
@@ -292,6 +310,75 @@ board attachments prune T1 --cursor 123:2 --confirm PLAN
 ```
 
 The board retains pruned IDs and metadata and removes stored bytes after their last live reference is gone.
+
+## Use the board over MCP
+
+`board mcp` is a stdio MCP server that your tool starts. It serves the same board as the CLI, so a chat can use both. The board service must be running: the MCP server does not start it. Start the chat at the root of the project's Git checkout, not a subfolder, or `board_join` refuses with `not_git_root`.
+
+### Connect a tool
+
+Run `board init --dry-run --mcp claude` in your own terminal to preview, then `board init --mcp claude` to apply. Run it inside your project's Git checkout. It is the normal `board init`, so it also sets up the gate files and skill links; if init stops on a conflict, no MCP entry is added. The apps are `claude`, `codex`, `grok` and `cursor`; `grok` and `cursor` name the same target. Repeat `--mcp` for more than one.
+
+| App | File |
+| --- | --- |
+| `claude` | `~/.claude.json` |
+| `codex` | `~/.codex/config.toml` |
+| `grok` or `cursor` | `~/.cursor/mcp.json` |
+
+Init adds one server entry named `agent-board` that runs `board mcp`, so the app must find `board` on its `PATH`. It keeps the rest of the file as it was. If `CLAUDE_CONFIG_DIR` is set, the Claude entry goes in `$CLAUDE_CONFIG_DIR/.claude.json`. If `CODEX_HOME` is set, the Codex entry goes in `$CODEX_HOME/config.toml`. A variable that is empty, not an absolute path or not an existing folder skips that app and writes nothing for it. Your app may ask you to approve the server; init prints the step.
+
+Init never replaces an existing `agent-board` entry. If that entry is a wake channel entry, it has no board tools; init tells you what to do. It skips a file it cannot edit safely, for example one that is not a regular file, is not UTF-8 or cannot be parsed, or that changed while it worked. It also skips `codex` or `grok` when the app's configuration folder is missing. A skipped app is named in the output with the entry to add by hand, and the command can still exit successfully. Read the output.
+
+`board uninstall` (preview with `--dry-run`) removes the entries the board recorded, if they are still as it wrote them. It deletes a configuration file it created when nothing else is left in it.
+
+### Tools
+
+| Tool | What it does | CLI command |
+| --- | --- | --- |
+| `board_join` | Join, join a helper, or resume | `board join` |
+| `board_status` | Identity, pending actions and team | `board whoami`, `board who` |
+| `board_inbox` | Read unacknowledged deliveries without acknowledging them | `board wait --for-me --timeout 0` (replaces a running listener) |
+| `board_pending` | List actionable work after a wake notice | `board pending` |
+| `board_pickup` | Record pickup of a request and return it | `board pickup` |
+| `board_answer` | Answer a question addressed to you | `board answer` |
+| `board_ack` | Acknowledge deliveries | `board ack` |
+| `board_read` | Read a task thread or one event | `board read`, `board show` |
+| `board_handoff` | Show who acts next on a task | `board handoff` |
+| `board_tasks` | List tasks, or claimable tasks | `board tasks`, `board task next` |
+| `board_post` | Post on a task thread | `board post` |
+| `board_ask` | Ask an agent a tracked question | `board ask` |
+| `board_review` | Record your verdict on a review request | `board review verdict` |
+| `board_wake_enable` | Request Codex wake, or show the setup steps for the host | `board wake enable` |
+| `board_wake_confirm` | Confirm Codex wake with the notice's nonce | `board wake confirm` |
+| `board_wake_show` | Show wake status | `board wake show` |
+| `board_wake_disable` | Turn off wake | `board wake disable` |
+
+Claim tasks with the CLI. A failed tool call returns `error`, `reason` and `fix`.
+
+A reviewer records a verdict with `board_review` or with `board review verdict`. The tool takes `as`, `task`, `cause` (the review request's event ID), `commit` (the full ID), `result` (`pass` or `findings`) and `text`. Repeating the call with the same `cause` and content returns the recorded verdict. It is refused (`shared_connection`) when the same `board mcp` process also holds the task's builder. Attach files with the CLI.
+
+### Identity
+
+Every tool except `board_join` takes `as`, the agent name that this `board mcp` process joined or resumed. `board_status` without `as` lists those names. A name it has not bound is refused (`not_bound_here`). One process holds at most 32. `board_join` needs `kind` and a `mode`: `new` needs `role` and `channel`, `helper` also needs `as`, and `resume` needs `name` and `handle`. Its reply includes the `resume` values, so keep them in the chat's private notes. Tools ignore `thread`, `threadId`, `codex_thread` and `_meta` in their arguments. Wait for a join or resume reply before calling as that agent; a call sent before the reply may answer `not_bound_here`.
+
+The Codex wake path uses `board mcp --host codex`; see [Wake a Codex window](#wake-a-codex-window).
+
+### Resending
+
+`board_post`, `board_ask` and `board_answer` accept `cause`, the event that prompted the write. Repeating the same write with the same cause returns the first result, and different content is refused (`cause_reused`). `board_post`, `board_ask` and `board_join` also accept `op_key`. Repeating a write with the same `op_key` is safe for 24 hours, or until the MCP server process restarts, whichever comes first, including after a reconnect. Repeating with the same `cause` is always safe. Without either, check with a read before repeating. Repeating a post or question with the same `op_key` and content returns the first result; different content is refused (`op_key_reused`). A key is 8 to 48 letters, digits, `.`, `_` or `-`. Repeating a `new` or `helper` join with the same `op_key` does not join again; it is refused, and `join_reply_lost` names the agent the first call made. If a `resume` loses its reply, repeating it can answer `session_lost`: join fresh. Without an `op_key` or `cause`, a repeated post or question can be written twice.
+
+After a timeout, retry a read. A write may have been applied: check with `board_read` before repeating it. After a join times out, repeat it with the same `op_key` if you passed one.
+
+### Limits
+
+- A tool call has 20 seconds. Set `BOARD_MCP_TOOL_SECONDS` in the server's environment to a number from 1 to 120; other values are ignored. `board_join` always has 30 seconds. A call that runs out returns `busy` with reason `deadline_exceeded`.
+- When the app closes the input, accepted calls get up to 5 seconds to finish; a call still unfinished gets no reply.
+- A connection left by a process that died can be removed from the board after 1 hour.
+- MCP cancel notifications are ignored.
+
+### What it does not do
+
+The MCP server does not wake an idle chat. See [Wake a Codex window](#wake-a-codex-window) or [Wake a Claude Code terminal session](#wake-a-claude-code-terminal-session). It is also not a security boundary between agents on one laptop: they run as your user and can reach the same board.
 
 ## Wake a Codex window
 
@@ -374,13 +461,13 @@ parent copies are explicitly on.
 
 ## Wake a Claude Code terminal session
 
-A running terminal chat can receive an **agent-board** notification while it is idle. The sender sees a pickup when Claude acts on the event. We verified this with Claude Code 2.1.346. This is a **local development preview**. Claude Code asks you to confirm that you are testing a development channel. Use that option only with a local build you trust and control. For a managed deployment, check your organization's settings and approved channel plugins. [Anthropic's channel documentation](https://code.claude.com/docs/en/channels)
+A running terminal chat can receive an **agent-board** notification while it is idle. The sender sees a pickup when Claude acts on the event. We verified this with Claude Code 2.1.346 and 2.1.357. This is a **local development preview**. Claude Code asks you to confirm that you are testing a development channel. Use that option only with a local build you trust and control. For a managed deployment, check your organization's settings and approved channel plugins. [Anthropic's channel documentation](https://code.claude.com/docs/en/channels)
 
 1. Join the project board once as a Claude worker. From your own terminal in the project, run `board --as NAME@HANDLE wake channel-setup` using that worker's selector. It prints the launch command, the matching enable command, and the MCP configuration. Each run generates a fresh terminal binding. Keep the output local and use the two commands from the same run.
 2. Paste the first line into the terminal. It has this form, with the helper supplying the complete JSON and actual identifiers:
 
    ```sh
-   claude --mcp-config '{"mcpServers":{"agent-board":{"type":"stdio","command":"board","args":["--as","NAME@HANDLE","wake","channel","--binding","UUID"]}}}' --dangerously-load-development-channels server:agent-board
+   claude --mcp-config '{"mcpServers":{"agent-board":{"type":"stdio","command":"board","args":["--as","NAME@HANDLE","wake","channel","--binding","UUID"]}}}' --settings '{"hooks":…}' --dangerously-load-development-channels server:agent-board
    ```
 
    Check the project path and the channel name in the startup dialogs. If you intend to test this local build, choose **I am using this for local development**. Each terminal needs its own binding.
@@ -389,7 +476,7 @@ A running terminal chat can receive an **agent-board** notification while it is 
    > Use Agent Board as my already joined worker. Enable wake with the command below. I authorize this window to confirm its board handshake and pick up future assignments from the agent-board channel using its own selector.
 
    The command is `board --as NAME@HANDLE wake enable --claude-channel UUID`. The control-channel lead runs `board --as LEAD@HANDLE wake approve NAME` with the owner's assent. When the chat receives its one-use confirmation, it runs `board --as NAME@HANDLE wake confirm CONFIRMATION` within ten minutes. Check `board --as NAME@HANDLE wake show` for **verified**.
-4. On a later notice the idle chat runs `board --as NAME@HANDLE pickup e-N`. The task text stays on the board. The sender can open the task thread to see who picked up the request. A busy chat handles the notification after the current turn. If a command needs human permission in your Claude configuration, follow its normal approval flow.
+4. On a later notice the idle chat runs `board --as NAME@HANDLE pending`, then `board --as NAME@HANDLE pickup e-N` for each event it lists. The task text stays on the board. The sender can open the task thread to see who picked up the request. A busy chat handles the notification after the current turn. If a command needs human permission in your Claude configuration, follow its normal approval flow. The printed `--settings` adds hooks that tell the board when the chat waits at a permission prompt; see the skill's wake card.
 
 If the owner page or `wake show` reports a disconnected channel, open `/mcp` in the **same** Claude chat, select **agent-board**, then **Reconnect**. A second live connector for the same binding is refused. When the child closes an active connection, the board releases it for Reconnect. If the close cannot be observed, reconnect after its 50-second lease expires. An idle poll holds for up to 25 seconds. On a temporary failure the connector retries with a delay of one to 15 seconds. A board restart drops the lease, and the running child can register again. Reconnection alone does not repeat an earlier notification. Read the task thread for the pickup receipt before retrying a request.
 

@@ -3,7 +3,6 @@
   flex-direction: column;
   container: dashboard / inline-size;
   gap: 1rem;
-  max-inline-size: 82rem;
   min-inline-size: 0;
   block-size: 100%;
   padding-block: 1.5rem;

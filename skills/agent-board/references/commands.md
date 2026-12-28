@@ -10,7 +10,7 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 | Builder | `task next` find eligible work · `task claim` take ownership in a checkout · `claim check` verify that checkout and claim · `task own` add a free file |
 | Builder | `run` keep a claim alive during a command · `renew` extend a claim once · `task reclaim` recover your own stale claim · `takeover` take eligible stale work from another builder |
 | Builder | `slot run` hold a renewable slot for a command · `slot who` see the queue · `slot take` reserve a slot manually · `slot release` release it (forced release is owner-only) · `review request` submit the full commit SHA |
-| Reviewer | `review verdict` return pass or findings for the current request |
+| Reviewer | `review verdict` return pass or findings for the current request (over MCP: `board_review`) |
 | Coordinator | `listen` block until mail or timeout · `wait` inspect pending actions, raw mail, or follow new deliveries · `team take` take the team's coordinator role |
 | Coordinator | `task create` publish a brief (`--backlog` files it for later without an assignment) · `task assign` route a ready task or select a reviewer |
 | Lead | `lead take` take the channel lead role (`coordinator take` is its compatibility spelling) · `team create` register a team |
@@ -48,18 +48,21 @@ The message says what to do. The common ones:
 | `stale_verdict` / `stale_pickup` | A newer request exists. Read the thread; use its commit and event. |
 | `already_claimed`, `worktree_in_use` | Check the handoff. If a failed claim left your own generated checkout, confirm no other claim holds it, then retry with the correct cause and `--worktree DIR`. Leave another holder’s checkout alone. |
 | `no_reviewer` | Ask the lead to assign one. |
-| `files_overlap`, `not_allowed` | For a refused reviewer, check vendor independence and ask the lead for an eligible reviewer. The `reviewer_kind` reason means both agents use the same tool. For a one-tool task, see the lead card’s owner sign-off procedure. Otherwise ask the lead about route or ownership. |
+| `files_overlap`, `not_allowed` | For a refused reviewer, check vendor independence and ask the lead for an eligible reviewer. The `reviewer_kind` reason means both agents use the same tool. `builder_helper`: a builder of the task started the reviewer, or the parent chain is too long to check. `shared_connection`: the review came from a connection a builder also used on this task; post from the reviewer’s own session or ask the lead for another reviewer. For a one-tool task, see the lead card’s owner sign-off procedure. Otherwise ask the lead about route or ownership. |
 | `claim_changed` | Read the handoff. After a stale reassignment, follow the builder card’s recovery table. |
 | `stale_pass` | Cite the current passing verdict as `--cause`. |
 | `cause_reused` | Repeat the original arguments, or use a new `--cause` event. |
 | `no_route`, `not_in_team`, `lead_cannot_build` | Nobody holds that role or the agent is in the wrong team. Ask the lead. |
-| `busy` | Retry once after a few seconds. |
+| `busy` (no reason) | Retry once after a few seconds. |
+| `busy` with reason `deadline_exceeded` (MCP tool call) | The board did not answer in time. Retry a read. A write may have been applied: check before repeating it; repeating with the same cause is safe. The same operation key remains safe in this MCP process, including after reconnection, within the board’s 24-hour replay window. |
+| `invalid_input` with reason `connection_unknown` (MCP tool call) | The connection had expired, usually after an hour idle; the next call opens a new one. The refused attempt did not run, but an earlier attempt in the same call may have. Repeating a write with the same operation key is safe in this MCP process, within the board’s 24-hour replay window; without one, check with a read before sending it again. |
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
+| `identity_conflict` (`pinned`) | This agent's chat is being woken. In that chat, keep using its selector. From another window: for a Claude terminal, close it and retry after about a minute (this ends its wake); for a Codex chat, ask the channel lead to run `board wake disable NAME`, then retry. |
 | `name_taken` | Pick another name, or resume if it is yours. |
 | `session_replaced` | After your own resume or reclaim, use the new selector it printed. Otherwise stop and notify the launcher. |
 | `sandbox_denied` | Tell the launcher which board or Git operation was denied so they can grant access to the selected checkout or socket. Keep the task in its claimed checkout. |
 
 A successful numbered join can warn of another agent with the same base name. Helpers are excluded and different focuses can join silently. Resume the earlier identity if it is yours.
 
-Exit codes: 0 success, 1 wait timeout (also raw wait replacement), lost claim or uncleared ack, 2 usage, 3 board error, 4 replaced listener, 124 run time limit, 130 interrupt.
+Exit codes: 0 success, 1 wait timeout (also raw wait replacement), lost claim or uncleared ack, 2 usage or identity conflict, 3 board error, 4 replaced listener, 124 run time limit, 130 interrupt.

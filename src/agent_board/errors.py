@@ -7,12 +7,14 @@ from typing import Any
 
 
 _ERROR_REASONS: dict[str, tuple[str, ...]] = {
-    "invalid_input": ("vague_name",),
-    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost"),
+    "invalid_input": ("invalid_cursor", "vague_name", "connection_unknown", "op_key_reused", "op_key_with_attachments"),
+    "busy": ("limit_reached", "deadline_exceeded"),
+    "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned"),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
     "not_allowed": ("not_lead", "same_builder", "other_worktree", "reviewer_kind",
-                    "reclaim_limit", "stale_too_old", "holds_claim", "helper"),
+                    "reclaim_limit", "stale_too_old", "holds_claim", "helper",
+                    "builder_helper", "shared_connection"),
 }
 
 
@@ -20,6 +22,10 @@ _ERROR_REASONS: dict[str, tuple[str, ...]] = {
 # reason can never carry a secret, a token, private text or another owner's data.
 _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
     "invalid_input": {
+        "invalid_cursor": (
+            "This continuation is invalid for the current wake binding and position.",
+            "Restart the pending read without a cursor.",
+        ),
         "signoff_commit_mismatch": (
             "The owner decision does not sign this exact commit.",
             "Use the full signed SHA or ask the owner about the intended commit.",
@@ -80,6 +86,36 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
     },
     "not_allowed": {
         "signoff_not_owner": ("The cause is not a linked owner answer.", "Use the answer event from the relayed owner decision."),
+        "builder_helper": (
+            "A builder of this task started this reviewer, or the reviewer's parent chain is too long to check.",
+            "To assign, choose a reviewer that no builder of this task started. If you are the reviewer:"
+            " Post your findings as an ordinary post on the task and ask the lead to reassign.",
+        ),
+        "same_builder": (
+            "The named reviewer builds this task or held its claim earlier, so it cannot review it.",
+            "Name a different reviewer.",
+        ),
+        "reviewer_held_claim": (
+            "This task's reviewer held its claim earlier, so it cannot review it.",
+            "Ask the lead to name a different reviewer, then try again.",
+        ),
+        "reviewer_is_helper": (
+            "A builder of this task started its reviewer, or the reviewer's parent chain is too long to check.",
+            "Ask the lead to name a different reviewer, then try again.",
+        ),
+        "shared_connection": (
+            "This review came from a connection that a builder of this task also used.",
+            "Post your findings as an ordinary post on the task and ask the lead to reassign.",
+        ),
+        "review_post_shared": (
+            "The review post was sent on a builder's connection, so it cannot be accepted.",
+            "Ask the reviewer to post the review again from its own session, or name a different reviewer.",
+        ),
+        "review_post_helper": (
+            "A builder of this task started the reviewer who posted,"
+            " or that reviewer's parent chain is too long to check.",
+            "Name a different reviewer.",
+        ),
         "independent_reviewer_available": ("An independent reviewer is available.", "Assign the reviewer and obtain a passing verdict."),
         "builds_elsewhere": (
             "The agent still builds an open task on its current team.",
@@ -103,10 +139,43 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         ),
         "unknown_task": ("No such task.", "Check the task id with board tasks."),
     },
+    "busy": {
+        "deadline_exceeded": (
+            "The board did not answer this tool call in time.",
+            "Retry a read. A write may still have been applied: check with board_read before repeating it."
+            " Repeating with the same cause is safe."
+            " The same op_key is safe to repeat for 24 hours, or until this MCP server process restarts,"
+            " whichever comes first.",
+        ),
+        "join_deadline_exceeded": (
+            "The board did not answer this join in time; it may have created an agent.",
+            "Join again with the same op_key if you passed one in the last 24 hours and this MCP server process has"
+            " not restarted:"
+            " join_reply_lost names the agent it created."
+            " A join without that key creates another agent and leaves the first idle.",
+        ),
+        "resume_deadline_exceeded": (
+            "The board did not answer this resume in time; it may have replaced the session.",
+            "Resume again with the same op_key if you passed one in the last 24 hours and this MCP server process has"
+            " not restarted:"
+            " session_lost means the resume was applied."
+            " Without that key a repeat may answer session_replaced. After either answer, join fresh.",
+        ),
+    },
     "cause_reused": {
         "cause_payload_differs": (
             "This cause already produced a result with different content.",
             "Retry with the original arguments, or use a new cause event.",
+        ),
+        "verdict_recorded": (
+            "Your verdict is already recorded.",
+            "Read the task's handoff; do not resend reworded text.",
+        ),
+    },
+    "stale_verdict": {
+        "request_settled": (
+            "This request was already answered or replaced.",
+            "Read the task's handoff for the current one.",
         ),
     },
 }
@@ -189,11 +258,11 @@ class NotAllowed(BoardError):
 
 @contextmanager
 def explain_not_allowed(reason: str) -> Iterator[None]:
-    """Tag an existing permission error at the guard that identifies its reason."""
+    """Tag a permission error at the guard that identifies its reason, unless a check already named one."""
     try:
         yield
     except NotAllowed as error:
-        error.details["reason"] = reason
+        error.details.setdefault("reason", reason)
         raise
 
 
@@ -252,7 +321,7 @@ class AlreadyExists(BoardError):
 
 
 class Busy(BoardError):
-    """SQLite could not acquire a lock within the configured timeout."""
+    """The board could not acquire a lock or is at capacity."""
 
     code = "busy"
 
@@ -285,6 +354,12 @@ class IdentityConflict(BoardError):
     """Two different window identities were selected."""
 
     code = "identity_conflict"
+
+
+class UnsafeHostMode(BoardError):
+    """The host explicitly reported a mode without the required sandbox."""
+
+    code = "unsafe_host_mode"
 
 
 class SchemaOld(BoardError):
@@ -497,26 +572,23 @@ class SlotLost(BoardError):
     code = "slot_lost"
 
 
-class McpCapacity(BoardError):
-    """The board connection has reached its admission limit."""
-
-    code = "limit_reached"
-
-
 class SessionLost(BoardError):
     """The local proof for a rotated board session is unavailable."""
 
     code = "session_lost"
 
-def recovery_fields(code: str, details: dict[str, Any]) -> dict[str, str]:
-    """Select the sole public recovery field belonging to a recognized join refusal."""
+
+def recovery_fields(code: str, details: dict[str, object]) -> dict[str, str]:
+    """Select validated fields for a recognized join refusal."""
     reason = error_reason(code, details.get("reason"))
-    if reason == "join_reply_lost":
-        name = details.get("name")
-        if isinstance(name, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", name):
-            return {"name": name}
-    if reason == "rotated":
-        handle = details.get("handle")
-        if isinstance(handle, str) and re.fullmatch(r"[a-f0-9]{12}", handle):
-            return {"handle": handle}
-    return {}
+    if reason not in {"join_reply_lost", "rotated"}:
+        return {}
+
+    fields: dict[str, str] = {}
+    name = details.get("name")
+    if isinstance(name, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", name):
+        fields["name"] = name
+    handle = details.get("handle")
+    if reason == "rotated" and isinstance(handle, str) and re.fullmatch(r"[a-f0-9]{12}", handle):
+        fields["handle"] = handle
+    return fields

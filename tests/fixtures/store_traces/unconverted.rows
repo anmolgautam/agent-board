@@ -1,0 +1,73 @@
+== action_results 0
+== agents 6
+["claude-reviewer", "claude", "[\"#trace\"]", null, null, null]
+["codex-builder-1", "codex", "[\"#trace\"]", null, null, null]
+["codex-builder-2", "codex", "[\"#trace\"]", null, null, null]
+["ctx-lead", "claude", "[\"#trace\"]", null, null, null]
+["observer", "claude", "[\"#trace\"]", null, null, null]
+["owner", "owner", "[\"#trace\"]", null, "f93e1ac4e92ae5888f87a8249fca40b39f73078ffcf2ba87098926f256bd0ec7", null]
+== attachment_board_usage 0
+== attachments 0
+== board_control 0
+== channels 1
+["#trace", "ctx-lead", 1, null, null, null, null]
+== claims 0
+== connections 0
+== decisions 0
+== directed_backfill 0
+== doc_comments 0
+== doc_versions 0
+== docs 0
+== event_boards 2
+[1, "#trace"]
+[2, "#trace"]
+== events 2
+[1, 2, "task.create", "ctx-lead", "ready", 100.0, null, "{\"text\": \"Clear old tool results\", \"owned_files\": [\"context/clear.py\"], \"builder\": \"codex-builder-1\", \"reviewer\": \"claude-reviewer\", \"team\": \"claude\", \"group\": null, \"brief_path\": null}", "unknown", null]
+[2, 2, "post", "ctx-lead", "ready", 100.0, null, "{\"text\": \"@codex-builder-1 please start\", \"mentions\": [\"codex-builder-1\"]}", "unknown", null]
+== inbox 4
+["claude-reviewer", 1, null, 0, 0]
+["claude-reviewer", 2, null, 0, 0]
+["codex-builder-1", 1, null, 0, 0]
+["codex-builder-1", 2, null, 0, 1]
+== op_keys 0
+== parent_copies 0
+== pickup_nudges 0
+== pickups 1
+[1, 1, 2, "assignment", 0, "T2", "codex-builder-1", 100.0, null, 0.0, 0, 220.0, 220.0, null, null, null]
+== questions 0
+== sessions 5
+["claude-reviewer", "113de27a949b", "ed324852ee2f4d6975e3019784ca13a20c92002c1e098930d67ceefdbe68f2f1", null, null, 100.0]
+["codex-builder-1", "c2e8d602ecfb", "42ad6739c6a9eaa5572181fdcd9c314470dea00819f59d263624a45503b52c92", null, null, 100.0]
+["codex-builder-2", "08eb9b053cea", "b8ce10dbe1e6c008a168b39d5ee41aa24435b2cd3581e230b021d7913e1a320c", null, null, 100.0]
+["ctx-lead", "5c2ed91ec112", "9d5441c1f542db474309c07a47749a877b531f64f2940253c4d290f4b14a591d", null, null, 100.0]
+["observer", "e4d8cbbf543e", "148ddaeecca884e2909618a62e4e408e478b903111ec0f6c4e0ab19c4a649f66", null, null, 100.0]
+== slot_requests 0
+== slot_tickets 0
+== sqlite_sequence 2
+["events", 2]
+["threads", 2]
+== tasks 1
+[2, "#trace", "codex-builder-1", "claude-reviewer", null, "[\"context/clear.py\"]", "ready", null, null, null, null, "claude", null, null]
+== team_members 5
+["#trace", "claude-reviewer", "claude"]
+["#trace", "codex-builder-1", "claude"]
+["#trace", "codex-builder-2", "claude"]
+["#trace", "ctx-lead", "claude"]
+["#trace", "observer", "claude"]
+== teams 1
+["#trace", "claude", "ctx-lead", 1]
+== threads 2
+[1, "#trace", "room", "leads"]
+[2, "#trace", "task", null]
+== verdicts 0
+== wake_attempts 0
+== wake_budget_charges 0
+== wake_dispatch 0
+== wake_dispatch_attempts 0
+== wake_dispatch_pauses 0
+== wake_grants 0
+== wake_older_pass 0
+== wake_read_drains 0
+== wake_reminder_sends 0
+== wake_reminders 0
+== wake_targets 0

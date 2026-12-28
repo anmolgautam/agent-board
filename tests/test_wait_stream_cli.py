@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 from threading import Event, Thread
+from time import sleep
 from urllib.request import Request
 
 import pytest
@@ -108,6 +109,37 @@ def test_cli_survives_truncated_page_and_server_restart(stream_store, monkeypatc
                 assert cursors == sorted(set(cursors))
                 proc.send_signal(signal.SIGINT)
                 assert proc.wait(timeout=5) == 130
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+# Marks SIGINT as arrived without breaking into the read the main thread is blocked in: the state
+# a real signal leaves behind when it lands just before that read.
+_PENDING_INTERRUPT = """
+import _thread, sys, threading
+from agent_board.cli import main
+threading.Thread(target=lambda: (sys.stdin.readline(), _thread.interrupt_main()), daemon=True).start()
+sys.exit(main())
+"""
+
+
+def test_follow_interrupt_is_not_held_until_the_long_poll_returns(stream_store):
+    store, db = stream_store
+    session = store.join("follower", "claude", channels=["#ctx-fix"], team="claude")
+    Paths().save_session(session)
+    first = store.create_task(COORDINATOR, "#ctx-fix", "stream test", builder="follower")
+    with running(db), subprocess.Popen(
+        [sys.executable, "-c", _PENDING_INTERRUPT, "--json", "wait", "--follow", "--after", "0"],
+        env={**os.environ, "BOARD_AS": f"{session.name}@{session.handle}"},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+    ) as proc:
+        try:
+            assert read_event(proc)["id"] == first.id
+            sleep(0.5)  # Let the next long poll reach its blocking read.
+            proc.stdin.write(b"interrupt\n")
+            assert proc.wait(timeout=5) == 130
         finally:
             if proc.poll() is None:
                 proc.kill()

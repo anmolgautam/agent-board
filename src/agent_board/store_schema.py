@@ -2,8 +2,9 @@
 
 from . import store_directed_index
 from .store_identity import IDENTITY_SCHEMA
+from .store_wake_drains import WAKE_READ_DRAINS_DDL
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 18
 
 # Freeze the v4 definitions. Later migrations extend them through new DDL.
 
@@ -460,4 +461,220 @@ V14_TABLES = (
 )""",
     "CREATE INDEX op_keys_by_age ON op_keys(created_at)",
 )
-SCHEMA = (*SCHEMA_V13, *PROVENANCE_COLUMNS, *V14_TABLES)
+SCHEMA_V14 = (*SCHEMA_V13, *PROVENANCE_COLUMNS, *V14_TABLES)
+
+CHANNEL_V15_COLUMNS = (
+    "ALTER TABLE channels ADD COLUMN repo_id TEXT "
+    "CHECK (repo_id IS NULL OR (typeof(repo_id) = 'text' AND length(repo_id) = 32 AND repo_id NOT GLOB '*[^0-9a-f]*'))",
+)
+
+# Generation zero is unverified. Keep the floor on rebind so an old receipt can never name the next binding.
+WAKE_TARGET_V15_COLUMNS = (
+    "ALTER TABLE wake_targets ADD COLUMN generation INTEGER NOT NULL DEFAULT 0 "
+    "CHECK (typeof(generation) = 'integer' AND generation >= 0)",
+    "ALTER TABLE wake_targets ADD COLUMN generation_floor INTEGER NOT NULL DEFAULT 0 "
+    "CHECK (typeof(generation_floor) = 'integer' AND generation_floor >= 0 AND generation IN (0,generation_floor))",
+    "ALTER TABLE wake_targets ADD COLUMN channel TEXT REFERENCES channels(channel)",
+    "ALTER TABLE wake_targets ADD COLUMN repo_id TEXT "
+    "CHECK (repo_id IS NULL OR (typeof(repo_id) = 'text' AND length(repo_id) = 32 AND repo_id NOT GLOB '*[^0-9a-f]*'))",
+    "ALTER TABLE wake_targets ADD COLUMN expires_at REAL "
+    "CHECK (expires_at IS NULL OR (typeof(expires_at) = 'real' AND expires_at >= 0)) "
+    "CHECK (generation = 0 OR (channel IS NOT NULL AND repo_id IS NOT NULL AND expires_at IS NOT NULL))",
+)
+
+# Future wake_targets rebuilds must account for the incoming wake_dispatch foreign key.
+V15_TABLES = (
+    """CREATE TRIGGER channels_repo_id_insert AFTER INSERT ON channels
+    WHEN NEW.git_dir IS NOT NULL AND NEW.repo_id IS NULL
+    BEGIN
+        UPDATE channels SET repo_id=lower(hex(randomblob(16))) WHERE channel=NEW.channel;
+    END""",
+    """CREATE TRIGGER channels_repo_id_attach AFTER UPDATE OF git_dir ON channels
+    WHEN NEW.git_dir IS NOT NULL AND NEW.repo_id IS NULL
+    BEGIN
+        UPDATE channels SET repo_id=lower(hex(randomblob(16))) WHERE channel=NEW.channel;
+    END""",
+    """CREATE TRIGGER channels_repo_id_stable BEFORE UPDATE OF repo_id ON channels
+    WHEN OLD.repo_id IS NOT NULL AND NEW.repo_id IS NOT OLD.repo_id
+    BEGIN
+        SELECT RAISE(ABORT, 'channel repository id cannot change');
+    END""",
+    """CREATE TABLE wake_dispatch (
+    agent TEXT NOT NULL REFERENCES wake_targets(agent) ON DELETE CASCADE,
+    generation INTEGER NOT NULL CHECK (typeof(generation) = 'integer' AND generation > 0),
+    newest_event_id INTEGER REFERENCES events(id),
+    notified_event_id INTEGER REFERENCES events(id),
+    received_event_id INTEGER REFERENCES events(id),
+    state TEXT NOT NULL CHECK (state IN ('idle','queued','dispatching','sent','uncertain',
+        'deferred','needs_permission','failed','expired','revoked')),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempt_count) = 'integer' AND attempt_count >= 0),
+    retry_at REAL CHECK (retry_at IS NULL OR (typeof(retry_at) = 'real' AND retry_at >= 0)),
+    lease_until REAL CHECK (lease_until IS NULL OR (typeof(lease_until) = 'real' AND lease_until >= 0)),
+    sent_at REAL,
+    received_at REAL,
+    PRIMARY KEY (agent, generation),
+    CHECK (notified_event_id IS NULL OR (newest_event_id IS NOT NULL AND notified_event_id <= newest_event_id)),
+    CHECK (received_event_id IS NULL OR (newest_event_id IS NOT NULL AND received_event_id <= newest_event_id)),
+    CHECK (state NOT IN ('queued','deferred') OR retry_at IS NOT NULL),
+    CHECK (state <> 'dispatching' OR lease_until IS NOT NULL)
+)""",
+    "CREATE INDEX wake_dispatch_due ON wake_dispatch(state,retry_at)",
+    "CREATE UNIQUE INDEX wake_dispatch_active_binding ON wake_dispatch(agent) WHERE state NOT IN ('expired','revoked','failed')",
+    """CREATE TRIGGER wake_target_generation_floor BEFORE UPDATE OF generation,generation_floor ON wake_targets
+    WHEN NEW.generation_floor < OLD.generation_floor
+        OR (NEW.generation = 0 AND NEW.generation_floor <> OLD.generation_floor)
+        OR (NEW.generation <> OLD.generation AND NEW.generation > 0
+            AND (OLD.generation <> 0 OR NEW.generation <> OLD.generation_floor + 1))
+        OR (NEW.generation = 0 AND OLD.generation > 0
+            AND (NEW.channel IS NOT NULL OR NEW.repo_id IS NOT NULL OR NEW.expires_at IS NOT NULL))
+    BEGIN
+        SELECT RAISE(ABORT, 'wake generation must advance or be cleared with its binding');
+    END""",
+    """CREATE TRIGGER wake_target_generation_update AFTER UPDATE OF generation ON wake_targets
+    WHEN OLD.generation > 0 AND NEW.generation <> OLD.generation
+    BEGIN
+        UPDATE wake_dispatch SET state='expired', retry_at=NULL, lease_until=NULL
+            WHERE agent=OLD.agent AND generation=OLD.generation AND state NOT IN ('expired','revoked','failed');
+    END""",
+    """CREATE TRIGGER wake_target_rebind AFTER UPDATE OF method,thread_uuid,session_handle ON wake_targets
+    WHEN OLD.generation > 0 AND (NEW.method IS NOT OLD.method
+        OR NEW.thread_uuid IS NOT OLD.thread_uuid OR NEW.session_handle IS NOT OLD.session_handle)
+    BEGIN
+        UPDATE wake_targets SET generation=0, channel=NULL, repo_id=NULL, expires_at=NULL WHERE agent=NEW.agent;
+    END""",
+    """CREATE TABLE wake_dispatch_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    event_id INTEGER NOT NULL REFERENCES events(id),
+    at REAL NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('dispatching','sent','failed','uncertain','needs_permission','deferred','cancelled')),
+    FOREIGN KEY (agent, generation) REFERENCES wake_dispatch(agent, generation) ON DELETE CASCADE
+)""",
+    "CREATE INDEX wake_dispatch_attempts_by_binding ON wake_dispatch_attempts(agent,generation,at)",
+    "CREATE INDEX wake_dispatch_attempts_by_age ON wake_dispatch_attempts(at)",
+    """CREATE TABLE wake_dispatch_pauses (
+    thread_id INTEGER NOT NULL REFERENCES threads(id),
+    agent_low TEXT NOT NULL REFERENCES agents(name),
+    agent_high TEXT NOT NULL REFERENCES agents(name),
+    window_started_at REAL NOT NULL,
+    send_count INTEGER NOT NULL CHECK (typeof(send_count) = 'integer' AND send_count >= 0),
+    last_sender TEXT NOT NULL CHECK (last_sender IN (agent_low,agent_high)),
+    last_state_event_id INTEGER REFERENCES events(id),
+    paused_at REAL,
+    PRIMARY KEY (thread_id, agent_low, agent_high),
+    CHECK (agent_low < agent_high)
+)""",
+)
+
+SCHEMA_V15 = (*SCHEMA_V14, *CHANNEL_V15_COLUMNS, *WAKE_TARGET_V15_COLUMNS, *V15_TABLES)
+
+V16_TABLES = (
+    *WAKE_READ_DRAINS_DDL,
+    """CREATE TABLE wake_reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    through_event_id INTEGER NOT NULL REFERENCES events(id),
+    open_count INTEGER NOT NULL CHECK (typeof(open_count)='integer' AND open_count>0),
+    baseline_at REAL NOT NULL,
+    ended_at REAL CHECK (ended_at IS NULL OR typeof(ended_at)='real'),
+    due_at REAL NOT NULL,
+    sent_at REAL CHECK (sent_at IS NULL OR typeof(sent_at)='real'),
+    transport_retries INTEGER NOT NULL DEFAULT 0 CHECK (typeof(transport_retries)='integer' AND transport_retries BETWEEN 0 AND 2),
+    step INTEGER NOT NULL CHECK (typeof(step)='integer' AND step BETWEEN 0 AND 3),
+    state TEXT NOT NULL CHECK (state IN ('queued','sent','settled','cancelled')),
+    CHECK (state<>'sent' OR sent_at IS NOT NULL),
+    FOREIGN KEY (agent,generation) REFERENCES wake_dispatch(agent,generation) ON DELETE CASCADE
+)""",
+    "CREATE UNIQUE INDEX wake_reminders_binding ON wake_reminders(agent,generation,id)",
+    "CREATE INDEX wake_reminders_active_due ON wake_reminders(due_at) WHERE state IN ('queued','sent')",
+    """CREATE TRIGGER wake_reminders_retire AFTER UPDATE OF state ON wake_dispatch
+    WHEN NEW.state IN ('expired','revoked','failed') AND OLD.state<>NEW.state
+    BEGIN
+        UPDATE wake_reminders SET state='cancelled' WHERE agent=NEW.agent AND generation=NEW.generation
+          AND state IN ('queued','sent');
+    END""",
+    "CREATE INDEX wake_reminder_prune ON wake_reminders(ended_at) WHERE state IN ('settled','cancelled')",
+    "CREATE INDEX wake_pickup_hold ON pickups(request_id,target,closed_at) WHERE closed_reason='picked'",
+    "CREATE INDEX wake_reminders_due ON wake_reminders(due_at) WHERE state='queued'",
+    "CREATE UNIQUE INDEX wake_reminders_active ON wake_reminders(agent,generation) WHERE state IN ('queued','sent')",
+    """CREATE TABLE wake_older_pass (
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    after_event_id INTEGER REFERENCES events(id),
+    through_event_id INTEGER NOT NULL REFERENCES events(id),
+    PRIMARY KEY (agent,generation),
+    CHECK (after_event_id IS NULL OR after_event_id <= through_event_id),
+    FOREIGN KEY (agent,generation) REFERENCES wake_dispatch(agent,generation) ON DELETE CASCADE
+)""",
+    # Charges belong to the agent even after the binding and its attempt history are removed.
+    """CREATE TABLE wake_budget_charges (
+    id INTEGER PRIMARY KEY,
+    agent TEXT NOT NULL REFERENCES agents(name),
+    at REAL NOT NULL,
+    channel_taken INTEGER NOT NULL DEFAULT 0 CHECK (channel_taken IN (0,1)),
+    dispatch_attempt_id INTEGER UNIQUE REFERENCES wake_dispatch_attempts(id) ON DELETE SET NULL,
+    legacy_attempt_id INTEGER UNIQUE REFERENCES wake_attempts(id) ON DELETE SET NULL,
+    CHECK (dispatch_attempt_id IS NULL OR legacy_attempt_id IS NULL)
+)""",
+    """CREATE TRIGGER wake_charge_source BEFORE INSERT ON wake_budget_charges
+    WHEN NOT EXISTS (SELECT 1 FROM wake_dispatch_attempts WHERE id=NEW.dispatch_attempt_id AND agent=NEW.agent)
+     AND NOT EXISTS (SELECT 1 FROM wake_attempts WHERE id=NEW.legacy_attempt_id AND agent=NEW.agent)
+    BEGIN
+        SELECT RAISE(ABORT,'charge requires its attempt');
+    END""",
+    """CREATE TRIGGER wake_charge_keep_source BEFORE UPDATE ON wake_budget_charges
+    WHEN NEW.agent<>OLD.agent
+      OR (NEW.dispatch_attempt_id IS NOT OLD.dispatch_attempt_id AND
+          (NEW.dispatch_attempt_id IS NOT NULL OR EXISTS (SELECT 1 FROM wake_dispatch_attempts WHERE id=OLD.dispatch_attempt_id)))
+      OR (NEW.legacy_attempt_id IS NOT OLD.legacy_attempt_id AND
+          (NEW.legacy_attempt_id IS NOT NULL OR EXISTS (SELECT 1 FROM wake_attempts WHERE id=OLD.legacy_attempt_id)))
+    BEGIN
+        SELECT RAISE(ABORT,'charge attribution is immutable');
+    END""",
+    "CREATE INDEX wake_budget_by_agent ON wake_budget_charges(agent,at)",
+    "CREATE INDEX wake_budget_by_age ON wake_budget_charges(at)",
+    # The composite foreign key fences the grant to the attempt's exact binding.
+    "CREATE UNIQUE INDEX wake_attempt_binding_key ON wake_dispatch_attempts(agent,generation,id)",
+    """CREATE TABLE wake_reminder_sends (
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    reminder_id INTEGER NOT NULL,
+    attempt_id INTEGER PRIMARY KEY,
+    read_at REAL CHECK (read_at IS NULL OR typeof(read_at)='real'),
+    FOREIGN KEY (agent,generation,reminder_id) REFERENCES wake_reminders(agent,generation,id) ON DELETE CASCADE,
+    FOREIGN KEY (agent,generation,attempt_id) REFERENCES wake_dispatch_attempts(agent,generation,id) ON DELETE CASCADE
+)""",
+    "CREATE INDEX wake_reminder_sends_by_notice ON wake_reminder_sends(reminder_id,agent,generation)",
+    """CREATE TABLE wake_grants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    attempt_id INTEGER NOT NULL,
+    granted_at REAL NOT NULL CHECK (typeof(granted_at)='real'),
+    expires_at REAL NOT NULL CHECK (expires_at > granted_at AND expires_at <= granted_at + 20),
+    emitting_at REAL CHECK (emitting_at IS NULL OR (emitting_at >= granted_at AND emitting_at < expires_at)),
+    UNIQUE (agent,generation),
+    FOREIGN KEY (agent,generation,attempt_id) REFERENCES wake_dispatch_attempts(agent,generation,id) ON DELETE CASCADE
+)""",
+    """CREATE TRIGGER wake_grants_retire AFTER UPDATE OF state ON wake_dispatch
+    WHEN NEW.state IN ('expired','revoked','failed') AND OLD.state<>NEW.state
+    BEGIN
+        DELETE FROM wake_grants WHERE agent=NEW.agent AND generation=NEW.generation;
+    END""",
+    "CREATE INDEX wake_grants_expiry ON wake_grants(expires_at)",
+)
+
+SCHEMA_V16 = (*SCHEMA_V15, *V16_TABLES)
+V17_COLUMNS = (
+    "ALTER TABLE wake_dispatch_attempts ADD COLUMN native_item_id TEXT",
+    "ALTER TABLE wake_dispatch_attempts ADD COLUMN coordinator_notice_id INTEGER REFERENCES events(id)",
+)
+SCHEMA_V17 = (*SCHEMA_V16, *V17_COLUMNS)
+# When a host permission prompt was reported and not yet cleared. It outlives the bounded hold.
+V18_COLUMNS = (
+    "ALTER TABLE wake_dispatch ADD COLUMN permission_reported_at REAL "
+    "CHECK (permission_reported_at IS NULL OR (typeof(permission_reported_at) = 'real' AND permission_reported_at >= 0))",
+)
+SCHEMA = (*SCHEMA_V17, *V18_COLUMNS)

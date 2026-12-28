@@ -17,10 +17,15 @@ from .store_schema import (
     ATTACHMENT_TABLES,
     BOARD_CONTROL_TABLE,
     CHANNEL_TABLES,
+    CHANNEL_V15_COLUMNS,
     EVENT_BOARD_TRIGGERS,
     EVENT_TABLE,
     PROVENANCE_COLUMNS,
     V14_TABLES,
+    V15_TABLES,
+    V16_TABLES,
+    V17_COLUMNS,
+    V18_COLUMNS,
     QUESTION_TABLE,
     SCHEMA,
     SCHEMA_VERSION,
@@ -31,6 +36,7 @@ from .store_schema import (
     V8_INDEXES,
     V10_SLOTS,
     WAKE_TARGET_V12,
+    WAKE_TARGET_V15_COLUMNS,
     THREAD_TABLE_V7,
     TASK_TABLE,
     THREAD_INDEXES,
@@ -74,6 +80,10 @@ def _counts(db: sqlite3.Connection, version: int) -> dict[str, int]:
         tables += ("attachments", "attachment_board_usage")
     if version >= 14:
         tables += ("connections", "op_keys")
+    if version >= 15:
+        tables += ("wake_dispatch", "wake_dispatch_attempts", "wake_dispatch_pauses")
+    if version >= 16:
+        tables += ("wake_reminders", "wake_older_pass", "wake_budget_charges", "wake_grants", "wake_reminder_sends", "wake_read_drains")
     return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
 
 
@@ -459,8 +469,100 @@ def _v13_to_v14(db: sqlite3.Connection, now: float) -> None:
     _verify_v14_schema(db)
 
 
+def _verify_v15_schema(db: sqlite3.Connection) -> None:
+    columns = {row[1]: (row[2], row[3], row[4]) for row in db.execute("PRAGMA table_info(wake_targets)")}
+    expected = {"generation": ("INTEGER", 1, "0"), "generation_floor": ("INTEGER", 1, "0"), "channel": ("TEXT", 0, None),
+                "repo_id": ("TEXT", 0, None), "expires_at": ("REAL", 0, None)}
+    if any(columns.get(name) != definition for name, definition in expected.items()):
+        raise MigrationFailed(stage="v15_schema")
+    repo_id = db.execute("SELECT type, [notnull], dflt_value FROM pragma_table_info('channels') WHERE name='repo_id'").fetchone()
+    if repo_id is None or tuple(repo_id) != ("TEXT", 0, None):
+        raise MigrationFailed(stage="v15_schema")
+    for statement in V15_TABLES:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE sql=?", (statement,)).fetchone():
+            raise MigrationFailed(stage="v15_schema")
+    if db.execute("SELECT 1 FROM channels WHERE git_dir IS NOT NULL AND repo_id IS NULL LIMIT 1").fetchone():
+        raise MigrationFailed(stage="v15_repo_id")
+
+
+def _v14_to_v15(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, CHANNEL_V15_COLUMNS + WAKE_TARGET_V15_COLUMNS)
+    with closing(db.execute("SELECT channel FROM channels WHERE git_dir IS NOT NULL AND repo_id IS NULL ORDER BY channel")) as attached:
+        while rows := attached.fetchmany(500):
+            db.executemany("UPDATE channels SET repo_id=? WHERE channel=? AND repo_id IS NULL",
+                           ((secrets.token_hex(16), row[0]) for row in rows))
+    _statements(db, V15_TABLES)
+    _verify_v15_schema(db)
+
+
+def _verify_v16_schema(db: sqlite3.Connection) -> None:
+    for statement in V16_TABLES:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE sql=?", (statement,)).fetchone():
+            raise MigrationFailed(stage="v16_schema")
+
+
+def _v15_to_v16(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, V16_TABLES)
+    _verify_v16_schema(db)
+    # Preserve recent possible emissions in the rolling budget, even across binding changes.
+    cutoff = now - 86400
+    db.execute(
+        """INSERT INTO wake_budget_charges(agent,at,dispatch_attempt_id,legacy_attempt_id)
+           SELECT agent,at,id,NULL FROM wake_dispatch_attempts
+           WHERE at>? AND state IN ('sent','uncertain','needs_permission','dispatching')
+           UNION ALL
+           SELECT agent,at,NULL,id FROM wake_attempts
+           WHERE at>? AND state IN ('sent','timeout','ambiguous','dispatching')""",
+        (cutoff, cutoff),
+    )
+
+
+def _verify_v17_schema(db: sqlite3.Connection) -> None:
+    columns = [tuple(row) for row in db.execute(
+        """SELECT name,type,[notnull],dflt_value,pk FROM pragma_table_info('wake_dispatch_attempts')
+           WHERE name IN ('native_item_id','coordinator_notice_id') ORDER BY name"""
+    )]
+    reference = db.execute(
+        """SELECT 1 FROM pragma_foreign_key_list('wake_dispatch_attempts')
+           WHERE [from]='coordinator_notice_id' AND [table]='events' AND [to]='id'"""
+    ).fetchone()
+    if columns != [("coordinator_notice_id", "INTEGER", 0, None, 0), ("native_item_id", "TEXT", 0, None, 0)] or not reference:
+        raise MigrationFailed(stage="v17_schema")
+
+
+def _v16_to_v17(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, V17_COLUMNS)
+    _verify_v17_schema(db)
+
+
+def _verify_v18_schema(db: sqlite3.Connection) -> None:
+    column = db.execute(
+        """SELECT type,[notnull],dflt_value,pk FROM pragma_table_info('wake_dispatch')
+           WHERE name='permission_reported_at'"""
+    ).fetchone()
+    if column is None or tuple(column) != ("REAL", 0, None, 0):
+        raise MigrationFailed(stage="v18_schema")
+
+
+def _v17_to_v18(db: sqlite3.Connection, now: float) -> None:
+    _statements(db, V18_COLUMNS)
+    _verify_v18_schema(db)
+    # A hook hold open at the upgrade keeps its prompt. Its deadline is the last report plus the hold
+    # length, frozen here at the v18 value of 1800 seconds so this step never changes later.
+    db.execute(
+        """UPDATE wake_dispatch SET permission_reported_at=max(0.0,retry_at-1800.0)
+           WHERE state='needs_permission' AND retry_at IS NOT NULL"""
+    )
+    if db.execute(
+        """SELECT 1 FROM wake_dispatch WHERE state='needs_permission' AND retry_at IS NOT NULL
+           AND permission_reported_at IS NULL LIMIT 1"""
+    ).fetchone():
+        raise MigrationFailed(stage="v18_backfill")
+
+
 _STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11,
-          11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14}
+          11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14, 14: _v14_to_v15, 15: _v15_to_v16, 16: _v16_to_v17,
+          17: _v17_to_v18}
 
 
 def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
@@ -553,11 +655,22 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
             if version == 0:
                 if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
                     raise SchemaOld()
-                _statements(db, SCHEMA)
+                # Verify complete historical definitions before ALTER adds v17 and later columns.
+                historical_end = SCHEMA.index(V17_COLUMNS[0]) if SCHEMA_VERSION >= 17 else len(SCHEMA)
+                _statements(db, SCHEMA[:historical_end])
                 _verify_v8_indexes(db)
                 _verify_slot_schema(db)
                 if SCHEMA_VERSION >= 14:
                     _verify_v14_schema(db)
+                if SCHEMA_VERSION >= 15:
+                    _verify_v15_schema(db)
+                if SCHEMA_VERSION >= 16:
+                    _verify_v16_schema(db)
+                if SCHEMA_VERSION >= 17:
+                    _statements(db, SCHEMA[historical_end:])
+                    _verify_v17_schema(db)
+                if SCHEMA_VERSION >= 18:
+                    _verify_v18_schema(db)
                 if SCHEMA_VERSION >= 11:
                     store_directed_index.verify(db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -568,6 +681,10 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
         _upgrade(db, path.absolute(), now)
     elif version != SCHEMA_VERSION:
         raise SchemaOld()
+    if SCHEMA_VERSION >= 17:
+        _verify_v17_schema(db)
+    if SCHEMA_VERSION >= 18:
+        _verify_v18_schema(db)
     if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
         raise InvalidInput("Store requires a SQLite file with WAL support")
     db.execute("PRAGMA foreign_keys=ON")

@@ -12,7 +12,9 @@ import sys
 from typing import Any, NoReturn, cast
 
 from .install import execute_cli
+from .install_mcp import CHOICES as MCP_APPS
 from .release import TOOLS
+from .store_common import MAX_PAGE_SIZE
 
 
 _HIDDEN = argparse.SUPPRESS
@@ -23,6 +25,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("whoami", "your identity, saved claims and pending actions"),
         ("who", "who is present and what each member holds"),
         ("wait", "wait for what needs you (--timeout up to 60m, --follow)"),
+        ("pending", "read a page of pending work after a wake"),
         ("ack", "clear returned items: pickup for requests, ack for notices"),
         ("read", "read a task thread (T) or one event (e-N)"),
         ("handoff", "task state and who acts next"),
@@ -70,7 +73,7 @@ Claude Code terminal (owner opt-in):
 
 Owner only (agents never run these):
   init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
-  attachments prune
+  attachments prune  wake resume
 
 Files:
   attachment get
@@ -338,10 +341,17 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     method.add_argument("--claude-channel", metavar="UUID")
     _command(wake, "channel-setup", "print the Claude terminal launch and MCP config")
     _command(wake, "channel", "serve the Claude terminal channel over stdio").add_argument("--binding", required=True, metavar="UUID")
+    hook = _command(wake, "permission", _HIDDEN)  # Run only by the printed Claude hooks.
+    hook.add_argument("--binding", required=True, metavar="UUID")
+    hook.add_argument("--clear", action="store_true")
     _command(wake, "approve", "approve a wake binding").add_argument("name")
     _command(wake, "confirm", "confirm this window's wake handshake").add_argument("nonce")
     _command(wake, "disable", "turn off wake").add_argument("name", nargs="?")
     _command(wake, "show", "show wake state").add_argument("name", nargs="?")
+    resume = _command(wake, "resume", "resume wake delivery for a paused pair on one task (owner only)")
+    resume.add_argument("task", metavar="TASK")
+    resume.add_argument("first", metavar="NAME")
+    resume.add_argument("second", metavar="NAME")
     route = _command(wake, "parent-route", "set future parent copies")
     route.add_argument("route", choices=("on", "off"))
     route.add_argument("name", nargs="?")
@@ -354,6 +364,8 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     parser.add_argument("--as", dest="selector", metavar="NAME@HANDLE")
     commands = parser.add_subparsers(required=True, dest="command", metavar="COMMAND", parser_class=_Parser)
+    mcp = _command(commands, "mcp", "serve board tools over stdio")
+    mcp.add_argument("--host", choices=("codex",), help="select the Codex stdio path for an owner-configured launcher")
     _doc_commands(commands)
 
     init = _command(commands, "init", "set up a Git repository and install the agent-board skill")
@@ -364,6 +376,10 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument(
         "--link-skills", action="append", choices=TOOLS, metavar="TOOL",
         help=f"link this tool's skill even if it is not detected ({', '.join(TOOLS)}); repeatable",
+    )
+    init.add_argument(
+        "--mcp", action="append", choices=MCP_APPS, metavar="APP",
+        help=f"add the agent-board MCP server entry to this app's user config ({', '.join(MCP_APPS)}); repeatable",
     )
     binding = init.add_mutually_exclusive_group()
     binding.add_argument("--channel", metavar="CHANNEL", help="attach this checkout to the channel from the owner terminal")
@@ -446,6 +462,11 @@ def parser() -> argparse.ArgumentParser:
     _discussion_commands(commands)
     _attachment_commands(commands)
     _pickup_commands(commands)
+
+    pending = _command(commands, "pending", "read a page of pending work without starting a listener")
+    pending.add_argument("--after", metavar="EVENT", help="continue at the previous page's next_after event")
+    pending.add_argument("--limit", type=int, default=MAX_PAGE_SIZE, metavar="N",
+                         help=f"page size from 1 to {MAX_PAGE_SIZE} (default {MAX_PAGE_SIZE})")
 
     wait = _command(commands, "wait", "wait for actions and acknowledge returned informational entries")
     modes = wait.add_mutually_exclusive_group()

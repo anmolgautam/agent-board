@@ -22,6 +22,11 @@ _ATTACHMENT_MEDIA_TYPES = frozenset({
     "text/csv", "text/markdown", "text/plain", "text/x-diff",
 })
 _BODY_KEYS = ("text", "question", "answer")
+# What a verdict or a lead acceptance records about its pair; shown as one line.
+_PAIR_KEYS = frozenset({
+    "reviewer_kind", "reviewer_tool", "builder", "builder_kind", "builder_tool", "reviewer_set_by",
+    "shared_parent", "basis", "connection_evidence",
+})
 
 
 def _clean(text: str) -> str:
@@ -31,6 +36,19 @@ def _clean(text: str) -> str:
 
 def _value(value: object) -> str:
     return value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+
+
+def _independence(author: object, data: dict[str, object]) -> str:
+    """Format a recorded reviewer and builder pair; kinds and tools are what each agent declared."""
+    def agent(name: object, role: str) -> str:
+        return f"{name} (declared {data[role + '_tool'] or data[role + '_kind']})"
+
+    reviewer = agent(data.get("reviewer") or author, "reviewer")
+    return " | ".join((
+        f"independence: {reviewer} reviewed {agent(data['builder'], 'builder')}", f"basis {data['basis']}",
+        f"reviewer set by {data['reviewer_set_by'] or 'system'}",
+        f"shared parent {'yes' if data['shared_parent'] else 'no'}", f"connection evidence {data['connection_evidence']}",
+    ))
 
 
 def attachment_labels(event: dict[str, object]) -> list[str]:
@@ -76,7 +94,11 @@ def render(event: dict[str, object]) -> str:
         head.append(f"cause {event['cause']}")
     names = ", ".join(str(name) for name in recipients) if isinstance(recipients, list) else ""
     lines = [" | ".join(head), f"at {stamp} | to {names or '-'}"]
-    lines += [f"{key}: {_value(data[key])}" for key in sorted(data) if key not in _BODY_KEYS]
+    paired = data.keys() >= _PAIR_KEYS
+    lines += [f"{key}: {_value(data[key])}" for key in sorted(data)
+              if key not in _BODY_KEYS and not (paired and key in _PAIR_KEYS)]
+    if paired:
+        lines.append(_independence(event.get("author"), data))
     lines.extend(f"attachment: {label}" for label in attachment_labels(event))
     body = [str(data[key]) for key in _BODY_KEYS if key in data]
     if body:

@@ -168,6 +168,13 @@ def _thread(db: sqlite3.Connection, tid: int, events: list[sqlite3.Row], now: fl
         return
     decision_relays = {event["id"]: event["author"] for event in events if event["type"] == _DECISION}
     for event in events:
+        if event["type"] == "verdict" and thread["builder"] is not None:
+            copy_to_parent(db, thread["channel"], event["id"], thread["builder"], policy, now=now, migrated_only=True)
+        if event["type"] == "question.answer":
+            asker = db.execute("SELECT asker FROM questions WHERE thread_id=? AND answer_event_id=?",
+                               (tid, event["id"])).fetchone()
+            if asker is not None:
+                copy_to_parent(db, thread["channel"], event["id"], asker[0], policy, now=now, migrated_only=True)
         if event["type"] == _QUESTION:
             key = json.loads(event["data"])["question_id"]
             if db.execute("SELECT 1 FROM questions WHERE id=? AND thread_id=? AND ask_event_id=?",
@@ -204,7 +211,7 @@ def _thread(db: sqlite3.Connection, tid: int, events: list[sqlite3.Row], now: fl
                 request = row["request_id"]
                 if row["kind"] == "decision" and request in decision_relays and target != decision_relays[request]:
                     db.execute("INSERT INTO inbox(agent,event_id) VALUES (?,?) ON CONFLICT DO NOTHING", (target, request))
-                copy_to_parent(db, thread["channel"], request, target, policy)
+                copy_to_parent(db, thread["channel"], request, target, policy, now=now)
         for event in events:
             reason = _evidence(row, event, target)
             if reason is not None:

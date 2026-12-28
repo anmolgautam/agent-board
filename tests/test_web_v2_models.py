@@ -1,16 +1,57 @@
 """OpenAPI and validation contracts for the public read models."""
 
-import pytest
+import asyncio
+from contextlib import closing
+import json
+from types import SimpleNamespace
 
+import pytest
+from starlette.types import ASGIApp, Message
+
+from agent_board.store import Store
 from agent_board.store_common import MAX_MESSAGE_BYTES, MAX_PAGE_SIZE
+from agent_board.store_threads import AllBoards
 from agent_board.web_api import create_api_app
-from agent_board.web_api.pagination import MAX_CURSOR_BYTES
-from helpers_server import http_board
+from agent_board.web_api.context import owner_context
+from agent_board.web_api.pagination import MAX_CURSOR_BYTES, CursorCodec
 
 
 @pytest.fixture(scope="module")
 def schema():
     return create_api_app().openapi()
+
+
+@pytest.fixture
+def validation_app(tmp_path):
+    app = create_api_app()
+    with closing(Store(tmp_path / "validation.sqlite")) as store:
+        async def read(projection):
+            return projection(store._db)
+
+        async def owner():
+            return SimpleNamespace(scope=AllBoards(), cursors=CursorCodec(b"test", "test"), now=0, read=read)
+
+        # Supply an authorized context so worker deadlines cannot preempt model validation.
+        app.dependency_overrides[owner_context] = owner
+        yield app
+
+
+def _get(app: ASGIApp, target: str) -> tuple[int, dict]:
+    path, _, query = target.partition("?")
+    scope = {
+        "type": "http", "method": "GET", "scheme": "http", "path": f"/api/v1/{path}",
+        "headers": [], "query_string": query.encode("ascii"),
+    }
+    messages: list[Message] = []
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b""}
+
+    async def send(message: Message) -> None:
+        messages.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    return messages[0]["status"], json.loads(messages[1]["body"])
 
 
 def _query_parameters(schema, path):
@@ -80,28 +121,26 @@ def test_event_pages_discriminate_the_closed_public_event_types(schema):
     }
 
 
-def test_read_models_reject_unknown_fields_and_keep_error_codes(http_board):
-    task = http_board.create()["task_id"]
-    headers = http_board.owner_headers()
-    for path in ("boards", "overview", "tasks", f"tasks/{task}", f"tasks/{task}/events", "activity", "pending", "presence"):
-        response = http_board.call("GET", f"/api/v1/{path}?unexpected=marker", headers=headers)
-        assert response.status == 400, path
-        assert response.data == {"error": {"code": "invalid_input", "message": "Invalid request."}}, path
+def test_read_models_reject_unknown_fields_and_keep_error_codes(validation_app):
+    for path in ("boards", "overview", "tasks", "tasks/T1", "tasks/T1/events", "activity", "pending", "presence"):
+        status, data = _get(validation_app, f"{path}?unexpected=marker")
+        assert status == 400, path
+        assert data == {"error": {"code": "invalid_input", "message": "Invalid request."}}, path
 
-    for path in ("boards", "tasks", f"tasks/{task}/events", "activity", "pending", "presence"):
-        response = http_board.call("GET", f"/api/v1/{path}?before=" + "a" * (MAX_CURSOR_BYTES + 1), headers=headers)
-        assert response.status == 400, path
-        assert response.data["error"]["code"] == "invalid_cursor", path
+    for path in ("boards", "tasks", "tasks/T1/events", "activity", "pending", "presence"):
+        status, data = _get(validation_app, f"{path}?before=" + "a" * (MAX_CURSOR_BYTES + 1))
+        assert status == 400, path
+        assert data["error"]["code"] == "invalid_cursor", path
 
 
 @pytest.mark.parametrize("query", [
     "overview?before=marker",
     "tasks?unexpected=marker&before=" + "a" * (MAX_CURSOR_BYTES + 1),
 ])
-def test_unknown_query_fields_take_precedence_over_cursor_errors(http_board, query):
-    response = http_board.call("GET", f"/api/v1/{query}", headers=http_board.owner_headers())
-    assert response.status == 400
-    assert response.data == {"error": {"code": "invalid_input", "message": "Invalid request."}}
+def test_unknown_query_fields_take_precedence_over_cursor_errors(validation_app, query):
+    status, data = _get(validation_app, query)
+    assert status == 400
+    assert data == {"error": {"code": "invalid_input", "message": "Invalid request."}}
 
 
 @pytest.mark.parametrize("path", ["tasks/{task_id}", "tasks/{task_id}/events"])
@@ -112,10 +151,9 @@ def test_task_paths_declare_the_store_id_bound(schema, path):
     assert param["schema"]["maxLength"] == len("T9223372036854775807")
 
 
-def test_task_path_bounds_preserve_public_errors(http_board):
-    headers = http_board.owner_headers()
+def test_task_path_bounds_preserve_public_errors(validation_app):
     for suffix in ("", "/events"):
-        largest = http_board.call("GET", "/api/v1/tasks/T9223372036854775807" + suffix, headers=headers)
-        overlong = http_board.call("GET", "/api/v1/tasks/T92233720368547758070" + suffix, headers=headers)
-        assert (largest.status, largest.data["error"]["code"]) == (404, "not_found")
-        assert (overlong.status, overlong.data["error"]["code"]) == (400, "invalid_input")
+        status, data = _get(validation_app, "tasks/T9223372036854775807" + suffix)
+        assert (status, data["error"]["code"]) == (404, "not_found")
+        status, data = _get(validation_app, "tasks/T92233720368547758070" + suffix)
+        assert (status, data["error"]["code"]) == (400, "invalid_input")

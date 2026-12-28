@@ -62,7 +62,8 @@ report the results and remaining work. Apply the same independent review to each
   shows the holder. Then ask a different eligible builder on your team to run
   `board takeover T --new-worktree --cause e-N` (see the [builder card](builder.md#stale-claims)),
   or ask the lead to move or cancel the task. The original builder reclaims with
-  `board task reclaim T` in the same checkout instead.
+  `board task reclaim T` in the same checkout instead, except in a woken Claude terminal: there
+  it asks the lead for a restart, because a reclaim ends that terminal's wake.
 - Listing unrouted tasks (`board tasks --unrouted --channel CHANNEL`) and routing one to a
   team (`board task assign T --team TEAM --cause e-N`) are the lead's actions. Ask the lead on the thread.
 - Moving a task to another team is the channel lead's call (`task move` refuses a team
