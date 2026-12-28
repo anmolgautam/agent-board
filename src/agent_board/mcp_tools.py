@@ -546,7 +546,7 @@ def _dispatch(
     if tool == "board_wake_show":
         reply = ctx.client.request(session, "GET", "/wake", {})
         data = _only(reply, "agent wake method handshake parent_route unavailable_reason control_channel approval_lead "
-                            "binding_state delivery_state sent_at received_at expires_at pauses")
+                            "binding_state delivery_state wake_limit next_wake_at sent_at received_at expires_at pauses")
         if b.kind == "codex":
             data["host_mode"] = "reported" if codex_call is not None and codex_call.mode_reported else "not_attested"
         return data, b, None

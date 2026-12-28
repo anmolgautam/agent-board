@@ -9,6 +9,7 @@ from . import store_wake_dispatch, store_wake, store_wake_controls as controls
 from . import store_wake_recovery as recovery
 from . import store_wake_permission as permission
 from . import store_wake_budget as budget
+from . import store_wake_limit as limits
 from .api import _Fields
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store import Store
@@ -22,6 +23,7 @@ from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_
 _LOG = logging.getLogger(__name__)
 Reply = tuple[dict[str, object], HandshakeReservation | None]
 _PROMPT_OPEN = " (permission prompt open)"
+LIMIT_LABELS = {"day": "daily wake limit reached", "hour": "hourly wake limit reached"}
 _HELD_LABELS = {label: label + _PROMPT_OPEN for label in ("stalled", "needs owner")}
 
 
@@ -56,7 +58,7 @@ def _delivery_label(
 def _delivery_view(db: sqlite3.Connection, target: str, now: float) -> dict[str, object] | None:
     """Read one agent's binding and delivery fields for ``wake show``; None when it was never bound.
 
-    Recovery statuses, the budget hold and the reported prompt describe a live binding only, so they
+    Recovery statuses, a wake limit and the reported prompt describe a live binding only, so they
     are read only while the dispatcher's own check says the generation is current.
     """
     status = db.execute(
@@ -67,21 +69,21 @@ def _delivery_view(db: sqlite3.Connection, target: str, now: float) -> dict[str,
     ).fetchone()
     if status is None:
         return None
-    current = bool(status["generation"]) and store_wake_dispatch.binding(
-        db, store_wake_dispatch.BindingKey(target, status["generation"]), now) is not None
+    bound = store_wake_dispatch.binding(db, store_wake_dispatch.BindingKey(target, status["generation"]), now) if status["generation"] else None
+    held = limits.hold(db, bound, now) if bound is not None else None
     recovery_status = None
-    if current:
+    if held is not None:
+        recovery_status = LIMIT_LABELS[held.limit]
+    elif bound is not None:
         recovery_status = recovery.status(db, target, status["generation"], status["channel"], status["method"],
                                           status["newest_event_id"] or 0, now)
-        if (recovery_status is None and status["delivery"] in ("queued", "deferred", "sent", "uncertain")
-                and budget.available_at(db, target, now) > now):
-            recovery_status = "budget held"
     label = _delivery_label(status["delivery"], recovery_status, now, sent_at=status["sent_at"],
                             received_at=status["received_at"],
-                            reported_at=status["permission_reported_at"] if current else None)
+                            reported_at=status["permission_reported_at"] if bound is not None else None)
     return {"binding_state": binding_status(status["state"], status["generation"], status["expires_at"], now),
             "delivery_state": label, "sent_at": status["sent_at"], "received_at": status["received_at"],
-            "expires_at": status["expires_at"]}
+            "expires_at": status["expires_at"],
+            **({"wake_limit": held.limit, "next_wake_at": held.opens_at} if held is not None else {})}
 
 
 def _target(values: dict[str, object], actor: str) -> str:

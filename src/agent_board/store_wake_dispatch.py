@@ -169,8 +169,13 @@ def _pending(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
 
 def due_marks(db: sqlite3.Connection, key: BindingKey, now: float) -> tuple[int, int] | None:
     """Report the received and newest marks for a due binding."""
+    return queued_marks(db, key, now)
+
+
+def queued_marks(db: sqlite3.Connection, key: BindingKey, until: float) -> tuple[int, int] | None:
+    """Report the received and newest marks of queued work that is due by then."""
     row = _pending(db, key)
-    if row is None or row["state"] != "queued" or row["retry_at"] > now or row["newest_event_id"] is None:
+    if row is None or row["state"] != "queued" or row["retry_at"] > until or row["newest_event_id"] is None:
         return None
     return _range_start(db, key, row), int(row["newest_event_id"])
 

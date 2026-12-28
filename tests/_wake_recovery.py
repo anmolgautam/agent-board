@@ -38,7 +38,7 @@ class RecoveryPolicy:
     minute_budget: int = 2
     minute_window: int = 60
     hourly_budget: int = 10
-    daily_budget: int = 50
+    daily_budget: int = 200
     read_quiet: int = 60
     max_read_delay: int = 300
     pickup_hold: int = 1800
@@ -61,7 +61,7 @@ class RecoveryTiming:
         policy = WAKE_RECOVERY_POLICY
         if window == "hour":
             return policy.minute_window + self.tick
-        return policy.hour_window // policy.hourly_budget + 2 * policy.minute_window
+        return policy.hour_window // policy.hourly_budget + policy.minute_window
 
 
 WAKE_RECOVERY_POLICY = RecoveryPolicy()
@@ -292,8 +292,8 @@ class RecoveryBoard:
         return state.replace(" ", "_") if isinstance(state, str) else None
 
     def budget_held(self) -> bool:
-        """Check that the wake status reports a budget hold."""
-        return self.delivery_state() == "budget_held"
+        """Check that the wake status names the limit that holds the wake."""
+        return self.delivery_state() in ("daily_wake_limit_reached", "hourly_wake_limit_reached")
 
     def needs_owner(self) -> bool:
         """Check that the wake status requires an owner to intervene."""
