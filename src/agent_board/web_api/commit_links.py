@@ -1,13 +1,11 @@
 """The page's question which commit ids have a web address."""
 
-from contextlib import suppress
 import sqlite3
 from typing import Annotated
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..errors import Busy
 from ..store_repo import bound_git_dir
 from .context import OwnerContext
 from .pagination import BoardFilter
@@ -34,7 +32,7 @@ class CommitLink(BaseModel):
 
 
 class CommitLinkList(BaseModel):
-    """One answer for each commit in the question, in the same order."""
+    """The answers in the order of the question. A commit that could not be checked now is left out."""
 
     items: list[CommitLink]
 
@@ -44,7 +42,7 @@ router = APIRouter()
 
 @router.get("/commit-links", operation_id="listCommitLinks")
 async def list_commit_links(context: OwnerContext, query: Annotated[CommitLinkQuery, Query()]) -> CommitLinkList:
-    """Look up many commits at once. A missing repository, a slow Git and a missing commit all read as null."""
+    """Look up many commits at once. Without a repository every commit reads as null."""
 
     def repository(db: sqlite3.Connection) -> str | None:
         require_board(db, context.scope, query.board)
@@ -52,8 +50,6 @@ async def list_commit_links(context: OwnerContext, query: Annotated[CommitLinkQu
 
     git_dir = await context.read(repository)
     commits = query.commits.split(",")
-    found: dict[str, str] = {}
-    with suppress(Busy):
-        found = await context.compute(lambda: context.commit_links.find(git_dir, commits))
+    found = await context.compute(lambda: context.commit_links.find(git_dir, commits))
     context.validate()
-    return CommitLinkList(items=[CommitLink(commit=commit, url=found.get(commit)) for commit in commits])
+    return CommitLinkList(items=[CommitLink(commit=commit, url=found[commit]) for commit in commits if commit in found])

@@ -52,7 +52,10 @@ def _branch_files(directory: str) -> Iterator[os.DirEntry[str]]:
 
 
 def _remote_state(git_dir: str) -> bytes | None:
-    """Fingerprint the settings and the branches of `origin` from file data, without starting Git."""
+    """Fingerprint the settings and the branches of `origin` from file data, without starting Git.
+
+    None means that there is no repository. What cannot be read, or is too much to read, raises.
+    """
     state = sha256()
 
     def add(name: str, found: os.stat_result) -> None:
@@ -60,16 +63,17 @@ def _remote_state(git_dir: str) -> bytes | None:
 
     try:
         add("config", os.stat(os.path.join(git_dir, "config")))
-        for name in ("packed-refs", "reftable/tables.list"):
-            with suppress(FileNotFoundError, NotADirectoryError):
-                add(name, os.stat(os.path.join(git_dir, name)))
-        with suppress(FileNotFoundError):
-            for count, entry in enumerate(_branch_files(os.path.join(git_dir, "refs", "remotes", "origin"))):
-                if count >= _MAX_BRANCH_FILES:
-                    return None
-                add(entry.path, entry.stat(follow_symlinks=False))
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    for name in ("packed-refs", "reftable/tables.list"):
+        with suppress(FileNotFoundError, NotADirectoryError):
+            add(name, os.stat(os.path.join(git_dir, name)))
+    branches = os.path.join(git_dir, "refs", "remotes", "origin")
+    if os.path.isdir(branches):
+        for count, entry in enumerate(_branch_files(branches)):
+            if count >= _MAX_BRANCH_FILES:
+                raise NotGitRoot()
+            add(entry.path, entry.stat(follow_symlinks=False))
     return state.digest()
 
 
@@ -117,20 +121,28 @@ class CommitLinks:
             self._repositories.popitem(last=False)
         return kept
 
-    def find(self, git_dir: str | None, commits: Sequence[str]) -> dict[str, str]:
-        """Return the web address of each commit known to be on GitHub. Every doubt leaves the commit out."""
-        state = None if git_dir is None else _remote_state(git_dir)
-        if git_dir is None or state is None:
+    def find(self, git_dir: str | None, commits: Sequence[str]) -> dict[str, str | None]:
+        """Return the web address of each commit on GitHub and None for every other one.
+
+        A commit that could not be checked now is left out: that is no answer, and an earlier one still stands.
+        """
+        try:
+            state = None if git_dir is None else _remote_state(git_dir)
+        except (OSError, NotGitRoot):
             return {}
+        if git_dir is None or state is None:
+            return dict.fromkeys(commits)
         with self._lock:
             kept = self._kept(git_dir, state)
             base, asked = kept.base, kept.asked
+            if asked and base is None:
+                return dict.fromkeys(commits)
             answers = {commit: kept.known[commit] for commit in commits if commit in kept.known}
             for commit in answers:
                 kept.known.move_to_end(commit)
             resting = kept.rests_until > self._clock()
         missing = [commit for commit in dict.fromkeys(commits) if commit not in answers]
-        if missing and not resting and (base is not None or not asked):
+        if missing and not resting:
             deadline = monotonic() + _LOOKUP_SECONDS
             try:
                 if not asked:
@@ -143,13 +155,14 @@ class CommitLinks:
                 new = {commit: commit in pushed for commit in missing}
                 answers |= new
                 self._keep(git_dir, kept, base, new)
-        if base is None:
-            return {}
-        return {commit: f"{base}/commit/{commit}" for commit in commits if answers.get(commit)}
+        return {commit: f"{base}/commit/{commit}" if answers[commit] else None for commit in commits if commit in answers}
 
     def _keep(self, git_dir: str, kept: _Kept, base: str | None, answers: dict[str, bool]) -> None:
         # A push or a fetch during the lookup makes its answers doubtful for either state.
-        if _remote_state(git_dir) != kept.state:
+        try:
+            if _remote_state(git_dir) != kept.state:
+                return
+        except (OSError, NotGitRoot):
             return
         with self._lock:
             kept.base, kept.asked = base, True
@@ -159,6 +172,10 @@ class CommitLinks:
 
 
 def _read_base(git_dir: str, deadline: float) -> str | None:
-    """Rebuild the web address from its checked parts, so that nothing else in the setting goes further."""
-    repository = github_repository(commit_git(git_dir, deadline, "remote", "get-url", "origin"))
+    """Rebuild the web address from its checked parts, so that nothing else in the setting goes further.
+
+    With `--get-url` Git contacts nobody. Without an `origin` it prints that name, so a missing one is an answer
+    and only a Git that does not work is a failure.
+    """
+    repository = github_repository(commit_git(git_dir, deadline, "ls-remote", "--get-url", "origin"))
     return None if repository is None else "https://github.com/{}/{}".format(*repository)

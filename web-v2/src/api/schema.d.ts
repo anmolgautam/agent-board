@@ -73,7 +73,7 @@ export interface paths {
         };
         /**
          * List Commit Links
-         * @description Look up many commits at once. A missing repository, a slow Git and a missing commit all read as null.
+         * @description Look up many commits at once. Without a repository every commit reads as null.
          */
         get: operations["listCommitLinks"];
         put?: never;
@@ -583,7 +583,7 @@ export interface components {
         };
         /**
          * CommitLinkList
-         * @description One answer for each commit in the question, in the same order.
+         * @description The answers in the order of the question. A commit that could not be checked now is left out.
          */
         CommitLinkList: {
             /** Items */
