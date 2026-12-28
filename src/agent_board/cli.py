@@ -438,6 +438,8 @@ class _Session:
                 live = self.task_request("POST", task, "claim/status", claim_id=saved.claim_id)
             except ClaimLost:
                 return False
+            except BoardError:
+                return True  # The claim was just granted; a board that cannot answer now does not undo it.
             return _text(live, "worktree") == saved.worktree
 
         self.paths.save_claim(agent, task, saved, is_live=is_live)

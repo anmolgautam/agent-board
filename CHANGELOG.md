@@ -12,7 +12,7 @@
 - **Review record: connection evidence.** A review now records `none_shared` only when a builder of the task has a stored connection to compare and it differs from the review's; otherwise it records `unknown`. Refusals are unchanged.
 - **Help and refusals.** `board --help` lists only commands that exist, including `listen`, `pickup`, `lead take`, `task merged` and `decision ask`. A refused command line now says what is wrong and shows that command's usage.
 - **Guide.** New steps for a sandboxed Codex, a table of how each tool stays reachable, and builder prompts that name the team.
-- **Closing and claiming.** `board task merged` prints how to remove the task's worktree. A claim in a channel without a working branch says that the owner runs `board init`.
+- **Closing and claiming.** `board task merged` prints how to remove the task's worktree. A claim in a channel without a working branch says that the owner runs `board init`. A recorded close, claim or recovery is reported as a success even when a follow-up check fails.
 - **Expired wake on the owner page.** The Agents page shows “Wake expired” with the step to renew it, instead of “Wake verified”.
 - **Upgrade note.** An open task whose reviewer was started by one of its builders is refused at the next claim, takeover, reclaim or verdict until the lead names a different reviewer. A reviewer cannot be cleared, only replaced.
 - **Sign-off and shared connections.** If owner sign-off is refused because a reviewer is available, and that reviewer's verdict is refused for a shared connection, the reviewer uses the CLI or another chat, or the lead names a different reviewer.

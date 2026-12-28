@@ -4,11 +4,12 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
+import sys
 from typing import TYPE_CHECKING
 
 from .cli_claim import warn_wake_ended
 from .client import Client, InvalidResponse, Unreachable
-from .errors import BoardError, ClaimChanged
+from .errors import BoardError, ClaimChanged, ClaimLost
 from .paths import LocalFiles
 from .store_identity import Session, window
 
@@ -61,10 +62,14 @@ def merge(session: _Session, args: argparse.Namespace, output: _Output) -> None:
             fields = ({"merge_sha": args.merge_sha} if args.action == "merged"
                       else {"merged": args.merged, "cause": args.cause})
             event = session.task_request("POST", args.task, args.action, **fields)
-            handoff = session.task_request("GET", args.task, "handoff")
-            hint = cleanup_hint(handoff)
+            # The task is closed. A failed lookup must not report failure and invite a second close.
+            try:
+                hint = cleanup_hint(session.task_request("GET", args.task, "handoff"))
+                note = hint
+            except Exception:  # Nothing after a recorded write may fail the command.
+                hint, note = None, f"Could not look up the task worktree. See board handoff {args.task}."
             output.show(event if not hint else {**event, "cleanup": hint},
-                        _event(event) + ("\n" + hint if hint else ""))
+                        _event(event) + ("\n" + note if note else ""))
 
 
 def merge_error_hint(error: BoardError, args: argparse.Namespace | None) -> str | None:
@@ -128,9 +133,6 @@ def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> Non
                 or type(claim["lease_until"]) not in (float, int)):
             raise InvalidResponse()
         paths.save_session(replacement)
-        active = _Session(Client(paths.socket, replacement), paths)
-        active.save(claim)
-        active.check_claim(args.task)
     except BoardError as error:
         error.details["reclaim_lost"] = True
         raise
@@ -138,7 +140,24 @@ def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> Non
         raise LocalFiles(reclaim_lost=True) from error
     prefix = f"board --as {selector}"
     public = {"name": actor, "handle": replacement.handle, "prefix": prefix}
+    active = _Session(Client(paths.socket, replacement), paths)
+    # The claim and the new window are recorded. Only a lost claim may still fail the command.
+    unchecked = None
+    try:
+        active.save(claim)
+        active.check_claim(args.task)
+    except ClaimLost as error:
+        error.details["reclaim_lost"] = True
+        raise
+    except BoardError as error:
+        unchecked = error.code
+    except OSError:
+        unchecked = LocalFiles.code
     output.show({"claim": claim, "session": public}, f"{_claim_line(claim)}\n{prefix}")
+    if unchecked:
+        output.show({"warning": "claim_unchecked", "code": unchecked},
+                    f"Warning: {unchecked}: The claim is yours, but it could not be checked. "
+                    f"Run {prefix} task claim {args.task} from the worktree.", stream=sys.stderr)
     warn_wake_ended(output, active.client, prefix)
 
 

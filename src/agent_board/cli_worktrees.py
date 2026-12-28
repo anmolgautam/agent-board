@@ -233,7 +233,12 @@ def _generated(
         if base is not None and head(path) != base:
             raise ClaimChanged()
         claim = _request(args, session, path, from_claim=from_claim, base=base)
-        status = _status(session, {"claim_id": claim.get("id")}, args.task, actor, path)
+        try:
+            status = _status(session, {"claim_id": claim.get("id")}, args.task, actor, path)
+        except ClaimChanged:
+            raise
+        except BoardError:
+            return claim  # Granted and checked out; a failed check must not report failure.
         return status if args.command == "takeover" else claim
     except BoardError as error:
         # A taken path is always named; otherwise there is something to inspect only if it was made.

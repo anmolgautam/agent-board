@@ -6,7 +6,8 @@ import subprocess
 import pytest
 
 from agent_board import cli_tasks, cli_worktrees
-from agent_board.errors import AlreadyClaimed, BranchRequired, ClaimChanged, WorktreeInUse
+from agent_board.client import InvalidResponse, Unreachable
+from agent_board.errors import AlreadyClaimed, BranchRequired, Busy, ClaimChanged, NotAllowed, WorktreeInUse
 
 
 def _git(root, *args):
@@ -193,6 +194,19 @@ def test_generated_takeover_binds_head_and_claim(repository):
         "base": base, "from_claim": "c-1", "generated": True,
         "cause": "e-1", "worktree": str(_target(repository)),
     }
+
+
+@pytest.mark.parametrize("failure", [Unreachable(), Busy(), NotAllowed(), InvalidResponse()], ids=lambda error: error.code)
+def test_a_granted_claim_is_returned_when_its_check_fails(repository, failure):
+    class Disconnected(_Session):
+        def request(self, method, route, **fields):
+            if route.endswith("/claim/check"):
+                raise failure
+            return super().request(method, route, **fields)
+
+    claim = cli_worktrees.acquire(_args(), Disconnected(_handoff(repository)))
+
+    assert (claim["id"], claim["worktree"]) == ("c-2", str(_target(repository)))
 
 
 def test_failed_server_mutation_leaves_created_checkout_for_cleanup(repository):
