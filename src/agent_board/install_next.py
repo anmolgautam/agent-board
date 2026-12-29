@@ -10,9 +10,10 @@ from typing import cast
 
 from .cli_lifecycle import owner_terminal
 from .errors import BoardError, InvalidInput, NotGitRoot
-from .install import InstallChange, UnsafeInstallPath
-from .install_look import GATE_FILES, App, Attached, Places, attach_request, look_at_attached, runs, short, uncommitted_gate
+from .install import InstallChange, UnsafeInstallPath, project_root
+from .install_look import GATE_FILES, App, Attached, Places, attach_request, harmless, look_at_attached, runs, short, uncommitted_gate
 from .paths import Paths
+from .release import all_skill_locations
 
 _MAX_NAME = 40
 
@@ -118,16 +119,29 @@ def _plain_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower())[:_MAX_NAME].strip("-") or "project"
 
 
+def _in_the_way() -> Path | None:
+    """Find the link or file that stands where a folder of the project or of an app has to be."""
+    home, root = Path.home(), project_root()
+    for base, path in [(root, root / name) for name in GATE_FILES] + [(home, path) for path in all_skill_locations()]:
+        for place in reversed(path.parents):
+            if place.is_relative_to(base) and place != base and os.path.lexists(place) and (place.is_symlink() or not place.is_dir()):
+                return place
+    return None
+
+
 def after_error(error: BoardError | None, args: Namespace) -> str:
     """Name the next step after an error ended the command, for the line below the error."""
     match error:
         case NotGitRoot():
             return "go to the folder of your project, which must be a Git checkout, and run board init there"
         case UnsafeInstallPath():
-            return "replace the linked folder with a real one, then run board init"
+            place = _in_the_way()
+            return f"put a real folder in the place of {harmless(short(place)) if place else 'the linked one'}, then run board init"
+        case None:
+            return "make sure that you can write in this project and in your home folder, then run board init"
         case InvalidInput() if getattr(args, "channel", None) is None:
             channel = _plain_name(Path.cwd().name)
             return init_command(args, channel=channel, branch=args.branch or f"{channel}-work")
-    if error is not None and error.code == "owner_terminal_only":
+    if error.code == "owner_terminal_only":
         return f"run this in your own terminal: {init_command(args)}"
     return "board status"

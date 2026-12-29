@@ -210,6 +210,11 @@ def runs(paths: Paths) -> bool:
         return True
 
 
+def harmless(text: str) -> str:
+    """Replace what could steer the terminal. A folder may have any name."""
+    return "".join(character if character.isprintable() or character == "\n" else "?" for character in text)
+
+
 def short(path: Path | str, home: Path | None = None) -> str:
     """Write a path the way the owner reads it, with ``~`` for home."""
     try:

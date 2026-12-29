@@ -1,6 +1,7 @@
 """The last line of `board init`. A next step that is a command is pasted into a shell here and has to work."""
 
 import json
+import os
 
 import pytest
 
@@ -78,6 +79,20 @@ def test_one_lead_is_enough_and_an_old_open_seat_stays_visible(computer):
         "Already attached ~/projects/shop to channel shop on branch shop-work.\nLead: claude-lead.\n"
         "Already attached ~/projects/shop to channel a-old on branch a-old-work.\nLead seat open.\n\nNext: board open\n"
     )
+
+
+def test_a_gate_file_that_was_changed_afterwards_comes_first(computer):
+    computer.app("claude", tools="on")
+    computer.commit_gate()
+    with computer.board() as store:
+        computer.paste(f"Next: {ATTACH}")
+        lead(store, "claude-lead", "shop")
+        with (computer.project / GATE[0]).open("a") as gate:
+            gate.write("# mine\n")
+        text = computer.run()[1]
+        assert "Everything is set up." not in text and next_step(text).startswith(f"git add -f {GATE[0]} && ")
+        computer.paste(text)
+        assert computer.run()[1].startswith("Everything is set up.\n")
 
 
 def test_a_long_list_never_hides_the_lead(computer):
@@ -253,13 +268,36 @@ def test_attaching_from_an_agent(computer):
     assert code == 3 and text.startswith("owner_terminal_only") and next_step(text) == f"run this in your own terminal: {ATTACH}"
 
 
+@pytest.mark.parametrize("place, name", [
+    ("projects/shop/.board", "~/projects/shop/.board"), (".codex/skills", "~/.codex/skills"), (".claude", "~/.claude"), (".cursor", "~/.cursor"),
+])
+def test_a_folder_that_cannot_be_used_is_named(computer, place, name):
+    path = computer.home / place
+    path.parent.mkdir(exist_ok=True)
+    if place == ".cursor":
+        path.write_text("a file")
+        (computer.base / "Applications/Cursor.app").mkdir()
+    else:
+        path.symlink_to(computer.base)
+    code, text = computer.run()
+    assert code == 3 and text.startswith("unsafe_install_path")
+    assert next_step(text) == f"put a real folder in the place of {name}, then run board init"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
+def test_a_project_that_cannot_be_written_has_a_next_step(computer):
+    computer.project.chmod(0o500)
+    try:
+        code, text = computer.run()
+    finally:
+        computer.project.chmod(0o700)
+    assert code == 3 and next_step(text) == "make sure that you can write in this project and in your home folder, then run board init"
+
+
 def test_errors_also_end_with_a_next_step(computer):
     code, text = computer.run(project=computer.base)
     assert code == 3 and text.startswith("not_git_root") and "Git checkout" in next_step(text)
     code, text = computer.run("--branch", "shop-work")
     assert code == 3 and text.startswith("invalid_input") and next_step(text) == "board init --channel shop --branch shop-work"
-    (computer.project / ".board").symlink_to(computer.base)
-    code, text = computer.run()
-    assert code == 3 and text.startswith("unsafe_install_path") and next_step(text).startswith("replace the linked folder")
     code, text = computer.run("--json", project=computer.base)
     assert code == 3 and json.loads(text)["error"] == "not_git_root"

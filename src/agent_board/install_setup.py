@@ -17,7 +17,7 @@ from . import cli_lifecycle, cli_owner, install_attach, install_look, install_mc
 from .codex_check import reason_for
 from .errors import BoardError
 from .install import InitResult, InstallChange, init_repository, install_skills, project_root
-from .install_look import App, Attached, Places, short
+from .install_look import App, Attached, Places, harmless, short
 from .next_steps import CODEX_OFF
 from .paths import Paths
 from .wake_codex import probe_codex_version
@@ -42,11 +42,6 @@ class Output(Protocol):
         """Print one result."""
 
 
-def _harmless(text: str) -> str:
-    """Replace what could steer the terminal. A folder may have any name."""
-    return "".join(character if character.isprintable() or character == "\n" else "?" for character in text)
-
-
 class Writer:
     """Say each line once. In the owner's terminal it appears at once, otherwise as one text at the end."""
 
@@ -65,7 +60,7 @@ class Writer:
 
     def say(self, *lines: str) -> None:
         """Say lines that belong to the part above."""
-        for line in map(_harmless, lines):
+        for line in map(harmless, lines):
             self.lines.append(line)
             if self.live:
                 self._output.show({}, line)
@@ -73,7 +68,7 @@ class Writer:
     def ask(self, question: str) -> bool:
         """Ask the person at the terminal. Only a typed yes counts; Ctrl-C ends the whole setup."""
         with suppress(cli_owner.OwnerTerminalOnly):
-            typed = cli_owner.typed_line(f"{_harmless(question)} ")
+            typed = cli_owner.typed_line(f"{harmless(question)} ")
             return typed is not None and typed.strip().lower() in {"y", "yes"}
         return False
 
@@ -493,7 +488,7 @@ def execute(args: Namespace, paths: Paths, output: Output) -> int:
         code, step = setup.run()
     except KeyboardInterrupt:
         code, step = setup.stop()
-    step = _harmless(step)
+    step = harmless(step)
     setup.out.part(f"Next: {step}")
     if not setup.out.live:
         output.show(_payload(setup, step), setup.out.text)

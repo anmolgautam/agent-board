@@ -543,7 +543,7 @@ def test_symlinked_skills_parent_refuses_before_writing_links(git_root, installa
     assert cli.main() == 3
     captured = capsys.readouterr()
     assert "unsafe_install_path" in captured.err and str(home.parent) not in captured.err
-    step = "Next: replace the linked folder with a real one, then run board init\n"
+    step = "Next: put a real folder in the place of ~/.codex/skills, then run board init\n"
     assert captured.out == (step if arguments[0] == "init" else "")
     assert list(git_root.iterdir()) == [git_root / ".git"]
     assert list(shared.iterdir()) == list((home / ".claude/skills").iterdir()) == []

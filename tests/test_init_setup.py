@@ -141,6 +141,21 @@ def test_an_error_in_one_app_does_not_stop_the_next(computer):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
+def test_a_folder_that_cannot_be_created_ends_only_that_app(computer):
+    computer.app("opencode")
+    computer.skill("opencode")
+    (computer.base / "Applications/Cursor.app").mkdir()
+    computer.home.chmod(0o500)
+    try:
+        code, text = computer.run(answers="y")
+    finally:
+        computer.home.chmod(0o700)
+    assert code == 0 and "Could not set up Grok Build (Permission denied).\n" in text and "OpenCode" in text
+    assert not (computer.home / ".cursor").exists()
+    next_step(text)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
 def test_a_copy_that_cannot_be_written_leaves_the_settings_alone(computer):
     computer.app("codex")
     folder, settings = computer.home / ".codex", computer.home / ".codex/config.toml"
