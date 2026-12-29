@@ -264,8 +264,8 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
    it scrolls by itself. It may use the page's empty foot, or the end of the page would push it up (1 px more,
    because the page's height can be a fraction). The room on the sides is for the focus ring and the scroll bar. */
 .task-rail, .task-rail-stack {
-  position: sticky; top: calc(var(--head-h, 0px) + var(--task-top)); align-self: start; align-content: start; gap: 24px;
-  max-height: calc(100dvh - var(--head-h, 0px) - var(--task-top) - var(--task-rail-gap));
+  position: sticky; top: calc(var(--head-h, 0px) + var(--notice-h, 0px) + var(--task-top)); align-self: start; align-content: start; gap: 24px;
+  max-height: calc(100dvh - var(--head-h, 0px) - var(--notice-h, 0px) - var(--task-top) - var(--task-rail-gap));
   margin-inline: -6px -14px; margin-block-end: calc(var(--task-rail-gap) - var(--task-end) - 1px); padding: 6px 14px 0 6px;
   overflow: hidden auto; scroll-padding-block: 24px; scrollbar-width: thin;
 }
