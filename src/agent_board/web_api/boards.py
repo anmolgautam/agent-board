@@ -12,10 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..board_policy import BoardPolicyContext, resolve_board_policy
 from ..health import Health, helper_steps, next_step, read_health, together
-from ..health_read import DETACHED, PICKED_UP_AT, WAKE_COLUMNS, WAKE_JOINS, WakeRuntime, WakeView, wake_limit, wake_view
+from ..health_read import DETACHED, PICKED_UP_AT, WAKE_COLUMNS, WAKE_JOINS, WakeRuntime, WakeView, wake_view
 from .. import next_steps, store_archive
 from ..states import STATES
-from ..store_wake_limit import LimitHold
 from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOPE
 from ..store_pickup_read import _RESOLVE_TARGETS
 from ..store_presence import ISSUED_AT_SQL, NotListening, PresenceActivity, _status, flag_not_listening, idle_agents
@@ -509,7 +508,8 @@ def _wake_fields(view: WakeView | None, project: str | None, scope: BoardScope) 
     return PresenceWake(state=view.state, unavailable_reason=view.reason, expires_at=_utc(view.expires_at), board=named)
 
 
-def _limit_fields(held: LimitHold | None) -> PresenceWakeLimit | None:
+def _limit_fields(view: WakeView | None) -> PresenceWakeLimit | None:
+    held = None if view is None else view.limit
     return None if held is None else PresenceWakeLimit(limit=held.limit, next_wake_at=datetime.fromtimestamp(held.opens_at, UTC))
 
 
@@ -546,13 +546,12 @@ def read_presence(
         owed = reviews.get(name, [])
         alert = flagged.get(name)
         shown = wake_view(row, wake, now, asked)
-        held = wake_limit(row, shown, wake)
         if (problem := needs.item(name)) is not None:
             fix: next_steps.Fix | None = problem.fix
         elif row["helper_of"] or status == "waiting":
             fix = helped.get(name) if status != "waiting" else None
         else:
-            fix = next_step(name, row["kind"], row["tool_name"], shown, held=held is not None)
+            fix = next_step(name, row["kind"], row["tool_name"], shown)
         result.append(PresenceItem(
             name=name, kind=row["kind"], tool_name=row["tool_name"], team=row["team"],
             roles=[role for role in _ROLES if row[role]],
@@ -564,7 +563,7 @@ def read_presence(
                 idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
                 oldest_at=cast(datetime, _utc(alert.oldest_at)), reason=alert.reason,
             ),
-            wake=_wake_fields(shown, row["wake_project"], scope), wake_limit=_limit_fields(held), helper_of=row["helper_of"],
+            wake=_wake_fields(shown, row["wake_project"], scope), wake_limit=_limit_fields(shown), helper_of=row["helper_of"],
             needs_you=needs.needs(name), fix=None if fix is None else fix_fields(fix),
         ))
     return result

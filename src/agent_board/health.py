@@ -14,7 +14,7 @@ from . import next_steps
 from .board_policy import BoardPolicyContext, resolve_board_policy
 from .health_read import (
     DETACHED, Duty, OwnerTasks, Project, ThreadKind, WakeRuntime, WakeView, Work, read_duties, read_memberships, read_owner_tasks,
-    read_people, read_projects, read_wakes, wake_limit, wake_view,
+    read_people, read_projects, read_wakes, wake_view,
 )
 from .next_steps import Chat, Fix, app_label
 from .presence import idle_without_wait
@@ -127,7 +127,11 @@ class _Person:
     seen: float | None
     silence: float
     wake: WakeView | None
-    held: bool
+
+    @property
+    def startable(self) -> bool:
+        """Whether the board can start this agent in this project now."""
+        return self.wake is not None and self.wake.works
 
 
 class _People:
@@ -164,7 +168,7 @@ class _People:
         view = wake_view(row, self._wake, now, (row["channel"],))
         return _Person(
             Chat(name, app_label(row["kind"], row["tool_name"])), row["kind"], row["joined_by"], handle is not None, seen, silence,
-            view, wake_limit(row, view, self._wake) is not None,
+            view,
         )
 
     def top_parent(self, project: str, person: _Person) -> _Person | None:
@@ -215,12 +219,9 @@ def read_health(
     return result
 
 
-def next_step(agent: str, kind: str, tool: str | None, wake: WakeView | None, *, held: bool) -> Fix | None:
+def next_step(agent: str, kind: str, tool: str | None, wake: WakeView | None) -> Fix | None:
     """Say how an agent without waiting work, that does not listen now, can receive work. None: the board can start it."""
-    chat = Chat(agent, app_label(kind, tool))
-    if held:
-        return next_steps.held_back(chat)
-    return next_steps.reachable_again(chat, kind, wake or WakeView("off"))
+    return next_steps.reachable_again(Chat(agent, app_label(kind, tool)), kind, wake or WakeView("off"))
 
 
 def helper_steps(
@@ -303,7 +304,7 @@ def _item(project: Project, person: _Person, parent: _Person | None, duty: Duty,
         state = "chat_ended"
     elif person.kind not in WAKE_KINDS:
         state = "not_listening"
-    elif person.wake is not None and person.wake.state == "verified" and not person.held:
+    elif person.startable:
         state = "no_answer"
     asked = parent or person
     case = next_steps.Case(
@@ -319,8 +320,7 @@ def _item(project: Project, person: _Person, parent: _Person | None, duty: Duty,
 
 def _reached(person: _Person) -> bool:
     """Whether this agent shows life, or the board can start it."""
-    woken = person.wake is not None and person.wake.state == "verified"
-    return woken or person.silence < resolve_board_policy(BoardPolicyContext()).not_listening_after_seconds
+    return person.startable or person.silence < resolve_board_policy(BoardPolicyContext()).not_listening_after_seconds
 
 
 def _lead(project: Project, people: _People) -> next_steps.Lead:

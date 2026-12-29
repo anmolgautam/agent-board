@@ -196,6 +196,16 @@ def test_a_limit_shows_only_where_the_wake_works(page, desk, monkeypatch):  # no
     assert (page.agents()[BUILDER].wake_limit, page.agents("#second")[BUILDER].wake_limit.limit) == (None, "day")
 
 
+def test_a_helper_row_has_a_step_while_the_wake_of_its_parent_is_held(page, desk, monkeypatch):  # noqa: F811
+    desk.helper(BUILDER, OBSERVER)
+    desk.wake(OBSERVER, "claude_channel", ends=desk.clock.now() + 3 * DAY, channel=BOARD)
+    desk.later(HOUR)
+    assert page.agents()[BUILDER].fix is None
+    held = CONNECTED._replace(limit_hold=lambda agent, generation: LimitHold("hour", desk.clock.now() + HOUR, 1, 1))
+    monkeypatch.setattr("test_web_health.CONNECTED", held)
+    assert page.agents()[BUILDER].fix.text == page.agents()[OBSERVER].fix.text == "Check the board."
+
+
 def test_nothing_of_a_hidden_project_is_counted_or_named(page, desk):  # noqa: F811
     _second_project(desk, "#hidden")
     _assignments(desk, "#hidden", BUILDER, 3)

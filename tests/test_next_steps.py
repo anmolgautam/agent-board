@@ -9,6 +9,7 @@ from agent_board import next_steps
 from agent_board.errors import NotAllowed
 from agent_board.health_read import WakeView
 from agent_board.next_steps import Case, Chat, Fix, Lead
+from agent_board.store_wake_limit import LimitHold
 from conftest import BUILDER, COORDINATOR, OBSERVER
 from test_health import BOARD, DAY, HOUR, desk  # noqa: F401
 
@@ -138,6 +139,7 @@ def test_the_answer_is_built_from_what_the_board_stored(desk):  # noqa: F811
 
 @pytest.mark.parametrize(("kind", "wake", "text"), [
     ("codex", WakeView("verified"), None),
+    ("codex", WakeView("verified", limit=LimitHold("day", 9.0, 1, 1)), "Check the board."),
     ("codex", WakeView("pending"), "board wake approve codex-fern"),
     ("codex", WakeView("approved"), "Check the board."),
     ("codex", WakeView("expired"), "Turn wake on again."),
@@ -154,7 +156,7 @@ def test_the_answer_is_built_from_what_the_board_stored(desk):  # noqa: F811
 def test_each_state_of_a_wake_has_its_own_next_step(kind, wake, text):
     fix = next_steps.reachable_again(FERN, kind, wake)
     assert (fix.text if fix else None) == text
-    assert (fix is None) == (wake.state == "verified")
+    assert (fix is None) == wake.works
 
 
 def test_a_chat_that_is_gone_is_never_asked_to_turn_wake_on():

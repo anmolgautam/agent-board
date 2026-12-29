@@ -70,6 +70,16 @@ class WakeView(NamedTuple):
     reason: WakeReason | None = None
     expires_at: float | None = None
     chat_gone: bool = False
+    # The wake limit that keeps waiting work back from a wake that is fine otherwise.
+    limit: LimitHold | None = None
+
+    @property
+    def works(self) -> bool:
+        """Whether the board can start this agent now. Nothing else may decide that from the state alone.
+
+        `wake_view` says "verified" only for a wake that has not ended and is for a project the caller speaks about.
+        """
+        return self.state == "verified" and self.limit is None
 
 
 def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Collection[str] | None) -> WakeView | None:
@@ -105,14 +115,11 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Coll
         return WakeView("stale")
     elif state in ("approved", "verified") and runtime.hold_reason(row["agent"], row["wake_generation"]) not in (None, QUEUED):
         return WakeView("unavailable", "wake_on_hold")
-    return WakeView(cast(WakeState, state or "off"), expires_at=row["wake_expires_at"] if readiness == "ready" else None)
-
-
-def wake_limit(row: sqlite3.Row, wake: WakeView | None, runtime: WakeRuntime) -> LimitHold | None:
-    """Return the limit that the last scan found, for a wake that works otherwise. This reads no table."""
-    if wake is None or wake.state != "verified":
-        return None
-    return runtime.limit_hold(row["agent"], row["wake_generation"])
+    if state != "verified":
+        return WakeView(cast(WakeState, state or "off"))
+    # The last scan found the limit. This reads no table.
+    limit = runtime.limit_hold(row["agent"], row["wake_generation"])
+    return WakeView("verified", expires_at=row["wake_expires_at"] if readiness == "ready" else None, limit=limit)
 
 
 @dataclass(frozen=True, slots=True)

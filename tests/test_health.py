@@ -503,6 +503,55 @@ def test_a_limit_of_a_wake_for_another_project_changes_nothing_here(two):
     assert _states(two, wake=held) == {BOARD: "not_reachable", "#second": "not_reachable"}
 
 
+# A wake that a limit holds back starts nobody now.
+
+HELD = CONNECTED._replace(limit_hold=lambda agent, generation: object())
+
+
+def _steps(desk, wake):
+    return health.helper_steps(desk.store._db, AllBoards(), BOARD, [BUILDER], desk.clock.now(), desk.activity(), wake)
+
+
+@pytest.fixture
+def helper(desk):
+    """A quiet helper that owes a task, and its parent, silent for an hour, whose wake works."""
+    desk.board.create()
+    desk.helper(BUILDER, OBSERVER)
+    desk.wake(OBSERVER, "claude_channel", ends=desk.clock.now() + 3 * DAY, channel=BOARD)
+    desk.later(HOUR)
+    return desk
+
+
+def test_a_helper_needs_a_step_only_while_the_wake_of_its_parent_is_held(helper):
+    step = _steps(helper, HELD)[BUILDER]
+    assert (step.say, step.text) == (f"{OBSERVER} runs this helper. Open the Claude chat of {OBSERVER} and paste:", "Check the board.")
+    assert _steps(helper, CONNECTED) == {}
+
+
+def test_a_parent_that_shows_life_is_reached_although_its_wake_is_held(helper):
+    """The pasted line needs no wake. The parent calls the board in that turn, and that alone ends the problem."""
+    fix = helper.item(BUILDER, wake=HELD).fix
+    assert fix.text.startswith("Check the board. Your helper ")
+    helper.seen(OBSERVER)
+    assert (helper.found(wake=HELD), _steps(helper, HELD)) == ({}, {})
+
+
+def test_a_lead_whose_wake_is_held_is_not_reached_until_the_limit_ends(desk):
+    task = desk.board.create()
+    desk.as_kind(BUILDER, "opencode")
+    desk.wake(BUILDER, "opencode_session", "stale", generation=0)
+    desk.wake(COORDINATOR, "claude_channel", ends=desk.clock.now() + 3 * DAY, channel=BOARD)
+    desk.later(HOUR)
+    fix = desk.item(BUILDER, wake=HELD).fix
+    assert (fix.say, fix.text) == (
+        f"Its chat no longer exists. {COORDINATOR} leads this project and cannot be reached either. "
+        f"Open the Claude chat of {COORDINATOR} and paste:", f"Check the board, then give {task} to another agent.")
+    reached = f"Its chat no longer exists. Paste to {COORDINATOR}, who leads this project:"
+    assert desk.item(BUILDER).fix.say == reached
+    desk.seen(COORDINATOR)
+    assert desk.item(BUILDER, wake=HELD).fix.say == reached
+
+
 # Wakes.
 
 
