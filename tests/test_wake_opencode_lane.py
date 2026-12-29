@@ -320,6 +320,16 @@ def test_a_closed_opencode_does_not_make_a_rested_chat_new_again(board):
     assert _looks(board, 540) == []
 
 
+def test_a_clock_set_back_begins_the_pauses_of_a_stopped_chat_again(board):
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.step(3)
+    board.run(1200, every=30)
+    board.clock.timestamp -= 3600
+    board.run(30, every=30)
+    assert _looks(board, 210) == [30, 90, 210]
+
+
 def test_a_restarted_board_begins_the_pauses_again(board):
     _change_chat(board, outcome="interrupted")
     board.ask()
@@ -353,7 +363,7 @@ def test_thirty_stopped_chats_cost_little_and_let_new_work_pass(tmp_path, monkey
             board.ask(agent=name)
         board.step(3)
         board.run(1200, every=30)
-        caplog.clear()
+        caplog.set_level(logging.INFO)
         before = board.commands()
         board.run(120, every=30)
         # One look with four commands for each chat in two minutes, and no new line in the log.
