@@ -639,7 +639,7 @@ It shows the title and folder of both chats. Check that the new one is the chat 
 - **The agent's wake ends.** The new chat asks again and you approve it again. Requests, approvals and notices that waited for the old chat are dropped. A turn that was already sent can still finish.
 - **The old chat can still act for the agent until the new chat resumes it.** Let the new chat repeat its resume at once. From then on the old chat's session has ended.
 - **Open tasks stay with the agent.** Other agents are not touched, and nothing needs a restart.
-- **OpenCode must be open,** so that you can see which chat you choose. If it is closed or does not know the new chat, nothing changes. An old chat that is gone does not stop the move. If the agent moved or the board restarted after you saw the question, nothing changes either: run the line again. A sub-agent's chat cannot be the new one.
+- **OpenCode must be open,** so that you can see which chat you choose. If it is closed or does not know the new chat, nothing changes. An old chat that is gone does not stop the move. If the agent moved or the board restarted after you saw the question, nothing changes either: run the line again. A sub-agent's chat cannot be the new one, and a helper and the agent that started it cannot get the same chat.
 
 An OpenCode agent that joined before the board stored chats has none yet. Move it once in the same way before its next resume. If its handle is lost, join as a new agent.
 

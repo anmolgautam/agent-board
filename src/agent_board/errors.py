@@ -28,6 +28,8 @@ _OPENCODE_WHY: dict[str, tuple[str, str]] = {
     "opencode_other_tool": ("That agent does not use OpenCode, so it has no chat to move.", "Check the name with board who."),
     "opencode_move_gone": ("OpenCode cannot find the chat to move to.", "Open that chat in OpenCode, check its id and run this again."),
     "opencode_move_sub_agent": ("The chat to move to is a sub-agent's chat.", "Move the agent to a main chat."),
+    "opencode_family_chat": ("That chat belongs to the agent's parent or helper, and each of them needs a chat of its own.",
+                             "Choose another chat and run this again."),
     "opencode_move_changed": ("The agent or the chat to move to changed meanwhile, so nothing was moved.",
                               "Run this again to see what is there now."),
     "opencode_changed": ("The agent, its project or its wake request changed meanwhile, so nothing was done.", "Run this again."),
@@ -752,16 +754,21 @@ def open_request(details: Mapping[str, object]) -> dict[str, str]:
     return {"open_request": value} if isinstance(value, str) and re.fullmatch(r"e-[1-9][0-9]{0,18}", value) else {}
 
 
+# Refusals about a chat whose text needs an agent's name, on whatever route they come.
+NAMED_REASONS = frozenset({"other_chat", "opencode_family_chat"})
+
+
 def recovery_fields(code: str, details: dict[str, object]) -> dict[str, str]:
     """Select validated fields for a recognized refusal of a join or a chat."""
     reason = error_reason(code, details.get("reason"))
-    if reason not in {"join_reply_lost", "rotated", "other_chat"}:
+    if reason not in {"join_reply_lost", "rotated", *NAMED_REASONS}:
         return {}
 
     fields: dict[str, str] = {}
-    name = details.get("name")
-    if isinstance(name, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", name):
-        fields["name"] = name
+    for key in ("name", "other") if reason == "opencode_family_chat" else ("name",):
+        name = details.get(key)
+        if isinstance(name, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", name):
+            fields[key] = name
     handle = details.get("handle")
     if reason == "rotated" and isinstance(handle, str) and re.fullmatch(r"[a-f0-9]{12}", handle):
         fields["handle"] = handle

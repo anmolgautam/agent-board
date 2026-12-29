@@ -60,9 +60,21 @@ def movable(db: sqlite3.Connection, agent: str) -> str | None:
     return None if row["opencode_chat"] is None else str(row["opencode_chat"])
 
 
+def check_apart(db: sqlite3.Connection, agent: str, target: str) -> None:
+    """Refuse the chat of the agent's own parent or helper: in one chat nobody could tell the two apart."""
+    other = db.execute(
+        """SELECT name FROM agents WHERE opencode_chat=?
+           AND (joined_by=? OR name=(SELECT joined_by FROM agents WHERE name=?)) ORDER BY name LIMIT 1""",
+        (target, agent, agent),
+    ).fetchone()
+    if other is not None:
+        raise InvalidTransition(reason="opencode_family_chat", name=agent, other=str(other[0]))
+
+
 def move(db: sqlite3.Connection, agent: str, current: str | None, target: str) -> None:
     """Move the agent from the chat the owner saw, and end the wake of that chat in the same step."""
     check_form(_KIND, target)
+    check_apart(db, agent, target)
     moved = db.execute("UPDATE agents SET opencode_chat=? WHERE name=? AND kind=? AND opencode_chat IS ?", (target, agent, _KIND, current))
     if moved.rowcount != 1:
         raise InvalidTransition(reason="opencode_move_changed")
