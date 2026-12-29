@@ -14,6 +14,7 @@ from typing import Protocol
 from . import cli_identity
 from .client import Client, InvalidResponse, Unreachable, whole_deadline
 from .paths import Paths
+from .release import installed_version
 from .errors import BoardError, Busy, IdentityConflict, InvalidInput
 from .store_identity import Session, window
 
@@ -103,6 +104,8 @@ class StdioClient:
         self._paths = paths
         self._window_env = window_env
         self._proof: str | None = None
+        # Read once: a later upgrade replaces the package, not the tools this chat already started.
+        self._version = installed_version()
         self._closed = False
         self._lock = RLock()
 
@@ -121,7 +124,7 @@ class StdioClient:
                 raise InvalidInput(reason="connection_unknown")
             if self._proof is None:
                 with _within(deadline, why):
-                    opened = Client(self._paths.socket).open_connection()
+                    opened = Client(self._paths.socket, tools_version=self._version).open_connection()
                 if self._closed:
                     # Close began during the open and could not wait for it: release this one here.
                     self._release(opened)
@@ -159,7 +162,7 @@ class StdioClient:
             fields = {**fields, "op_key": op_key}
         why = _deadline_why(path, fields)
         proof = self._connection(why=why)
-        client = Client(self._paths.socket, session, connection=proof)
+        client = Client(self._paths.socket, session, connection=proof, tools_version=self._version)
         try:
             with _within(call_end, why):
                 return client.request(method, path, deadline=deadline, **fields)
@@ -193,7 +196,7 @@ class StdioClient:
     def _release(self, proof: str) -> None:
         # The call is refused either way; a row this misses is deleted by the board after an hour idle.
         with suppress(BoardError, OSError):
-            Client(self._paths.socket, connection=proof).request(
+            Client(self._paths.socket, connection=proof, tools_version=self._version).request(
                 "POST", "/connections/close", deadline=monotonic() + _MCP_CLOSE_SECONDS)
 
     def close(self) -> None:
@@ -213,7 +216,7 @@ class StdioClient:
         finally:
             self._lock.release()
         if proof is not None:
-            Client(self._paths.socket, connection=proof).request("POST", "/connections/close", deadline=end)
+            Client(self._paths.socket, connection=proof, tools_version=self._version).request("POST", "/connections/close", deadline=end)
 
 
 @dataclass(frozen=True)

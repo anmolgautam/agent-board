@@ -5,6 +5,8 @@ from hashlib import sha256
 from pathlib import Path
 
 BUILD_HEADER = "Agent-Board-Build"
+# The version of the board tools that a chat started with. The server does not read it yet.
+TOOLS_HEADER = "Agent-Board-Tools"
 
 
 @cache

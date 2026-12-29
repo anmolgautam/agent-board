@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from importlib.metadata import PackageNotFoundError, version
 from collections.abc import Iterable
 import math
 from pathlib import Path
@@ -13,7 +12,7 @@ from typing import Any, NoReturn, cast
 
 from .install import execute_cli
 from .install_mcp import CHOICES as MCP_APPS
-from .release import TOOLS
+from .release import TOOLS, installed_version
 from .store_common import MAX_PAGE_SIZE
 from .web_startup import DEFAULT_PORT
 
@@ -149,11 +148,8 @@ class _Parser(argparse.ArgumentParser):
 class _RootParser(_Parser):
     @property
     def version(self) -> str:
-        """Read installed distribution metadata only for the version action."""
-        try:
-            return version("agent-board-cli")
-        except PackageNotFoundError:
-            return version("agent-board")
+        """Look the running version up only for the version action."""
+        return installed_version() or "unknown"
 
     def format_help(self) -> str:
         return _grouped_help()

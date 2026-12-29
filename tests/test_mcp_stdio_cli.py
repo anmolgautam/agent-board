@@ -36,7 +36,7 @@ def test_mcp_adapter_uses_bound_session_and_deadline_only_for_join(monkeypatch, 
     calls = []
 
     class FakeClient:
-        def __init__(self, path, session=None, *, connection=None):
+        def __init__(self, path, session=None, *, connection=None, **_options):
             calls.append((path, session, connection))
 
         def open_connection(self):
@@ -106,7 +106,7 @@ def test_mcp_adapter_shutdown_never_reopens_or_repeats_a_failed_close(monkeypatc
     proof = "c-" + "1" * 12 + "." + "2" * 64
 
     class FakeClient:
-        def __init__(self, path, *, connection=None):
+        def __init__(self, path, *, connection=None, **_options):
             self.connection = connection
 
         def open_connection(self):
@@ -152,7 +152,7 @@ proof = "c-" + "1" * 12 + "." + "2" * 64
 pending = False
 
 class FakeClient:
-    def __init__(self, path, session=None, *, connection=None):
+    def __init__(self, path, session=None, *, connection=None, **_options):
         self.connection = connection
 
     def open_connection(self):

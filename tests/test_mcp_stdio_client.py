@@ -171,7 +171,7 @@ def test_late_refusal_cannot_invalidate_the_new_connection(monkeypatch: pytest.M
     proofs = iter((proof, replacement))
 
     class FakeClient:
-        def __init__(self, path, session=None, *, connection=None):
+        def __init__(self, path, session=None, *, connection=None, **_options):
             self.connection = connection
 
         def open_connection(self):

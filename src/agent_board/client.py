@@ -17,7 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote_to_bytes, urlencode
 from urllib.request import HTTPHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from . import BUILD_HEADER, attachment_envelope, build_id, wrong_folder
+from . import BUILD_HEADER, TOOLS_HEADER, attachment_envelope, build_id, wrong_folder
 from .attachment_types import MAX_ATTACHMENT_BYTES, normalize_filename
 from .auth import RotationFailed, RotationPending, Unauthorized
 from .errors import (
@@ -318,7 +318,7 @@ class Client:
 
     def __init__(
         self, path: Path | None = None, session: Session | None = None, *, owner_token: str | None = None,
-        connection: str | None = None,
+        connection: str | None = None, tools_version: str | None = None,
     ) -> None:
         if (session is not None and owner_token is not None) or (connection is not None and _CONNECTION.fullmatch(connection) is None):
             raise InvalidInput()
@@ -326,6 +326,7 @@ class Client:
         self._session = session
         self._owner_token = owner_token
         self._connection = connection
+        self._tools_version = tools_version
         self._opener = build_opener(ProxyHandler({}), _UnixHandler(path or Paths().socket), _NoRedirect())
 
     def request(
@@ -430,6 +431,8 @@ class Client:
             headers["Authorization"] = f"Owner {self._owner_token}"
         if self._connection is not None:
             headers[CONNECTION_HEADER] = self._connection
+        if self._tools_version is not None:
+            headers[TOOLS_HEADER] = self._tools_version
         data: bytes | tuple[bytes, ...] | None = None
         if method == "GET" and fields:
             url += "?" + urlencode(fields)
