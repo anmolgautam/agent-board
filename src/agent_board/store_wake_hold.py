@@ -20,10 +20,13 @@ if TYPE_CHECKING:
     from .store import Store
 
 INTERRUPTED, REVERT, UNKNOWN, QUEUED = "interrupted", "revert", "unknown", "queued"
+# Somebody has written in the chat after the Stop, and that turn has not ended yet. The notice then goes out by itself.
+RUNS_AGAIN = "interrupted_running"
 TOLD_AFTER_SECONDS = 600.0
 # Holds that only a person or the chat itself can end, so a long one is told to the coordinator.
 TOLD = {
     INTERRUPTED: "its chat was interrupted and waits until somebody writes in it",
+    RUNS_AGAIN: "its chat runs again after an interruption and gets the wake when that turn ends",
     REVERT: "a revert is open in its chat",
     UNKNOWN: "the last notice cannot be found in its chat",
 }
@@ -134,7 +137,7 @@ def blocked(look: ChatLook, *, moved: bool) -> str | None:
     if moved:
         return "opencode_moved"
     if look.was_interrupted:
-        return INTERRUPTED
+        return RUNS_AGAIN if look.runs_again else INTERRUPTED
     return REVERT if look.has_open_revert else None
 
 

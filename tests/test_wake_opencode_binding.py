@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_board import api_wake, store_chat_owner, store_wake, wake_methods
+from agent_board import api_wake, cli_opencode, store_chat_owner, store_wake, wake_methods
 from agent_board.errors import BoardError
 from agent_board.pickup_runtime import PickupRuntime
 from agent_board.store import Store
@@ -526,7 +526,9 @@ def test_a_confirmation_never_reaches_the_codex_program(desk, monkeypatch):
 
 
 @pytest.mark.parametrize(("chat", "result", "attempt", "charges", "sends"), [
-    ({"reason": "opencode_stopped"}, "accepted", "unavailable", 0, 0), ({"interrupted": True}, "accepted", "unavailable", 0, 0),
+    ({"reason": "opencode_stopped"}, "accepted", "unavailable", 0, 0), ({"interrupted": False}, "accepted", "unavailable", 0, 0),
+    ({"reason": "opencode_unclear"}, "accepted", "unavailable", 0, 0),
+    ({"interrupted": True}, "accepted", "unavailable", 0, 0),
     ({"folder": "/"}, "accepted", "unavailable", 0, 0), ({}, "refused", "unavailable", 0, 1), ({}, "unknown", "ambiguous", 1, 1),
 ])
 def test_a_confirmation_that_cannot_go_out_is_not_charged(desk, monkeypatch, chat, result, attempt, charges, sends):
@@ -543,7 +545,9 @@ def test_a_confirmation_that_cannot_go_out_is_not_charged(desk, monkeypatch, cha
             for field_name, value in chat.items():
                 if field_name != "interrupted":
                     setattr(desk.host, field_name, value)
-        return replace(look(name), was_interrupted=len(desk.host.looks) > looks + 1 and "interrupted" in chat)
+        found = look(name)
+        is_second = len(desk.host.looks) > looks + 1
+        return replace(found, was_interrupted=is_second and "interrupted" in chat, runs_again=chat.get("interrupted"))
 
     monkeypatch.setattr(desk.host, "look", changed)
     assert _owner(desk, agent=NAME, request=shown["request"])[1]["handshake"] == "queued"
@@ -554,7 +558,9 @@ def test_a_confirmation_that_cannot_go_out_is_not_charged(desk, monkeypatch, cha
     assert (_sql(desk.board, "SELECT count(*) FROM wake_budget_charges"), len(sent)) == ([(charges,)], sends)
     view = desk.board.ok("GET", "/wake", as_agent=NAME)
     reason = chat.get("reason") or ("interrupted" if "interrupted" in chat else "opencode_moved" if chat else None)
-    assert view.get("unavailable_reason") == reason
+    # Nothing repeats a confirmation, so it must not read as if it went out by itself later.
+    assert view.get("unavailable_reason") == ("interrupted_unconfirmed" if chat.get("interrupted") else reason)
+    assert reason is None or view["unavailable_reason"] in cli_opencode.WAITS
 
 
 @pytest.mark.parametrize(("where", "attempt", "charges"), [("look", "failed", 0), ("send", "ambiguous", 1)])

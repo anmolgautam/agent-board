@@ -176,6 +176,30 @@ def test_wake_show_says_what_ends_a_hold(board, case, words):
     assert f"| {cli_opencode.WAITS[_HELD[case][1][1]]} |" in text
 
 
+def test_wake_show_asks_nobody_to_write_in_a_chat_that_runs_again(board):
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    board.ask()
+    board.step(3)
+    text, status = cli_pickup._wake_format("show", board.show())
+    assert status == 0 and f"{AGENT} wake held (interrupted_running) " in text
+    assert "| The chat runs again. The wake goes out when this turn ends. |" in text and "Write in it" not in text
+    # A second Stop ends that turn, so the chat waits for the person once more.
+    standin.press_stop(board.program, CHAT)
+    board.run(40)
+    text, _ = cli_pickup._wake_format("show", board.show())
+    assert f"{AGENT} wake held (interrupted) " in text and "Write in it" in text
+
+
+def test_the_coordinator_is_not_told_that_a_running_chat_waits_for_a_person(board):
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    question = board.ask()
+    board.run(660)
+    told, = board.told()
+    assert "waits until somebody writes" not in told and "when that turn ends" in told and question.id in told
+
+
 def test_wake_show_names_a_lost_notice(board):
     board.ask()
     board.step(3)

@@ -32,6 +32,8 @@ _QUEUE_CAPACITY = 8
 _JOIN_SECONDS = 2.0
 _OUTCOMES: dict[SendResult, dispatch.Outcome] = {"accepted": "sent", "refused": "failed", "unknown": "uncertain"}
 _CONFIRMED: dict[SendResult, DeliveryOutcome] = {"accepted": "sent", "refused": "unavailable", "unknown": "ambiguous"}
+# A confirmation is not repeated when the turn ends, so its reason must not promise that.
+_UNCONFIRMED = "interrupted_unconfirmed"
 # These can pass by themselves within seconds, so the second look comes soon.
 _MAY_PASS = frozenset({holds.UNKNOWN, "opencode_unclear"})
 # These say nothing about the chat, so a hold that was found in it goes on behind them.
@@ -254,18 +256,18 @@ class ChatLane:
 
         self._deliver(key, ready)
         if found and (reason := found[0].reason) is not None:
-            self._remember(key, reason, soon=reason == holds.INTERRUPTED and self._may_run(earlier_hold, look))
+            self._remember(key, reason, soon=self._may_run(earlier_hold, reason, look))
             if reason in holds.TOLD:
                 self._tell_late(key)
         elif found:
             self._forget(key)
 
     @staticmethod
-    def _may_run(earlier: Hold | None, look: ChatLook) -> bool:
+    def _may_run(earlier: Hold | None, reason: str, look: ChatLook) -> bool:
         """Whether a stopped chat may be in a turn that ends soon. Without an answer that is assumed once, not each time."""
-        if look.runs_again is None:
+        if reason == holds.INTERRUPTED and look.runs_again is None:
             return earlier is None or earlier.reason != holds.INTERRUPTED
-        return look.runs_again
+        return reason == holds.RUNS_AGAIN
 
     def _refused(self, before: holds.Before, reason: str, *, again: bool) -> None:
         key = before.target.key
@@ -381,6 +383,8 @@ class ChatLane:
         except HostUnavailable as error:
             reason = error.reason
         if reason is not None:
+            if reason == holds.RUNS_AGAIN:
+                reason = _UNCONFIRMED
             self._remember(dispatch.BindingKey(reservation.agent, 0), reason)
             self._settle(reservation, "reserved", "unavailable")
             return "unavailable"

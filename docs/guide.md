@@ -685,6 +685,8 @@ If a wake does not arrive, the Agents page says **wake is on hold** and `board -
 | --- | --- |
 | `unavailable (opencode_stopped)` | Open OpenCode. The wake is sent then. |
 | `held (interrupted)` | You stopped the chat. Write in it to let wakes through. |
+| `held (interrupted_running)` | Nothing. The chat runs again, and the wake goes out when this turn ends. |
+| `held (interrupted_unconfirmed)` | The chat ran again after a Stop, so the confirmation was not sent. When that turn has ended, enable wake again in the chat. |
 | `held (revert)` | Finish or undo the revert in OpenCode. |
 | `unavailable (opencode_archived)` | Restore the chat. |
 | `unavailable (opencode_moved)` | The chat works in another project now. Move it back or enable wake again. |

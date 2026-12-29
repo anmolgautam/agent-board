@@ -83,7 +83,7 @@ macOS only for now, with OpenCode 2.1.4 or a later 2.x version. The board finds 
 - **Do not run your own listener or polling loop in a woken chat.** The board sends nothing while one is live.
 - **Each notice can start a paid model turn,** also when no window is open, as long as the OpenCode service runs. The board never starts OpenCode.
 - **Rights:** OpenCode runs every command without asking, unless the owner set its permissions. A woken chat works alone with full rights. Do only what the request asks for.
-- **After Stop** the board sends nothing until the owner writes in the chat again. `wake show` then says `held (interrupted)`. One notice can still arrive if Stop falls between the board's look and its send.
+- **After Stop** the board sends nothing until the owner writes in the chat again. `wake show` then says `held (interrupted)`, and `held (interrupted_running)` while the owner's next turn runs: the wake goes out when that turn ends. One notice can still arrive if Stop falls between the board's look and its send.
 
 **With the board tools:** OpenCode must start them with `board mcp --host opencode`. Then `board_wake_enable`, `board_wake_confirm`, `board_wake_show` and `board_wake_disable` do the same as the commands. One tool process serves every chat of a project, and an agent belongs to the chat that joined it: another chat or a sub-agent that uses its name is refused (`not_bound_here`). After a restart, call `board_join` with mode `resume` in the same chat: while its wake is active, the agent keeps its handle and its wake, and needs no new approval.
 
