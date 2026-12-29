@@ -42,10 +42,9 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
    ```bash
    git switch main
    board init
-   git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
-   git commit --only -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
-   board init --channel demo --branch demo-work --create-branch
    ```
+
+   Then commit the gate files that `board init` named, and attach the project with the channel and branch you choose. Do not paste those later commands into the setup questions.
 
    The `demo` channel now uses a separate working branch. The guide covers [previewing setup, missing tools and optional CI](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project) and [how the gate works](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#commit-the-gate-files).
 

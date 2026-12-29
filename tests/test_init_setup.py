@@ -61,6 +61,8 @@ def _init(*extra, answers=(), terminal=False, monkeypatch=None):
         monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: terminal)
         replies = iter(answers)
         monkeypatch.setattr("builtins.input", lambda _prompt="": next(replies))
+        typed_replies = iter(answers)
+        monkeypatch.setattr("agent_board.cli_owner.typed_answer", lambda _prompt="": next(typed_replies))
     args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev", *extra])
     out = _Output()
     code = install.execute_cli(args, Paths(), out)
@@ -166,13 +168,14 @@ def test_an_existing_entry_is_named_only_by_its_file(world, monkeypatch):
 
 
 def test_everything_already_on_says_so_first(world, monkeypatch):
-    home, _ = world
+    home, repo = world
     _detect(home, "claude")
     _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
     code, out = _init(terminal=True, monkeypatch=monkeypatch)
     assert code == 0
-    assert "Everything is set up." in out.text.splitlines()[:6]
+    assert "Everything is set up." not in out.text
     assert "Add the board tools" not in out.text
+    assert (repo / ".board/gate.conf").is_file()
 
 
 def test_init_never_prints_the_fixed_channel_demo(world, monkeypatch):
@@ -264,7 +267,7 @@ def test_a_second_run_does_not_ask_to_commit_unchanged_gate_files(world, monkeyp
     code, out = _init(terminal=False, monkeypatch=monkeypatch)
     assert code == 0
     nxt = _next_lines(out.text)[0]
-    assert "git commit" not in nxt
+    assert "git commit" in nxt
     assert (repo / ".board/gate.conf").is_file()
 
 
@@ -279,8 +282,135 @@ def test_grok_disclosure_is_printed_before_the_question(world, monkeypatch, caps
 
     monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
     monkeypatch.setattr("builtins.input", ask)
+    monkeypatch.setattr("agent_board.cli_owner.typed_answer", ask)
     args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev"])
     out = _Output()
     install.execute_cli(args, Paths(), out)
     assert seen
     assert "Cursor will see the tools too." in seen[0]
+
+
+def test_typed_answer_is_used_instead_of_standard_input(world, monkeypatch):
+    home, _ = world
+    _detect(home, "claude")
+    asked: list[str] = []
+
+    def typed(prompt: str) -> str:
+        asked.append(prompt)
+        return "n"
+
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    monkeypatch.setattr("agent_board.cli_owner.typed_answer", typed)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+    args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev"])
+    out = _Output()
+    install.execute_cli(args, Paths(), out)
+    assert asked
+    assert not (home / ".claude.json").exists()
+    assert "Board tools for Claude Code stay off." in out.text
+
+
+def test_status_is_printed_before_the_claude_question(world, monkeypatch, capsys):
+    home, _ = world
+    _detect(home, "claude")
+    seen: list[str] = []
+
+    def ask(prompt=""):
+        seen.append(capsys.readouterr().out + prompt)
+        return "n"
+
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", ask)
+    monkeypatch.setattr("agent_board.cli_owner.typed_answer", ask)
+    args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev"])
+    out = _Output()
+    install.execute_cli(args, Paths(), out)
+    assert seen
+    assert "Claude Code: skill on, board tools off." in seen[0]
+
+
+def test_a_broken_file_is_not_backed_up_when_nothing_changes(world, monkeypatch):
+    home, _ = world
+    _detect(home, "claude")
+    (home / ".claude.json").write_text("{not json\n")
+    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
+    assert code == 0
+    assert not (home / ".claude.json.agent-board-backup").exists()
+    assert (home / ".claude.json").read_text() == "{not json\n"
+    assert "Kept a copy of the old file" not in out.text
+
+
+def test_nested_json_does_not_traceback(world, monkeypatch):
+    home, _ = world
+    _detect(home, "claude")
+    nested = "{\"a\":" * 2000 + "1" + "}" * 2000
+    (home / ".claude.json").write_text(nested)
+    code, out = _init("--mcp", "claude", terminal=False, monkeypatch=monkeypatch)
+    assert code == 0
+    assert (home / ".claude.json").read_text() == nested
+    assert len(_next_lines(out.text)) == 1
+
+
+def test_an_empty_env_is_the_same_tools_entry(world, monkeypatch):
+    home, _ = world
+    _detect(home, "claude")
+    (home / ".claude.json").write_text(
+        '{"mcpServers":{"agent-board":{"type":"stdio","command":"board","args":["mcp"],"env":{}}}}\n'
+    )
+    code, out = _init(terminal=False, monkeypatch=monkeypatch)
+    assert code == 0
+    assert "already has an agent-board entry" not in out.text
+    assert "Claude Code: skill on, board tools on." in out.text
+
+
+def test_json_keeps_the_mcp_field_for_a_foreign_entry(world, monkeypatch):
+    home, _ = world
+    _detect(home, "claude")
+    (home / ".claude.json").write_text('{"mcpServers":{"agent-board":{"command":"other"}}}\n')
+    args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev", "--mcp", "claude", "--json"])
+    out = _Output()
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: False)
+    code = install.execute_cli(args, Paths(), out)
+    assert code == 0
+    assert out.payload is not None
+    assert "mcp" in out.payload
+    assert out.payload["mcp"][0]["action"] == "kept"
+
+
+def test_a_skill_conflict_still_ends_with_one_next_line(world, monkeypatch):
+    home, _ = world
+    skill = home / ".claude/skills/agent-board"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("not a link\n")
+    code, out = _init(terminal=False, monkeypatch=monkeypatch)
+    assert code == 3
+    assert len(_next_lines(out.text)) == 1
+    assert out.text.rstrip().endswith(_next_lines(out.text)[0])
+
+
+def test_an_untrusted_codex_path_is_refused(world, monkeypatch):
+    home, board_home = world[0], Path(os.environ["BOARD_HOME"])
+    _detect(home, "codex")
+    binary = home / "bin" / "codex"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o777)
+    binary.parent.chmod(0o777)
+    monkeypatch.setattr(release, "which", lambda name: str(binary) if name == "codex" else None)
+    monkeypatch.setattr("agent_board.install_setup.which", lambda name: str(binary) if name == "codex" else None)
+    code, out = _init(answers=("n", "y"), terminal=True, monkeypatch=monkeypatch)
+    assert code == 0
+    assert not (board_home / "codex-path").exists()
+    assert "Wrote the Codex path" not in out.text
+    assert "codex" in out.text.lower()
+
+
+def test_no_found_app_does_not_invite_claude_by_default(world, monkeypatch):
+    from agent_board.install_setup import _next_line
+
+    home, repo = world
+    paths = Paths()
+    binding = {"action": "created", "channel": "shop", "checkout": str(repo), "lead": None}
+    nxt = _next_line(paths, binding, (), home, dry_run=False, everything=False)
+    assert "Claude Code" not in nxt
+    assert "shop" in nxt

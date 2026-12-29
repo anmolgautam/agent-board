@@ -11,10 +11,11 @@ import os
 from pathlib import Path, PurePosixPath
 import shlex
 import stat
+import sys
 from tempfile import TemporaryDirectory
 from typing import Literal, Protocol
 
-from . import install_mcp, release
+from . import cli_lifecycle, install_mcp, release
 from .errors import BoardError, NotGitRoot
 from .paths import Paths
 from .store_repo import git
@@ -609,6 +610,8 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
         result, binding, text, blocked = setup(args, paths)
         if blocked:
             code = 3
+            if not any(line.startswith("Next:") for line in text.splitlines()):
+                text = text.rstrip() + "\nNext: board init"
         else:
             from .install_setup import finish_setup
 
@@ -627,7 +630,14 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
         payload["binding"] = binding
     if mcp:
         payload["mcp"] = [change.json() for change in mcp]
-    output.show(payload, text)
+    streamed = (
+        args.command == "init"
+        and not bool(getattr(args, "json", False))
+        and cli_lifecycle.owner_terminal()
+        and sys.stdout.isatty()
+    )
+    if not streamed:
+        output.show(payload, text)
     return code
 
 

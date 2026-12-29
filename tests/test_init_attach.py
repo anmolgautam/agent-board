@@ -240,6 +240,12 @@ def test_readme_quickstart_reaches_builder_claim_on_fresh_board(tmp_path, monkey
                 else:
                     assert program == "board"
                     board_cmd(*args)
+            git(repo, "add", "-f", ".board/gate.conf", "skills/agent-board/scripts/gate.sh",
+                ".github/workflows/agent-board-gate.yml")
+            git(repo, "commit", "--only", "-m", "Add the Agent Board gate", "--",
+                ".board/gate.conf", "skills/agent-board/scripts/gate.sh",
+                ".github/workflows/agent-board-gate.yml")
+            board_cmd("init", "--channel", "demo", "--branch", "demo-work", "--create-branch")
             lead = board_cmd("join", "claude-lead", "--kind", "claude", "--channel", "demo").split()[-1]
             board_cmd("--as", lead, "lead", "take", "demo")
             board_cmd("--as", lead, "team", "create", "demo", "docs")

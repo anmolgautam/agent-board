@@ -231,6 +231,9 @@ def _keep_backup(path: Path, raw: bytes) -> str:
     try:
         os.fchmod(descriptor, 0o600)
         os.write(descriptor, raw)
+    except OSError:
+        Path(candidate).unlink(missing_ok=True)
+        raise
     finally:
         os.close(descriptor)
     return _tilde(candidate, Path.home())
@@ -608,6 +611,8 @@ def _add(
         try:
             _write_checked(snap, payload)
         except (_Unsafe, OSError) as error:
+            if backup:
+                Path(snap.resolved).parent.joinpath(Path(backup).name).unlink(missing_ok=True)
             _settle(ledger, app, path, None)
             raise error
         try:
