@@ -16,7 +16,7 @@ from .store import Store
 from .store_identity import canonical_name
 from .store_pickup_read import target_for
 from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
-from .store_wake_binding import binding_status
+from .store_wake_binding import binding_status, chat_holder
 from .store_wake_approval import approval_route, post_pending_notice
 from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
 from .store_wake_hold import QUEUED, UNKNOWN
@@ -294,11 +294,14 @@ def register_channel(
     fields = _Fields(values, required=("binding", "instance"))
     binding, instance = fields.text("binding"), fields.text("instance")
     relaunched = channels.relaunched(binding, instance)
-    with store._read():
+    with store._read() as now:
         db = store._db
         store_wake._require_live_kind(db, actor, handle, "claude")
-        holder = db.execute("SELECT agent,session_handle,method FROM wake_targets WHERE thread_uuid=?", (binding,)).fetchone()
-        if holder is not None and ((holder["agent"], holder["session_handle"]) != (actor, handle) or not uses_connector(holder["method"])):
+        link = chat_holder(db, binding, now)
+        if link is not None and link.agent != actor and link.in_use:
+            raise InvalidTransition(reason="chat_in_use")  # The connector tries again after this code.
+        own = db.execute("SELECT session_handle,method FROM wake_targets WHERE thread_uuid=? AND agent=?", (binding, actor)).fetchone()
+        if own is not None and (own["session_handle"] != handle or not uses_connector(own["method"])):
             raise NotAllowed()
         lease = channels.register(actor, handle, binding, instance, capacity=capacity)
     if relaunched:

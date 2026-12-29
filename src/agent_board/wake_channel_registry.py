@@ -6,7 +6,7 @@ import re
 from threading import Condition
 from time import monotonic
 
-from .errors import InvalidInput, InvalidTransition, NotAllowed, TooManyWaiters
+from .errors import InvalidInput, InvalidTransition, TooManyWaiters
 from .store_wake_delivery import DeliveryOutcome
 
 POLL_SECONDS = 25.0
@@ -101,7 +101,7 @@ class ChannelRegistry:
                 lease = Connector(actor, handle, binding, instance, now + LEASE_SECONDS)
                 self._leases[binding] = lease
             if (lease.actor, lease.handle) != (actor, handle):
-                raise NotAllowed()
+                raise InvalidTransition(reason="chat_in_use")  # The lease ends soon after its terminal does.
             if lease.instance != instance or lease.polling:
                 raise InvalidTransition()
             lease.expires = now + LEASE_SECONDS

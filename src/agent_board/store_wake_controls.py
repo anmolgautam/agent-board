@@ -69,8 +69,10 @@ def show(db: sqlite3.Connection, actor: str, agent: str) -> dict[str, str | None
     parent = _parent(db, agent)
     if row is None or row["method"] in ROUTES:
         route = _effective_route(db, agent, None if row is None else str(row["method"]), parent)
+        # Without a parent, "none" is a wake that was turned off and whose chat went to another name.
+        wake = "off" if row is not None and row["method"] == "none" and parent is None else None
         return {
-            "agent": agent, "wake": None, "thread": None, "handshake": None, "parent_route": route,
+            "agent": agent, "wake": wake, "thread": None, "handshake": None, "parent_route": route,
         }
     ability = capabilities(row["method"])
     thread = f"…{row['thread_uuid'][-4:]}" if ability.names_chat and row["thread_uuid"] else None
@@ -160,7 +162,8 @@ def _require_reader(db: sqlite3.Connection, actor: str, agent: str) -> None:
         raise NotAllowed()
 
 
-def _shares(db: sqlite3.Connection, agent: str, parent: str) -> bool:
+def shares_channel(db: sqlite3.Connection, agent: str, parent: str) -> bool:
+    """Return whether both agents belong to one channel."""
     return db.execute(
         """SELECT 1 FROM team_members helper
            JOIN team_members parent ON parent.channel=helper.channel AND parent.agent=?
@@ -172,13 +175,13 @@ def _shares(db: sqlite3.Connection, agent: str, parent: str) -> bool:
 def _authorized(db: sqlite3.Connection, actor: str, agent: str, parent: str | None) -> bool:
     if actor == agent:
         return True
-    if parent is not None and actor == parent and _shares(db, agent, parent):
+    if parent is not None and actor == parent and shares_channel(db, agent, parent):
         return True
     return leads_agent_channel(db, actor, agent)
 
 
 def _may_route(db: sqlite3.Connection, actor: str, agent: str, parent: str, route: str) -> bool:
-    if actor == agent or (actor == parent and _shares(db, agent, parent)):
+    if actor == agent or (actor == parent and shares_channel(db, agent, parent)):
         return True
     return route == "off" and leads_agent_channel(db, actor, agent)
 
@@ -187,7 +190,7 @@ def _effective_route(
     db: sqlite3.Connection, agent: str, method: str | None, parent: str | None, *, state: str | None = None,
 ) -> str | None:
     """Resolve parent routing from an explicit row, otherwise the Claude helper default."""
-    if parent is None or not _shares(db, agent, parent):
+    if parent is None or not shares_channel(db, agent, parent):
         return None
     if method == "none" or (uses_connector(method) and state in _LIVE_STATES):
         return "off"
@@ -229,6 +232,18 @@ def end_binding(db: sqlite3.Connection, agent: str) -> None:
         return
     _forget_binding(db, agent)
     cancel_reserved(db, agent)
+
+
+def release_chat(db: sqlite3.Connection, agent: str, now: float) -> None:
+    """End a wake that nobody uses, so that its chat is free for another name.
+
+    The row stays, and with it the floor that keeps old generations void. An old helper gets the route to its
+    parent, because no route at all would also stop the copies of its work.
+    """
+    if _parent(db, agent) is None:
+        end_binding(db, agent)
+    else:
+        _set_parent(db, agent, now, False)
 
 
 def _set_parent(db: sqlite3.Connection, agent: str, now: float, insert: bool) -> None:

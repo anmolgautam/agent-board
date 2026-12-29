@@ -212,10 +212,10 @@ def test_a_malformed_request_reaches_no_program(desk, body):
 
 
 def test_only_a_live_opencode_agent_with_a_project_may_ask(desk):
-    assert _enable(desk, name=BUILDER) == (403, {"error": "not_allowed"})
+    assert _enable(desk, name=BUILDER) == (403, {"error": "not_allowed", "reason": "wake_other_tool"})
     parent = _join(desk.board, "other-opener")
     _join(desk.board, "small-helper", parent=parent, channels=None, team=None, opencode_chat=OTHER_CHAT)
-    assert _enable(desk, name="small-helper") == (403, {"error": "not_allowed"})
+    assert _enable(desk, name="small-helper") == (403, {"error": "not_allowed", "reason": "helper_uses_parent"})
     _sql(desk.board, "UPDATE channels SET git_dir=NULL WHERE channel=?", CHANNEL)
     assert _enable(desk) == _refused("opencode_no_project")
     assert desk.host.looks == []
@@ -223,14 +223,14 @@ def test_only_a_live_opencode_agent_with_a_project_may_ask(desk):
 
 def test_an_opencode_agent_cannot_bind_another_kind_of_chat(desk):
     reply = desk.board.call("POST", "/wake/enable", as_agent=NAME, body={"codex_thread": _CODEX})
-    assert (reply.status, reply.data) == (403, {"error": "not_allowed"})
+    assert (reply.status, reply.data) == (403, {"error": "not_allowed", "reason": "wake_other_tool"})
 
 
 def test_one_chat_has_one_holder(desk):
     _join(desk.board, "other-opener")
     _enable(desk)
     before = _all(desk.board)
-    assert _enable(desk, name="other-opener") == (403, {"error": "not_allowed"})
+    assert _enable(desk, name="other-opener") == (403, {"error": "not_allowed", "reason": "chat_in_use", "name": NAME})
     assert _all(desk.board) == before
 
 
@@ -419,7 +419,7 @@ def test_a_wrong_chat_burns_the_confirmation(desk):
     nonce = _approved(desk)
     assert _confirm(desk, nonce, OTHER_CHAT) == (200, {"agent": NAME, "state": "failed"})
     assert _sql(desk.board, "SELECT state,generation,nonce_hash,thread_uuid FROM wake_targets WHERE agent=?", NAME) == [("failed", 0, None, CHAT)]
-    assert _confirm(desk, nonce) == (403, {"error": "not_allowed"})
+    assert _confirm(desk, nonce) == (403, {"error": "not_allowed", "reason": "wake_code_unknown"})
 
 
 def test_another_agent_burns_the_confirmation_as_today(desk):

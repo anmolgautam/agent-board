@@ -4,7 +4,7 @@ from threading import Event, Thread
 
 import pytest
 
-from agent_board.errors import InvalidInput, InvalidTransition, NotAllowed
+from agent_board.errors import InvalidInput, InvalidTransition
 from agent_board.wake_channel_registry import ChannelNotice, ChannelRegistry
 from waits import MUST_HAPPEN
 
@@ -19,8 +19,9 @@ def test_connector_is_owned_by_one_actor_handle_and_instance_until_lease_expires
     poll = channels.register("first", "handle", BINDING, INSTANCE, capacity=3)
     assert channels.connected("first", "handle", BINDING)
     for actor, handle in (("second", "other"), ("first", "other")):
-        with pytest.raises(NotAllowed):
+        with pytest.raises(InvalidTransition) as refused:
             channels.register(actor, handle, BINDING, OTHER, capacity=3)
+        assert refused.value.details == {"reason": "chat_in_use"}
     with pytest.raises(InvalidTransition):
         channels.register("first", "handle", BINDING, OTHER, capacity=3)
     assert channels.receive(poll, timeout=0) is None

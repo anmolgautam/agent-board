@@ -13,12 +13,13 @@ import sqlite3
 from typing import cast
 
 from . import store_wake_dispatch
-from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound
+from .errors import IdentityConflict, InvalidInput, InvalidTransition, NotAllowed, NotFound
 from .store_common import MAX_PAGE_SIZE
 from .store_roles import membership
 from .store_wake_approval import approval_route, pending_since
+from .store_wake_binding import HANDSHAKE_SECONDS, chat_holder
 from .store_wake_cancel import cancel_reserved
-from .store_wake_controls import leads_agent_channel
+from .store_wake_controls import leads_agent_channel, release_chat, shares_channel
 from .store_wake_controls import disable as disable_wake_control
 from .wake_methods import CHAT_UUID, DEFAULT_METHOD, ROUTES, WakeMethod, bound_kind, capabilities, kind_needs_project
 
@@ -28,7 +29,6 @@ _WAKE_STAGES = ("W", "1")
 MAX_ACTIVE_BINDINGS = 32
 BINDING_RENEW_INTERVAL_SECONDS = 600
 BINDING_LEASE_SECONDS = 7 * 24 * 60 * 60
-_HANDSHAKE_SECONDS = 600
 _AGENT_WINDOW_SECONDS = 300
 _BOARD_WINDOW_SECONDS = 3600
 _AGENT_ATTEMPT_LIMIT = 1
@@ -99,6 +99,9 @@ def renew_binding_lease(db: sqlite3.Connection, agent: str, handle: str, now: fl
 
 
 def _require_enabler(db: sqlite3.Connection, agent: str, session_handle: str, kind: str) -> None:
+    registered = db.execute("SELECT kind FROM agents WHERE name=?", (agent,)).fetchone()
+    if registered is not None and registered["kind"] != kind:
+        raise NotAllowed(reason="wake_other_tool")
     _require_live_kind(db, agent, session_handle, kind)
     if db.execute("SELECT joined_by FROM agents WHERE name=?", (agent,)).fetchone()[0] is not None:
         raise NotAllowed("Helpers receive wake through their coordinator", reason="helper_uses_parent")
@@ -153,9 +156,7 @@ def enable(
     ).fetchone()
     if current is not None and current["method"] == "parent":
         raise InvalidTransition()
-    holder = db.execute("SELECT agent FROM wake_targets WHERE thread_uuid=?", (thread_uuid,)).fetchone()
-    if holder is not None and holder["agent"] != agent:
-        raise NotAllowed()
+    _take_unused_chat(db, agent, method, thread_uuid, now)
     same_binding = (
         current is not None
         and current["method"] == method
@@ -195,19 +196,37 @@ def enable(
     return state
 
 
+def _take_unused_chat(db: sqlite3.Connection, agent: str, method: str, thread_uuid: str, now: float) -> None:
+    """End the unused wake of an earlier name of this chat, or refuse while that wake is in use.
+
+    The chat id is the caller's word, not a proof. So only a link that nobody uses may change hands, and the new
+    name still needs the approval and the confirmation inside the chat.
+    """
+    holder = chat_holder(db, thread_uuid, now)
+    if holder is None or holder.agent == agent:
+        return
+    if holder.in_use:
+        raise NotAllowed(reason="chat_in_use", name=holder.agent if shares_channel(db, agent, holder.agent) else None)
+    if capabilities(method).owner_approves:
+        chat = db.execute("SELECT opencode_chat FROM agents WHERE name=?", (agent,)).fetchone()["opencode_chat"]
+        if chat != thread_uuid:  # Only the owner gives an OpenCode chat to another agent.
+            raise IdentityConflict(reason="other_chat", name=agent)
+    release_chat(db, holder.agent, now)
+
+
 def approve(db: sqlite3.Connection, actor: str, agent: str, now: float) -> None:
     """Approve a pending binding as the control-channel lead."""
     _clock(now)
     route = approval_route(db)
     channel = route.get("control_channel")
     if channel is None:
-        raise NotAllowed()
+        raise NotAllowed(reason="wake_not_approver")
     if route.get("approval_lead") != actor:
         if leads_agent_channel(db, actor, agent) and db.execute(
             "SELECT 1 FROM wake_targets WHERE agent=? AND state='pending'", (agent,),
         ).fetchone() is not None:
             raise NotAllowed(control_channel=channel)
-        raise NotAllowed()
+        raise NotAllowed(reason="wake_not_approver")
     _approve_pending(db, actor, agent, now, shown=False)
 
 
@@ -273,7 +292,7 @@ def _require_pending(db: sqlite3.Connection, agent: str) -> WakeMethod:
         or bound_kind(binding["method"]) != target["kind"]
         or not _member_somewhere(db, agent)
     ):
-        raise NotAllowed()
+        raise NotAllowed(reason="wake_not_pending")
     return capabilities(binding["method"])
 
 
@@ -306,7 +325,7 @@ def queue_handshake(db: sqlite3.Connection, agent: str, nonce: str, now: float) 
     digest = hashlib.sha256(nonce.encode()).hexdigest()
     db.execute(
         "UPDATE wake_targets SET nonce_hash=?, nonce_until=? WHERE agent=? AND state='approved'",
-        (digest, now + _HANDSHAKE_SECONDS, agent),
+        (digest, now + HANDSHAKE_SECONDS, agent),
     )
 
 
@@ -321,7 +340,7 @@ def confirm(db: sqlite3.Connection, agent: str, session_handle: str, nonce: str,
         (digest,),
     ).fetchone()
     if row is None:
-        raise NotAllowed()
+        raise NotAllowed(reason="wake_code_unknown")
     owner = str(row["agent"])
     same_window = (
         agent == owner

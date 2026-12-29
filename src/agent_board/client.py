@@ -614,6 +614,7 @@ class Client:
                 details["why"] = why
                 if reviewer := blocking_reviewer(code, payload):
                     details["reviewer"] = reviewer
+            details.update(recovery_fields(code, payload))
             return NotAllowed(**details)
         if code == ClaimLost.code:
             return ClaimLost(**{

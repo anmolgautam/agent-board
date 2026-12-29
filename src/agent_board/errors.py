@@ -42,13 +42,15 @@ _ERROR_REASONS: dict[str, tuple[str, ...]] = {
     "busy": ("limit_reached", "deadline_exceeded"),
     "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned",
                           "as_mismatch", "no_chat", "parent_chat", "other_chat"),
-    "invalid_transition": ("approval_void", *_OPENCODE_WHY),
+    "invalid_transition": ("approval_void", "chat_in_use", *_OPENCODE_WHY),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
     "not_allowed": ("not_lead", "same_builder", "other_worktree", "reviewer_kind",
                     "reclaim_limit", "stale_too_old", "holds_claim", "helper",
                     "builder_helper", "shared_connection", "agent_limit", "tool_not_allowed", "model_not_allowed",
-                    "model_not_reported", "fetch_required", "approval_required", "opencode_owner_only"),
+                    "model_not_reported", "fetch_required", "approval_required", "opencode_owner_only",
+                    "chat_in_use", "wake_not_approver", "wake_not_pending", "wake_code_unknown", "wake_other_tool",
+                    "helper_uses_parent"),
 }
 
 
@@ -230,6 +232,22 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "opencode_owner_only": (
             "Only the owner can approve an OpenCode chat, because only the owner can recognise it.",
             "The owner runs board wake approve NAME in their own terminal.",
+        ),
+        "helper_uses_parent": (
+            "A helper has no wake of its own. The board wakes its parent for it.", "Enable wake as the parent, in the parent's chat.",
+        ),
+        "wake_not_approver": ("This agent cannot approve wake requests.", "The owner runs board wake approve NAME in their own terminal."),
+        "wake_not_pending": (
+            "No wake request from that agent is waiting for approval. It may have been approved or ended already.",
+            "Check the name with board who, or ask the agent to enable wake in its chat.",
+        ),
+        "wake_code_unknown": (
+            "This confirmation code is not valid. It was used already, or a newer request replaced it.",
+            "Run board wake show. If wake is not on, enable it again.",
+        ),
+        "wake_other_tool": (
+            "This agent joined from another tool than the one this command names.",
+            "Use the option for its tool: --codex-thread, --claude-channel or --opencode. For any other tool listen with board wait.",
         ),
         "withdraw_role": (
             "Only the channel lead or the agent that asked for this review can withdraw it.", "Ask one of them on the task.",
@@ -779,7 +797,7 @@ def open_request(details: Mapping[str, object]) -> dict[str, str]:
 
 
 # Refusals about a chat whose text needs an agent's name, on whatever route they come.
-NAMED_REASONS = frozenset({"other_chat", "opencode_family_chat"})
+NAMED_REASONS = frozenset({"other_chat", "opencode_family_chat", "chat_in_use"})
 
 
 def recovery_fields(code: str, details: dict[str, object]) -> dict[str, str]:

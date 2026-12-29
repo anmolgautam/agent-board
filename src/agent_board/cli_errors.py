@@ -129,6 +129,16 @@ def _join_again(args: Namespace | None) -> str | None:
         focus=args.focus, team=args.team, channels=args.channel)
 
 
+def _chat_in_use(error: BoardError) -> str:
+    """Say who has the wake of this chat. The board names an agent only to a reader who shares a channel with it."""
+    if not isinstance(holder := error.details.get("name"), str):
+        return (f"{error.code}: This chat is already set up for wake as another agent.\n"
+                "Fix: Turn wake off under the name this chat used before, then enable it again.")
+    return (f"{error.code}: This chat is already set up for wake as {holder}.\n"
+            f"Fix: Run board --as {holder}@HANDLE wake disable in this chat, or ask the channel lead to run"
+            f" board wake disable {holder}. Then enable wake again.")
+
+
 def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     """Format a supported code and reason using only fixed text and validated IDs."""
     if isinstance(error, WebRuntimeStartFailed):
@@ -159,7 +169,11 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         return cli_opencode.not_its_chat(error.details.get("name"), cli_opencode.chat_id(os.environ)) or why_line(error.code, reason)
     if reason == "opencode_family_chat" and (line := cli_opencode.family_chat(error.details)) is not None:
         return line
-    if reason in ("invalid_cursor", "no_chat", "parent_chat") or (reason is not None and reason.startswith("opencode_")):
+    if reason == "chat_in_use":
+        return _chat_in_use(error)
+    if reason in ("invalid_cursor", "no_chat", "parent_chat", "helper_uses_parent") or (
+        reason is not None and reason.startswith(("opencode_", "wake_"))
+    ):
         return why_line(error.code, reason)
     if reason == "not_bound_here":
         return "Join this connection or select one of its bound agent names."
