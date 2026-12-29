@@ -2,13 +2,16 @@
 
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
+import sqlite3
 import sys
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 
 from agent_board import cli, cli_lifecycle, cli_owner
+from agent_board.api_chat_move import Moves
 from agent_board.client import Client
 from agent_board.errors import BoardError, Busy
 from agent_board.paths import Paths
@@ -22,6 +25,7 @@ from test_wake_opencode_binding import (  # noqa: F401
 )
 
 THIRD_CHAT = "ses_thirdchat00000Def56"
+_CHANGED = (409, {"error": "invalid_transition", "reason": "opencode_move_changed"})
 Seen = namedtuple("Seen", "title folder sub_agent archived reason", defaults=("Fix the login page", "/work/shop", False, False, None))
 
 
@@ -174,6 +178,126 @@ def test_of_two_moves_at_the_same_time_one_wins(desk, chats):  # noqa: F811
     (winner,) = [chat for chat, reply in replies.items() if reply[0] == 200]
     (loser,) = [reply for reply in replies.values() if reply[0] != 200]
     assert _chat_of(desk) == winner and loser == (409, {"error": "invalid_transition", "reason": "opencode_move_changed"})
+
+
+def test_of_two_equal_confirmations_at_the_same_time_one_wins(desk, chats):  # noqa: F811
+    request = _move(desk, agent=NAME, to=OTHER_CHAT)[1]["request"]
+    together, real = Barrier(2, timeout=20), desk.host.look
+
+    def look(chat):
+        seen = real(chat)
+        together.wait()
+        return seen
+
+    desk.host.look = look
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda _: _move(desk, agent=NAME, to=OTHER_CHAT, request=request), range(2)))
+    assert sorted(replies, key=lambda reply: reply[0]) == [
+        (200, {"agent": NAME, "thread": f"…{OTHER_CHAT[-4:]}", "state": "moved"}), _CHANGED]
+
+
+# A question that the owner saw before the agent left and came back.
+
+def _there_and_back(desk):  # noqa: F811
+    assert _moved(desk, THIRD_CHAT)[0] == 200 and _moved(desk, CHAT)[0] == 200
+
+
+@pytest.mark.parametrize("wake", ["on", "off"])
+def test_an_old_question_ends_when_the_agent_left_and_came_back(desk, chats, wake):  # noqa: F811
+    if wake == "on":
+        _ready(desk)
+    request = _move(desk, agent=NAME, to=OTHER_CHAT)[1]["request"]
+    _there_and_back(desk)
+    before = _state(desk)
+    assert _move(desk, agent=NAME, to=OTHER_CHAT, request=request) == _CHANGED
+    assert _state(desk) == before
+    assert _moved(desk)[0] == 200
+
+
+def test_the_agent_leaves_and_comes_back_during_the_last_look(desk, chats):  # noqa: F811
+    request = _move(desk, agent=NAME, to=OTHER_CHAT)[1]["request"]
+    real, waiting = desk.host.look, [True]
+
+    def slow(chat):
+        if chat == OTHER_CHAT and waiting:
+            waiting.clear()
+            _there_and_back(desk)
+        return real(chat)
+
+    desk.host.look = slow
+    assert _move(desk, agent=NAME, to=OTHER_CHAT, request=request) == _CHANGED
+    assert _chat_of(desk) == CHAT
+
+
+def test_a_move_of_another_agent_ends_no_question(desk, chats):  # noqa: F811
+    _join(desk.board, "second", opencode_chat=THIRD_CHAT)
+    request = _move(desk, agent=NAME, to=OTHER_CHAT)[1]["request"]
+    assert _moved(desk, CHAT, "second")[0] == 200
+    assert _move(desk, agent=NAME, to=OTHER_CHAT, request=request)[0] == 200
+
+
+def test_a_move_that_fails_does_not_use_up_the_question(desk, chats, monkeypatch):  # noqa: F811
+    from agent_board import store_chat_owner
+
+    request, before = _move(desk, agent=NAME, to=OTHER_CHAT)[1]["request"], _state(desk)
+
+    def fail(*_):
+        raise Busy()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_chat_owner, "end_binding", fail)
+        assert _move(desk, agent=NAME, to=OTHER_CHAT, request=request)[1]["error"] == "busy"
+    assert _state(desk) == before
+    assert _move(desk, agent=NAME, to=OTHER_CHAT, request=request)[0] == 200 and _chat_of(desk) == OTHER_CHAT
+
+
+def test_a_mark_is_not_read_while_a_move_is_being_written():
+    """Between the commit and the new mark, an old question would still look right."""
+    moves, asked = Moves(), Event()
+
+    def ask():
+        asked.set()
+        return moves.mark(NAME)
+
+    with ThreadPoolExecutor(1) as pool:
+        with moves.moving(NAME) as old:
+            answer = pool.submit(ask)
+            assert asked.wait(20)
+            with pytest.raises(TimeoutError):
+                answer.result(timeout=1)
+        assert answer.result(timeout=20) == moves.mark(NAME) != old
+    with pytest.raises(Busy), moves.moving(NAME):
+        raise Busy()
+    assert moves.mark(NAME) == answer.result()
+
+
+def test_a_restarted_board_takes_no_answer_to_an_older_question(desk, chats, tmp_path, monkeypatch):  # noqa: F811
+    from agent_board.server import create_server
+    from agent_board.server_owner import _wake_move
+
+    path, owner, body = tmp_path / "copy.sqlite", namedtuple("Host", "name")(OWNER), {"agent": NAME, "to": OTHER_CHAT}
+    with closing(sqlite3.connect(desk.board.database)) as source, closing(sqlite3.connect(path)) as target:
+        source.backup(target)
+    for folder in ("home", "state"):
+        monkeypatch.setenv(f"BOARD_{folder.upper()}", str(tmp_path / f"copy-{folder}"))
+
+    def start():
+        return create_server(path, port=0, clock=desk.board.clock, owner_token=desk.board.tokens[OWNER])
+
+    def chat():
+        with closing(sqlite3.connect(path)) as db:
+            return db.execute("SELECT opencode_chat FROM agents WHERE name=?", (NAME,)).fetchone()[0]
+
+    with start() as board:
+        old = _wake_move(board, owner, dict(body))["request"]
+        assert _wake_move(board, owner, dict(body))["request"] == old
+    with start() as board:
+        with pytest.raises(BoardError) as refused:
+            _wake_move(board, owner, {**body, "request": old})
+        assert (refused.value.code, refused.value.details) == ("invalid_transition", {"reason": "opencode_move_changed"})
+        assert chat() == CHAT
+        shown = _wake_move(board, owner, dict(body))
+        assert _wake_move(board, owner, {**body, "request": shown["request"]})["state"] == "moved" and chat() == OTHER_CHAT
 
 
 @pytest.mark.parametrize(("body", "status", "error", "reason"), [
@@ -414,8 +538,6 @@ def test_the_move_leaves_a_parent_route_alone(desk, chats):  # noqa: F811
 
 
 def test_a_mistake_in_the_caller_is_not_hidden(desk) -> None:  # noqa: F811
-    from contextlib import closing
-
     from agent_board import store_chat_owner
     from agent_board.store import Store
 

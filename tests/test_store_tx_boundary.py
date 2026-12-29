@@ -81,6 +81,9 @@ OTHER_OPENERS = {
 
 # Locks of other classes, not the store's.
 OTHER_LOCKS = {
+    ("api_chat_move.py", "Moves.__init__", "lock"): 1,
+    ("api_chat_move.py", "Moves.mark", "lock"): 1,
+    ("api_chat_move.py", "Moves.moving", "lock"): 1,
     ("auth.py", "RequestAuth.__init__", "lock"): 1,
     ("auth.py", "RequestAuth.browser_owner", "lock"): 1,
     ("auth.py", "RequestAuth.exchange", "lock"): 1,

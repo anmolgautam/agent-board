@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Self, TypeVar, cast
 from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
 from . import attachment_envelope, server_attachments, server_connection, server_owner
 from .api import dispatch, join
+from .api_chat_move import Moves
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
 from .errors import (
@@ -455,6 +456,7 @@ class BoardService:
     def __init__(self, host: str, port: int, store: Store, auth: RequestAuth, *, clock: Clock | None = None) -> None:
         self.store = store
         self.auth = auth
+        self.chat_moves = Moves()
         self.task_lists = web.TaskLists(store, now=clock.now if clock is not None else monotonic, presence=self.read_owner_presence)
         self._started_at = store._clock.now()
         self._changed = Condition()

@@ -64,7 +64,7 @@ def _wake_approve(board: "BoardService", host: "Agent", values: dict[str, object
 def _wake_move(board: "BoardService", host: "Agent", values: dict[str, object]) -> dict[str, object]:
     from . import api_chat_move
 
-    return api_chat_move.owner_move(board.store, host.name, values, board.pickup_runtime.chats)
+    return api_chat_move.owner_move(board.store, host.name, values, board.pickup_runtime.chats, board.chat_moves)
 
 
 _CHECKED: dict[tuple[str, str], Callable[["BoardService", "Agent", dict[str, object]], dict[str, object]]] = {
