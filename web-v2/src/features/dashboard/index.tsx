@@ -66,7 +66,7 @@ function formatCount({ count, capped }: PresenceCount): string {
 function NeedsSection({ needs, children, ...links }: { needs?: NeedsYou; children: ReactNode } & Pick<DashboardProps, "taskHref" | "tasksHref" | "agentsHref">): ReactElement {
   const waiting = needs !== undefined && (needs.count > 0 || needs.capped);
   return (
-    <Section id="dashboard-needs" title="Needs you" scrollable mark={useMark<HTMLElement>(NEEDS_ALL)} owner count={waiting ? countLabel(needs.count, needs.capped) : undefined}>
+    <Section id="dashboard-needs" title="Needs you" mark={useMark<HTMLElement>(NEEDS_ALL)} owner count={waiting ? countLabel(needs.count, needs.capped) : undefined}>
       {needs ? <NeedsList needs={needs} {...links} /> : children}
     </Section>
   );

@@ -231,3 +231,17 @@ it("starts every title of one list at the same place, after the longest id", () 
   expect(row).toMatch(/grid-column:\s*1 \/ -1/);
   expect(row).toMatch(/grid-template-columns:\s*subgrid/);
 });
+
+it("never cuts the list of what needs the owner: the page scrolls, not the box", () => {
+  render(<DashboardTab />);
+  // A box that does not scroll is no stop for the Tab key. A link can still bring the reader to it.
+  expect(screen.getByRole("region", NEEDS).tabIndex).toBe(-1);
+  expect(screen.getByRole("region", { name: "Recent milestones" }).tabIndex).toBe(0);
+  const css = readFileSync("src/features/dashboard/dashboard.css", "utf8");
+  const wide = css.slice(css.indexOf("@container dashboard"));
+  // With a smallest height of 0, the row takes the window's height and the boxes in it shrink.
+  const needs = /\n {2}\.dashboard-needs \{\s*grid([^}]*)\}/.exec(wide)?.[1];
+  expect(needs).toBeTruthy();
+  expect(needs).not.toMatch(/block-size/);
+  expect(/\n {2}\.dashboard-main \{\s*grid([^}]*)\}/.exec(wide)?.[1]).toMatch(/min-block-size:\s*0/);
+});
