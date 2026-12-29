@@ -3,6 +3,7 @@ import { AgentName } from "../../components/ui/agent-name";
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { Avatar } from "../../components/ui/avatar";
 import { RefreshFailed } from "../../components/last-updated";
+import { useStoppedAt } from "../../components/stopped-at";
 import type { PresenceItem } from "../../data";
 import { useTip } from "../../lib/use-tip";
 import { PresencePages, presencePageLimit } from "./presence-pages";
@@ -198,7 +199,7 @@ function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, set
 }): ReactElement {
   const controlsId = useId();
   const teams = Array.from(new Set(agents.flatMap((agent) => agent.team === null ? [] : [agent.team]))).sort();
-  const late = { now: useWakeEnds(agents), stale: refreshFailed };
+  const late = { now: useWakeEnds(agents), stale: useStoppedAt() !== null || refreshFailed };
   // Ages count from when the rows were read, so old rows never claim a newer "seen".
   const read = updatedAt === undefined ? late.now : new Date(updatedAt);
   const all = agents.map((agent): Row => ({

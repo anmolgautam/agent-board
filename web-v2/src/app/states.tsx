@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { BoardText } from "../components/ui/board-text";
+import { StartBoard } from "../components/stopped";
+import { useStoppedAt } from "../components/stopped-at";
 import { useCopy } from "../components/use-copy";
 import { TaskSourceProvider } from "../features/task";
 import { Link } from "./router";
@@ -22,6 +24,7 @@ export function Notice({ kind, text, onRetry, retrying = false, compact = false 
 
 /** The task column for each settled phase. The story (`children`) is only mounted once the task is ready. */
 export function TaskPane({ state, taskId, children }: { state: TaskState; taskId: string; children: ReactNode }): ReactElement {
+  const stopped = useStoppedAt() !== null;
   switch (state.phase) {
     case "loading":
       return <ContentSkeleton label={`Loading ${taskId}`} slow />;
@@ -34,7 +37,7 @@ export function TaskPane({ state, taskId, children }: { state: TaskState; taskId
     case "ready":
       return (
         <TaskSourceProvider source={state.source}>
-          {state.refreshError ? <Notice compact kind="alert" text={`Could not refresh ${taskId}; showing what was loaded. ${state.refreshError.message}`} onRetry={state.retry} retrying={state.retrying} /> : null}
+          {state.refreshError && !stopped ? <Notice compact kind="alert" text={`Could not refresh ${taskId}; showing what was loaded. ${state.refreshError.message}`} onRetry={state.retry} retrying={state.retrying} /> : null}
           {children}
         </TaskSourceProvider>
       );
@@ -120,11 +123,11 @@ export function NoBoards({ onRefresh }: { onRefresh: () => void }): ReactElement
 const clock = (date: Date) => date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 /**
- * The feed is stale or the board is offline: what is shown is kept, with the time of the last successful read
- * (never the time of the latest work event) and a Retry. With no successful read yet it says nothing loaded.
+ * The feed is stale: what is shown is kept, with the time of the last successful read (never the time of the
+ * latest work event) and a Retry. With no successful read yet it says nothing loaded.
  */
-export function StaleNotice({ offline, catchingUp = false, updatedAt, onRetry, retrying }: { offline: boolean; catchingUp?: boolean; updatedAt: Date | null; onRetry: () => void; retrying: boolean }): ReactElement {
-  const text = catchingUp ? "Catching up with the board." : offline ? "Board offline." : updatedAt === null ? "Could not load tasks." : "Could not refresh.";
+export function StaleNotice({ catchingUp = false, updatedAt, onRetry, retrying }: { catchingUp?: boolean; updatedAt: Date | null; onRetry: () => void; retrying: boolean }): ReactElement {
+  const text = catchingUp ? "Catching up with the board." : updatedAt === null ? "Could not load tasks." : "Could not refresh.";
   return (
     <div role="status" className="ab-stale">
       <span>{text}</span>
@@ -179,12 +182,13 @@ export function EmptyBoard({ board }: { board: string }): ReactElement {
   );
 }
 
-/** A read the page needs has failed: what happened, what to do, and Retry. */
-export function ErrorPage({ title, detail, onRetry, retrying }: { title: string; detail: string; onRetry: () => void; retrying: boolean }): ReactElement {
+/** A read the page needs has failed: what happened, what to do, and Retry. `start`: with the command that starts the board. */
+export function ErrorPage({ title, detail, start = false, onRetry, retrying }: { title: string; detail: string; start?: boolean; onRetry: () => void; retrying: boolean }): ReactElement {
   return (
     <section role="alert" className="ab-page">
       <h1>{title}</h1>
       <p className="ab-lede">{detail}</p>
+      {start ? <p className="ab-page-start"><StartBoard /></p> : null}
       <Retry onRetry={onRetry} retrying={retrying} />
     </section>
   );

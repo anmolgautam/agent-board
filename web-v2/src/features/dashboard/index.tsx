@@ -3,6 +3,7 @@ import { markdownLabel } from "../../components/markdown";
 import { BoardText } from "../../components/ui/board-text";
 import { useLayoutEffect, useRef, type ReactElement, type ReactNode } from "react";
 import { lastUpdated, RefreshFailed } from "../../components/last-updated";
+import { useStoppedAt } from "../../components/stopped-at";
 import { Card } from "../../components/ui/card";
 import { useCopy } from "../../components/use-copy";
 import { useLane, useOverview, type NeedsYou, type TaskState, type PresenceCount, type WakeRequest } from "../../data";
@@ -175,6 +176,7 @@ export function DashboardTab({ title = "Dashboard", ...props }: DashboardProps =
 }
 
 function Dashboard({ board, taskHref, tasksHref, title }: DashboardProps): ReactElement {
+  const stopped = useStoppedAt() !== null;
   const page = useRef<HTMLDivElement>(null);
   // Needs you is at the top: another page's scroll position must not hide it. Before paint, so that an item the
   // address points to is brought on the screen after it.
@@ -252,7 +254,7 @@ function Dashboard({ board, taskHref, tasksHref, title }: DashboardProps): React
                 }
                 const online = agents.filter(({ status }) => status === "active" || status === "waiting").length;
                 return <Metric label="Agents online" value={status === "partial" ? `${online}+` : online}
-                  note={refreshFailed
+                  note={refreshFailed && !stopped
                     ? <>{lastUpdated(updatedAt)} <button type="button" className="dashboard-link" onClick={refresh}>Retry</button></>
                     : status === "partial" ? `Showing first ${agents.length} agents` : undefined} />;
               }}

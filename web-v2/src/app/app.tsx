@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, 
 import { useTaskDetail, type TaskSummary } from "../data";
 import { LaneShell } from "../components/app-shell";
 import { CommandMenu, type CommandItem } from "../components/command-menu";
+import { StoppedLine } from "../components/stopped";
+import { Stopped } from "../components/stopped-at";
 import { ThemeToggle } from "../components/theme-toggle";
 import { ActivityView, type ActivityTask } from "../features/activity";
 import { AgentsTab } from "../features/agents";
@@ -76,7 +78,7 @@ function mergesOf(groups: readonly LaneGroup[] | null): { merges: Merge[]; total
 /** The board-level failure: what happened and what to do. */
 function BoardError({ shell }: { shell: ShellRead }): ReactElement {
   const text = shell.lane.offline || shell.offline
-    ? { title: "Board unreachable", detail: "The board did not answer. Check that it is running, then retry." }
+    ? { title: "Board unreachable", detail: "The board does not answer. Start it in your terminal, then retry.", start: true }
     : { title: "Could not load the board", detail: "The board answered with an error. Retry; if it keeps failing, check the board's log." };
   return <ErrorPage {...text} onRetry={shell.retry} retrying={shell.retrying} />;
 }
@@ -239,14 +241,14 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
 function notices(shell: ShellRead, view: Route["view"]): { lane: ReactNode; count: ReactNode } {
   const { lane } = shell;
   let laneNote: ReactNode = null;
-  if (lane.stale && !lane.failed) laneNote = <StaleNotice offline={false} catchingUp updatedAt={lane.updatedAt} onRetry={lane.refresh} retrying={false} />;
-  else if (lane.failed) laneNote = <StaleNotice offline={lane.offline} updatedAt={lane.updatedAt} onRetry={lane.retry} retrying={lane.retrying} />;
+  if (lane.stale && !lane.failed) laneNote = <StaleNotice catchingUp updatedAt={lane.updatedAt} onRetry={lane.refresh} retrying={false} />;
+  else if (lane.failed) laneNote = <StaleNotice updatedAt={lane.updatedAt} onRetry={lane.retry} retrying={lane.retrying} />;
   else if (shell.status === "none") laneNote = <p className="ab-note" data-compact="">No boards</p>;
   let count: ReactNode = null;
   // A failed Refresh on No boards keeps the empty answer it had: say the refresh failed, with Retry.
   if (shell.status === "none" && shell.boardsFailed) {
     count = <Notice kind="status" compact text="Could not refresh the board list." onRetry={shell.retry} retrying={shell.retrying} />;
-  } else if (shell.overview.status === "error" && view !== "dashboard" && !(lane.failed && shell.allCount !== null)) {
+  } else if (shell.overview.status === "error" && view !== "dashboard" && !lane.offline && !(lane.failed && shell.allCount !== null)) {
     // One line is enough while the count is still shown and the lane already says how old everything is.
     // The Dashboard shows this read itself: it says what is old there, and since when.
     count = <Notice kind="status" compact text="Could not load the board's task count." onRetry={shell.overview.retry} retrying={shell.overview.retrying} />;
@@ -306,10 +308,15 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
   const note = notices(shell, route.view);
   const homeError = route.view === "workspace" && taskId === null && shell.status === "error";
   const inLane = !narrow && groups === null;
+  // A stopped board concerns the whole page: one line above the content says it, on a desktop too.
+  const stopped = shell.lane.offline && !homeError;
+  const above = homeError ? null
+    : stopped ? <StoppedLine readAt={shell.lane.updatedAt} onRetry={shell.lane.retry} retrying={shell.lane.retrying} />
+      : inLane ? null : note.lane;
   const needs = shell.lane.needs;
   const needsCount = groups === null ? null : (groups.find((group) => group.key === "needs_you")?.count ?? 0);
   return (
-    <LaneShell
+    <Stopped value={shell.lane.offline ? shell.lane.updatedAt : null}><LaneShell
       lane={
         <Lane
           groups={groups}
@@ -322,9 +329,9 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
           allCount={shell.allCount}
           switcher={board === null ? null : <BoardSwitcher boards={shell.boards} current={board} onBoard={onBoard} />}
           search={narrow ? null : search}
-          working={shell.working}
+          working={shell.lane.offline ? null : shell.working}
           workingMore={shell.workingMore}
-          workingRetry={shell.presence.status === "error" ? shell.presence.retry : undefined}
+          workingRetry={shell.presence.status === "error" && !shell.lane.offline ? shell.presence.retry : undefined}
           theme={narrow ? null : theme}
           notice={inLane ? note.lane : null}
           glyph={views.glyph}
@@ -334,9 +341,9 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
       content={
         <>
           <span className="sr-only" aria-live="polite">{needsCount === null ? "" : needsSpoken(needsCount, needs?.capped)}</span>
-          {(!inLane && !homeError && note.lane) || note.count ? (
+          {above || note.count ? (
             <div className="ab-notices">
-              {!inLane && !homeError ? note.lane : null}
+              {above}
               {note.count}
             </div>
           ) : null}
@@ -352,6 +359,6 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
           boards={narrow && board !== null ? <BoardChoices boards={shell.boards} current={board.id} onBoard={onBoard} /> : undefined}
         />
       }
-    />
+    /></Stopped>
   );
 }

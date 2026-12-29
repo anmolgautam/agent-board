@@ -1,6 +1,8 @@
 import { useId, useState, type ReactElement, type ReactNode } from "react";
 import { Link, type View } from "../../app/router";
 import { useTip } from "../../lib/use-tip";
+import { readTime } from "../../components/last-updated";
+import { useStoppedAt } from "../../components/stopped-at";
 import { LivePill } from "../../components/live-pill";
 import { Avatar } from "../../components/ui/avatar";
 import { CommitId } from "../../components/ui/commit-id";
@@ -72,7 +74,8 @@ export const viewLink = (view: View) => ({ view, viewQuery: null, hash: "" });
 function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSummary; ctx: RowContext }): ReactElement {
   const facts = rowFacts(section.key, task, ctx);
   const selected = task.id === ctx.selectedTaskId;
-  const live = section.key === "in_motion" ? rowActivity(task) : null;
+  const stopped = useStoppedAt() !== null;
+  const live = section.key === "in_motion" && !stopped ? rowActivity(task) : null;
   const lead =
     facts.kind === "glyph" || facts.kind === "merged" ? (
       <span className="ln-lead" aria-hidden="true">{ctx.glyph?.(task, facts.kind === "merged")}</span>
@@ -112,8 +115,10 @@ function RequestRow({ request, now }: { request: WakeRequest; now: Date }): Reac
 }
 
 function Empty({ section, unsure }: { section: LaneSection; unsure?: boolean }): ReactElement | null {
+  const readAt = useStoppedAt();
   if (section.key === "needs_you") {
     if (unsure) return <p className="ln-empty">Could not check every wake request</p>;
+    if (readAt !== null) return <p className="ln-empty">Nothing was waiting at {readTime(readAt, new Date())}</p>;
     return (
       <p className="ln-empty">
         <Glyph name="clear" />

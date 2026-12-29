@@ -147,6 +147,15 @@
 .ab-stale { display: flex; align-items: center; gap: 12px; padding: 8px 48px; border-bottom: 1px solid var(--hair); color: var(--t2); font-size: var(--fs-12); background: var(--s1); }
 .ab-main > .ab-notices { position: sticky; top: var(--head-h); z-index: 4; background: var(--canvas); }
 .ab-notices > .ab-stale, .ab-notices > .ab-note { background: var(--canvas); }
+/* The board has stopped: what to do first, how old the page is at the end. */
+.ab-stale[data-stopped] { flex-wrap: wrap; gap: 6px 10px; padding-block: 10px; color: var(--t1); font-size: var(--fs-13); background: var(--s1); }
+.ab-stopped { font-weight: 500; }
+.ab-start { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ab-start > code { padding: 4px 8px; border-radius: var(--radius-row); background: var(--s2); box-shadow: inset 0 0 0 1px var(--hair-2); font: 400 var(--fs-12)/1.4 var(--font-mono); }
+.ab-stale[data-stopped] .ab-retry { height: 26px; margin-left: 0; }
+.ab-asof { margin-left: auto; color: var(--t3); font-size: var(--fs-12); }
+.ab-page-start { margin-top: 16px; }
+.ab-page .ab-start .ab-retry { margin-top: 0; }
 .ab-stale .ln-mono { color: var(--t3); }
 .ab-stale .ab-retry { height: 24px; margin-left: auto; font-size: var(--fs-12); }
 .ln .ab-stale { margin: 8px 0 0; padding: 8px; border: 0; border-radius: var(--radius-ctl); background: var(--s3); }
@@ -206,6 +215,8 @@
   .ab-page .ab-cmd .ab-retry { margin-left: 0; }
   .ab-skeleton { padding: 40px 20px; }
   .ab-stale, .ab-note[data-compact] { padding: 8px 20px; }
+  .ab-stale[data-stopped] { padding-inline: 16px; }
+  .ab-stale[data-stopped] .ab-retry { min-height: 44px; }
   .ab-note { padding: 20px; }
   .ab-notelink { padding-block: 14px; }
   .ab-day-tick { display: none; }

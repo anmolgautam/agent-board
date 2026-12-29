@@ -388,11 +388,12 @@ it("a lane that cannot be read says what happened and what to do, with Retry, an
   expect(await within(content()).findByRole("heading", { level: 1, name: "You're caught up." }, { timeout: 4000 })).toBeTruthy();
 });
 
-it("a board that does not answer is named offline", async () => {
+it("a board that did not answer the first time is named unreachable, with the command that starts it", async () => {
   const base = createFixtureAdapter();
   mount({ ...base, lane: async () => Promise.reject(fail(0)) });
   expect(await within(content()).findByRole("heading", { level: 1, name: "Board unreachable" })).toBeTruthy();
-  expect(within(lane()).getByText("Board offline.")).toBeTruthy();
+  expect(within(content()).getByText("board up")).toBeTruthy();
+  expect(within(lane()).getByText("Could not load tasks.")).toBeTruthy();
 });
 
 it("a lane refresh that fails keeps the lane, says when it last updated, and retries only the lane", async () => {
