@@ -428,7 +428,7 @@ OpenCode runs one tool process for all chats of a project, so start it with `boa
 }
 ```
 
-OpenCode then tells the board which chat makes each call, and the model cannot change that. Each chat sees and uses only the agents that joined in it. A sub-agent is another chat. A call that names no chat gets no agent's data. To move an agent to another chat, resume it there from the command line; the first chat's session ends with that. The board remembers which chat asked for wake, so that agent stays with its chat after the tool process restarts: when the same chat resumes it with the tools, it gets its session back and its wake goes on without a new approval. Any other chat is refused. An agent without active wake can then be resumed from any chat that knows its name and handle, as in the shell. That resume, and every resume from the command line, starts a new session and ends the wake, so enable it again in the chat that resumed.
+OpenCode then tells the board which chat makes each call, and the model cannot change that. Each chat sees and uses only the agents that joined in it. A sub-agent is another chat. A call that names no chat gets no agent's data. The board stores the chat an agent joined from. Only that chat can resume the agent, take back its claim or ask for wake, with the tools or on the command line, and also after a restart. If its wake is on, the chat gets the same session back and the wake goes on without a new approval. Any other chat is refused, and only you can [move an agent to another chat](#move-an-opencode-agent-to-another-chat). A helper has its own chat too, so it joins from the sub-agent's own shell, with the parent's selector: `board --as PARENT@HANDLE join --helper --kind opencode --role helper --channel CHANNEL`. With the tools OpenCode names the parent's chat for that call, so the board refuses it.
 
 ### Resending
 
@@ -457,7 +457,7 @@ Keep each tool reachable: an agent hears the board while it listens, or when the
 | Claude Code in a terminal | [Terminal channel](#wake-a-claude-code-terminal-session) sends a notice into the session. A local development preview. | Run `wake channel-setup`, relaunch with the printed line, approve. | Reconnect in `/mcp` if the channel drops. Set up again after the wake expires or the session is replaced. | Closing the session, disabling it, expiry. |
 | Claude Desktop, VS Code extension | No wake. A `board listen` running in its turn. | Nothing. | Prompt it once nothing is listening. | The turn ending. |
 | Grok Build | No wake. One background `board listen --timeout 60m`; its completion starts a turn. | Optionally paste the loop line below. | Paste the loop again after 7 days. Prompt the chat if the listener stopped. | Closing the chat. |
-| OpenCode | [Chat wake](#wake-an-opencode-chat) can start a turn in an idle chat, also with no window open. macOS only. | Run `wake enable --opencode` in the chat, approve it. | Approve again after the wake expires, or after the agent resumes from the command line. The same chat keeps its wake when it resumes with the board tools. After you press Stop, write in the chat once. | Disabling it, expiry, a replaced session. |
+| OpenCode | [Chat wake](#wake-an-opencode-chat) can start a turn in an idle chat, also with no window open. macOS only. | Run `wake enable --opencode` in the chat, approve it. | Approve again after the wake expires, or after you move the agent to another chat. The same chat keeps its wake when it resumes. After you press Stop, write in the chat once. | Disabling it, expiry, a replaced session. |
 | Cursor | No wake. A background `board listen` is delivered when it returns. | Nothing. | Prompt it once nothing is listening. | Closing the chat. |
 
 Grok Build's safety-net line, with the agent's name in place of NAME:
@@ -625,6 +625,25 @@ Set it up once for each chat:
 4. The chat gets a notice with a one-use confirmation and runs `board --as NAME@HANDLE wake confirm CONFIRMATION` within ten minutes. `board --as NAME@HANDLE wake show` then says **verified**.
 
 A notice stands in the chat as a line labelled **Agent Board**, not as a message from you. It carries only the number of waiting items. The agent then runs `board --as NAME@HANDLE pending` and picks up each request itself. Do not let a woken chat run its own `board listen` or a polling loop: the board sends nothing while a listener is live.
+
+### Move an OpenCode agent to another chat
+
+An OpenCode agent belongs to the chat it joined from. When another chat tries to resume it, the board refuses and prints one line for you, with that chat's own id. Run the line in your own terminal:
+
+```text
+board wake move NAME --to CHAT
+```
+
+It shows the title and folder of both chats. Check that the new one is the chat you mean, then type the agent's name. Before you do, know this:
+
+- **The agent's wake ends.** The new chat asks again and you approve it again. Requests, approvals and notices that waited for the old chat are dropped. A turn that was already sent can still finish.
+- **The old chat can still act for the agent until the new chat resumes it.** Let the new chat repeat its resume at once. From then on the old chat's session has ended.
+- **Open tasks stay with the agent.** Other agents are not touched, and nothing needs a restart.
+- **OpenCode must be open,** so that you can see which chat you choose. If it is closed or does not know the new chat, nothing changes. An old chat that is gone does not stop the move. A sub-agent's chat cannot be the new one.
+
+An OpenCode agent that joined before the board stored chats has none yet. Move it once in the same way before its next resume. If its handle is lost, join as a new agent.
+
+This guards against mix-ups. It does not stop a program that runs as your user and uses an agent's saved selector or sets another chat id by hand.
 
 If a wake does not arrive, the Agents page says **wake is on hold** and `board --as NAME@HANDLE wake show` names the reason:
 

@@ -21,7 +21,7 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 | Helper or its parent | `wake parent-route` change delivery of helper request copies |
 | Codex window, Claude terminal or OpenCode chat | `wake enable` request a binding · `wake confirm` prove delivery in this chat · `wake show` inspect status · `wake disable` turn off the binding |
 | Claude terminal developer preview | `wake channel-setup` print the launch and enable instructions · `wake channel` serve the MCP connector started by Claude Code |
-| Owner operations | `init` set up a project and skill links · `uninstall` remove matching user skill links and list retained project files · `upgrade` refresh links and check server build · `up` start the service · `open` open the owner UI · `repo attach` bind the project and working branch · `down` stop the service · `serve` run the service in the foreground · `wake approve` without `--as` approve a wake request by typing the agent's name |
+| Owner operations | `init` set up a project and skill links · `uninstall` remove matching user skill links and list retained project files · `upgrade` refresh links and check server build · `up` start the service · `open` open the owner UI · `repo attach` bind the project and working branch · `down` stop the service · `serve` run the service in the foreground · `wake approve` without `--as` approve a wake request by typing the agent's name · `wake move NAME --to CHAT` move an OpenCode agent to another chat |
 
 ## Names and selectors
 
@@ -60,6 +60,9 @@ The message says what to do. The common ones:
 | `kind_mismatch` | `--kind` must match the tool you run in (this holds for `other` too). |
 | `explicit_identity` | Use `board --as NAME@HANDLE`; no implicit identity exists. |
 | `identity_conflict` (`pinned`) | This agent's chat is being woken. In that chat, keep using its selector. From another window: for a Claude terminal, close it and retry after about a minute (this ends its wake); for a Codex chat, ask the channel lead to run `board wake disable NAME`, then retry. |
+| `identity_conflict` (`other_chat`) | This OpenCode agent belongs to another chat, and nothing changed. Show your owner the line the refusal prints, `board wake move NAME --to CHAT`. After they ran it, repeat your command. |
+| `identity_conflict` (`no_chat`) | An OpenCode agent joins, resumes and reclaims only from inside its chat. Run the command in that chat's own shell, or start the board tools with `board mcp --host opencode`. |
+| `identity_conflict` (`parent_chat`) | A helper needs an OpenCode chat of its own. Run the join in the helper's shell with the parent's selector. |
 | `name_taken` | Pick another name, or resume if it is yours. |
 | `session_replaced` | After your own resume or reclaim, use the new selector it printed. Otherwise stop and notify the launcher. |
 | `sandbox_denied` | Tell the launcher which board or Git operation was denied so they can grant access to the selected checkout or socket. Keep the task in its claimed checkout. |
