@@ -127,6 +127,8 @@ class _Setup:
         self._say_files()
         if args.channel is None:
             self._each_app()
+            if places is not None and places.items:
+                self.out.part(*_places_lines(places))
         else:
             for app in self._wanted(only=self.direct):
                 self._app(app)

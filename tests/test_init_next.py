@@ -102,6 +102,24 @@ def test_a_gate_file_that_was_changed_afterwards_comes_first(computer):
         assert "Everything is set up.\n" in computer.paste(text)
 
 
+def test_an_app_that_stays_off_does_not_hide_where_the_project_is_attached(computer):
+    computer.app("claude", tools="on")
+    computer.app("codex")
+    computer.commit_gate()
+    with computer.board() as store:
+        for channel in ("a-old", "shop"):
+            computer.paste(f"Next: {ATTACH.replace('shop', channel)}")
+        lead(store, "claude-lead", "shop")
+        computer.run(answers="n")
+        text = computer.run()[1]
+    assert text == (
+        "Claude Code: skill on, board tools on.\n\nCodex: skill on, board tools off.\n"
+        "Board tools for Codex stay off. Run board init --mcp codex when you want them.\n\n"
+        "Already attached ~/projects/shop to channel shop on branch shop-work.\nLead: claude-lead.\n"
+        "Already attached ~/projects/shop to channel a-old on branch a-old-work.\nLead seat open.\n\nNext: board open\n"
+    )
+
+
 def test_settings_of_the_project_that_hide_the_tools_are_not_all_set_up(computer):
     computer.app("claude", tools="on")
     computer.commit_gate()
