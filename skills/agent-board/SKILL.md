@@ -30,7 +30,7 @@ no channel was named. Start in the project's own Git checkout. The owner runs `b
 env -u BOARD_AS board join --kind KIND --role ROLE --channel CHANNEL     # claude, codex, grok (Grok Build, also cursor), opencode, other
 ```
 
-If the join is refused with `wrong_repo`, this chat is in another folder than the channel. Repair it yourself, do not ask the user which folder is right. Check that the folder the message names exists, then run the printed command once from that folder. Keep working from there. If your tool cannot use that folder, or its built-in board tools are fixed to the old one, tell the user, with the message's values filled in: "Open a chat in FOLDER and paste: Use the Agent Board skill in FOLDER. Join channel CHANNEL as ROLE." The [refusal table](references/commands.md#when-a-command-is-refused) covers a missing folder.
+If the join is refused with `wrong_repo`, this chat is in another folder than the channel. Repair it yourself, do not ask the user which folder is right. Check that the folder after "uses" exists, then run the printed command once from that folder. Keep working from there. If your tool cannot use that folder, or its built-in board tools are fixed to the old one, tell the user, with the message's values filled in: "Open a chat in FOLDER and paste: Use the Agent Board skill in FOLDER. Join channel CHANNEL as ROLE." The [refusal table](references/commands.md#when-a-command-is-refused) covers a missing folder.
 
 `--focus ui` is optional. A role in a name grants no permissions. See [names and selectors](references/commands.md#names-and-selectors) for shared hosts and custom tools.
 

@@ -16,12 +16,13 @@ from agent_board.store import Store
 from conftest import BUILDER, COORDINATOR, add_worktree, init_committed_git
 from helpers_server import CHANNEL, http_board  # noqa: F401 -- fixtures
 from mcp_harness import mcp_board  # noqa: F401 -- fixture
-from test_cli import BOARD
+from test_cli import BOARD, cli  # noqa: F401 -- fixture
 from test_join_cli import invoke, join
 from test_repo_attach import attach, selector
 
 _ASK = ("--kind", "opencode", "--role", "reviewer", "--focus", "docs", "--channel", "fresh")
 _RETRY = "env -u BOARD_AS board join --kind opencode --role reviewer --focus docs --channel fresh"
+_CHAT = "ses_firstchat00000Aab12"  # An OpenCode agent joins from inside its chat.
 _PLAIN = ("wrong_repo: Use a checkout of the channel's repository. "
           "If the channel has no folder yet, ask its lead to link one.")
 
@@ -58,7 +59,7 @@ def _wrong(chat, home, retry=_RETRY, channel="fresh"):
 
 def _shell(command, cwd):
     """Run printed text as a user would: in a shell that has this test's board on its PATH."""
-    env = {**os.environ, "PATH": f"{BOARD.parent}{os.pathsep}{os.environ['PATH']}", "BOARD_AS": "stale@1111"}
+    env = {**os.environ, "PATH": f"{BOARD.parent}{os.pathsep}{os.environ['PATH']}", "BOARD_AS": "stale@1111", "OPENCODE_SESSION_ID": _CHAT}
     for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT"):
         env.pop(name, None)
     return subprocess.run(["bash", "-c", command], cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
@@ -125,8 +126,8 @@ def test_a_folder_name_is_quoted_data_on_one_line(http_board, tmp_path, name):
 def test_a_worktree_of_the_linked_repository_is_accepted(mcp_board, http_board, tmp_path):
     _bind(http_board.repo)
     worktree = add_worktree(http_board.repo, tmp_path / "another worktree")
-    assert invoke("join", *_ASK, cwd=worktree).returncode == 0
-    assert _mcp_join(mcp_board, worktree).ok
+    assert invoke("join", *_ASK, cwd=worktree, chat=_CHAT).returncode == 0
+    assert _mcp_join(mcp_board, worktree, kind="grok").ok
 
 
 def test_a_clone_of_the_linked_repository_is_refused(http_board, tmp_path):
@@ -197,7 +198,7 @@ def test_only_the_lead_of_a_channel_without_a_folder_hears_of_repo_attach(http_b
 
 def test_an_unknown_channel_shows_no_folder(mcp_board, http_board, elsewhere):
     # A new channel name starts a channel in the chat's own folder. A helper cannot leave its parent's channel.
-    joined = invoke("join", "--kind", "opencode", "--role", "builder", "--channel", "unknown", cwd=elsewhere)
+    joined = invoke("join", "--kind", "opencode", "--role", "builder", "--channel", "unknown", cwd=elsewhere, chat=_CHAT)
     assert joined.returncode == 0
     parent = selector(http_board, COORDINATOR)
     refused = invoke("--as", parent, "join", "--helper", "--kind", "codex", "--role", "builder", "--channel", "nowhere", cwd=elsewhere)
@@ -270,6 +271,26 @@ def test_a_folder_the_board_may_not_read_is_not_called_missing(monkeypatch):
 
     monkeypatch.setattr(wrong_folder.os, "stat", denied)
     assert wrong_folder._gone(Path("/somewhere")) is False
+
+
+@pytest.mark.parametrize("name", ["src", "two\nlines"])
+def test_a_folder_that_is_no_checkout_root_is_named(mcp_board, http_board, tmp_path, name):
+    inside, outside = http_board.repo / name, tmp_path / name
+    for chat in (inside, outside):
+        chat.mkdir()
+        refused = invoke("join", *_ASK, cwd=chat)
+        assert refused.returncode == 3 and refused.stderr.count("\n") == 1
+        line = refused.stderr.rstrip("\n")
+        word = line.removeprefix("not_git_root ").partition(" is not the root of a Git checkout. ")[0]
+        assert _shell(f"printf %s {word}", tmp_path).stdout == str(chat.resolve())
+        assert _mcp_join(mcp_board, chat).payload["fix"] == line
+
+
+def test_the_named_folder_is_the_worktree_that_was_asked_for(cli, http_board):  # noqa: F811
+    task, nested = http_board.create()["task_id"], cli.worktree / "src"
+    nested.mkdir()
+    refused = cli.call(BUILDER, "task", "claim", task, "--worktree", str(nested))
+    assert refused.stderr.startswith(f"not_git_root {nested.resolve()} is not the root of a Git checkout. ")
 
 
 def test_the_skill_tells_the_agent_to_repair_a_wrong_folder_itself():

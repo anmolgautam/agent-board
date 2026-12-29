@@ -760,6 +760,8 @@ def _hint(exc: BoardError, kind: object = None) -> str | None:
 def _fix(ctx: ToolContext, name: str, args: dict[str, object], exc: BoardError) -> str | None:
     if exc.code == "wrong_repo":
         return wrong_folder.line(exc.details, _join_again(ctx, args) if name == "board_join" else None)
+    if exc.code == "not_git_root" and ctx.cwd:
+        return wrong_folder.not_root(ctx.cwd)
     return _hint(exc, ctx.host_kind or args.get("kind"))
 
 

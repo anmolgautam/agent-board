@@ -95,6 +95,12 @@ def join_command(
     return " ".join(words)
 
 
+def not_root(folder: str | Path) -> str:
+    """Name the folder that was checked and is not the root of a checkout."""
+    return (f"not_git_root {_word(os.path.realpath(folder))} is not the root of a Git checkout. "
+            "Use the checkout's root folder: run the command there, or open the chat there.")
+
+
 def line(details: Mapping[str, object], retry: str | None = None) -> str:
     """Say where the chat is, where the channel lives and what to run. ``retry`` is the join command to repeat."""
     fields = public(details)

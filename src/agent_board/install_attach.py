@@ -27,7 +27,7 @@ def _binding_text(binding: dict[str, object]) -> str:
             "branch_missing": f"Create the branch with git branch -- {branch} HEAD or pass --create-branch.",
             "branch_required": "The first attach needs --branch, for example --branch work.",
             "gate_files_uncommitted": "Run board init locally, then commit the gate files on your base branch before creating the working branch.",
-            "not_git_root": "Use the root of the Git checkout.",
+            "not_git_root": f"{path} is not the root of a Git checkout. Use its root folder.",
             "unreachable": "Start the board in the owner terminal with board up and rerun this command.",
         }
         return f"Attach refused ({binding['reason']}). {hints.get(str(binding['reason']), 'Check the binding and retry.')}"

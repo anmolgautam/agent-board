@@ -144,6 +144,10 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
             return f"invalid_input (vague_name). Try {suggestion} with matching role and focus. Reserved tool prefixes and slugs over 27 characters use other."
     if error.code == "wrong_repo":
         return wrong_folder.line(error.details, _join_again(args))
+    if error.code == "not_git_root" and args is not None:
+        checked = getattr(args, "worktree", None) or (os.getcwd() if args.command in {"join", "repo", "up"} else None)
+        if checked is not None:
+            return wrong_folder.not_root(checked)
     if error.code == "owner_terminal_only" and args is not None:
         command = f"wake {args.action}" if args.command == "wake" else args.command
         if command in _OWNER_COMMANDS:
