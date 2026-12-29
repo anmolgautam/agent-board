@@ -17,6 +17,7 @@ import { BoardChoices, BoardSwitcher } from "../features/nav/board-switcher";
 import { isNeeds } from "../features/needs/anchors";
 import { useRowKeys } from "../features/nav/use-row-keys";
 import { StoryGlyph, TaskView } from "../features/task";
+import { useHomeBoard, useLastBoard } from "./home-board";
 import { Link, navigate, routeUrl, useRoute, viewRouteOf, type Route } from "./router";
 import { ContentSkeleton, EmptyBoard, ErrorPage, NoBoards, Notice, RequestsPage, StaleNotice, TaskPane, UnsurePage } from "./states";
 import { DocsStub } from "./stubs/stubs";
@@ -136,7 +137,8 @@ function header(route: Route, shell: ShellRead, now: Date, narrow: boolean, acti
 type Place = { route: Route; views: Views; narrow: boolean; now: Date };
 
 /**
- * The board the shell shows: the URL's; else, on a task, the task's own board; else the first visible one.
+ * The board the shell shows: the URL's; else, on a task, the task's own board; else the one
+ * that `useHomeBoard` chooses.
  * `waiting`: a cold task link with no board, whose task has not answered yet (read nothing for a guessed board).
  * Opening a task while a board is already shown keeps that board until the task answers, so the lane and its
  * reads stay put; a task on another board then moves the shell there.
@@ -145,17 +147,18 @@ function useBoardTarget(route: Route, list: BoardList): { board: string | undefi
   const taskId = route.view === "workspace" ? route.taskId : null;
   const implicit = useTaskDetail(taskId !== null && route.board === null ? taskId : undefined);
   const own = implicit.data?.board;
-  const first = list.boards[0]?.id;
+  const home = useHomeBoard(route, list.boards);
   const unknown = taskId !== null && route.board === null && own === undefined && implicit.status !== "error";
   const shown = useRef<string | undefined>(undefined);
   const waiting = unknown && shown.current === undefined;
   useEffect(() => {
     // Carry a task's own board into the URL, so the lane, its links and every tab stay on it. Only when it is
     // not the default, so a plain task link keeps its URL. A replace: Back skips the bare link.
-    if (taskId === null || route.board !== null || own === undefined || list.status === "loading" || own === first) return;
+    if (taskId === null || route.board !== null || own === undefined || list.status === "loading" || own === home) return;
     navigate({ view: "workspace", taskId, board: own, viewQuery: route.viewQuery, hash: route.hash }, { replace: true });
-  }, [taskId, route.board, route.viewQuery, route.hash, own, first, list.status]);
-  const board = route.board ?? (unknown ? shown.current : (own ?? first));
+  }, [taskId, route.board, route.viewQuery, route.hash, own, home, list.status]);
+  const board = route.board ?? (unknown ? shown.current : (own ?? home));
+  useLastBoard(waiting ? undefined : board, list.boards);
   shown.current = board;
   return { board, waiting };
 }

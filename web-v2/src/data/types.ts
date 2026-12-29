@@ -2,6 +2,7 @@
 // ../api/schema when the generated contract is available on the shared base.
 
 import type { components } from "../api/schema";
+import type { Count } from "../features/needs/types";
 
 export type EventAttachment = components["schemas"]["EventAttachment"];
 /** What one agent is doing now on a task, as the board serves it. */
@@ -16,6 +17,8 @@ export interface BoardItem {
   id: string;
   label: string;
   lead: string | null;
+  /** What waits for the owner there: the same number as in that project's lane. Null or left out: not known. */
+  needs_you?: Count | null;
 }
 
 export interface CancellationPayload {

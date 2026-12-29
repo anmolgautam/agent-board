@@ -220,7 +220,7 @@ export function useCommitLink(board: string | undefined, sha: string): CommitAns
 export function useBoards({ before, limit }: PageQuery = {}) {
   const { adapter } = useContext(DataContext);
   const resource = useMemo(() => ({
-    key: JSON.stringify(["boards", before, limit]), kind: "boards" as const,
+    key: JSON.stringify(["boards", before, limit]), kind: "boards" as const, polled: true,
     load: (signal: AbortSignal) => adapter.boards({ before, limit }, signal),
   }), [adapter, before, limit]);
   return useResource(resource);
