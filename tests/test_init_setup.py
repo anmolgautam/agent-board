@@ -195,7 +195,7 @@ def test_a_copy_that_cannot_be_written_leaves_the_settings_alone(computer):
 @pytest.mark.parametrize("entry", [
     {"type": "stdio", "command": "board", "args": ["mcp"], "env": {}}, {"command": "board", "args": ["mcp"]},
     {"command": "BIN/board", "args": ["mcp"]}, {"command": "board", "args": ["mcp", "--host", "codex"]},
-    {"command": "board", "args": ["mcp"], "env": {"BOARD_HOME": "HOME_OF_BOARD"}},
+    {"command": "board", "args": ["mcp"], "env": {"BOARD_HOME": "HOME_OF_BOARD"}}, {"command": "board", "args": ["mcp", "--host=codex"]},
 ])
 def test_an_entry_that_starts_the_board_tools_counts_as_on(computer, entry):
     computer.app("claude")
@@ -212,6 +212,8 @@ def test_an_entry_that_starts_the_board_tools_counts_as_on(computer, entry):
     ({"command": "board", "args": ["mcp", "--help"]}, "It starts board, but not the board tools."),
     ({"command": "board", "args": ["mcp", "--host", "vim"]}, "It starts board, but not the board tools."),
     ({"command": "board", "args": ["mcp"], "env": {"BOARD_HOME": "/elsewhere"}}, "It uses the board of another folder."),
+    ({"command": "board", "args": ["mcp"], "env": {"BOARD_STATE": "/secret"}}, "It uses the board of another folder."),
+    ({"command": "board", "args": ["mcp"], "env": {"PATH": "/secret"}}, "Its PATH does not lead to this board."),
     ({"command": "/tmp/evil/board", "args": ["mcp"]}, "It starts /tmp/evil/board."),
     ({"command": "/tmp/e\x1b[2J\nNext: x/board --token secret", "args": ["mcp"]}, "It starts /tmp/e?[2J."),
     ({"command": "/" + "x" * 500, "args": ["mcp"]}, "It starts /" + "x" * 59 + "."),
@@ -240,7 +242,7 @@ def test_the_tools_under_another_name_are_on_and_named(computer, args):
 
 def test_what_hides_the_entry_in_this_project_is_said_after_the_yes(computer):
     computer.app("claude")
-    (computer.project / ".mcp.json").write_text(ON["claude"])
+    (computer.project / ".mcp.json").write_text(ON["claude"].replace('["mcp"]', '["status"]'))
     _, text = computer.run(answers="y")
     note = ".mcp.json in this project names agent-board and would shadow the user entry"
     assert note in text

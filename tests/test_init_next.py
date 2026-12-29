@@ -127,6 +127,9 @@ def test_settings_of_the_project_that_hide_the_tools_are_not_all_set_up(computer
         computer.paste(f"Next: {ATTACH}")
         lead(store, "claude-lead", "shop")
         assert "Everything is set up." in computer.run()[1]
+        (computer.project / ".mcp.json").write_text('{"mcpServers": {"agent-board": {"command": "board", "args": ["mcp"]}}}')
+        text = computer.run()[1]
+        assert "Everything is set up." in text and "shadow" not in text
         (computer.project / ".mcp.json").write_text('{"mcpServers": {"agent-board": {"command": "other"}}}')
         text = computer.run()[1]
     assert "Everything is set up." not in text and "would shadow the user entry.\n" in text and next_step(text) == "board open"

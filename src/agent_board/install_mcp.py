@@ -33,6 +33,7 @@ import tomllib
 from typing import Literal
 
 from .errors import InvalidInput
+from .paths import Paths
 
 APPS = ("claude", "codex", "grok")
 _ALIASES = {"cursor": "grok"}
@@ -479,7 +480,7 @@ def _shadows(app: str, data: dict[str, object], project: Path | None) -> list[st
         projects = data.get("projects")
         count = sum(
             1 for value in (projects.values() if isinstance(projects, dict) else ())
-            if isinstance(value, dict) and isinstance(value.get("mcpServers"), dict) and SERVER_NAME in value["mcpServers"]
+            if isinstance(value, dict) and isinstance(value.get("mcpServers"), dict) and _in_the_way(value["mcpServers"])
         )
         if count:
             notes.append(f"{count} per-project entry named {SERVER_NAME} in the Claude config would shadow the user entry")
@@ -489,7 +490,7 @@ def _shadows(app: str, data: dict[str, object], project: Path | None) -> list[st
             other = _parse(app, _snapshot(project / relative).text)
         except (_Unsafe, OSError):
             return notes
-        if SERVER_NAME in _servers(app, other):
+        if _in_the_way(_servers(app, other)):
             notes.append(f"{relative} in this project names {SERVER_NAME} and would shadow the user entry")
             if app == "codex":
                 notes.append("Codex reads project config only in a trusted folder")
@@ -509,7 +510,24 @@ def _is_this_board(command: str) -> bool:
     return False
 
 
-def _instead(entry: object, board_home: Path) -> str:
+def _serves_tools(args: object) -> bool:
+    """Whether the program serves the board tools with these arguments. Its own parser decides."""
+    # The parser takes its choices from this module.
+    from .cli_parser import serves_tools
+
+    return isinstance(args, list) and all(isinstance(arg, str) and "\0" not in arg for arg in args) and serves_tools(args)
+
+
+def _reaches_this_board(env: Mapping[str, str]) -> bool:
+    """Whether the program finds the board of this process when an entry adds these variables. The program's own paths decide."""
+    try:
+        return Paths().same_places(Paths({**os.environ, **env}))
+    except (TypeError, ValueError):
+        # A value that is no text, or that no path can hold.
+        return False
+
+
+def _instead(entry: object) -> str:
     """Say what an entry does instead of serving the tools of this board, or "" when it serves them.
 
     The words name a program by the first word of its command only. Arguments, addresses and variables can hold secrets.
@@ -517,23 +535,30 @@ def _instead(entry: object, board_home: Path) -> str:
     command = entry.get("command") if isinstance(entry, dict) else None
     if not isinstance(entry, dict) or not isinstance(command, str) or not command.split():
         return "It starts no program."
+    env = entry.get("env")
+    env = env if isinstance(env, dict) else {}
+    if command == _COMMAND and "PATH" in env and not _is_this_board(which(_COMMAND, path=str(env["PATH"])) or ""):
+        return "Its PATH does not lead to this board."
     if not _is_this_board(command):
         return f"It starts {printable(command.split()[0])[:60]}."
-    if entry.get("args") not in (["mcp"], *(["mcp", "--host", host] for host in HOSTS)):
+    if not _serves_tools(entry.get("args")):
         return "It starts board, but not the board tools."
-    env = entry.get("env")
-    other = env.get("BOARD_HOME") if isinstance(env, dict) else None
-    if other is not None and (not isinstance(other, str) or os.path.realpath(other) != os.path.realpath(board_home)):
+    if not _reaches_this_board(env):
         return "It uses the board of another folder."
     return "It is switched off." if entry.get("enabled") is False or entry.get("disabled") is True else ""
 
 
-def _present(servers: Mapping[str, object], board_home: Path) -> tuple[_State, str, str]:
+def _in_the_way(servers: Mapping[str, object]) -> bool:
+    """Whether settings that come before the user's own name our entry and make it do something else."""
+    return SERVER_NAME in servers and bool(_instead(servers[SERVER_NAME]))
+
+
+def _present(servers: Mapping[str, object]) -> tuple[_State, str, str]:
     """Say whether the board tools are there already, the name of the entry that decides it, and what it does instead."""
     if SERVER_NAME in servers:
-        instead = _instead(servers[SERVER_NAME], board_home)
+        instead = _instead(servers[SERVER_NAME])
         return ("foreign" if instead else "on"), SERVER_NAME, instead
-    return next((("on", name, "") for name, entry in servers.items() if not _instead(entry, board_home)), ("off", SERVER_NAME, ""))
+    return next((("on", name, "") for name, entry in servers.items() if not _instead(entry)), ("off", SERVER_NAME, ""))
 
 
 def _existing_note(app: str, existing: object, owned: dict[str, object] | None, target: str) -> str:
@@ -680,7 +705,7 @@ def _add(
         notes = _shadows(app, data, project)
         hidden = tuple(notes)
         servers = _servers(app, data)
-        state, name, instead = _present(servers, ledger.record.parent)
+        state, name, instead = _present(servers)
         if state != "off":
             notes.insert(0, _existing_note(app, servers[name], ledger.row(app, path), snap.resolved) if name == SERVER_NAME
                          else "The board tools are there already, under another name.")

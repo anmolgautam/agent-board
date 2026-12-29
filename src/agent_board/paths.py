@@ -1,6 +1,6 @@
 """Local board credentials and session claim paths."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from errno import EROFS
@@ -129,21 +129,37 @@ def _exclusive(path: Path) -> Iterator[None]:
 
 
 class Paths:
-    """Locate board home and CLI state using their environment overrides."""
+    """Locate board home and CLI state using their environment overrides.
 
-    def __init__(self) -> None:
-        home = Path.home()
-        self.home = Path(os.environ.get("BOARD_HOME", home / ".agent-board"))
+    ``env`` stands in for the environment of the process, to learn where another program would find its board.
+    """
+
+    def __init__(self, env: Mapping[str, str] | None = None) -> None:
+        env = os.environ if env is None else env
+        # An empty HOME is the root folder, as it is for Path.home().
+        home = Path(env["HOME"] or "/") if "HOME" in env else Path.home()
+        self.home = Path(env.get("BOARD_HOME", home / ".agent-board"))
         self.db = self.home / "board.db"
         self.codex_path_file = self.home / "codex-path"
         self.opencode_path_file = self.home / "opencode-path"
         self._answers = self.home / "init-answers.json"
-        self.state = Path(os.environ.get("BOARD_STATE", home / ".local/state/agent-board"))
+        self.state = Path(env.get("BOARD_STATE", home / ".local/state/agent-board"))
         self.claims = self.state / "claims"
         self.sessions = self.state / "sessions"
         self.socket = self.state / "board.sock"
         self.pidfile = self.state / "board.pid"
         self.logfile = self.state / "board.log"
+
+    def same_places(self, other: "Paths") -> bool:
+        """Whether both lead to the same files, compared place by place so that a new one counts by itself.
+
+        Each program reads a relative path from its own folder, so such a path counts only when it is written the same.
+        """
+        places = [(value, vars(other)[name]) for name, value in vars(self).items()]
+        return all(mine == there or (
+            isinstance(mine, Path) and isinstance(there, Path) and mine.is_absolute() and there.is_absolute()
+            and os.path.realpath(mine) == os.path.realpath(there)
+        ) for mine, there in places)
 
     def served_before(self) -> bool:
         """Say whether a board service ever owned this state folder. Its lock file stays after it stops."""
