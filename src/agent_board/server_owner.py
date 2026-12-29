@@ -29,7 +29,13 @@ def _open(board: "BoardService", token: str, values: dict[str, object]) -> dict[
     if values.keys() - {"rotate"} or not isinstance(rotate, bool):
         raise InvalidInput()
     code = board.auth.open(token, rotate=rotate)
-    return {"origin": board.origin, "code": code, "attachment_quota_bytes": board.store.attachment_quota_bytes}
+    opened: dict[str, object] = {
+        "origin": board.origin, "code": code, "attachment_quota_bytes": board.store.attachment_quota_bytes,
+    }
+    # Many owners never set Codex wake up, and nothing is wrong for them.
+    if (reason := board.pickup_runtime.codex_reason) not in (None, "codex_not_set_up"):
+        opened["codex_wake"] = reason
+    return opened
 
 
 def _attach(board: "BoardService", host: "Agent", values: dict[str, object]) -> dict[str, object]:

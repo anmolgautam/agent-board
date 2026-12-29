@@ -33,7 +33,18 @@ _UNAVAILABLE_WAKE = {
     "channel_disconnected": "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
     "unsupported_tool": "This tool cannot be woken while idle yet.",
     "codex_unavailable": "Codex wake is off on this machine. See board wake show.",
+    "codex_not_set_up": 'Codex wake is not set up on this computer. The guide says how, under "Wake a Codex window".',
+    "codex_not_allowed": "The program named in codex-path is missing, or others than the owner can change it, its folder or codex-path.",
+    "codex_too_old": "The Codex program is too old. Wake needs Codex CLI 0.171.0 or later.",
+    "codex_no_version": "The Codex program did not say its version.",
+    "codex_no_answer": "Codex did not answer in time. The board checks again by itself.",
 }
+
+
+def codex_wake_off(reason: object) -> str | None:
+    """Tell the owner in one line why Codex cannot be woken, or nothing for a reason this version does not know."""
+    words = _UNAVAILABLE_WAKE.get(reason) if isinstance(reason, str) and reason.startswith("codex_") else None
+    return f"Codex wake is off. {words}" if words is not None else None
 
 
 class _ChannelDisconnected(_ChannelNotConnected):

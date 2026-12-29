@@ -2,22 +2,28 @@
 
 from contextlib import closing
 import errno
+import json
 import logging
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
+import sys
 from threading import Condition, Event
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from agent_board import pickup_runtime, store_wake, store_wake_dispatch
+from agent_board import cli, cli_lifecycle, cli_owner, codex_check, pickup_runtime, store_wake, store_wake_dispatch
+from agent_board.cli_pickup import _UNAVAILABLE_WAKE, wake_text
 from agent_board.clock import FakeClock
 from agent_board.paths import Paths
 from agent_board.pickup_runtime import PickupRuntime
 from agent_board.store import Store
-from agent_board.wake_codex import WakeResult, probe_codex_version
+from agent_board.wake_codex import _MIN_VERSION, WakeResult, probe_codex_version
+from conftest import BUILDER, COORDINATOR, OWNER
+from helpers_server import CHANNEL, http_board  # noqa: F401
 from test_wake_limit import spend
 from waits import MUST_HAPPEN
 
@@ -420,3 +426,78 @@ def test_an_answer_after_the_stop_changes_nothing(store, paths, clock):
     leave.set()
     runtime.wait_closed()
     assert not runtime.wake_available
+
+
+REASONS = {
+    "not_set_up": "codex_not_set_up", "not_allowed": "codex_not_allowed", "unsupported": "codex_too_old",
+    "unavailable": "codex_no_version", "no_answer": "codex_no_answer", "supported": None,
+}
+
+
+@pytest.mark.parametrize(("status", "reason"), REASONS.items())
+def test_the_runtime_names_the_reason(started, clock, status, reason):
+    assert started(Answers(clock, status)).codex_reason == reason
+
+
+@pytest.fixture
+def board(request, monkeypatch):
+    """A served board whose check gives the answer of this test."""
+    status = getattr(request, "param", "no_answer")
+    monkeypatch.setattr(codex_check, "probe_codex_version", lambda *_args, **_options: status)
+    return request.getfixturevalue("http_board")
+
+
+@pytest.mark.parametrize(("board", "reason"), [pair for pair in REASONS.items() if pair[1]], indirect=["board"])
+def test_wake_show_names_the_reason_for_an_approved_codex_window(board, reason):
+    with closing(sqlite3.connect(board.database)) as db, db:
+        db.execute("INSERT OR REPLACE INTO board_control(singleton,channel) VALUES(1,?)", (CHANNEL,))
+    board.ok("POST", "/wake/enable", as_agent=BUILDER, body={"codex_thread": _THREAD})
+    waiting = board.ok("GET", "/wake", as_agent=BUILDER)
+    assert (waiting["wake"], waiting.get("unavailable_reason")) == ("pending", None)
+    board.ok("POST", "/wake/approve", as_agent=COORDINATOR, body={"agent": BUILDER})
+    shown = board.ok("GET", "/wake", as_agent=BUILDER)
+    assert (shown["wake"], shown["unavailable_reason"]) == ("unavailable", reason)
+    assert f" | {_UNAVAILABLE_WAKE[reason]}" in wake_text("show", shown)
+
+
+@pytest.mark.parametrize("reason", [reason for reason in REASONS.values() if reason])
+def test_each_reason_has_plain_words_without_a_path(reason):
+    words = _UNAVAILABLE_WAKE[reason]
+    assert "/" not in words and "_" not in words and words.endswith(".")
+    assert ("again" in words) is (reason == "codex_no_answer")
+
+
+def test_the_words_name_the_version_that_the_check_asks_for():
+    assert f"{'.'.join(map(str, _MIN_VERSION))} or later" in _UNAVAILABLE_WAKE["codex_too_old"]
+
+
+@pytest.mark.parametrize(("board", "told"), [
+    ("no_answer", "codex_no_answer"), ("not_allowed", "codex_not_allowed"), ("unsupported", "codex_too_old"),
+    ("unavailable", "codex_no_version"), ("not_set_up", None), ("supported", None),
+], indirect=["board"])
+def test_opening_tells_the_owner_only_about_a_wake_that_is_set_up_and_off(board, told):
+    reply = board.call("POST", "/owner/open", headers={"Authorization": f"Owner {board.tokens[OWNER]}"}, unix=True)
+    assert reply.status == 200
+    assert reply.data.get("codex_wake") == told
+    assert ("codex_wake" in reply.data) is (told is not None)
+
+
+@pytest.mark.parametrize("reason", [None, "codex_no_answer", "codex_not_allowed", "codex_newer", "channel_disconnected", 7])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_board_up_prints_one_line_about_codex(monkeypatch, capsys, reason, as_json):
+    opened = {"origin": "http://127.0.0.1:7401", "code": "c" * 32, "attachment_quota_bytes": 1_000_000_000}
+    if reason is not None:
+        opened["codex_wake"] = reason
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    monkeypatch.setattr(cli_lifecycle, "_ensure_listener", lambda *_: None)
+    monkeypatch.setattr(cli_owner, "owner_operation", lambda *_: dict(opened))
+    monkeypatch.setattr(cli_owner.subprocess, "run", lambda *_args, **_options: None)
+    monkeypatch.setattr(sys, "argv", ["board", *(["--json"] if as_json else []), "up"])
+    assert cli.main() == 0
+    out = capsys.readouterr().out
+    known = reason in REASONS.values() and reason is not None
+    if as_json:
+        assert json.loads(out) == {"opened": True, "attachment_quota_bytes": 1_000_000_000, **({"codex_wake": reason} if known else {})}
+        return
+    lines = ["Opened the board.", "Attachment quota: 1.0 GB"]
+    assert out.splitlines() == ([*lines, f"Codex wake is off. {_UNAVAILABLE_WAKE[reason]}"] if known else lines)

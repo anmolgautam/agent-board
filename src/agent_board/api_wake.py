@@ -117,7 +117,7 @@ def _target(values: dict[str, object], actor: str) -> str:
 
 def dispatch(
     store: Store, actor: str, handle: str, method: str, path: str, values: dict[str, object],
-    *, wake_available: bool, channels: ChannelRegistry | None = None,
+    *, wake_available: bool, channels: ChannelRegistry | None = None, codex_reason: str | None = None,
     hold_reason: Callable[[str, int], str | None] = lambda _agent, _generation: None,
 ) -> Reply | api_wake_chat.ChatStep:
     """Validate a wake action under the caller's authenticated scope.
@@ -147,6 +147,8 @@ def dispatch(
                 view.update(wake="unavailable", unavailable_reason="unsupported_tool")
             elif not wake_available and binding["method"] == DEFAULT_METHOD and view["wake"] in ("approved", "verified"):
                 view["wake"] = "unavailable"
+                if codex_reason is not None:
+                    view["unavailable_reason"] = codex_reason
             if view["wake"] == "pending" and not capabilities(binding["method"]).owner_approves:
                 view.update(approval_route(db))
             delivery = _delivery_view(db, target, now)
