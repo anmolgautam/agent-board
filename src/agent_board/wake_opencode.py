@@ -23,7 +23,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from .errors import NotGitRoot
-from .store_repo import git
+from .store_repo import GitGaveNoAnswer, git
 from .trusted_program import configured_path, trusted_executable
 from .wake_methods import OPENCODE_CHAT
 
@@ -115,12 +115,19 @@ def plain(text: str, limit: int) -> str:
 
 
 def in_project(folder: str, git_dir: str) -> bool:
-    """Whether a folder belongs to a repository. Its subfolders and linked worktrees do."""
+    """Whether a folder belongs to a repository. Its subfolders and linked worktrees do.
+
+    Raise ``HostUnavailable`` when that cannot be found out now.
+    """
     try:
         common = git(Path(folder), "rev-parse", "--path-format=absolute", "--git-common-dir", deadline=monotonic() + _COMMAND_SECONDS)
         return Path(common).samefile(git_dir)
-    except (NotGitRoot, OSError, ValueError):
+    except GitGaveNoAnswer:
+        raise HostUnavailable("opencode_unclear") from None
+    except (NotGitRoot, FileNotFoundError, NotADirectoryError, ValueError):
         return False
+    except OSError:
+        raise HostUnavailable("opencode_unclear") from None
 
 
 class OpenCode:

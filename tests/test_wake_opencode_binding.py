@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_board import api_wake, cli_opencode, store_chat_owner, store_wake, wake_methods
+from agent_board import api_wake, api_wake_chat, cli_opencode, store_chat_owner, store_wake, wake_methods
 from agent_board.errors import BoardError
 from agent_board.pickup_runtime import PickupRuntime
 from agent_board.store import Store
@@ -175,6 +175,20 @@ def test_a_chat_that_cannot_be_bound_changes_nothing(desk, change, reason):
     for name, value in change.items():
         setattr(desk.host, name, value)
     assert _enable(desk) == _refused(reason)
+    assert _all(desk.board) == before
+
+
+@pytest.mark.parametrize("step", ["enable", "approve"])
+def test_a_project_that_git_cannot_name_now_changes_nothing(desk, monkeypatch, step):
+    def fails(_folder, _git_dir):
+        raise HostUnavailable("opencode_unclear")
+
+    if step == "approve":
+        _enable(desk)
+        shown = _owner(desk, agent=NAME)[1]
+    before = _all(desk.board)
+    monkeypatch.setattr(api_wake_chat, "in_project", fails)
+    assert (_enable(desk) if step == "enable" else _owner(desk, agent=NAME, request=shown["request"])) == _refused("opencode_unclear")
     assert _all(desk.board) == before
 
 

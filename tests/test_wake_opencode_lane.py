@@ -1,12 +1,13 @@
 """What the board sends to an OpenCode chat, what it holds back, and what each side is told."""
 
+import errno
 import logging
 import sys
 import time
 
 import pytest
 
-from agent_board import cli_opencode, cli_pickup, store_wake_dispatch as dispatch, store_wake_hold as holds, wake_lane
+from agent_board import cli_opencode, cli_pickup, store_repo, store_wake_dispatch as dispatch, store_wake_hold as holds, wake_lane
 from agent_board.clock import FakeClock
 from agent_board.pickup_scheduler import WakeScheduler
 from agent_board.wake_opencode import OpenCode
@@ -386,6 +387,20 @@ def test_a_notice_waiting_in_an_interrupted_chat_stays_there(board):
     board.ask("new work")
     board.run(2400)
     assert (board.sends(), board.charges(), board.inside()["turns"], len(board.inside()["inbox"])) == (1, 1, 0, 1)
+
+
+def test_a_git_command_that_cannot_start_does_not_say_that_the_chat_moved(board, monkeypatch):
+    def fails(*_, **__):
+        raise OSError(errno.EMFILE, "no file")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_repo.subprocess, "run", fails)
+        board.ask()
+        board.step(3)
+    assert _said(board)[::2] == ("unavailable", "opencode_unclear")
+    assert (board.sends(), board.charges()) == (0, 0)
+    board.run(60)
+    assert (_said(board)[0], board.sends(), board.charges()) == ("verified", 1, 1)
 
 
 # A busy chat.

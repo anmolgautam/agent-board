@@ -48,12 +48,19 @@ def _look(chats: Chats, chat: str) -> ChatLook:
     return look
 
 
+def _works_in(look: ChatLook, git_dir: str) -> bool:
+    try:
+        return in_project(look.folder, git_dir)
+    except HostUnavailable as error:
+        raise InvalidTransition(reason=error.reason) from None
+
+
 def _bound_look(chats: Chats, bound: store_wake.BoundChat) -> ChatLook:
     """Read a bound chat, which must still work in the bound project."""
     if bound.git_dir is None:
         raise InvalidTransition(reason="opencode_no_project")
     look = _look(chats, bound.chat)
-    if not in_project(look.folder, bound.git_dir):
+    if not _works_in(look, bound.git_dir):
         raise InvalidTransition(reason="opencode_moved")
     return look
 
@@ -82,7 +89,7 @@ def enable(store: Store, actor: str, handle: str, values: dict[str, object]) -> 
             raise InvalidTransition(reason="opencode_private")
         if look.is_sub_agent:
             raise InvalidTransition(reason="opencode_sub_agent")
-        if not in_project(look.folder, project[2]):
+        if not _works_in(look, project[2]):
             raise InvalidTransition(reason="opencode_other_project")
         with store._write() as now:
             store_chat_owner.require(db, actor, kind, chat)

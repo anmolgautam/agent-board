@@ -1,5 +1,7 @@
 """The OpenCode adapter: which program runs, the guard around it, and how its answers are read."""
 
+import errno
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +10,8 @@ import time
 
 import pytest
 
-from agent_board import wake_opencode
+from agent_board import store_repo, wake_opencode
+from agent_board.errors import NotGitRoot
 from agent_board.wake_opencode import HostUnavailable, OpenCode
 import opencode_standin as standin
 
@@ -353,3 +356,42 @@ def test_subfolders_and_linked_worktrees_belong_to_the_project(tmp_path: Path) -
     for outside in (other, tmp_path / "plain", tmp_path / "absent"):
         assert not wake_opencode.in_project(str(outside), git_dir)
 
+
+@pytest.fixture
+def project(tmp_path: Path) -> tuple[str, str]:
+    """A folder inside a repository, and its Git directory."""
+    _git(tmp_path, "init", "-q")
+    return str(tmp_path), str((tmp_path / ".git").resolve())
+
+
+@pytest.mark.parametrize("error", [
+    BlockingIOError(errno.EAGAIN, "no process"), OSError(errno.EMFILE, "no file"), FileNotFoundError(errno.ENOENT, "no git"),
+    subprocess.TimeoutExpired("git", 2), subprocess.CalledProcessError(-9, "git"),
+], ids=["no process", "no file", "no git", "too slow", "killed"])
+def test_without_an_answer_from_git_the_project_is_not_known(project: tuple[str, str], monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    def fails(*_: object, **__: object) -> None:
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_repo.subprocess, "run", fails)
+        with pytest.raises(HostUnavailable, match="opencode_unclear"):
+            wake_opencode.in_project(*project)
+        # Every other user of Git still sees one kind of refusal.
+        with pytest.raises(NotGitRoot):
+            store_repo.git(Path(project[0]), "rev-parse")
+    assert wake_opencode.in_project(*project)
+
+
+@pytest.mark.parametrize(("code", "is_known"), [(errno.EMFILE, False), (errno.ENOMEM, False), (errno.EACCES, False), (errno.ENOENT, True)])
+def test_two_git_folders_that_cannot_be_compared_are_not_two_projects(
+    project: tuple[str, str], monkeypatch: pytest.MonkeyPatch, code: int, is_known: bool,
+) -> None:
+    def fails(*_: object) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(Path, "samefile", fails)
+    if is_known:
+        assert not wake_opencode.in_project(*project)
+    else:
+        with pytest.raises(HostUnavailable, match="opencode_unclear"):
+            wake_opencode.in_project(*project)

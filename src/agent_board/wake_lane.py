@@ -264,10 +264,10 @@ class ChatLane:
         chat, notice = before.target.thread, before.earlier.notice_id if before.earlier else None
         try:
             look = self._chats.look(chat, notice, seconds=seconds)
+            moved = not look.is_archived and not in_project(look.folder, before.git_dir)
         except HostUnavailable as error:
             self._refused(before, error.reason, again=again)
             return
-        moved = not look.is_archived and not in_project(look.folder, before.git_dir)
         earlier_hold = self._holds.get(key.agent)
         used_since = earlier_hold is not None and earlier_hold.used_since and earlier_hold.reason == holds.UNKNOWN
         found: list[holds.Decision] = []
