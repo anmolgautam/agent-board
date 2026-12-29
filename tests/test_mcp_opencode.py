@@ -269,7 +269,7 @@ def test_the_tool_and_the_command_do_the_same(tools, shell, desk, monkeypatch): 
 
 
 def _untimed(text):
-    return re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", "TIME", text)
+    return re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC|(?<=from )\d\d:\d\d(?= on\.)", "TIME", text)
 
 
 def test_a_review_from_another_chat_is_not_the_builders_connection(tools, desk):  # noqa: F811
@@ -590,3 +590,12 @@ def test_an_agent_of_another_tool_names_no_opencode_chat(desk):  # noqa: F811
     reply = desk.board.call("POST", "/join", as_agent=BUILDER, body={**body, "opencode_chat": CHAT})
     assert (reply.status, reply.data["error"]) == (400, "invalid_input")
     assert desk.board.call("POST", "/join", as_agent=BUILDER, body=body).status == 200
+
+
+def test_an_opencode_chat_hears_that_the_limit_kept_the_confirmation_back(tools, desk):  # noqa: F811
+    name, _handle = _enrolled(tools, desk)
+    sent = len(desk.queued)
+    reply = tools.call(CHAT, "wake_enable", **{"as": name})
+    assert (reply["data"]["state"], reply["data"]["handshake"], len(desk.queued)) == ("approved", None, sent)
+    assert reply["data"]["next_confirmation_at"] > desk.board.clock.now()
+    assert "No confirmation was sent" in reply["next"] and "Enable wake again in this chat from " in reply["next"]

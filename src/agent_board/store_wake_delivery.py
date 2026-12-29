@@ -112,6 +112,13 @@ def prepare_handshake(db: sqlite3.Connection, agent: str, now: float) -> Handsha
     return HandshakeReservation(attempt.lastrowid, agent, nonce)
 
 
+def offer_handshake(db: sqlite3.Connection, agent: str, now: float) -> tuple[dict[str, object], HandshakeReservation | None]:
+    """Reserve a handshake, and return what the reply says of it: with one held back by the limit, when to ask again."""
+    job = prepare_handshake(db, agent, now)
+    free_at = None if job is not None else store_wake.next_handshake_at(db, agent, now)
+    return {"handshake": None, **({} if free_at is None else {"next_confirmation_at": free_at})}, job
+
+
 def _handshake_thread(db: sqlite3.Connection, reservation: HandshakeReservation, now: float) -> str | None:
     digest = sha256(reservation.nonce.encode()).hexdigest()
     row = db.execute(

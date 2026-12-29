@@ -619,6 +619,23 @@ def _rolling_limit(db: sqlite3.Connection, agent: str, now: float, *, handshake:
     return int(board_hits[0]) >= board_limit
 
 
+def next_handshake_at(db: sqlite3.Connection, agent: str, now: float) -> float | None:
+    """Return when the rolling limits let the next handshake through, or nothing if they let one through now."""
+    if not _rolling_limit(db, agent, now, handshake=True):
+        return None
+    # A window has room again when the oldest of its last admitted attempts leaves it.
+    last_of_agent = db.execute(
+        "SELECT at FROM wake_attempts WHERE agent=? AND at>? AND state!='rate_limited' ORDER BY at DESC LIMIT 1 OFFSET ?",
+        (agent, now - _AGENT_WINDOW_SECONDS, _AGENT_ATTEMPT_LIMIT - 1),
+    ).fetchone()
+    last_of_board = db.execute(
+        "SELECT at FROM wake_attempts WHERE stage='H' AND at>? AND state!='rate_limited' ORDER BY at DESC LIMIT 1 OFFSET ?",
+        (now - _BOARD_WINDOW_SECONDS, _BOARD_HANDSHAKE_LIMIT - 1),
+    ).fetchone()
+    return max(float(row["at"]) + window for row, window in (
+        (last_of_agent, _AGENT_WINDOW_SECONDS), (last_of_board, _BOARD_WINDOW_SECONDS)) if row is not None)
+
+
 def _reserve_attempt(
     db: sqlite3.Connection, pickup_id: int, stage: str, agent: str, now: float,
 ) -> int | None:

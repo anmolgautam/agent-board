@@ -539,7 +539,7 @@ def _chat_wake(ctx: ToolContext, session: Session, tool: str, args: _Row) -> _Ro
     if action == "confirm":
         fields["nonce"] = text(args, "nonce")
     reply = ctx.client.request(session, "GET" if action == "show" else "POST", "/wake" if action == "show" else f"/wake/{action}", fields)
-    data = _only(reply, "agent state thread method approval wake handshake parent_route unavailable_reason "
+    data = _only(reply, "agent state thread method approval wake handshake next_confirmation_at parent_route unavailable_reason "
                         "binding_state delivery_state wake_limit next_wake_at sent_at received_at expires_at pauses")
     return {**data, _REACH: cli_pickup.wake_text(action, reply)}
 
@@ -573,7 +573,8 @@ def _dispatch(
             if codex_call is None:
                 raise IdentityConflict()
             reply = ctx.client.request(session, "POST", "/wake/enable", {"codex_thread": codex_call.thread})
-            return _only(reply, "agent state handshake approval approval_lead control_channel"), b, None
+            data = _only(reply, "agent state handshake next_confirmation_at approval approval_lead control_channel")
+            return {**data, _REACH: cli_pickup.not_sent(reply)}, b, None
         setup = _WAKE_SETUP.get(b.kind, "Use manual pickup. This host has no supported wake setup here.")
         return {"state": "setup_required", "setup": setup}, b, None
     if tool == "board_wake_confirm":

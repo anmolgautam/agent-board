@@ -18,7 +18,7 @@ from .store_pickup_read import target_for
 from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
 from .store_wake_binding import binding_status, chat_holder
 from .store_wake_approval import approval_route, post_pending_notice
-from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
+from .store_wake_delivery import HandshakeReservation, finish_delivery, offer_handshake
 from .store_wake_hold import QUEUED, SENT_BY_ITSELF, UNKNOWN
 from .wake_methods import DEFAULT_METHOD, KINDS, capabilities, is_wake_method, matching, uses_connector
 
@@ -184,8 +184,8 @@ def dispatch(
             if state == "pending":
                 approval = approval_route(db)
                 post_pending_notice(store, actor, now, approval)
-            job = prepare_handshake(db, actor, now) if state == "approved" else None
-        result: dict[str, object] = {"agent": actor, "state": state, "handshake": None, **approval}
+            sent, job = offer_handshake(db, actor, now) if state == "approved" else ({"handshake": None}, None)
+        result: dict[str, object] = {"agent": actor, "state": state, **sent, **approval}
         if terminal:
             result.update(method=method_name, thread=None)
         else:
@@ -195,8 +195,8 @@ def dispatch(
         agent = canonical_name(_Fields(values, required=("agent",)).text("agent"))
         with store._write() as now:
             store_wake.approve(db, actor, agent, now)
-            job = prepare_handshake(db, agent, now)
-        return {"agent": agent, "state": "approved", "handshake": None}, job
+            sent, job = offer_handshake(db, agent, now)
+        return {"agent": agent, "state": "approved", **sent}, job
     if path == "/wake/confirm":
         fields = _Fields(values, required=("nonce",), optional=("opencode_session",))
         nonce = fields.text("nonce")
@@ -257,8 +257,8 @@ def owner_approve(
         return shown, None
     with store._write() as now:
         store_wake.approve_request(store._db, actor, agent, request, now)
-        job = prepare_handshake(store._db, agent, now)
-    return {"agent": agent, "state": "approved", "handshake": None}, job
+        sent, job = offer_handshake(store._db, agent, now)
+    return {"agent": agent, "state": "approved", **sent}, job
 
 
 def complete(

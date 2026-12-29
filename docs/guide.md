@@ -582,14 +582,19 @@ you can do. The service log names the reason in a `wake_runtime_` line.
    - `wake approved for NAME; handshake queued` means the runner accepted a one-use
      confirmation. It does not mean the window already has it. `NAME` waits for
      that window's own confirmation, then runs confirm.
+   - `wake approved for NAME. No confirmation was sent, because the board limits how often it sends one.`
+     means the approval is stored. The reply names the time from which that same
+     window can run enable again with the same UUID. The board sends an agent one
+     confirmation in five minutes. An attempt that could not be delivered counts too.
+     Do not run confirm yet.
    - `wake approved for NAME; ask NAME or its channel lead to run board wake show for status`
-     means the approval is stored and nothing was sent. An authorized reader runs
-     show. If the approval is still kept, that same window runs enable again with
-     the same UUID after the 5-minute limit. Do not run confirm yet.
+     means the approval is stored and nothing was sent for another reason. An
+     authorized reader runs show.
 3. After that window has the confirmation, it runs
    `board --as NAME@HANDLE wake confirm CONFIRMATION`. The confirmation is one-use
    and expires 10 minutes after it is queued. `wake verified for NAME` means this
-   window can be woken. `failed` or `expired` means run enable again. A queued
+   window can be woken. `failed` or `expired` means run enable again. Each enable ends
+   an earlier confirmation, also when the limit lets no new one through. A queued
    reply after enabling the same UUID again only means the runner accepted it.
    Wait for the one-use confirmation in that window before running confirm.
 4. `board --as NAME@HANDLE wake show` is the window itself.
@@ -746,6 +751,8 @@ If a wake does not arrive, the Agents page says **wake is on hold**, its hint an
 | `held (revert)` | Finish or undo the revert in OpenCode. |
 | `unavailable (opencode_archived)` | Restore the chat. |
 | `unavailable (opencode_moved)` | The chat works in another project now. Move it back or enable wake again. |
+
+Where it says to enable wake again: the board sends an agent one confirmation in five minutes, and one that could not reach the chat counts too. If you are too early, the reply says so and names the time from which it works.
 
 To turn it off, run `board --as NAME@HANDLE wake disable`. The agent can also use the board tools for all these steps if OpenCode starts them with `board mcp --host opencode`; see [Identity](#identity).
 

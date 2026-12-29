@@ -15,7 +15,7 @@ from . import store_chat_owner, store_wake
 from .api import _Fields
 from .errors import InvalidInput, InvalidTransition, NotAllowed
 from .store import Store
-from .store_wake_delivery import HandshakeReservation, prepare_handshake
+from .store_wake_delivery import HandshakeReservation, offer_handshake
 from .wake_methods import capabilities
 from .wake_opencode import ChatLook, HostUnavailable, in_project, is_chat_id, plain
 
@@ -96,8 +96,8 @@ def enable(store: Store, actor: str, handle: str, values: dict[str, object]) -> 
             if store_wake.chat_project(db, actor, handle, METHOD) != project or store_wake.request_reference(db, actor) != before:
                 raise InvalidTransition(reason="opencode_changed")
             state = store_wake.enable(db, actor, handle, chat, now, method=METHOD)
-            job = prepare_handshake(db, actor, now) if state == "approved" else None
-        return {"agent": actor, "state": state, "handshake": None, "method": METHOD, "thread": f"…{chat[-4:]}"}, job
+            sent, job = offer_handshake(db, actor, now) if state == "approved" else ({"handshake": None}, None)
+        return {"agent": actor, "state": state, **sent, "method": METHOD, "thread": f"…{chat[-4:]}"}, job
 
     return ChatStep(run)
 
@@ -120,8 +120,8 @@ def approve(store: Store, actor: str, shown: dict[str, object], bound: store_wak
             raise NotAllowed()
         with store._write() as now:
             store_wake.approve_request(store._db, actor, agent, stored, now)
-            job = prepare_handshake(store._db, agent, now)
-        return {"agent": agent, "state": "approved", "handshake": None}, job
+            sent, job = offer_handshake(store._db, agent, now)
+        return {"agent": agent, "state": "approved", **sent}, job
 
     return ChatStep(run)
 

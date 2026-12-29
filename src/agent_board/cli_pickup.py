@@ -3,6 +3,7 @@
 import argparse
 from collections.abc import Callable
 from datetime import UTC, datetime
+import math
 import os
 import re
 
@@ -161,6 +162,22 @@ def _pending_approval(result: dict[str, object], agent: str) -> str:
             f"With the owner's assent, they run board wake approve {agent}. {owner}")
 
 
+def not_sent(result: dict[str, object], who: str = "") -> str | None:
+    """Say that the limit kept the confirmation back and when to ask again, or nothing if it did not.
+
+    ``who`` names the agent when somebody else reads this.
+    """
+    free_at = result.get("next_confirmation_at")
+    if free_at is None:
+        return None
+    if isinstance(free_at, bool) or not isinstance(free_at, (int, float)) or not math.isfinite(free_at):
+        raise InvalidResponse()
+    # The clock shows whole minutes, and one that is too early would meet the limit again.
+    minute = _clock_time(math.ceil(free_at / 60) * 60)
+    again = f"{who} enables wake again in its chat" if who else "An earlier confirmation no longer works. Enable wake again in this chat"
+    return f"No confirmation was sent, because the board limits how often it sends one. {again} from {minute} on."
+
+
 def wake_text(action: str, result: dict[str, object]) -> str:
     """Return what the wake command prints for this answer of the board."""
     return _wake_format(action, result)[0].strip()
@@ -179,12 +196,16 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             if state != "approved":
                 raise InvalidResponse()
             extra = "; handshake queued, confirm it in this window" if result.get("handshake") == "queued" else ""
+            if held := not_sent(result):
+                extra = f". {held}"
             return f"wake approved for {agent}{binding}{extra}", 0
         case "approve":
             if _text(result, "state") != "approved":
                 raise InvalidResponse()
             if result.get("handshake") == "queued":
                 return f"wake approved for {agent}; handshake queued", 0
+            if held := not_sent(result, agent):
+                return f"wake approved for {agent}. {held}", 0
             return f"wake approved for {agent}; ask {agent} or its channel lead to run board wake show for status", 0
         case "confirm":
             match _text(result, "state"):

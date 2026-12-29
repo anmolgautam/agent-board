@@ -646,3 +646,18 @@ def test_ack_accepts_one_batch_at_the_existing_store_limit(bound):
     result = run(bound, "ack", **{"as": ACTOR, "ids": ids})
     assert result["ok"] and result["data"]["acked"] == MAX_PAGE_SIZE
     assert posts(bound) == [(ORIGINAL, "POST", "/ack", {"event_ids": ids})]
+
+
+def test_codex_hears_that_the_limit_kept_the_confirmation_back(trusted, monkeypatch):
+    request = trusted.client.request
+
+    def limited(session, method, path, fields, **options):
+        if path == "/wake/enable":
+            return {"agent": ACTOR, "state": "approved", "handshake": None, "thread": HANDSHAKE_THREAD, "next_confirmation_at": 1_320.0}
+        return request(session, method, path, fields, **options)
+
+    monkeypatch.setattr(trusted.client, "request", limited)
+    reply = agreed_call(trusted, 1, "wake_enable", {"as": ACTOR})
+    assert reply["data"] == {"agent": ACTOR, "state": "approved", "handshake": None, "next_confirmation_at": 1_320.0}
+    assert reply["next"].startswith("No confirmation was sent") and "Enable wake again in this chat from " in reply["next"]
+    assert_private(reply)
