@@ -1,12 +1,14 @@
 """A refused tool input names its fields, so that the next call can be right."""
 
 import json
+import re
 
 import pytest
 
 from agent_board.errors import InvalidInput, TooLarge, why_line
 from agent_board.mcp_context import CodexToolCall, ToolContext
 from agent_board.mcp_tools import call_tool, tool_descriptors
+from agent_board.store_identity import window
 from test_mcp_tools import Fake
 
 AGENT = "codex-builder"
@@ -72,18 +74,34 @@ def refused(context, tool, args, error="invalid_input"):
      f"{RESUME_TAKES} Correct op_key: 8 to 48 letters, digits, dots, underscores or hyphens."),
     ({**RESUME, "name": f"{AGENT}@{HANDLE}"},
      f"{RESUME_TAKES} Correct name: the agent name alone, without @ and the handle."),
+    ({**RESUME, "name": "-"}, f"{RESUME_TAKES} Correct name: the agent name alone, without @ and the handle."),
     ({"kind": "codex", "name": AGENT, "handle": HANDLE}, f"{MODES} Add mode."),
     ({**RESUME, "mode": "again"}, f"{MODES} Correct mode: new, helper or resume."),
     ({"mode": "new", "kind": "codex", "role": "builder", "name": AGENT},
      'mode "new" takes kind, role and channel; team and op_key are optional. Add channel. Leave out name.'),
 ], ids=["as, role and channel", "no kind", "role and channel", "mode alone", "empty key", "selector as name",
-        "no mode", "unknown mode", "new with a name"])
+        "hyphen as name", "no mode", "unknown mode", "new with a name"])
 def test_a_refused_join_says_what_its_mode_takes(context, args, words):
     assert refused(context, "board_join", args) == words
 
 
 def test_a_resume_needs_no_operation_key(context):
     assert call(context, "board_join", RESUME)["ok"]
+
+
+@pytest.mark.parametrize("name", [
+    "a", "A", "Codex-Builder", "a-b", "a--b", "9", "a" * 32, "a" * 33, "-", "a-", "-a", "", "a_b", "a b", "a@b", "é", "ſ", "K", "a\n",
+])
+@pytest.mark.parametrize("field", ["name", "handle"])
+def test_the_published_form_is_what_the_board_accepts(field, name):
+    def accepts():
+        try:
+            window(f"{name}@{HANDLE}" if field == "name" else f"{AGENT}@{name}")
+        except InvalidInput:
+            return False
+        return True
+
+    assert (re.fullmatch(SCHEMAS["board_join"]["properties"][field]["pattern"], name) is not None) is accepts()
 
 
 def test_the_join_description_alone_is_enough_for_a_first_call():

@@ -27,8 +27,11 @@ if TYPE_CHECKING:
     from .store_presence import PresenceActivity, WhoPage
 
 _KINDS = KINDS
-_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
-_HANDLE = re.compile(r"[a-z0-9]{1,32}")
+# Published with the board tools too, so that a host refuses what the board refuses.
+NAME_PATTERN = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,30}[A-Za-z0-9])?"
+HANDLE_PATTERN = r"[a-z0-9]{1,32}"
+_NAME = re.compile(NAME_PATTERN)
+_HANDLE = re.compile(HANDLE_PATTERN)
 _SECRET = re.compile(r"[0-9a-f]{64}")
 # Recovery without a handle refuses an identity seen within two minutes. The durable seen time
 # lags live requests by up to the server's 30 s flush interval, so that lag is added on top.
@@ -82,9 +85,9 @@ def ensure_channel(db: sqlite3.Connection, channel: str) -> None:
 
 def canonical_name(value: str) -> str:
     """Validate and lowercase a non-owner agent name."""
-    name = value.lower()
-    if not value.isascii() or not _NAME.fullmatch(name):
+    if not _NAME.fullmatch(value):
         raise InvalidInput()
+    name = value.lower()
     if name in {"owner", "coordinator"}:
         raise NotAllowed()
     return name
