@@ -19,17 +19,41 @@ _ASKS = "If the board then shows a wake request, approve it."
 _NO_CHAT = "Its chat no longer exists."
 _LABELS = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode"}
 _UNNAMED = kind_label("other", None)
-# Why Codex cannot be woken. `board wake show`, `board up`, `board status` and the page use these words.
-CODEX_OFF = {
-    "codex_not_set_up": 'It is not set up on this computer. The owner sets it up as "Wake a Codex window" in the guide says, and restarts the board.',
-    "codex_not_allowed": "The program named in codex-path is missing, or others than the owner can change it, its folder or codex-path. "
-                         "The owner repairs that and restarts the board.",
-    "codex_too_old": "The Codex program is too old: wake needs Codex CLI 0.171.0 or later. The owner updates it and restarts the board.",
-    "codex_no_version": "The Codex program did not say its version. The owner repairs it and restarts the board.",
-    "codex_no_answer": "Codex did not answer in time. The board checks again by itself.",
-}
 # These come first: an archived chat takes no line before it is restored, and a line must not decide about an open revert.
 _BEFORE_THE_LINE = frozenset({"revert", "opencode_archived"})
+
+
+@dataclass(frozen=True, slots=True)
+class CodexOff:
+    """Why Codex cannot be woken: what is wrong, and what to do, written to the owner."""
+
+    wrong: str
+    todo: str
+    ends_by_itself: bool = False
+
+    @property
+    def for_owner(self) -> str:
+        """The words where something beside them says that Codex wake is off."""
+        return f"{self.wrong} {self.todo}"
+
+    @property
+    def for_agent(self) -> str:
+        """The same for an agent. It cannot change the program or restart the board, so it asks its owner."""
+        return self.for_owner if self.ends_by_itself else f"{self.wrong} Ask your owner: {self.todo}"
+
+
+# Only a start of the board checks a refused program again. The path file and the program are read anew then.
+_RESTART = "then run board down and board up."
+CODEX_OFF = {
+    "codex_not_set_up": CodexOff("Codex wake is not set up on this computer.", "The guide says how, under Wake a Codex window."),
+    "codex_not_allowed": CodexOff(
+        "The program named in codex-path is missing, or other users of this computer can change it, its folder or codex-path.",
+        f"Repair that, {_RESTART}",
+    ),
+    "codex_too_old": CodexOff("Codex is too old for wake: it needs Codex CLI 0.171.0 or later.", f"Update Codex, {_RESTART}"),
+    "codex_no_version": CodexOff("The Codex program did not say its version.", f"Repair or reinstall it, {_RESTART}"),
+    "codex_no_answer": CodexOff("Codex did not answer in time.", "The board checks again by itself.", ends_by_itself=True),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,9 +116,11 @@ class Case:
 
 
 def codex_wake_off(reason: object) -> str | None:
-    """Say in one line that Codex wake is off and why, or nothing for a reason this version does not know."""
-    words = CODEX_OFF.get(reason) if isinstance(reason, str) else None
-    return f"Codex wake is off. {words}" if words is not None else None
+    """Tell the owner that Codex wake is off, why and what to do, or nothing for a reason this version does not know."""
+    off = CODEX_OFF.get(reason) if isinstance(reason, str) else None
+    if off is None:
+        return None
+    return off.for_owner if reason == "codex_not_set_up" else f"Codex wake is off. {off.for_owner}"
 
 
 def why_not_now(cause: str | None) -> str | None:
@@ -245,7 +271,8 @@ def reachable_again(chat: Chat, kind: str, wake: "WakeView") -> Fix | None:
         case _, "channel_disconnected":
             return Fix("In its Claude chat, open /mcp and reconnect agent-board.")
         case _, "codex_unavailable":
-            return Fix(CODEX_OFF.get(wake.cause or "", 'The guide names the settings under "Wake a Codex window".'))
+            off = CODEX_OFF.get(wake.cause or "")
+            return Fix("The guide names the settings under Wake a Codex window." if off is None else off.for_owner)
         case _, "wake_on_hold":
             return _paste_there(_open(chat), _CHECK, wake.cause)
         case _:

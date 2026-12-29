@@ -34,7 +34,7 @@ _UNAVAILABLE_WAKE = {
     "channel_disconnected": "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
     "unsupported_tool": "This tool cannot be woken while idle yet.",
     "codex_unavailable": "Codex wake is off on this machine. See board wake show.",
-    **CODEX_OFF,
+    **{reason: off.for_agent for reason, off in CODEX_OFF.items()},
 }
 
 

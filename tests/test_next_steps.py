@@ -163,38 +163,59 @@ def test_each_state_of_a_wake_has_its_own_next_step(kind, wake, text):
 
 # Why the board cannot start the chat now.
 
+RESTART = "then run board down and board up."
 CODEX_OFF = {
-    "codex_not_set_up": "Codex wake is off. It is not set up on this computer. "
-                        'The owner sets it up as "Wake a Codex window" in the guide says, and restarts the board.',
-    "codex_not_allowed": "Codex wake is off. The program named in codex-path is missing, or others than the owner can change it, "
-                         "its folder or codex-path. The owner repairs that and restarts the board.",
-    "codex_too_old": "Codex wake is off. The Codex program is too old: wake needs Codex CLI 0.171.0 or later. "
-                     "The owner updates it and restarts the board.",
-    "codex_no_version": "Codex wake is off. The Codex program did not say its version. The owner repairs it and restarts the board.",
-    "codex_no_answer": "Codex wake is off. Codex did not answer in time. The board checks again by itself.",
+    "codex_not_set_up": ("Codex wake is not set up on this computer.", "The guide says how, under Wake a Codex window."),
+    "codex_not_allowed": ("The program named in codex-path is missing, or other users of this computer can change it, its folder or codex-path.",
+                          f"Repair that, {RESTART}"),
+    "codex_too_old": ("Codex is too old for wake: it needs Codex CLI 0.171.0 or later.", f"Update Codex, {RESTART}"),
+    "codex_no_version": ("The Codex program did not say its version.", f"Repair or reinstall it, {RESTART}"),
+    "codex_no_answer": ("Codex did not answer in time.", "The board checks again by itself."),
 }
+
+
+def _alone(cause):
+    """The words for the owner where nothing beside them says that this is about waking Codex."""
+    words = " ".join(CODEX_OFF[cause])
+    return words if words.startswith("Codex wake is ") else f"Codex wake is off. {words}"
+
+
 SAGE = Chat("sage", "OpenCode")
 ARCHIVED = "That chat is archived. Restore it to wake it."
 REVERT = "Finish or undo the revert in OpenCode."
 
 
-@pytest.mark.parametrize(("cause", "words"), CODEX_OFF.items())
-def test_the_owner_reads_why_codex_cannot_be_woken_and_who_acts_next(cause, words):
-    off = WakeView("unavailable", "codex_unavailable", cause=cause)
+@pytest.mark.parametrize("cause", CODEX_OFF)
+def test_the_owner_reads_what_is_wrong_with_codex_and_what_to_do(cause):
+    off, words = WakeView("unavailable", "codex_unavailable", cause=cause), _alone(cause)
     assert next_steps.reach_parent(FERN, cause).then == next_steps.ending_wake(FERN, cause).then == words
     # The row on the Agents page says already that Codex wake is off.
-    assert next_steps.reachable_again(FERN, "codex", off) == Fix(words.removeprefix("Codex wake is off. "))
+    assert next_steps.reachable_again(FERN, "codex", off) == Fix(" ".join(CODEX_OFF[cause]))
     assert next_steps.reach(replace(CASE, cause=cause)) == Fix("Open its Codex chat and paste:", "Check the board.", "paste", words)
+    assert "owner" not in words
+
+
+def _shown(cause):
+    reply = {"agent": "sage", "wake": "unavailable", "thread": None, "handshake": None, "parent_route": None}
+    return wake_text("show", {**reply, "unavailable_reason": cause})
+
+
+@pytest.mark.parametrize("cause", CODEX_OFF)
+def test_an_agent_reads_the_same_and_asks_its_owner(cause):
+    """Only the owner can change the program or restart the board. Nobody has to do anything when the board checks again."""
+    wrong, todo = CODEX_OFF[cause]
+    ask = "" if cause == "codex_no_answer" else "Ask your owner: "
+    assert _shown(cause).endswith(f" | {wrong} {ask}{todo}")
 
 
 def test_the_reason_comes_before_the_second_way():
     fix = next_steps.reach(replace(CASE, cause="codex_no_answer", silent_for_a_day=True))
-    assert fix.then.startswith(f"{CODEX_OFF['codex_no_answer']} If that chat is still in Codex, open it again. If it is gone, tell ")
+    assert fix.then.startswith(f"{_alone('codex_no_answer')} If that chat is still in Codex, open it again. If it is gone, tell ")
 
 
 def test_a_reason_that_this_version_does_not_know_changes_no_step():
     assert next_steps.reach(replace(CASE, cause="codex_newer")) == next_steps.reach(CASE)
-    general = Fix('The guide names the settings under "Wake a Codex window".')
+    general = Fix("The guide names the settings under Wake a Codex window.")
     for cause in (None, "codex_newer"):
         assert next_steps.reachable_again(FERN, "codex", WakeView("unavailable", "codex_unavailable", cause=cause)) == general
 
@@ -220,12 +241,10 @@ def test_a_stopped_chat_gets_the_line_and_the_reason():
                       "The chat was interrupted. Write in it to let wakes through.")
 
 
-@pytest.mark.parametrize("cause", sorted({*CODEX_OFF, *cli_opencode.WAITS}))
-def test_the_step_and_wake_show_use_the_same_words(cause):
-    reply = {"agent": "sage", "wake": "unavailable", "thread": None, "handshake": None, "parent_route": None}
-    said = wake_text("show", {**reply, "unavailable_reason": cause})
+@pytest.mark.parametrize("cause", sorted(cli_opencode.WAITS))
+def test_the_step_and_wake_show_use_the_same_words_for_an_opencode_chat(cause):
     words = next_steps.why_not_now(cause)
-    assert words is not None and words.removeprefix("Codex wake is off. ") in said
+    assert words is not None and words in _shown(cause)
     fix = next_steps.reach(replace(CASE, chat=SAGE, cause=cause))
     assert f"{fix.say} {fix.then}".count(words) == 1
 

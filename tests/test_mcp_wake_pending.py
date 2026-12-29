@@ -165,6 +165,19 @@ def test_wake_show_names_the_limit_and_the_next_possible_wake(bound_context, mon
     assert kind != "opencode" or "daily wake limit reached, next wake possible at " in data["reach"]
 
 
+@pytest.mark.parametrize(("reason", "words"), [
+    ("codex_too_old", "Codex is too old for wake: it needs Codex CLI 0.171.0 or later. "
+                      "Ask your owner: Update Codex, then run board down and board up."),
+    ("codex_no_answer", "Codex did not answer in time. The board checks again by itself."), ("codex_newer", None), (None, None),
+])
+def test_a_codex_chat_reads_why_it_cannot_be_woken(bound_context, monkeypatch, reason, words):
+    reply = {"agent": "codex-builder", "wake": "unavailable", **({"unavailable_reason": reason} if reason else {})}
+    monkeypatch.setattr(bound_context.client, "request", lambda *_args, **_options: dict(reply))
+    output = run(bound_context, "wake_show", **{"as": "codex-builder"})
+    assert output.get("next") == words
+    assert output["data"] == {**reply, "host_mode": output["data"]["host_mode"]}
+
+
 @pytest.mark.parametrize("status", ["binding_unavailable", "unbound"])
 def test_pending_keeps_the_read_only_receipt_reason(bound_context, status):
     bound_context.client.receipt = {"receipt_status": status}
