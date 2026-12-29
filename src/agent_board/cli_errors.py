@@ -157,6 +157,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     reason = error_reason(error.code, error.details.get("reason"))
     if reason == "other_chat":
         return cli_opencode.not_its_chat(error.details.get("name"), cli_opencode.chat_id(os.environ)) or why_line(error.code, reason)
+    if reason == "opencode_family_chat" and (line := cli_opencode.family_chat(error.details)) is not None:
+        return line
     if reason in ("invalid_cursor", "no_chat", "parent_chat") or (reason is not None and reason.startswith("opencode_")):
         return why_line(error.code, reason)
     if reason == "not_bound_here":

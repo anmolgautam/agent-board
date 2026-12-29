@@ -59,8 +59,9 @@ def owner_move(store: Store, actor: str, values: dict[str, object], chats: Chats
     mark = moves.mark(agent)  # Before the chat is read: a move in between then ends this question.
     with store._read():
         current = store_chat_owner.movable(store._db, agent)
-    if current == target:
-        raise InvalidTransition(reason="opencode_same_chat")
+        if current == target:
+            raise InvalidTransition(reason="opencode_same_chat")
+        store_chat_owner.check_apart(store._db, agent, target)  # The write asks this again.
     look = _target_look(chats, target)
     reference = sha256(json.dumps([mark, agent, current, target, look.title, look.folder]).encode()).hexdigest()
     if request is None:

@@ -271,6 +271,14 @@ def test_a_mark_is_not_read_while_a_move_is_being_written():
     assert moves.mark(NAME) == answer.result()
 
 
+def test_a_chat_that_changed_without_the_server_ends_the_question(desk, chats):  # noqa: F811
+    """The database decides, also when the server's own marks saw nothing."""
+    request = _move(desk, agent=NAME, to=OTHER_CHAT)[1]["request"]
+    _sql(desk.board, "UPDATE agents SET opencode_chat=? WHERE name=?", THIRD_CHAT, NAME)
+    assert _move(desk, agent=NAME, to=OTHER_CHAT, request=request) == _CHANGED
+    assert _chat_of(desk) == THIRD_CHAT
+
+
 def test_a_restarted_board_takes_no_answer_to_an_older_question(desk, chats, tmp_path, monkeypatch):  # noqa: F811
     from agent_board.server import create_server
     from agent_board.server_owner import _wake_move
@@ -298,6 +306,91 @@ def test_a_restarted_board_takes_no_answer_to_an_older_question(desk, chats, tmp
         assert chat() == CHAT
         shown = _wake_move(board, owner, dict(body))
         assert _wake_move(board, owner, {**body, "request": shown["request"]})["state"] == "moved" and chat() == OTHER_CHAT
+
+
+# A helper and the agent that started it never share a chat.
+
+HELPER = "helper-seat"
+
+
+@pytest.fixture
+def family(desk, chats):  # noqa: F811
+    """NAME in CHAT, and its helper in OTHER_CHAT."""
+    _join(desk.board, HELPER, parent=_session(desk.board, NAME), channels=None, team=None, opencode_chat=OTHER_CHAT)
+    return {NAME: (CHAT, HELPER, OTHER_CHAT), HELPER: (OTHER_CHAT, NAME, CHAT)}
+
+
+def _shared(agent, other):
+    return 409, {"error": "invalid_transition", "reason": "opencode_family_chat", "name": agent, "other": other}
+
+
+@pytest.mark.parametrize("agent", [NAME, HELPER])
+def test_a_helper_and_its_parent_never_get_one_chat(desk, family, agent):  # noqa: F811
+    _, other, chat = family[agent]
+    before, desk.host.looks[:] = _state(desk), []
+    assert _move(desk, agent=agent, to=chat) == _shared(agent, other)
+    assert _state(desk) == before and desk.host.looks == []
+    assert _moved(desk, THIRD_CHAT, agent)[0] == 200
+
+
+@pytest.mark.parametrize("when", ["before the answer", "during the last look"])
+@pytest.mark.parametrize("agent", [NAME, HELPER])
+def test_the_other_one_takes_the_chat_first(desk, family, agent, when):  # noqa: F811
+    own, other, _ = family[agent]
+    request = _move(desk, agent=agent, to=THIRD_CHAT)[1]["request"]
+    if when == "before the answer":
+        assert _moved(desk, THIRD_CHAT, other)[0] == 200
+    else:
+        real, waiting = desk.host.look, [True]
+
+        def slow(chat):
+            if waiting:
+                waiting.clear()
+                assert _moved(desk, THIRD_CHAT, other)[0] == 200
+            return real(chat)
+
+        desk.host.look = slow
+    assert _move(desk, agent=agent, to=THIRD_CHAT, request=request) == _shared(agent, other)
+    assert (_chat_of(desk, agent), _chat_of(desk, other)) == (own, THIRD_CHAT)
+
+
+def test_of_a_helper_and_its_parent_moving_at_once_one_wins(desk, family):  # noqa: F811
+    requests = {agent: _move(desk, agent=agent, to=THIRD_CHAT)[1]["request"] for agent in family}
+    together, real = Barrier(2, timeout=20), desk.host.look
+
+    def look(chat):
+        seen = real(chat)
+        together.wait()
+        return seen
+
+    desk.host.look = look
+    with ThreadPoolExecutor(2) as pool:
+        replies = dict(zip(requests, pool.map(lambda agent: _move(desk, agent=agent, to=THIRD_CHAT, request=requests[agent]), requests), strict=True))
+    (loser,) = [agent for agent, reply in replies.items() if reply[0] != 200]
+    assert replies[loser] == _shared(loser, family[loser][1])
+    assert _chat_of(desk, loser) == family[loser][0] and _chat_of(desk, family[loser][1]) == THIRD_CHAT
+
+
+def test_a_parent_from_before_the_upgrade_gets_a_chat_of_its_own(desk, family):  # noqa: F811
+    _sql(desk.board, "UPDATE agents SET opencode_chat=NULL WHERE name=?", NAME)
+    assert _move(desk, agent=NAME, to=OTHER_CHAT) == _shared(NAME, HELPER)
+    assert _moved(desk, THIRD_CHAT)[0] == 200
+
+
+def test_agents_that_are_not_parent_and_helper_may_share_a_chat(desk, family):  # noqa: F811
+    _join(desk.board, "second", opencode_chat=THIRD_CHAT)
+    _join(desk.board, "other-helper", parent=_session(desk.board, NAME), channels=None, team=None, opencode_chat=THIRD_CHAT)
+    for agent, chat in (("second", CHAT), ("other-helper", OTHER_CHAT)):  # A stranger, and another helper of the same parent.
+        assert _moved(desk, chat, agent)[0] == 200
+
+
+@pytest.mark.parametrize("agent", [NAME, HELPER])
+def test_the_owner_reads_whose_chat_it_is(family, owner, agent):
+    _, other, chat = family[agent]
+    status, out, err, asked = owner("wake", "move", agent, "--to", chat, answer=agent)
+    assert (status, out, asked) == (3, "", "")
+    assert err == (f"invalid_transition: {agent} cannot move to that chat, because it is the chat of {other}. A helper and its parent "
+                   "each need a chat of their own. Fix: Choose another chat and run this again.\n")
 
 
 @pytest.mark.parametrize(("body", "status", "error", "reason"), [

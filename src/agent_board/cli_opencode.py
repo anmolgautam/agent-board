@@ -61,6 +61,15 @@ def not_its_chat(agent: object, chat: str | None) -> str | None:
             f"Fix: To move it here, show your owner this line: board wake move {agent} --to {chat}")
 
 
+def family_chat(details: Mapping[str, object]) -> str | None:
+    """Name both agents when the owner chose the chat of the agent's own parent or helper."""
+    agent, other = details.get("name"), details.get("other")
+    if not isinstance(agent, str) or not isinstance(other, str):
+        return None
+    return (f"invalid_transition: {agent} cannot move to that chat, because it is the chat of {other}. A helper and its parent "
+            "each need a chat of their own. Fix: Choose another chat and run this again.")
+
+
 def process_ids() -> list[int]:
     """Return the programs above this command, nearest first. A chat's own OpenCode service is one of them."""
     parent = os.getppid()
