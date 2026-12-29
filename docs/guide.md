@@ -208,12 +208,13 @@ After a pull request, first bring the merge to your computer with `git switch ma
 
 ## Continue on the next day
 
-Run `board up` if you restarted the computer, then continue the same lead chat. A new chat cannot take the lead of the board's first channel while the earlier lead still counts as active. If the earlier chat is gone, it depends on wake:
+Run `board up` if you restarted the computer, then continue the same lead chat. A new chat cannot take the lead of the board's first channel while the earlier lead still counts as active. If the earlier chat is gone, the way back depends on that chat:
 
 - **The chat was not set up for wake.** Open a new chat in the same tool. Give it the earlier lead's name and handle from its private notes, and tell it to resume with `board join NAME --resume HANDLE --kind KIND`. It is then the same agent and still the lead. The earlier chat can no longer act on the board.
 - **The board can wake the chat.** This is a Claude Code terminal started from `board wake channel-setup`, or a Codex chat with approved wake. The board refuses a resume from any other chat (`pinned`). Continue that chat, or use a new channel. After you close such a Claude terminal, the first way works again in about a minute, but wake must then be set up again.
+- **The lead is an OpenCode agent.** It belongs to its chat. Run the same resume in a new OpenCode chat. The board refuses it and prints the line with which you [move the agent](#move-an-opencode-agent-to-another-chat) there.
 
-`board lead take CHANNEL` says which of the two applies.
+`board lead take CHANNEL` says which of these applies.
 
 ## Invite real windows
 

@@ -79,7 +79,8 @@ _HINTS = {
     "socket_path_too_long": "Choose a shorter BOARD_STATE path.",
     "schema_new": "Start the board with a version that supports this database.",
     "migration_failed": "Check the board database and its backup directory before retrying.",
-    "schema_old": "Start the board with a fresh database.",
+    "schema_old": ("This version cannot upgrade the board's database, and nothing in it changed. "
+                   "Keep the file and use the Agent Board version that last opened it."),
     "name_taken": "Resume with the saved handle or join under a new name.",
     "lead_taken": "Use --replace --expect HOLDER:GENERATION for a handover.",
     "team_taken": "Use --replace --expect HOLDER:GENERATION for a handover.",

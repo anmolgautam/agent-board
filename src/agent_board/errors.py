@@ -62,6 +62,13 @@ _LEAD_WAKE = (
     "The earlier lead still counts as active and the board can wake its chat, so a new chat cannot take its place or resume it.",
     "Continue that chat. If it is gone, ask the owner for a new channel.",
 )
+# An OpenCode agent belongs to one chat, and only the owner moves it to another.
+_LEAD_CHAT = (
+    "The earlier lead still counts as active, so a new chat cannot take its place.",
+    "Continue that chat. If it is gone, run board join NAME --resume HANDLE --kind opencode in a new OpenCode chat"
+    " (NAME@HANDLE is in the earlier chat's private notes) and show your owner the line it prints. Your owner then moves the agent"
+    " to the new chat. Or ask the owner for a new channel.",
+)
 
 # Approved "why" keys per error code: (what was wrong, how to fix it). Fixed text only, so a
 # reason can never carry a secret, a token, private text or another owner's data.
@@ -209,7 +216,7 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "has_reviewed_commit": ("A reviewed commit is waiting.",
                                 "Merge it and run board task merged T --merge-sha SHA, or board task cancel T --reason R."),
     },
-    "lead_taken": {"lead_active": _LEAD_ACTIVE, "lead_wake": _LEAD_WAKE},
+    "lead_taken": {"lead_active": _LEAD_ACTIVE, "lead_wake": _LEAD_WAKE, "lead_chat": _LEAD_CHAT},
     "claim_changed": {
         "source_unreadable": ("The stale checkout has no readable commit.",
                               "Ask its builder to commit there, or board task cancel T --reason R."),
@@ -217,6 +224,7 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
     "not_allowed": {
         "lead_active": _LEAD_ACTIVE,
         "lead_wake": _LEAD_WAKE,
+        "lead_chat": _LEAD_CHAT,
         "opencode_owner_only": (
             "Only the owner can approve an OpenCode chat, because only the owner can recognise it.",
             "The owner runs board wake approve NAME in their own terminal.",

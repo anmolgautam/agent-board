@@ -112,6 +112,14 @@ def _active_control_lead(db: sqlite3.Connection, channel: str, holder: str) -> b
     ).fetchone() is not None
 
 
+def _why_the_lead_stays(store: "Store", holder: str, now: float) -> str:
+    """Say which way back to the earlier lead is open to a new chat of the same tool."""
+    if store.wake_pinned(holder, now):
+        return "lead_wake"
+    kind = store._db.execute("SELECT kind FROM agents WHERE name=?", (holder,)).fetchone()[0]
+    return "lead_chat" if kind == "opencode" else "lead_active"
+
+
 def take(
     store: "Store", actor: str, channel: str, team: str | None, replace: bool, expect: str | None
 ) -> Role:
@@ -150,14 +158,10 @@ def take_locked(
             raise TeamTaken()
         if not _active_control_lead(db, channel, holder):
             raise LeadTaken()
-        if store.wake_pinned(holder, now):
-            raise LeadTaken(why="lead_wake")
-        raise LeadTaken(why="lead_active")
+        raise LeadTaken(why=_why_the_lead_stays(store, holder, now))
     if team is None:
         if holder is not None and holder != actor and _active_control_lead(db, channel, holder):
-            if store.wake_pinned(holder, now):
-                raise NotAllowed("The control channel lead still has a live session", why="lead_wake")
-            raise NotAllowed("The control channel lead still has a live session", why="lead_active")
+            raise NotAllowed("The control channel lead still has a live session", why=_why_the_lead_stays(store, holder, now))
         if db.execute(
             """
             SELECT 1 FROM claims c JOIN tasks t ON t.id=c.task_id
