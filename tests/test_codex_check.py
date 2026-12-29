@@ -17,6 +17,7 @@ import pytest
 
 from agent_board import cli, cli_lifecycle, cli_owner, codex_check, pickup_runtime, store_wake, store_wake_dispatch, wake_codex
 from agent_board.cli_pickup import _UNAVAILABLE_WAKE, wake_text
+from agent_board.next_steps import CODEX_OFF, codex_wake_off
 from agent_board.clock import FakeClock
 from agent_board.paths import Paths
 from agent_board.pickup_runtime import PickupRuntime
@@ -445,6 +446,22 @@ def test_an_answer_after_the_stop_changes_nothing(store, paths, clock):
     assert not runtime.wake_available
 
 
+def test_a_changed_program_is_checked_only_when_the_board_starts_again(paths, program, store, clock):
+    """This is why the words for the owner end with board down and board up."""
+    program("echo codex-cli 0.170.0\n")
+    runtime = PickupRuntime(store, paths, lambda: None)
+    assert runtime.start() and runtime.codex_reason == "codex_too_old"
+    program("echo codex-cli 0.172.0\n")
+    clock.advance(3_600)
+    assert runtime._scheduler.tick() and runtime.codex_reason == "codex_too_old"
+    assert runtime.stop()
+    again = PickupRuntime(store, paths, lambda: None)
+    try:
+        assert again.start() and (again.wake_available, again.codex_reason) == (True, None)
+    finally:
+        assert again.stop()
+
+
 REASONS = {
     "not_set_up": "codex_not_set_up", "not_allowed": "codex_not_allowed", "unsupported": "codex_too_old",
     "unavailable": "codex_no_version", "no_answer": "codex_no_answer", "supported": None,
@@ -482,7 +499,19 @@ def test_each_reason_has_plain_words_without_a_path(reason):
     words = _UNAVAILABLE_WAKE[reason]
     assert "/" not in words and "_" not in words and words.endswith(".")
     assert ("again by itself" in words) is (reason == "codex_no_answer")
-    assert ("The owner" in words and "restarts the board" in words) is (reason != "codex_no_answer")
+    assert ("Ask your owner to " in words) is (reason != "codex_no_answer")
+    told = codex_wake_off(reason)
+    assert "owner" not in told and told.startswith("Codex wake is ")
+    # Only a start makes the board check a program again that it has refused.
+    assert ("then run board down and board up." in told) is (reason not in ("codex_no_answer", "codex_not_set_up"))
+
+
+@pytest.mark.parametrize("reason", CODEX_OFF)
+def test_the_guide_has_the_same_words(reason):
+    guide = (Path(__file__).resolve().parents[1] / "docs/guide.md").read_text()
+    off = CODEX_OFF[reason]
+    row = next(line for line in guide.splitlines() if line.startswith(f"| {off.wrong} |"))
+    assert reason == "codex_not_set_up" or off.todo in row.replace("`", "")
 
 
 def test_the_words_name_the_version_that_the_check_asks_for():
@@ -518,4 +547,4 @@ def test_board_up_prints_one_line_about_codex(monkeypatch, capsys, reason, as_js
         assert json.loads(out) == {"opened": True, "attachment_quota_bytes": 1_000_000_000, **({"codex_wake": reason} if known else {})}
         return
     lines = ["Opened the board.", "Attachment quota: 1.0 GB"]
-    assert out.splitlines() == ([*lines, f"Codex wake is off. {_UNAVAILABLE_WAKE[reason]}"] if known else lines)
+    assert out.splitlines() == ([*lines, codex_wake_off(reason)] if known else lines)

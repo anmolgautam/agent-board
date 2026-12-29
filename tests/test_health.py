@@ -503,6 +503,48 @@ def test_a_limit_of_a_wake_for_another_project_changes_nothing_here(two):
     assert _states(two, wake=held) == {BOARD: "not_reachable", "#second": "not_reachable"}
 
 
+# Why the board cannot start an agent now.
+
+NO_ANSWER = "Codex wake is off. Codex did not answer in time. The board checks again by itself."
+
+
+def test_the_step_says_why_codex_cannot_be_woken_now(desk):
+    desk.board.create()
+    desk.wake(BUILDER, ends=desk.clock.now() + 3 * DAY, channel=BOARD)
+    desk.later(HOUR)
+    off = CONNECTED._replace(codex_available=False, codex_reason="codex_no_answer")
+    item = desk.item(BUILDER, wake=off)
+    assert (item.state, item.fix.text, item.fix.then) == ("not_reachable", "Check the board.", NO_ANSWER)
+    assert desk.item(BUILDER).fix.then is None
+
+
+def test_the_reason_is_that_of_the_chat_that_gets_the_line(desk):
+    """The step for a helper leads to its parent, so only what keeps the parent back counts."""
+    desk.board.create()
+    desk.helper(BUILDER, OBSERVER)
+    desk.wake(BUILDER, ends=desk.clock.now() + 3 * DAY, channel=BOARD)
+    desk.later(HOUR)
+    off = CONNECTED._replace(codex_available=False, codex_reason="codex_no_answer")
+    assert desk.item(BUILDER, wake=off).fix.then is None
+    desk.as_kind(OBSERVER, "codex")
+    desk.wake(OBSERVER, ends=desk.clock.now() + 3 * DAY, channel=BOARD)
+    assert desk.item(BUILDER, wake=off).fix.then == NO_ANSWER
+    assert _steps(desk, off)[BUILDER].then == NO_ANSWER
+
+
+def test_a_silent_lead_is_reached_in_the_chat_as_it_is_now(desk):
+    task = desk.board.create()
+    for agent, state, generation in ((BUILDER, "stale", 0), (COORDINATOR, "verified", 1)):
+        desk.as_kind(agent, "opencode")
+        desk.wake(agent, "opencode_session", state, ends=desk.clock.now() + 3 * DAY if generation else None,
+                  channel=BOARD if generation else None, generation=generation)
+    desk.later(HOUR)
+    archived = CONNECTED._replace(hold_reason=lambda agent, generation: "opencode_archived")
+    fix = desk.item(BUILDER, wake=archived).fix
+    assert fix.say.endswith(f"Open the OpenCode chat of {COORDINATOR}. That chat is archived. Restore it to wake it. Then paste:")
+    assert fix.text == f"Check the board, then give {task} to another agent."
+
+
 # A wake that a limit holds back starts nobody now.
 
 HELD = CONNECTED._replace(limit_hold=lambda agent, generation: object())

@@ -133,6 +133,11 @@ class _Person:
         """Whether the board can start this agent in this project now."""
         return self.wake is not None and self.wake.works
 
+    @property
+    def cause(self) -> str | None:
+        """What keeps the board from starting this agent now, when there is more to say than that its wake is off."""
+        return None if self.wake is None else self.wake.cause
+
 
 class _People:
     """The agents of one answer, judged once each."""
@@ -239,7 +244,7 @@ def helper_steps(
         if parent is not None and _reached(parent):
             reached.add(helper)
         elif parent is not None:
-            steps.setdefault(helper, next_steps.reach_parent(parent.chat))
+            steps.setdefault(helper, next_steps.reach_parent(parent.chat, parent.cause))
     return {helper: step for helper, step in steps.items() if helper not in reached}
 
 
@@ -310,7 +315,7 @@ def _item(project: Project, person: _Person, parent: _Person | None, duty: Duty,
     case = next_steps.Case(
         person.chat, project.name, duty.work, thread_subject(duty.thread_kind, duty.thread_id), asked.kind in WAKE_KINDS,
         person.wake is not None and person.wake.state == "pending", gone, asked.silence >= _DAY,
-        parent.chat if parent is not None else None, _lead(project, people),
+        parent.chat if parent is not None else None, _lead(project, people), asked.cause,
     )
     return Unreachable(
         person.chat.agent, person.chat.app, project.name, state, duty.work, duty.thread_kind, duty.thread_id, duty.sent_at,
@@ -329,7 +334,7 @@ def _lead(project: Project, people: _People) -> next_steps.Lead:
         return next_steps.Lead(None)
     return next_steps.Lead(
         lead.chat, reached=_reached(lead), chat_gone=lead.wake is not None and lead.wake.chat_gone,
-        replaceable=not project.control,
+        replaceable=not project.control, cause=lead.cause,
     )
 
 
@@ -339,11 +344,12 @@ def _wakes(
     requests, ending = [], []
     for row in rows:
         chat = Chat(row["agent"], app_label(row["kind"], row["tool_name"]))
+        view = wake_view(row, wake, now, (project,))
         if row["wake_state"] == "verified":
             ends = row["wake_expires_at"]
             over = ends <= now
-            fix = next_steps.ended_wake(chat, row["kind"]) if over else next_steps.ending_wake(chat)
+            fix = next_steps.ended_wake(chat, row["kind"]) if over else next_steps.ending_wake(chat, None if view is None else view.cause)
             ending.append(EndingWake(chat.agent, chat.app, project, ends, over, fix))
-        elif (view := wake_view(row, wake, now, (project,))) is not None and view.state == "pending":
+        elif view is not None and view.state == "pending":
             requests.append(WakeRequest(chat.agent, row["set_at"], next_steps.approve(chat.agent)))
     return tuple(requests), tuple(sorted(ending, key=_end))

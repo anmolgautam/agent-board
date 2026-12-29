@@ -12,6 +12,7 @@ import pytest
 from agent_board import BUILD_HEADER, cli, cli_lifecycle, cli_status, release, server_status
 from agent_board.client import Client, InvalidResponse
 from agent_board.paths import Paths
+from agent_board.pickup_runtime import PickupRuntime
 from agent_board.store import Store
 from conftest import BUILDER, OBSERVER, OWNER, REVIEWER
 from helpers_server import CHANNEL, http_board  # noqa: F401
@@ -113,6 +114,28 @@ def test_each_problem_comes_with_its_next_step_and_without_the_title(status, run
     assert code == 1 and "Clear old tool results" not in out
     assert (report["running"], report["scope"], report["problems"]) == (True, "all", {"count": 1, "capped": False})
     assert report["unreachable"]["items"][0]["subject"] == {"kind": "task", "id": task}
+
+
+def test_the_command_and_the_page_say_why_codex_cannot_be_woken(status, running, monkeypatch):
+    monkeypatch.setattr(PickupRuntime, "codex_reason", property(lambda self: "codex_no_answer"))
+    running.create()
+    with sqlite3.connect(running.database) as db:
+        db.executemany(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,generation_floor)
+               SELECT ?,'codex_queue','a-synthetic-thread','approved',handle,1,0,1 FROM sessions WHERE name=?""",
+            [(BUILDER, BUILDER)],
+        )
+    db.close()
+    rows = running.ok("GET", "/api/v1/presence", headers=running.owner_headers())["items"]
+    before = next(row for row in rows if row["name"] == BUILDER)
+    words = "Codex wake is off. Codex did not answer in time. The board checks again by itself."
+    # The row says already that Codex wake is off.
+    assert before["fix"] == {"say": words.removeprefix("Codex wake is off. "), "text": None, "kind": None, "then": None}
+    assert before["wake"]["unavailable_reason"] == "codex_unavailable"
+    running.clock.advance(HOUR)
+    assert f"\n   Open its Codex chat and paste: Check the board.\n   {words}\n" in status()[1]
+    rows = running.ok("GET", "/api/v1/presence", headers=running.owner_headers())["items"]
+    assert next(row for row in rows if row["name"] == BUILDER)["fix"]["then"] == words
 
 
 def test_the_page_and_the_command_give_the_same_numbers(status, running):

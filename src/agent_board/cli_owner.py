@@ -11,6 +11,7 @@ from . import cli_lifecycle
 from .auth import Unauthorized
 from .client import Client, InvalidResponse
 from .errors import BoardError, NotFound
+from .next_steps import codex_wake_off
 from .paths import Paths
 
 _ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?")
@@ -154,8 +155,6 @@ def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> d
     except (OSError, subprocess.SubprocessError):
         raise BrowserOpenFailed() from None
 
-    from .cli_pickup import codex_wake_off  # It imports this module for the terminal check and the question.
-
     facts: dict[str, object] = {}
     quota = result.get("attachment_quota_bytes")
     if type(quota) is int and 0 < quota < 2**63:
@@ -167,8 +166,6 @@ def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> d
 
 def format_opened(facts: dict[str, object]) -> str:
     """Say that the board is open, then one line for each fact the owner should know."""
-    from .cli_pickup import codex_wake_off
-
     lines = ["Opened the board."]
     if isinstance(quota := facts.get("attachment_quota_bytes"), int):
         lines.append(format_attachment_quota(quota))

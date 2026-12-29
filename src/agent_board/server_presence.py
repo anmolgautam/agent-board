@@ -36,7 +36,9 @@ def snapshot_activity(board: "BoardService") -> PresenceActivity:
 def wake_runtime(board: "BoardService") -> WakeRuntime:
     """Say which agents this server can wake now, and which wakes are held back."""
     runtime = board.pickup_runtime
-    return WakeRuntime(runtime.wake_available, getattr(runtime, "channel_connected", None), runtime.hold_reason, runtime.limit_hold)
+    return WakeRuntime(
+        runtime.wake_available, getattr(runtime, "channel_connected", None), runtime.hold_reason, runtime.limit_hold, runtime.codex_reason,
+    )
 
 
 def who(board: "BoardService", proof: Session, query: dict[str, str]) -> dict[str, object]:
