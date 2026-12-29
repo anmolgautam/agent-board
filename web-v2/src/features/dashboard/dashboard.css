@@ -90,12 +90,22 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .25rem .5rem;
+  gap: .25rem 1.2rem;
   color: var(--t2);
 }
 
+/* The dot stands in the gap before each project. On a new row that is left of the line, where it is cut off. */
+.dashboard-where {
+  clip-path: inset(-.5rem -.5rem -.5rem -.125rem);
+}
+
+.dashboard-other {
+  position: relative;
+}
+
 .dashboard-other::before {
-  margin-inline-end: .5rem;
+  position: absolute;
+  inset-inline-start: -.7rem;
   content: "·";
 }
 
