@@ -124,11 +124,13 @@ def in_project(folder: str, git_dir: str) -> bool:
     """
     deadline = monotonic() + _COMMAND_SECONDS
     try:
-        if _repository(folder, deadline).samefile(git_dir):
-            return True
-        # Git passes over a damaged repository and answers for the one around it.
-        if _repository(git_dir, deadline).samefile(git_dir):
-            return False
+        # Git passes over a damaged repository without a word and answers for the one around it.
+        repository = _repository(folder, deadline)
+        if _is_nearest(repository, folder):
+            if repository.samefile(git_dir):
+                return True
+            if _repository(git_dir, deadline).samefile(git_dir):
+                return False
     except NotGitRoot:
         if _is_in_no_checkout(folder):
             return False
@@ -141,6 +143,27 @@ def _repository(folder: str, deadline: float) -> Path:
     return Path(git(Path(folder), "rev-parse", "--path-format=absolute", "--git-common-dir", deadline=deadline))
 
 
+def _is_nearest(repository: Path, folder: str) -> bool:
+    """Whether Git answered for the first repository at or above the folder."""
+    place = Path(folder).resolve(strict=True)
+    for above in (place, *place.parents):
+        own = above / ".git"
+        if _is_there(own):
+            if own.is_file():
+                # A linked worktree or a submodule. Git never passes over this file: it follows it or fails.
+                return True
+            # Git ignores an empty folder of this name, and nothing in it can be damaged.
+            if any(own.iterdir()):
+                return own.samefile(repository)
+        if _is_bare(above):
+            return above.samefile(repository)
+    return False
+
+
+def _is_bare(folder: Path) -> bool:
+    return _is_there(folder / "HEAD") and _is_there(folder / "objects")
+
+
 def _is_in_no_checkout(folder: str) -> bool:
     """Whether the folder is gone, or neither it nor one above it holds anything that Git would open."""
     try:
@@ -150,8 +173,7 @@ def _is_in_no_checkout(folder: str) -> bool:
     except (OSError, RuntimeError, ValueError):
         return False
     try:
-        return not any(_is_there(above / ".git") or (_is_there(above / "HEAD") and _is_there(above / "objects"))
-                       for above in (place, *place.parents))
+        return not any(_is_there(above / ".git") or _is_bare(above) for above in (place, *place.parents))
     except OSError:
         return False
 

@@ -3,6 +3,7 @@
 import errno
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import threading
@@ -423,10 +424,109 @@ def test_a_damaged_project_inside_another_repository_is_not_that_one(tmp_path: P
     sound = head.read_text()
     # Git passes over a folder without a sound HEAD and answers for the repository around it.
     head.write_text("")
-    _is_unclear(project, git_dir)
+    for folder in (project, tmp_path):
+        _is_unclear(folder, git_dir)
     head.write_text(sound)
     assert wake_opencode.in_project(str(project), git_dir)
     assert not wake_opencode.in_project(str(tmp_path), git_dir)
+
+
+@pytest.fixture
+def nested(tmp_path: Path) -> tuple[Path, str]:
+    """A repository inside another one, and the Git directory of the outer one."""
+    inner = tmp_path / "outer" / "inner"
+    (inner / "sub").mkdir(parents=True)
+    for folder in (inner.parent, inner):
+        _git(folder, "init", "-q")
+        _git(folder, "commit", "-q", "--allow-empty", "-m", "first")
+    return inner, str((inner.parent / ".git").resolve())
+
+
+@pytest.mark.parametrize("damage", ["HEAD is empty", "no HEAD", "no objects", "no refs", "bare without refs", "link to nowhere"])
+def test_a_damaged_repository_inside_the_project_is_not_the_project(nested: tuple[Path, str], damage: str) -> None:
+    inner, git_dir = nested
+    assert not wake_opencode.in_project(str(inner), git_dir)
+    if damage == "HEAD is empty":
+        (inner / ".git" / "HEAD").write_text("")
+    elif damage == "link to nowhere":
+        shutil.rmtree(inner / ".git")
+        (inner / ".git").symlink_to(inner / "gone")
+    elif damage == "bare without refs":
+        shutil.rmtree(inner)
+        inner.mkdir()
+        _git(inner, "init", "-q", "--bare")
+        (inner / "sub").mkdir()
+        shutil.rmtree(inner / "refs")
+    else:
+        part = inner / ".git" / damage.removeprefix("no ")
+        part.rename(inner / "sub" / "kept")
+    # Git says nothing about it and answers for the repository around it.
+    assert Path(store_repo.git(inner, "rev-parse", "--path-format=absolute", "--git-common-dir")).samefile(git_dir)
+    for folder in (inner, inner / "sub"):
+        _is_unclear(folder, git_dir)
+    assert wake_opencode.in_project(str(inner.parent), git_dir)
+
+
+def test_a_damaged_repository_is_not_another_project_either(nested: tuple[Path, str], tmp_path: Path) -> None:
+    inner, _ = nested
+    third = tmp_path / "third"
+    third.mkdir()
+    _git(third, "init", "-q")
+    git_dir = str((third / ".git").resolve())
+    assert not wake_opencode.in_project(str(inner), git_dir)
+    (inner / ".git" / "HEAD").write_text("")
+    _is_unclear(inner, git_dir)
+
+
+@pytest.mark.parametrize("damage", ["", "gitdir: nowhere\n"], ids=["empty", "names nothing"])
+def test_a_damaged_link_to_a_repository_is_not_the_project(tmp_path: Path, damage: str) -> None:
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "first")
+    linked, git_dir = tmp_path / ".board" / "worktrees" / "one", str((tmp_path / ".git").resolve())
+    _git(tmp_path, "worktree", "add", "-q", str(linked))
+    assert wake_opencode.in_project(str(linked), git_dir)
+    # Git refuses this one by itself.
+    (linked / ".git").write_text(damage)
+    _is_unclear(linked, git_dir)
+
+
+def test_every_sound_way_into_the_project_stays_the_project(nested: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    inner, git_dir = nested
+    outer = inner.parent
+    linked = outer / ".board" / "worktrees" / "one"
+    _git(outer, "worktree", "add", "-q", str(linked))
+    (linked / "deep" / "er").mkdir(parents=True)
+    # Git looks through these: an empty folder named .git, and a folder that only holds a file named HEAD.
+    for ignored in ("plain/.git", "notes/sub"):
+        (outer / ignored).mkdir(parents=True)
+    (outer / "notes" / "HEAD").write_text("a note")
+    (tmp_path / "link").symlink_to(outer / "notes")
+    (tmp_path / "moved.git").symlink_to(outer / ".git")
+    (tmp_path / "second").mkdir()
+    (tmp_path / "second" / ".git").symlink_to(outer / ".git")
+    inside = [outer, linked, linked / "deep" / "er", outer / "plain", outer / "notes" / "sub", tmp_path / "link" / "sub", tmp_path / "second",
+              outer / ".git", outer / ".git" / "refs", outer / ".git" / "worktrees" / "one"]
+    started: list[object] = []
+    run = subprocess.run
+    monkeypatch.setattr(store_repo.subprocess, "run", lambda *args, **options: started.append(args) or run(*args, **options))
+    for folder in inside:
+        assert wake_opencode.in_project(str(folder), git_dir), folder
+    assert wake_opencode.in_project(str(outer), str(tmp_path / "moved.git"))
+    # One start of Git for each.
+    assert len(started) == len(inside) + 1
+
+
+def test_a_submodule_and_a_bare_repository_are_projects_of_their_own(nested: tuple[Path, str], tmp_path: Path) -> None:
+    inner, git_dir = nested
+    outer, bare = inner.parent, tmp_path / "bare.git"
+    _git(outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "module")
+    assert not wake_opencode.in_project(str(outer / "module"), git_dir)
+    assert wake_opencode.in_project(str(outer / "module"), str((outer / ".git" / "modules" / "module").resolve()))
+    _git(tmp_path, "clone", "-q", "--bare", str(outer), str(bare))
+    _git(bare, "worktree", "add", "-q", str(tmp_path / "of-bare"))
+    for folder in (bare, bare / "refs", tmp_path / "of-bare"):
+        assert wake_opencode.in_project(str(folder), str(bare.resolve()))
+        assert not wake_opencode.in_project(str(folder), git_dir)
 
 
 @pytest.mark.parametrize("closed", [".git", "."])
