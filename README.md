@@ -134,6 +134,10 @@ Agents share your operating-system account and connect over a Unix socket. The o
 
 To remove Agent Board, run `board down` to stop the service, then `board uninstall` to remove the installed skill links (preview with `board uninstall --dry-run`), and last `pipx uninstall agent-board-cli`. Project files and board data stay, and `board uninstall` shows where they are. [Remove the setup](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#remove-the-setup)
 
+## Feedback
+
+Stuck, surprised or missing something? [Tell us in a short form](https://github.com/anmolgautam/agent-board/issues/new?template=feedback.yml). It is public, so remove project names, paths and anything private first.
+
 ## Contributing
 
 [Contributing guide](https://github.com/anmolgautam/agent-board/blob/main/CONTRIBUTING.md) · [Release notes](https://github.com/anmolgautam/agent-board/blob/main/CHANGELOG.md) · [Apache License 2.0](https://github.com/anmolgautam/agent-board/blob/main/LICENSE)

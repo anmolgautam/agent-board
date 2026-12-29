@@ -338,6 +338,8 @@ The command also shows whether the board runs, whether it is the same build as t
 
 An agent runs `board --as NAME@HANDLE status` and sees only the projects it belongs to. Outside your own terminal and without `--as`, the command shows this computer only and exits with 3. `--json` prints the same facts for a script. The owner page shows the same numbers.
 
+Stuck, surprised or missing something? [Tell us in a short form](https://github.com/anmolgautam/agent-board/issues/new?template=feedback.yml). It is public, so remove project names, paths and anything private first.
+
 ### Refusals with `--json`
 
 With `--json` (`board --json ...` or `board COMMAND --json`), a refused command prints one object on stderr:
