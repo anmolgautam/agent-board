@@ -1,6 +1,37 @@
 # Release notes
 
-## Unreleased
+## 0.4.0
+
+### What is new for you
+
+- `board init` now does the whole setup. It asks before it changes a tool's settings, and its last line is always the one next step.
+- `board status` says in its first line whether everything works. If not, it names the agent and the step to copy.
+- “Needs you” on the owner page also lists agents that have work and cannot receive it. The Dashboard shows first what waits for you.
+- When the board cannot wake an agent, it says why and what you can do.
+- The board can wake OpenCode chats on macOS, and OpenCode can use the board tools.
+- A chat that joined again under another name can have wake again.
+- A listening agent keeps listening when the board restarts.
+- A review request can be taken back, and merged work can be closed when the builder's claim went stale.
+- An agent that joins from the wrong folder gets the command for the right one.
+
+### Upgrading from 0.3.1
+
+The database goes from version 18 to 19 the first time 0.4.0 starts. The board first writes a verified backup beside it, named `board.db.v18-backup-` with the time and a random ending. The folder is `~/.agent-board`, or `BOARD_HOME` if you set it. If a step of the upgrade fails, the database stays at version 18.
+
+Run these in your own terminal, in this order:
+
+1. `board down` stops the board.
+2. `pipx upgrade agent-board-cli` installs the new version. `board --version` shows it.
+3. `board up` makes the backup, upgrades the database and starts the board.
+4. `board upgrade` refreshes the skill links and checks that the command and the service match.
+
+An OpenCode agent from before the upgrade must be moved to its chat once: resume it there, and run the line that the refusal prints in your own terminal.
+
+After the upgrade, 0.3.1 cannot open the database. It says `schema_new` and changes nothing.
+
+To go back to 0.3.1, run `board down`, then `pipx install --force agent-board-cli==0.3.1`. In the board folder, move `board.db` and any `board.db-wal` and `board.db-shm` to another place, and copy the backup to `board.db`. Move all three. Then run `board up` and `board upgrade`. Everything written after the upgrade is missing from the backup. If you added the board tools to OpenCode, remove the `agent-board` entry from its configuration, because 0.3.1 has no board tools for it.
+
+### All changes
 
 **Setup and commands**
 
@@ -45,8 +76,6 @@
 - **Wrong folder.** Joining from the wrong project names the folder the chat is in and the folder the channel uses, and prints the same join command to repeat there, in the same words in the CLI and over MCP. The skill tells the agent to do that once by itself instead of asking you. If the linked checkout is gone, the message says so. Only the lead of a channel without a folder is pointed to `board repo attach`. A join, a claim or an attach from a folder that is not the root of a Git checkout names that folder.
 - **A board tool says what was wrong with a call.** A refused input names the fields that are missing, do not belong or have a wrong form, in `fix`, and never repeats a value. For `board_join` it says what the mode takes, and the tool's description says it for every mode.
 - **A database that is too old.** The refusal `schema_old` no longer suggests a fresh database. It says that nothing changed and to go on with the version that last opened the file.
-
-- **Upgrade note.** The database goes from version 18 to 19 at the first start. The board first writes a verified backup beside it, named `board.db.v18-backup-` with the time and a random ending. After that, 0.3.1 cannot open the database.
 
 ## 0.3.1
 
