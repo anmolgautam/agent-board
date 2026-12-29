@@ -8,6 +8,7 @@ import pytest
 from agent_board import health_read, store_docs
 from agent_board.presence import WaitTicket
 from agent_board.store_threads import AllBoards, Boards
+from agent_board.store_wake_limit import LimitHold
 from agent_board.web_api import boards, needs_you, task_catalog
 from conftest import BUILDER, COORDINATOR, OBSERVER, REPLACEMENT, REVIEWER
 from helpers_server import http_board  # noqa: F401
@@ -164,6 +165,45 @@ def test_a_helper_row_sends_to_its_parent_only_while_that_one_is_silent(page, de
     assert page.agents(None)[BUILDER].fix.text == "Check the board."
     desk.listening.add(OBSERVER)
     assert page.agents()[BUILDER].fix is None
+
+
+def test_an_agent_row_names_the_project_its_wake_is_for(page, desk):  # noqa: F811
+    _second_project(desk)
+    ends = desk.clock.now() + 3 * DAY
+    desk.wake(BUILDER, ends=ends, channel="#second")
+
+    def shown(board, scope=None):
+        row = page.agents(board, scope)[BUILDER]
+        return row.wake.state, row.wake.unavailable_reason, row.wake.board, row.wake.expires_at is not None
+
+    assert shown("#second") == shown(None) == ("verified", None, "#second", True)
+    assert shown(BOARD) == ("unavailable", "other_project", "#second", False)
+    fix = page.agents()[BUILDER].fix
+    assert (fix.text, fix.then) == ("Check the board and keep listening.", "Its wake is for another project.")
+    assert page.agents("#second")[BUILDER].fix is None
+    # Who may not see that project does not learn its name.
+    only = Boards(frozenset({BOARD}))
+    assert shown(BOARD, only) == shown(None, only) == ("unavailable", "other_project", None, False)
+    desk.wake(BUILDER, generation=0)
+    assert shown(BOARD) == ("verified", None, None, False)
+
+
+def test_a_limit_shows_only_where_the_wake_works(page, desk, monkeypatch):  # noqa: F811
+    _second_project(desk)
+    desk.wake(BUILDER, ends=desk.clock.now() + 3 * DAY, channel="#second")
+    held = CONNECTED._replace(limit_hold=lambda agent, generation: LimitHold("day", desk.clock.now() + HOUR, 1, 1))
+    monkeypatch.setattr("test_web_health.CONNECTED", held)
+    assert (page.agents()[BUILDER].wake_limit, page.agents("#second")[BUILDER].wake_limit.limit) == (None, "day")
+
+
+def test_a_helper_row_has_a_step_while_the_wake_of_its_parent_is_held(page, desk, monkeypatch):  # noqa: F811
+    desk.helper(BUILDER, OBSERVER)
+    desk.wake(OBSERVER, "claude_channel", ends=desk.clock.now() + 3 * DAY, channel=BOARD)
+    desk.later(HOUR)
+    assert page.agents()[BUILDER].fix is None
+    held = CONNECTED._replace(limit_hold=lambda agent, generation: LimitHold("hour", desk.clock.now() + HOUR, 1, 1))
+    monkeypatch.setattr("test_web_health.CONNECTED", held)
+    assert page.agents()[BUILDER].fix.text == page.agents()[OBSERVER].fix.text == "Check the board."
 
 
 def test_nothing_of_a_hidden_project_is_counted_or_named(page, desk):  # noqa: F811

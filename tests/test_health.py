@@ -433,6 +433,125 @@ def test_only_opencode_can_say_that_a_chat_is_gone(desk):
     assert desk.item(BUILDER).state == "not_reachable"
 
 
+# A wake is for one project.
+
+
+@pytest.fixture
+def two(desk):
+    """An agent in two projects that owes work in each of them since an hour."""
+    _second_project(desk, agents=(BUILDER, COORDINATOR, OBSERVER))
+    _assignments(desk, "#second", BUILDER, 1)
+    desk.board.create()
+    desk.later(HOUR)
+    return desk
+
+
+def _states(desk, **over):
+    return {name: health.item(BUILDER).state for name, health in desk.read(**over).items()}
+
+
+@pytest.mark.parametrize("asked", [None, BOARD, "#second"])
+def test_a_wake_starts_an_agent_only_in_the_project_it_is_for(two, asked):
+    two.wake(BUILDER, ends=two.clock.now() + 3 * DAY, channel="#second")
+    expected = {BOARD: "not_reachable", "#second": "no_answer"}
+    assert _states(two, board=asked) == ({asked: expected[asked]} if asked else expected)
+    fix = two.item(BUILDER).fix
+    assert (fix.say, fix.text) == ("Open its Codex chat and paste:", "Check the board.")
+    two.wake(BUILDER, ends=two.clock.now() + 3 * DAY, channel=BOARD)
+    assert _states(two) == {BOARD: "no_answer", "#second": "not_reachable"}
+
+
+def test_a_wake_without_a_project_yet_works_in_each(two):
+    two.wake(BUILDER, generation=0)
+    assert _states(two) == {BOARD: "no_answer", "#second": "no_answer"}
+
+
+def test_an_approval_is_the_next_step_only_where_the_wake_will_work(two):
+    two.wake(BUILDER, state="pending", generation=0, channel="#second")
+    kinds = {name: found.item(BUILDER).fix.kind for name, found in two.read().items()}
+    assert kinds == {BOARD: "paste", "#second": "run"}
+
+
+def test_a_chat_that_is_gone_is_gone_in_every_project(two):
+    two.as_kind(BUILDER, "opencode")
+    two.wake(BUILDER, "opencode_session", "stale", generation=0, channel="#second")
+    assert _states(two) == {BOARD: "chat_ended", "#second": "chat_ended"}
+
+
+def test_a_lead_whose_wake_is_for_another_project_is_not_reached_here(two):
+    two.as_kind(BUILDER, "opencode")
+    two.wake(BUILDER, "opencode_session", "stale", generation=0)
+    two.wake(COORDINATOR, "claude_channel", ends=two.clock.now() + 3 * DAY, channel="#second")
+    assert f"{COORDINATOR} leads this project and cannot be reached either." in two.item(BUILDER).fix.say
+    two.wake(COORDINATOR, "claude_channel", ends=two.clock.now() + 3 * DAY, channel=BOARD)
+    assert two.item(BUILDER).fix.say == f"Its chat no longer exists. Paste to {COORDINATOR}, who leads this project:"
+
+
+def test_a_parent_whose_wake_is_for_another_project_cannot_be_started_here(two):
+    two.helper(BUILDER, OBSERVER)
+    two.wake(OBSERVER, "claude_channel", ends=two.clock.now() + 3 * DAY, channel="#second")
+
+    def steps(board):
+        return health.helper_steps(two.store._db, AllBoards(), board, [BUILDER], two.clock.now(), two.activity(), CONNECTED)
+
+    assert (set(steps(BOARD)), steps("#second"), steps(None)) == ({BUILDER}, {}, {})
+
+
+def test_a_limit_of_a_wake_for_another_project_changes_nothing_here(two):
+    two.wake(BUILDER, ends=two.clock.now() + 3 * DAY, channel="#second")
+    held = CONNECTED._replace(limit_hold=lambda agent, generation: object())
+    assert _states(two, wake=held) == {BOARD: "not_reachable", "#second": "not_reachable"}
+
+
+# A wake that a limit holds back starts nobody now.
+
+HELD = CONNECTED._replace(limit_hold=lambda agent, generation: object())
+
+
+def _steps(desk, wake):
+    return health.helper_steps(desk.store._db, AllBoards(), BOARD, [BUILDER], desk.clock.now(), desk.activity(), wake)
+
+
+@pytest.fixture
+def helper(desk):
+    """A quiet helper that owes a task, and its parent, silent for an hour, whose wake works."""
+    desk.board.create()
+    desk.helper(BUILDER, OBSERVER)
+    desk.wake(OBSERVER, "claude_channel", ends=desk.clock.now() + 3 * DAY, channel=BOARD)
+    desk.later(HOUR)
+    return desk
+
+
+def test_a_helper_needs_a_step_only_while_the_wake_of_its_parent_is_held(helper):
+    step = _steps(helper, HELD)[BUILDER]
+    assert (step.say, step.text) == (f"{OBSERVER} runs this helper. Open the Claude chat of {OBSERVER} and paste:", "Check the board.")
+    assert _steps(helper, CONNECTED) == {}
+
+
+def test_a_parent_that_shows_life_is_reached_although_its_wake_is_held(helper):
+    """The pasted line needs no wake. The parent calls the board in that turn, and that alone ends the problem."""
+    fix = helper.item(BUILDER, wake=HELD).fix
+    assert fix.text.startswith("Check the board. Your helper ")
+    helper.seen(OBSERVER)
+    assert (helper.found(wake=HELD), _steps(helper, HELD)) == ({}, {})
+
+
+def test_a_lead_whose_wake_is_held_is_not_reached_until_the_limit_ends(desk):
+    task = desk.board.create()
+    desk.as_kind(BUILDER, "opencode")
+    desk.wake(BUILDER, "opencode_session", "stale", generation=0)
+    desk.wake(COORDINATOR, "claude_channel", ends=desk.clock.now() + 3 * DAY, channel=BOARD)
+    desk.later(HOUR)
+    fix = desk.item(BUILDER, wake=HELD).fix
+    assert (fix.say, fix.text) == (
+        f"Its chat no longer exists. {COORDINATOR} leads this project and cannot be reached either. "
+        f"Open the Claude chat of {COORDINATOR} and paste:", f"Check the board, then give {task} to another agent.")
+    reached = f"Its chat no longer exists. Paste to {COORDINATOR}, who leads this project:"
+    assert desk.item(BUILDER).fix.say == reached
+    desk.seen(COORDINATOR)
+    assert desk.item(BUILDER, wake=HELD).fix.say == reached
+
+
 # Wakes.
 
 

@@ -187,9 +187,11 @@ def reachable_again(chat: Chat, kind: str, wake: "WakeView") -> Fix | None:
     """Say how an agent without waiting work can receive work again, or None when its wake works."""
     if wake.chat_gone:
         return Fix(_NO_CHAT)
+    if wake.works:
+        return None
     match wake.state, wake.reason:
         case "verified", _:
-            return None
+            return held_back(chat)
         case "pending", _:
             return approve(chat.agent)
         case "approved", _:
@@ -204,6 +206,8 @@ def reachable_again(chat: Chat, kind: str, wake: "WakeView") -> Fix | None:
             return Fix("In its Claude chat, open /mcp and reconnect agent-board.")
         case _, "codex_unavailable":
             return Fix('Codex wake is off on this computer. The guide names the settings under "Wake a Codex window".')
+        case _, "other_project":
+            return _paste(_open(chat), _LISTEN, "Its wake is for another project.")
         case _, "wake_on_hold":
             return _paste(_open(chat), _CHECK)
         case _:
@@ -211,7 +215,7 @@ def reachable_again(chat: Chat, kind: str, wake: "WakeView") -> Fix | None:
 
 
 def held_back(chat: Chat) -> Fix:
-    """Go on at once although a wake limit holds the waiting work back."""
+    """Go on at once although a wake limit holds the waiting work back. A line in the chat needs no wake."""
     return _paste(_open(chat), _CHECK)
 
 

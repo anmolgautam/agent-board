@@ -26,7 +26,7 @@ Work = Literal["review", "doc_review", "assignment", "fix", "claim", "answer", "
 ThreadKind = Literal["task", "doc", "room"]
 WakeState = Literal["pending", "approved", "verified", "off", "stale", "expired", "failed", "unavailable"]
 WakeReason = Literal[
-    "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable", "wake_on_hold",
+    "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable", "wake_on_hold", "other_project",
 ]
 
 # When the agent that owes the work took up the request, or NULL. The receipt is the one stored for this very request,
@@ -55,7 +55,7 @@ DETACHED = WakeRuntime()
 # One agent's wake facts, for a statement that names the agent `a` and joins WAKE_JOINS.
 WAKE_COLUMNS = """
     a.kind, s.handle, w.method AS wake_method, w.state AS wake_state, w.generation AS wake_generation,
-    w.expires_at AS wake_expires_at, w.session_handle IS NOT s.handle AS wake_replaced,
+    w.expires_at AS wake_expires_at, w.channel AS wake_project, w.session_handle IS NOT s.handle AS wake_replaced,
     CASE WHEN a.kind='claude' AND w.method='claude_channel'
               AND w.state IN ('pending','approved','verified') AND w.session_handle=s.handle
          THEN w.thread_uuid END AS wake_binding
@@ -64,16 +64,30 @@ WAKE_JOINS = "LEFT JOIN sessions s ON s.name=a.name AND s.ended_at IS NULL"
 
 
 class WakeView(NamedTuple):
-    """One agent's wake as it is now. `limit` names the wake limit that holds its waiting work back."""
+    """One agent's wake as it is now, seen from the projects that were asked for."""
 
     state: WakeState
     reason: WakeReason | None = None
     expires_at: float | None = None
     chat_gone: bool = False
+    # The wake limit that keeps waiting work back from a wake that is fine otherwise.
+    limit: LimitHold | None = None
+
+    @property
+    def works(self) -> bool:
+        """Whether the board can start this agent now. Nothing else may decide that from the state alone.
+
+        `wake_view` says "verified" only for a wake that has not ended and is for a project the caller speaks about.
+        """
+        return self.state == "verified" and self.limit is None
 
 
-def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> WakeView | None:
-    """Read one agent's wake state from WAKE_COLUMNS and what this server can wake now. None: its parent gets its wakes."""
+def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Collection[str] | None) -> WakeView | None:
+    """Read one agent's wake from WAKE_COLUMNS and what this server can wake now. None: its parent gets its wakes.
+
+    A wake brings the work of one project only. `projects` are those the caller speaks about, or None for all.
+    A wake that is not bound to a project yet counts in each.
+    """
     method, state, kind = row["wake_method"], row["wake_state"], row["kind"]
     if method == "parent":
         return None
@@ -83,6 +97,8 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> WakeView | 
         return WakeView(cast(WakeState, state), chat_gone=gone)
     if kind not in WAKE_KINDS:
         return WakeView("unavailable", "unsupported_tool")
+    if projects is not None and row["wake_project"] is not None and row["wake_project"] not in projects:
+        return WakeView("unavailable", "other_project")
     readiness = binding_status(state, row["wake_generation"], row["wake_expires_at"], now) if state == "verified" else None
     if readiness == "expired":
         return WakeView("expired")
@@ -99,14 +115,11 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> WakeView | 
         return WakeView("stale")
     elif state in ("approved", "verified") and runtime.hold_reason(row["agent"], row["wake_generation"]) not in (None, QUEUED):
         return WakeView("unavailable", "wake_on_hold")
-    return WakeView(cast(WakeState, state or "off"), expires_at=row["wake_expires_at"] if readiness == "ready" else None)
-
-
-def wake_limit(row: sqlite3.Row, wake: WakeView | None, runtime: WakeRuntime) -> LimitHold | None:
-    """Return the limit that the last scan found, for a wake that works otherwise. This reads no table."""
-    if wake is None or wake.state != "verified":
-        return None
-    return runtime.limit_hold(row["agent"], row["wake_generation"])
+    if state != "verified":
+        return WakeView(cast(WakeState, state or "off"))
+    # The last scan found the limit. This reads no table.
+    limit = runtime.limit_hold(row["agent"], row["wake_generation"])
+    return WakeView("verified", expires_at=row["wake_expires_at"] if readiness == "ready" else None, limit=limit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,6 +389,15 @@ def read_people(db: sqlite3.Connection, wanted: Collection[tuple[str, str]]) -> 
         (json.dumps(sorted(wanted)),),
     )
     return {(row["channel"], row["agent"]): row for row in rows}
+
+
+def count_agents(db: sqlite3.Connection, scope: BoardScope) -> int:
+    """Count the agents of the visible projects."""
+    chans, params = _within(scope, None)
+    return int(db.execute(
+        f"WITH {chans} SELECT count(DISTINCT m.agent) FROM chans CROSS JOIN team_members AS m ON m.channel=chans.channel",  # noqa: S608 - Fixed.
+        params,
+    ).fetchone()[0])
 
 
 def read_briefs(db: sqlite3.Connection, threads: Iterable[int]) -> dict[int, str]:

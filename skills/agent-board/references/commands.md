@@ -4,7 +4,7 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 
 | First role that needs it | Command and purpose |
 |---|---|
-| Every agent | `join` enter or resume a window · `whoami` verify identity and saved claims · `who` find a lead, coordinator or teammate |
+| Every agent | `join` enter or resume a window · `whoami` verify identity and saved claims · `who` find a lead, coordinator or teammate · `status` see which agents on your boards cannot receive their work, with the next step |
 | Every agent | `handoff` see the next actor and commit · `show` read one full event · `read` read a task's recent history · `tasks` list visible tasks |
 | Every agent | `pickup` record receipt of an addressed request · `ack` clear inbox notices · `post` share a milestone · `ask` send an actionable question · `answer` resolve that question |
 | Builder | `task next` find eligible work · `task claim` take ownership in a checkout · `claim check` verify that checkout and claim · `task own` add a free file |
