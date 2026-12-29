@@ -22,7 +22,7 @@ from .store_repo import git
 _GATE_CONFIG = ".board/gate.conf"
 _GATE_SCRIPT = "skills/agent-board/scripts/gate.sh"
 _GATE_WORKFLOW = ".github/workflows/agent-board-gate.yml"
-_INVITATION = "Use the agent-board skill and join the Agent Board channel demo."
+_INVITATION = ""
 _DEV_WARNING = "Dev checkout: the skill links follow the working tree."
 _WHEEL_HINT = "From an Agent Board checkout, run python -m pip install ., then run board upgrade, or pass --dev for this checkout."
 _Action = Literal["created", "updated", "kept", "would create", "would update", "skipped", "conflict", "removed", "would remove"]
@@ -90,7 +90,9 @@ class InitResult:
             return "\n".join(lines)
         if self.staging_hint is not None:
             lines.append(self.staging_hint)
-        return "\n".join([*lines, self.invitation])
+        if self.invitation:
+            lines.append(self.invitation)
+        return "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -607,17 +609,17 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
         result, binding, text, blocked = setup(args, paths)
         if blocked:
             code = 3
-        elif apps := getattr(args, "mcp", None):
-            mcp = install_mcp.configure(
-                apps, home=Path.home(), record=record, project=_project_root(), dry_run=args.dry_run, env=os.environ,
-            )
+        else:
+            from .install_setup import finish_setup
+
+            text, mcp = finish_setup(args, paths, result, binding, text)
     elif args.command == "uninstall":
         mcp = install_mcp.remove(record=record, home=Path.home(), dry_run=args.dry_run)
         text = uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)
     else:
         text = upgrade_installation(paths, dev=args.dev).text()
-    if mcp:
-        text = "\n".join([*(change.text() for change in mcp), text]) if args.command == "uninstall" else "\n".join([text, *(change.text() for change in mcp)])
+    if mcp and args.command == "uninstall":
+        text = "\n".join([*(change.text() for change in mcp), text])
     payload: dict[str, object] = {"text": text}
     if args.command == "init":
         payload["tools"] = [row.json() for row in result.tools]

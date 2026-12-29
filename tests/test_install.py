@@ -43,7 +43,7 @@ def test_init_fresh_git_repo_and_rerun(git_root, installation):
     assert os.access(script, os.X_OK)
     assert 'git show "$BASE_SHA:$script"' in workflow.read_text()
     assert '--rules-only' in workflow.read_text()
-    assert "Use the agent-board skill" in first.invitation
+    assert first.invitation == ""
     assert "git add -f" not in first.text()
 
     files = (config, script, workflow)
@@ -262,7 +262,7 @@ def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp
     assert "Would create" in invoke("init", "--dry-run")
     assert {path.name for path in git_root.iterdir()} == {".git"}
     assert not (home / ".codex/skills").exists()
-    assert "Use the agent-board skill" in invoke("init")
+    assert "Next:" in invoke("init")
     link = home / ".codex/skills/agent-board"
     installed = link.resolve(strict=True)
     assert "site-packages" in installed.parts
@@ -373,7 +373,8 @@ def test_installed_workflow_runs_gate_rules_from_committed_base(git_root, instal
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_init_prints_copyable_channel_invitation(git_root, installation, dry_run):
     result = init_repository(git_root, dry_run=dry_run)
-    assert result.text().splitlines()[-1] == "Use the agent-board skill and join the Agent Board channel demo."
+    assert "channel demo" not in result.text()
+    assert "Use the agent-board skill and join the Agent Board channel demo." not in result.text()
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -439,14 +440,12 @@ def test_init_cli_force_is_explicit_and_previewed(git_root, installation, monkey
     assert not other.exists()
     code, preview = invoke("--force", "--dry-run")
     assert code == 0
-    assert f"{link} | would replace link" in preview and str(target) in preview
-    assert f"{other} | would create link" in preview
+    assert "Would ask: Add the board tools to Codex? [y/N]" in preview
     assert not other.exists()
     assert link.readlink() == target
     code, message = invoke("--force")
     assert code == 0
-    assert f"{link} | linked" in message and str(target) in message
-    assert f"{other} | linked" in message
+    assert "Codex: skill on, board tools off." in message
     assert link.resolve() == other.resolve() == source
     assert target.is_dir()
     inode = link.lstat().st_ino
@@ -498,10 +497,11 @@ def test_init_link_skills_from_the_cli(git_root, installation, monkeypatch, caps
 
     assert run("--dry-run", "--link-skills", "codex", "--link-skills", "claude") == 0
     out = capsys.readouterr().out
-    assert "Would create" in out and ".codex/skills/agent-board" in out and ".claude/skills/agent-board" in out
+    assert "Would create" in out
     assert not (home / ".codex").exists()
     assert run("--link-skills", "codex") == 0
     assert (home / ".codex/skills/agent-board").resolve(strict=True) == source
+    assert (home / ".claude/skills/agent-board").exists() is False
     with pytest.raises(SystemExit):
         run("--link-skills", "vim")
 

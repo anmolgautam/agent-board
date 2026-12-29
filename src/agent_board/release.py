@@ -72,6 +72,10 @@ def discover_tools(*, home: Path | None = None) -> tuple[ToolLocation, ...]:
         evidence = [f"command {command}" for command in commands if which(command)]
         if skills.parent.is_dir():
             evidence.append(f"config {skills.parent}")
+        if tool == "cursor":
+            grok_home = (home or Path.home()) / ".grok"
+            if grok_home.is_dir():
+                evidence.append(f"config {grok_home}")
         if sys.platform == "darwin":
             for root in (_SYSTEM_APPS, (home or Path.home()) / "Applications"):
                 evidence.extend(f"app {root / bundle}" for bundle in bundles if (root / bundle).is_dir())

@@ -51,8 +51,6 @@ def setup(args: Namespace, paths: Paths) -> tuple[InitResult, dict[str, object] 
             raise InvalidInput("--branch and --create-branch require --channel")
         result = local(args.dry_run)
         text = result.text()
-        if not result.blocked:
-            text += "\nTo attach from the owner terminal after committing the gate files, run board init --channel CHANNEL --branch BRANCH."
         return result, None, text, result.blocked
 
     selected = args.selector or os.environ.get("BOARD_AS")
@@ -87,6 +85,6 @@ def setup(args: Namespace, paths: Paths) -> tuple[InitResult, dict[str, object] 
         binding = request(False)
         if binding["action"] == "created":
             exclude_board(Repository.inspect(root))
-    lines = [line for line in result.text().splitlines() if line != result.invitation]
+    lines = result.text().splitlines()
     lines.append(_binding_text(binding))
     return result, binding, "\n".join(lines), binding["action"] == "refused"

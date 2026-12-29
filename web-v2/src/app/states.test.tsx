@@ -55,6 +55,7 @@ it("an empty board gives both README instructions, first for Claude Code, then f
   expect(claude).toContain("Join channel demo as lead");
   expect(codex).toContain("Join channel demo as a builder on team docs");
   for (const instruction of [claude, codex]) expect(README).toContain(`> ${instruction}\n`);
+  expect(screen.getByText(/Claude Code, Codex, Grok Build or OpenCode/)).toBeTruthy();
   expect(screen.getByText(/Give Claude Code this instruction first/)).toBeTruthy();
   expect(screen.getByText("Once Claude has created the team, give Codex this.")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Copy the instruction for Claude Code" }));

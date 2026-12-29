@@ -171,7 +171,7 @@ export function EmptyBoard({ board }: { board: string }): ReactElement {
   return (
     <section className="ab-page" aria-labelledby="ab-empty-h">
       <h1 id="ab-empty-h">Open your first task</h1>
-      <p className="ab-lede">Open Claude Code and Codex in your project. Give Claude Code this instruction first.</p>
+      <p className="ab-lede">Open Claude Code, Codex, Grok Build or OpenCode in your project. Give Claude Code this instruction first.</p>
       <ToPaste text={claude} what="instruction for Claude Code" />
       <p className="ab-lede">Once Claude has created the team, give Codex this.</p>
       <ToPaste text={codex} what="instruction for Codex" />
