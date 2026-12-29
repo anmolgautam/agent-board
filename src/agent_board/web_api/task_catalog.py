@@ -9,11 +9,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..health import read_health, together
+from ..health_read import DETACHED, WakeRuntime
 from ..store_common import _id_number
+from ..store_presence import PresenceActivity
 from ..store_threads import BoardScope
-from .context import DETACHED, OwnerContext, WakeRuntime
+from .context import OwnerContext
 from .errors import ApiError
-from .needs_you import ITEM_LIMIT, NeedsYou, read_needs_you
+from .needs_you import ITEM_LIMIT, NeedsYou, build_needs_you
 from .pagination import BoardFilter, BoardPageQuery, RESPONSE_BYTE_BUDGET, fit_page, visibility_fingerprint
 from .scope import board_scope_clause, require_board
 from .task_commits import read_commits
@@ -125,7 +128,8 @@ async def get_lane(context: OwnerContext, query: Annotated[LaneQuery, Query()]) 
     def project(db: sqlite3.Connection) -> LaneView:
         require_board(db, context.scope, query.board)
         return read_lane(
-            db, context.scope, query.board, context.now, day.timestamp(), next_day.timestamp(), wake=context.wake_runtime(),
+            db, context.scope, query.board, context.now, day.timestamp(), next_day.timestamp(),
+            activity=context.activity(), wake=context.wake_runtime(),
         )
 
     result = await context.read(project)
@@ -285,7 +289,7 @@ async def catalog_page(context: OwnerContext, query: TaskQuery) -> TaskPage:
 
 def read_lane(
     db: sqlite3.Connection, scope: BoardScope, board: str | None, now: float, day_start: float, day_end: float,
-    *, wake: WakeRuntime = DETACHED,
+    *, activity: PresenceActivity | None = None, wake: WakeRuntime = DETACHED,
 ) -> LaneView:
     """Rank up to the configured number of rows in each lane from a single snapshot."""
     sql, params = _catalog(scope, board, now)
@@ -313,8 +317,8 @@ def read_lane(
     for row in rows:
         counts[row["lane_key"]] = row["lane_count"]
         shown[row["lane_key"]].append(_task_fields(row, title_limit=240))
-    needs = read_needs_you(
-        db, scope, board, now, wake, (counts["decide"], shown["decide"]), (counts["merge"], shown["merge"]),
+    needs = build_needs_you(
+        db, together(read_health(db, scope, board, now, activity, wake).values()), shown["decide"], shown["merge"],
     )
     counts["needs_you"] = needs.count
     shown["needs_you"] = [*shown["decide"], *shown["merge"]][:_LANE_LIMITS["needs_you"]]

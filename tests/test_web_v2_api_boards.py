@@ -79,13 +79,15 @@ def board_db(tmp_path, request):
 
 
 def test_boards_are_binary_ascending_and_scoped(board_db):
-    rows = read_boards(board_db, AllBoards(), before=None, limit=10)
+    rows = read_boards(board_db, AllBoards(), before=None, limit=10, now=100)
     assert [item.id for _, item in rows] == ["Alpha", "beta", "hidden"]
     scope = Boards(frozenset({"Alpha", "hidden"}))
     statements = []
     board_db.set_trace_callback(statements.append)
-    assert [item.id for _, item in read_boards(board_db, scope, before=rows[0][0], limit=2)] == ["hidden"]
-    assert len(statements) == 1
+    assert [item.id for _, item in read_boards(board_db, scope, before=rows[0][0], limit=2, now=100)] == ["hidden"]
+    # The page of boards, and at most five grouped reads for what waits there, however many boards the page has.
+    assert len(statements) <= 6
+    assert not any("beta" in statement for statement in statements)
     plan = list(board_db.execute("EXPLAIN QUERY PLAN " + statements[0]))
     assert any("sqlite_autoindex_channels_1" in row["detail"] for row in plan)
 
@@ -120,7 +122,8 @@ def test_presence_pages_visible_agent_names_once(board_db):
     statements = []
     board_db.set_trace_callback(statements.append)
     first = read_presence(board_db, scope, board=None, before=None, limit=1, now=100)
-    assert len(statements) <= 7
+    # Seven for the page of agents and five grouped reads for what waits in the visible projects.
+    assert len(statements) <= 12
     assert [item.name for item in first] == ["zara"]
     assert first[0].team is None
     assert first[0].roles == []

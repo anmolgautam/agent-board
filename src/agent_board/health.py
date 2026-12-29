@@ -13,8 +13,8 @@ from typing import Literal
 from . import next_steps
 from .board_policy import BoardPolicyContext, resolve_board_policy
 from .health_read import (
-    DETACHED, Duty, OwnerTasks, Project, WakeRuntime, WakeView, Work, read_duties, read_owner_tasks, read_people, read_projects,
-    read_wakes, wake_limit, wake_view,
+    DETACHED, Duty, OwnerTasks, Project, ThreadKind, WakeRuntime, WakeView, Work, read_duties, read_memberships, read_owner_tasks,
+    read_people, read_projects, read_wakes, wake_limit, wake_view,
 )
 from .next_steps import Chat, Fix, app_label
 from .presence import idle_without_wait
@@ -40,7 +40,7 @@ class Unreachable:
     project: str
     state: Reach
     work: Work
-    thread_kind: str
+    thread_kind: ThreadKind
     thread_id: int
     since: float
     picked_up_at: float | None
@@ -215,6 +215,30 @@ def read_health(
     return result
 
 
+def next_step(agent: str, kind: str, tool: str | None, wake: WakeView | None, *, held: bool) -> Fix | None:
+    """Say how an agent without waiting work, that does not listen now, can receive work. None: the board can start it."""
+    chat = Chat(agent, app_label(kind, tool))
+    if held:
+        return next_steps.held_back(chat)
+    return next_steps.reachable_again(chat, kind, wake or WakeView("off"))
+
+
+def helper_steps(
+    db: sqlite3.Connection, scope: BoardScope, board: str | None, helpers: Sequence[str], now: float,
+    activity: PresenceActivity | None = None, wake: WakeRuntime = DETACHED,
+) -> dict[str, Fix]:
+    """Name the helpers whose parent cannot receive their work either, and what to do."""
+    pairs = read_memberships(db, scope, board, helpers) if helpers else []
+    people = _People(read_people(db, pairs), now, activity or _NOBODY_SEEN, wake)
+    steps: dict[str, Fix] = {}
+    for project, helper in pairs:
+        person = people.find(project, helper)
+        parent = None if person is None else people.top_parent(project, person)
+        if parent is not None and not _reached(parent):
+            steps.setdefault(helper, next_steps.reach_parent(parent.chat))
+    return steps
+
+
 def together(parts: Iterable[Health]) -> Health:
     """Add projects up. A wake request or a wake that stands in several of them counts once."""
     healths = list(parts)
@@ -290,14 +314,18 @@ def _item(project: Project, person: _Person, parent: _Person | None, duty: Duty,
     )
 
 
+def _reached(person: _Person) -> bool:
+    """Whether this agent shows life, or the board can start it."""
+    woken = person.wake is not None and person.wake.state == "verified"
+    return woken or person.silence < resolve_board_policy(BoardPolicyContext()).not_listening_after_seconds
+
+
 def _lead(project: Project, people: _People) -> next_steps.Lead:
     lead = people.find(project.name, project.lead)
     if lead is None:
         return next_steps.Lead(None)
-    quiet_after = resolve_board_policy(BoardPolicyContext()).not_listening_after_seconds
-    woken = lead.wake is not None and lead.wake.state == "verified"
     return next_steps.Lead(
-        lead.chat, reached=woken or lead.silence < quiet_after, chat_gone=lead.wake is not None and lead.wake.chat_gone,
+        lead.chat, reached=_reached(lead), chat_gone=lead.wake is not None and lead.wake.chat_gone,
         replaceable=not project.control,
     )
 

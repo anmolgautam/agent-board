@@ -632,10 +632,11 @@ def _on_the_page(desk: Desk, **runtime):
 @every_method
 def test_the_page_names_the_limit_and_the_time_without_a_query(desk: Desk) -> None:
     opens = desk.full_day()
-    item, before = _on_the_page(desk)
-    assert item.wake_limit is None
+    assert _on_the_page(desk)[0].wake_limit is None
     question, = desk.ask()
     desk.step(3)
+    item, before = _on_the_page(desk, limit_hold=lambda *_: None)
+    assert item.wake_limit is None
     item, held = _on_the_page(desk)
     assert item.wake.state == "verified"
     assert (item.wake_limit.limit, item.wake_limit.next_wake_at.timestamp()) == ("day", opens)

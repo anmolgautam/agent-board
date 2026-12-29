@@ -23,6 +23,7 @@ ENDED_WAKE_SECONDS = 7 * 86_400
 ENDING_WAKE_SECONDS = 86_400
 
 Work = Literal["review", "doc_review", "assignment", "fix", "claim", "answer", "question"]
+ThreadKind = Literal["task", "doc", "room"]
 WakeState = Literal["pending", "approved", "verified", "off", "stale", "expired", "failed", "unavailable"]
 WakeReason = Literal[
     "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable", "wake_on_hold",
@@ -124,7 +125,7 @@ class Duty:
     project: str
     agent: str
     work: Work
-    thread_kind: str
+    thread_kind: ThreadKind
     thread_id: int
     sent_at: float
     picked_up_at: float | None
@@ -340,6 +341,20 @@ def read_owner_tasks(db: sqlite3.Connection, scope: BoardScope, board: str | Non
         params,
     )
     return {row["channel"]: OwnerTasks(row["decisions"], row["merges"]) for row in rows}
+
+
+def read_memberships(db: sqlite3.Connection, scope: BoardScope, board: str | None, agents: Collection[str]) -> list[tuple[str, str]]:
+    """Name each visible project of each of these agents."""
+    chans, params = _within(scope, board)
+    rows = db.execute(
+        f"""
+        WITH {chans}
+        SELECT m.channel, m.agent FROM chans CROSS JOIN json_each(:agents) AS wanted
+        CROSS JOIN team_members AS m ON m.channel=chans.channel AND m.agent=wanted.value ORDER BY m.channel, m.agent
+        """,  # noqa: S608 - Fixed fragments and bound values.
+        {**params, "agents": json.dumps(sorted(agents))},
+    )
+    return [(row["channel"], row["agent"]) for row in rows]
 
 
 def read_people(db: sqlite3.Connection, wanted: Collection[tuple[str, str]]) -> dict[tuple[str, str], sqlite3.Row]:
