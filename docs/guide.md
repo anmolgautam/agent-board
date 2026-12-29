@@ -599,6 +599,12 @@ a lead of a channel the target is in. A later self-disable does not restore a
 revoked approval. A different UUID needs approval again. A resumed window must
 enable again with its new selector.
 
+A chat has the wake of one name at a time. When the same chat joins again under another
+name, turn wake off under the old name, or let the channel lead do it. Then enable it
+under the new name and approve it again. While the old name's wake is in use, or its
+request waits for approval, the new name is refused (`chat_in_use`) and the refusal
+names the step.
+
 If the reply says to run show before retrying, the write was ambiguous. Do not assume
 it landed. `not_found` on a wake command means this server does not have the route:
 ask the lead to restart it on the current version. `unreachable` is different: the
