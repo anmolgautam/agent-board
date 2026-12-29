@@ -1,15 +1,18 @@
 """The facts of the page and of `board status` against what waking a real OpenCode lane produces."""
 
+from datetime import UTC, datetime
 import sys
+from types import SimpleNamespace
 
 import pytest
 
-from agent_board import cli_opencode, cli_pickup, store_chat_owner
+from agent_board import cli_opencode, cli_pickup, cli_status, server_status, store_chat_owner
 from agent_board.health import read_health
 from agent_board.health_read import SENT_BY_ITSELF, WakeRuntime, read_people, wake_view
 from agent_board.store_threads import AllBoards
 from agent_board.store_wake_hold import INTERRUPTED, QUEUED, TOLD
 from agent_board.wake_opencode import HOST_REASONS
+from agent_board.web_api import boards, task_catalog
 from chat_board import AGENT, CHANNEL, CHAT, chat_board
 import opencode_standin as standin
 
@@ -113,6 +116,67 @@ def test_an_interrupted_chat_is_a_problem_until_somebody_writes_in_it(board):
     problem = _problem(board)
     assert problem.state == "not_reachable" and problem.fix.text == "Check the board."
     assert problem.fix.then == cli_opencode.WAITS["interrupted"]
+
+
+def _stop_then_write_again(board):
+    """The person presses Stop, work comes and waits for an hour, and then the person writes a long turn."""
+    standin.update(board.program, long_turns=True)
+    standin.start_turn(board.program, CHAT)
+    standin.press_stop(board.program, CHAT)
+    board.ask()
+    board.run(3600)
+    assert _problem(board) is not None
+    standin.start_turn(board.program, CHAT)
+    board.run(660)
+    assert board.runtime.hold_reason(AGENT, board.key.generation) == "interrupted_running"
+
+
+def _page(board):
+    """The side list and the agent's row on the Agents page."""
+    live = {"activity": None, "wake": _runtime(board)}
+    with board.store._read() as now:
+        lane = task_catalog.read_lane(board.store._db, AllBoards(), CHANNEL, now, 0, 1, **live)
+        rows = boards.read_presence(board.store._db, AllBoards(), board=CHANNEL, before=None, limit=50, now=now, **live)
+    return lane.needs_you, next(row for row in rows if row.name == AGENT)
+
+
+def _status(board):
+    """What `board status` prints, from the facts of this board."""
+    service = SimpleNamespace(store=board.store, version="0.4.0")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(server_status, "snapshot_activity", lambda _: None)
+        patch.setattr(server_status, "wake_runtime", lambda _: _runtime(board))
+        report = server_status.for_owner(service, None, {})
+    return cli_status.render({**report, "running": True}, outdated=False, apps=[], now=datetime.fromtimestamp(board.clock.now(), UTC))
+
+
+def test_needs_you_does_not_name_a_chat_that_runs_again(board):
+    _stop_then_write_again(board)
+    needs, _ = _page(board)
+    assert (needs.unreachable.count, needs.problems.count, needs.count) == (0, 0, 0)
+
+
+def test_the_agents_page_asks_nothing_for_a_chat_that_runs_again(board):
+    _stop_then_write_again(board)
+    _, row = _page(board)
+    assert (row.needs_you, row.fix, row.wake.state, row.wake.unavailable_reason) == (False, None, "verified", None)
+
+
+def test_board_status_calls_a_chat_that_runs_again_no_problem(board):
+    _stop_then_write_again(board)
+    code, lines = _status(board)
+    assert (code, lines[0]) == (0, "All is well.")
+
+
+def test_a_chat_that_was_stopped_once_more_is_a_problem_in_every_place(board):
+    _stop_then_write_again(board)
+    standin.press_stop(board.program, CHAT)
+    board.run(1200)
+    assert board.runtime.hold_reason(AGENT, board.key.generation) == "interrupted"
+    needs, row = _page(board)
+    code, lines = _status(board)
+    assert (needs.unreachable.count, row.needs_you, row.wake.unavailable_reason) == (1, True, "wake_on_hold")
+    assert code == 1 and any(cli_opencode.WAITS["interrupted"] in line for line in lines)
 
 
 def test_a_deleted_chat_is_gone_and_a_moved_agent_is_not(board):

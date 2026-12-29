@@ -13,13 +13,13 @@ from typing import Literal, NamedTuple, cast
 from .store_pickup_read import _RESOLVE_TARGETS
 from .store_threads import AllBoards, BoardScope
 from .store_wake_binding import binding_status
-from .store_wake_hold import QUEUED, UNKNOWN
+from .store_wake_hold import QUEUED, RUNS_AGAIN, UNKNOWN
 from .store_wake_limit import LimitHold
 from .wake_methods import DEFAULT_METHOD, KINDS as WAKE_KINDS, METHODS, bound_kind, capabilities, is_wake_method, matching
 
 # Reasons of the chat's own lane that are no hold: the work goes on by itself and needs nobody. A chat that a person has
-# stopped is not one of them. It stays quiet until somebody writes in it.
-SENT_BY_ITSELF = frozenset({QUEUED})
+# stopped is not one of them. It stays quiet until somebody writes in it, and then runs again.
+SENT_BY_ITSELF = frozenset({QUEUED, RUNS_AGAIN})
 
 WORK_LIMIT = 5_000
 WAKE_LIMIT = 2_000
@@ -80,6 +80,8 @@ class WakeView(NamedTuple):
     limit: LimitHold | None = None
     # What exactly keeps the board from starting it now, as the code that `board wake show` explains.
     cause: str | None = None
+    # A turn runs in its chat now, as its host says. That is a sign of life, also when the agent has not called the board.
+    runs: bool = False
 
     @property
     def works(self) -> bool:
@@ -111,6 +113,7 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Coll
     readiness = binding_status(state, row["wake_generation"], row["wake_expires_at"], now) if state == "verified" else None
     if readiness == "expired":
         return WakeView("expired")
+    reason = None
     if kind == "claude":
         binding = row["wake_binding"]
         if binding is None:
@@ -131,7 +134,7 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Coll
         return WakeView(cast(WakeState, state or "off"))
     # The last scan found the limit. This reads no table.
     limit = runtime.limit_hold(row["agent"], row["wake_generation"])
-    return WakeView("verified", expires_at=row["wake_expires_at"] if readiness == "ready" else None, limit=limit)
+    return WakeView("verified", expires_at=row["wake_expires_at"] if readiness == "ready" else None, limit=limit, runs=reason == RUNS_AGAIN)
 
 
 @dataclass(frozen=True, slots=True)

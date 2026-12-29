@@ -171,6 +171,8 @@ class _People:
             if idle is not None:
                 silence = min(idle, inf if seen is None else max(0.0, now - seen))
         view = wake_view(row, self._wake, now, (row["channel"],))
+        if view is not None and view.runs:
+            silence = 0.0
         return _Person(
             Chat(name, app_label(row["kind"], row["tool_name"])), row["kind"], row["joined_by"], handle is not None, seen, silence,
             view,
