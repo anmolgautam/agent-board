@@ -1366,7 +1366,9 @@ export interface components {
         };
         /**
          * Overview
-         * @description A board summary with up to ten recent tasks, events and pending items per preview. Each has its own continuation.
+         * @description A board summary with up to ten recent tasks, milestones and pending items per preview. Each has its own continuation.
+         *
+         *     `activity` holds milestones only. Its cursor continues in the activity list, with every event older than the last one shown.
          */
         Overview: {
             activity: components["schemas"]["EventPage"];

@@ -298,9 +298,10 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-skeleton span:nth-child(3) { width: 100%; height: 54px; margin-top: 18px; }
 .task-skeleton span:nth-child(4) { width: 100%; height: 120px; margin-top: 18px; border-radius: var(--radius-panel); }
 
-/* Phone: one column, the rail hidden, room above the tab bar. Message bodies keep their indent under the author. */
+/* Phone: one column, the rail hidden. Message bodies keep their indent under the author. */
 @media (max-width: 1023px) {
-  .task-page { padding: 24px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
+  .task-page { padding: 24px 20px 0; }
+  .task-chapter:last-child { padding-bottom: 0; }
   .task-next { flex-basis: 100%; margin-left: 0; padding-left: 0; border-left: 0; }
   .task-line { margin-top: 28px; }
   .task-fact-long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

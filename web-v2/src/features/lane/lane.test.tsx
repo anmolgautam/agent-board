@@ -93,6 +93,18 @@ it("all clear: Needs you says nothing is waiting, Stuck is gone, and nothing off
   expect(screen.queryByRole("region", { name: "Stuck" })).toBeNull();
 });
 
+it("on the Dashboard, which shows the list itself, Needs you is one line with its number and the way there", () => {
+  const { unmount } = setup({ view: "dashboard" });
+  const needs = section("Needs you");
+  expect(needs.textContent).toBe("Needs you2View all");
+  expect(within(needs).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/dashboard#needs-all"]);
+  // The other groups stay as they are.
+  expect(within(section("Stuck")).getByRole("link", { name: /Retry the wake hook/ })).toBeTruthy();
+  unmount();
+  setup({ view: "dashboard", groups: CLEAR });
+  expect(section("Needs you").textContent).toBe("Needs you0");
+});
+
 it("Ready to claim and Merged today start folded, open on request, and remember the choice", async () => {
   const user = userEvent.setup();
   const { unmount } = setup();

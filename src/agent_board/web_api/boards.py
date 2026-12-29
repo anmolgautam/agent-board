@@ -24,7 +24,7 @@ from .errors import ApiError
 from .health_items import Fix, fix_fields
 from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
 from .scope import board_scope_clause, require_board
-from .tasks import EventPage, TaskPage, TaskState, read_activity, read_tasks
+from .tasks import EventPage, TaskPage, TaskState, read_milestones, read_tasks
 from .titles import shown_title
 
 router = APIRouter()
@@ -174,7 +174,10 @@ class OverviewQuery(BaseModel):
 
 
 class Overview(_Projection):
-    """A board summary with up to ten recent tasks, events and pending items per preview. Each has its own continuation."""
+    """A board summary with up to ten recent tasks, milestones and pending items per preview. Each has its own continuation.
+
+    `activity` holds milestones only. Its cursor continues in the activity list, with every event older than the last one shown.
+    """
 
     board: str | None
     generation: str
@@ -640,7 +643,7 @@ def _overview(db: sqlite3.Connection, context: ApiContext, board: str | None, li
     pending = _pending_page(db, context.scope, board=board, before=None, limit=_OVERVIEW_PREVIEW_LIMIT + 1)
     pending_rows = [(int(item.event_id[2:]), item) for item in pending]
     task_rows = read_tasks(db, context.scope, board=board, state=None, before=None, limit=_OVERVIEW_PREVIEW_LIMIT + 1, now=context.now)
-    event_rows = read_activity(db, context.scope, board=board, limit=_OVERVIEW_PREVIEW_LIMIT + 1, now=context.now)
+    event_rows = read_milestones(db, context.scope, board=board, limit=_OVERVIEW_PREVIEW_LIMIT + 1, now=context.now)
     _, pending_sign = context.cursors.page(
         scope=context.scope, endpoint="pending", filters={"board": board}, direction="desc", before=None, key_type=int,
     )

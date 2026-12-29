@@ -22,7 +22,7 @@ export function TaskReference({ id, taskHref, children }: { id: string; taskHref
 function Item({ kind, agent, fix, children }: { kind: NeedsKind; agent: string; fix: Fix; children: ReactNode }): ReactElement {
   return (
     <li {...useMark<HTMLLIElement>(needsAnchor(kind, agent))} className="dashboard-wake">
-      <FixSteps fix={fix} agent={agent}><strong className="font-medium">{agent}</strong>{children}</FixSteps>
+      <FixSteps fix={fix} agent={agent}>{children}</FixSteps>
     </li>
   );
 }
@@ -56,11 +56,11 @@ export function WaitsFor({ item, taskHref, now }: UnreachableProps): ReactElemen
 
 /** Work that waits for an agent nobody can reach, and what the owner does about it. */
 export function UnreachableRow(props: UnreachableProps): ReactElement {
-  return <Item kind="reach" agent={props.item.agent} fix={props.item.fix}> <WaitsFor {...props} /></Item>;
+  return <Item kind="reach" agent={props.item.agent} fix={props.item.fix}><WaitsFor {...props} /></Item>;
 }
 
 export function RequestRow({ request }: { request: WakeRequest }): ReactElement {
-  return <Item kind="request" agent={request.agent} fix={request.fix}> wants the board to start it when it is needed.</Item>;
+  return <Item kind="request" agent={request.agent} fix={request.fix}>wants the board to start it when it is needed.</Item>;
 }
 
 /** A wake that is over, or that ends within a day. */
@@ -68,7 +68,7 @@ export function WakeRow({ item, now }: { item: EndingWake; now: Date }): ReactEl
   const end = dayTime(item.ends_at, now);
   return (
     <Item kind="wake" agent={item.agent} fix={item.fix}>
-      {item.over ? `: its wake ran out ${end}, so the board cannot start it.` : `: its wake runs out ${end}. After that the board cannot start it.`}
+      {item.over ? `its wake ran out ${end}, so the board cannot start it.` : `its wake runs out ${end}. After that the board cannot start it.`}
     </Item>
   );
 }

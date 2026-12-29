@@ -2510,7 +2510,7 @@
       },
       "Overview": {
         "additionalProperties": false,
-        "description": "A board summary with up to ten recent tasks, events and pending items per preview. Each has its own continuation.",
+        "description": "A board summary with up to ten recent tasks, milestones and pending items per preview. Each has its own continuation.\n\n`activity` holds milestones only. Its cursor continues in the activity list, with every event older than the last one shown.",
         "properties": {
           "activity": {
             "$ref": "#/components/schemas/EventPage"

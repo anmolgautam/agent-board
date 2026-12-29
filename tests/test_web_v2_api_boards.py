@@ -26,6 +26,7 @@ from agent_board.web_api.context import ApiContext, BootstrapCache
 from agent_board.web_api.errors import ApiError
 from agent_board.web_api.pagination import BoardPageQuery, CursorCodec, PageQuery, visibility_fingerprint
 from agent_board.web_api.reader import ReadPool
+from agent_board.web_api.tasks import MILESTONE_REACH, read_milestones
 
 
 @pytest.fixture(params=[460, 5_160], ids=["small", "large"])
@@ -212,18 +213,70 @@ def test_overview_previews_continue_and_privately_bind_watermark(board_db):
     assert context.bootstrap.lookup(AllBoards(), overview.bootstrap_cursor) is None
     assert overview.counts.done.count == 58
     assert [item.id for item in overview.tasks.items] == [f"T{task}" for task in range(159, 149, -1)]
-    assert [item.id for item in overview.activity.items] == [f"e-{event}" for event in range(159, 149, -1)]
+    # The newest milestones: not one of the newer questions, which are no milestones.
+    assert [item.id for item in overview.activity.items] == [f"e-{event}" for event in range(60, 50, -1)]
     assert [item.event_id for item in overview.pending.items] == [f"e-{event}" for event in range(158, 148, -1)]
 
     for page, endpoint, filters, expected in (
         (overview.tasks, "tasks", {"board": None, "state": None}, 150),
-        (overview.activity, "activity", {"board": None}, 150),
+        (overview.activity, "activity", {"board": None}, 51),
         (overview.pending, "pending", {"board": None}, 149),
     ):
         assert page.next_cursor is not None
         assert context.cursors.decode(
             page.next_cursor, endpoint=endpoint, filters=filters, direction="desc", visibility=visibility_fingerprint(scope),
         ) == (expected,)
+
+
+def _more_events(db, kind, count, board="Alpha"):
+    """Add `count` newer events of one kind and return the ID of the first."""
+    thread = 159 if board == "Alpha" else 160
+    db.execute("PRAGMA query_only=OFF")
+    first = db.execute("SELECT max(id) FROM events").fetchone()[0] + 1
+    db.executemany(
+        "INSERT INTO events(id, thread_id, type, state, created_at, data) VALUES (?, ?, ?, 'done', 13, ?)",
+        ((event, thread, kind, json.dumps({"text": "Made-up text."})) for event in range(first, first + count)),
+    )
+    return first
+
+
+MILESTONE_READERS = pytest.mark.parametrize(("scope", "board", "reach"), [
+    (AllBoards(), None, MILESTONE_REACH), (AllBoards(), "Alpha", MILESTONE_REACH),
+    (Boards(frozenset({"Alpha"})), None, MILESTONE_REACH), (Boards(frozenset({"Alpha", "beta"})), None, MILESTONE_REACH // 2),
+], ids=["all", "one of all", "own", "two own"])
+
+
+@MILESTONE_READERS
+def test_reminders_and_posts_push_no_milestone_out(board_db, scope, board, reach):
+    _more_events(board_db, "pickup.nudge", 200)
+    _more_events(board_db, "post", 200)
+    rows = read_milestones(board_db, scope, board=board, limit=11, now=100)
+    assert [key for key, _ in rows] == list(range(60, 49, -1))
+    assert {item.type for _, item in rows} == {"task.create"}
+
+
+@MILESTONE_READERS
+def test_milestones_look_back_a_fixed_number_of_events(board_db, scope, board, reach):
+    oldest = _more_events(board_db, "task.create", 1)
+    _more_events(board_db, "post", reach - 1)
+    steps = []
+    board_db.set_progress_handler(lambda: steps.append(1) and None, 100)
+    assert [key for key, _ in read_milestones(board_db, scope, board=board, limit=1, now=100)] == [oldest]
+    within = len(steps)
+    # One more post and the milestone is out of reach; the reader gets none. A longer history costs no more.
+    _more_events(board_db, "post", 1)
+    assert read_milestones(board_db, scope, board=board, limit=1, now=100) == []
+    _more_events(board_db, "post", 2 * reach)
+    steps.clear()
+    assert read_milestones(board_db, scope, board=board, limit=1, now=100) == []
+    assert len(steps) <= within * 1.1
+
+
+def test_milestones_stay_inside_the_scope(board_db):
+    _more_events(board_db, "task.create", 3, board="hidden")
+    rows = read_milestones(board_db, Boards(frozenset({"Alpha", "beta"})), board=None, limit=2, now=100)
+    assert [key for key, _ in rows] == [60, 59]
+    assert read_milestones(board_db, Boards(frozenset({"Alpha"})), board="hidden", limit=2, now=100) == []
 
 
 def test_pending_rejects_text_over_its_stored_question_limit(board_db):

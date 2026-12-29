@@ -54,7 +54,7 @@ async function stop(live: { up: boolean }): Promise<HTMLElement> {
 
 it("says it once, with the command to copy and the time of what is shown", async () => {
   const live = open("/dashboard?board=board");
-  expect(await within(lane()).findByText("Nothing waiting")).toBeTruthy();
+  expect(await within(content()).findByText("Nothing waits for you")).toBeTruthy();
   expect(await within(lane()).findByLabelText("codex-a: running the suite")).toBeTruthy();
   const line = await stop(live);
   expect(screen.getAllByText(LINE)).toHaveLength(1);
@@ -96,11 +96,11 @@ it.each([["the Dashboard", "/dashboard"], ["Agents", "/agents"], ["Activity", "/
 
 it("comes back by itself when the board is back", async () => {
   const live = open("/dashboard?board=board");
-  await within(lane()).findByText("Nothing waiting");
+  await within(content()).findByText("Nothing waits for you");
   await stop(live);
   live.up = true;
   await waitFor(() => expect(screen.queryByText(LINE)).toBeNull(), { timeout: 12_000 });
-  expect(within(lane()).getByText("Nothing waiting")).toBeTruthy();
+  expect(within(content()).getByText("Nothing waits for you")).toBeTruthy();
 }, 25_000);
 
 it("a page opened while the board is stopped is the error page, with the same command and no second line", async () => {
