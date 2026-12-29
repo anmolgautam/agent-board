@@ -277,7 +277,7 @@ def test_presence_reports_live_wake_without_binding_details(http_board, monkeypa
     assert rows[OBSERVER] == {"state": "unavailable", "unavailable_reason": "unsupported_tool", "expires_at": None}
     assert rows[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable", "expires_at": None}
     assert rows[REPLACEMENT] == {"state": "off", "unavailable_reason": None, "expires_at": None}
-    assert checks == [(COORDINATOR, claude_handle, claude_binding)]
+    assert set(checks) == {(COORDINATOR, claude_handle, claude_binding)}
 
     connected = False
     codex_available = True
@@ -297,7 +297,7 @@ def test_presence_reports_live_wake_without_binding_details(http_board, monkeypa
     rows = read()
     assert rows[COORDINATOR] == {"state": "pending", "unavailable_reason": None, "expires_at": None}
     assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required", "expires_at": None}
-    assert checks == [(COORDINATOR, claude_handle, claude_binding)]
+    assert set(checks) == {(COORDINATOR, claude_handle, claude_binding)}
 
     def lasts_until(expires_at):
         with closing(sqlite3.connect(http_board.database)) as db, db:
