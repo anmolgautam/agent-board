@@ -36,3 +36,18 @@ it("lets a page note scroll away, and sticks one box of board notices with the p
   expect(lane).toMatch(/\.ab-main > \.ab-notices\s*\{[^}]*top:\s*var\(--head-h/);
   expect(lane).toMatch(/\.ab-main > \.ab-notices\s*\{[^}]*background:\s*var\(--canvas\)/);
 });
+
+it("keeps the room for the tab bar in one place, so that a page with little on it does not scroll", () => {
+  expect(lane).toMatch(/\.ab-main \{ padding-bottom: calc\(var\(--tabbar-h\) \+ env\(safe-area-inset-bottom\) \+ 32px\)/);
+  for (const [file, page] of [["all-tasks/all-tasks", "at-page"], ["activity/activity", "act"], ["task/task", "task-page"]] as const) {
+    const css = readFileSync(`src/features/${file}.css`, "utf8");
+    const phone = css.slice(css.indexOf("@media (max-width: 1023px)"));
+    expect(new RegExp(`\\n  \\.${page} \\{ padding: ([^;]*);`).exec(phone)?.[1], page).toMatch(/^\d+px 20px 0$/);
+  }
+});
+
+it("gives the footer a second line when it offers Retry, so that the theme switch covers nothing", () => {
+  expect(lane).toMatch(/\.ln-foot:has\(\.ln-retry\) \{[^}]*flex-wrap: wrap/);
+  // It stays at the right, where it always is.
+  expect(lane).toMatch(/\.ln-working \+ \* \{[^}]*margin-left: auto/);
+});

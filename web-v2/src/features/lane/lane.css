@@ -87,6 +87,9 @@
 .ln-bone:nth-child(3n + 1) { height: 12px; width: 40%; margin-top: 8px; }
 
 .ln-foot { position: sticky; bottom: 0; margin: auto -12px 0; padding: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--s1); border-top: 1px solid var(--hair); }
+/* With Retry the words need the whole line: the theme switch goes below. */
+.ln-foot:has(.ln-retry) { flex-wrap: wrap; }
+.ln-working + * { margin-left: auto; }
 .ln-working { min-width: 0; white-space: nowrap; display: flex; align-items: center; gap: 8px; padding-left: 8px; color: var(--t3); font-size: var(--fs-12); }
 /* A mark that finds no room wraps out of sight as a whole, so none is cut; the tip still names it. */
 .ln-marks { position: relative; display: inline-flex; min-width: 0; }
@@ -203,6 +206,7 @@
 @media (max-width: 1023px) {
   .ab-shell { grid-template-columns: minmax(0, 1fr); }
   .ab-lane { display: none; }
+  /* The one place that keeps the end of every page above the tab bar. */
   .ab-main { padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 32px); scroll-padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 32px); }
   .ab-phone-lane { display: block; padding: 8px 12px 0; }
   /* The phone header holds the search menu: no backdrop filter (it would trap the fixed dialog inside the
