@@ -1,12 +1,13 @@
 """What the board sends to an OpenCode chat, what it holds back, and what each side is told."""
 
+import errno
 import logging
 import sys
 import time
 
 import pytest
 
-from agent_board import cli_opencode, cli_pickup, store_wake_dispatch as dispatch, store_wake_hold as holds, wake_lane
+from agent_board import cli_opencode, cli_pickup, store_repo, store_wake_dispatch as dispatch, store_wake_hold as holds, wake_lane
 from agent_board.clock import FakeClock
 from agent_board.pickup_scheduler import WakeScheduler
 from agent_board.wake_opencode import OpenCode
@@ -82,9 +83,9 @@ def test_a_live_listener_keeps_the_lane_quiet(board, monkeypatch):
 
 # Holds. None of them makes an attempt or costs anything.
 
-def _change_chat(board, **fields):
+def _change_chat(board, chat=CHAT, **fields):
     with standin._locked(board.program.parent) as state:
-        state["chats"][CHAT].update(fields)
+        state["chats"][chat].update(fields)
 
 
 _HELD = {
@@ -119,7 +120,7 @@ def test_a_hold_costs_nothing_and_says_why(board, case):
     ("no program", lambda b: b.program.chmod(0o700), 660),
     ("archived", lambda b: _change_chat(b, time={"created": 1}), 660),
     ("moved", lambda b: _change_chat(b, location={"directory": str(b.project)}), 660),
-    ("interrupted", lambda b: _change_chat(b, outcome="succeeded"), 660),
+    ("interrupted", lambda b: _change_chat(b, outcome="succeeded"), 60),
     ("revert open", lambda b: _change_chat(b, revert=None), 660),
 ])
 def test_the_work_goes_out_once_when_the_reason_ends(board, case, undo, after):
@@ -176,6 +177,30 @@ def test_wake_show_says_what_ends_a_hold(board, case, words):
     assert f"| {cli_opencode.WAITS[_HELD[case][1][1]]} |" in text
 
 
+def test_wake_show_asks_nobody_to_write_in_a_chat_that_runs_again(board):
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    board.ask()
+    board.step(3)
+    text, status = cli_pickup._wake_format("show", board.show())
+    assert status == 0 and f"{AGENT} wake held (interrupted_running) " in text
+    assert "| The chat runs again. The wake goes out when this turn ends. |" in text and "Write in it" not in text
+    # A second Stop ends that turn, so the chat waits for the person once more.
+    standin.press_stop(board.program, CHAT)
+    board.run(40)
+    text, _ = cli_pickup._wake_format("show", board.show())
+    assert f"{AGENT} wake held (interrupted) " in text and "Write in it" in text
+
+
+def test_the_coordinator_is_not_told_that_a_running_chat_waits_for_a_person(board):
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    question = board.ask()
+    board.run(660)
+    told, = board.told()
+    assert "waits until somebody writes" not in told and "when that turn ends" in told and question.id in told
+
+
 def test_wake_show_names_a_lost_notice(board):
     board.ask()
     board.step(3)
@@ -225,6 +250,144 @@ def test_nothing_enters_an_interrupted_chat_until_somebody_writes_in_it(board):
     assert (board.sends(), board.charges()) == (2, 2)
 
 
+@pytest.mark.parametrize("shows_busy", [False, True], ids=["as 2.1.4 answers", "with time.busy"])
+def test_the_wake_goes_out_soon_after_the_turn_that_follows_a_stop(board, shows_busy):
+    standin.update(board.program, shows_busy=shows_busy)
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    board.ask()
+    board.run(300)
+    assert board.sends() == 0
+    standin.end_turn(board.program, CHAT)
+    board.run(60)
+    assert board.sends() == 1
+
+
+def _looks(board, seconds, every=30):
+    """Let time pass, and return after how many seconds the chat was looked at."""
+    found = []
+    for passed in range(every, int(seconds) + every, every):
+        before = board.commands()
+        board.run(every, every=every)
+        if board.commands() > before:
+            found.append(passed)
+    return found
+
+
+SOON = [30, 90, 210, 330, 450, 570]
+
+
+@pytest.mark.parametrize("active", [None, "{"], ids=["at rest", "without an answer"])
+def test_after_a_stop_the_pauses_between_looks_grow_to_two_minutes(board, active):
+    _change_chat(board, outcome="interrupted")
+    standin.update(board.program, active=active)
+    board.ask()
+    board.step(3)
+    assert _looks(board, 570) == SOON
+    # After ten minutes there is one more look, to tell the coordinator.
+    board.run(1800, every=30)
+    assert len(_looks(board, 1200)) == 10
+
+
+def test_after_a_day_at_rest_a_stopped_chat_is_looked_at_every_ten_minutes(board):
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.step(3)
+    board.clock.advance(86_400)
+    board.run(60, every=30)
+    assert _looks(board, 3600) == [600, 1200, 1800, 2400, 3000, 3600]
+    # A turn and another Stop start the pauses anew.
+    standin.start_turn(board.program, CHAT)
+    board.calls_board()
+    board.run(30, every=30)
+    assert _said(board)[2] == "interrupted_running"
+    standin.press_stop(board.program, CHAT)
+    board.run(30, every=30)
+    assert _looks(board, 330) == [30, 90, 210, 330]
+
+
+def test_a_closed_opencode_does_not_make_a_rested_chat_new_again(board):
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.step(3)
+    board.clock.advance(86_400)
+    standin.update(board.program, service="stopped")
+    board.run(60, every=30)
+    assert _said(board)[2] == "opencode_stopped"
+    standin.update(board.program, service="running")
+    board.run(60, every=30)
+    assert _said(board)[2] == "interrupted"
+    assert _looks(board, 540) == []
+
+
+def test_a_clock_set_back_begins_the_pauses_of_a_stopped_chat_again(board):
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.step(3)
+    board.run(1200, every=30)
+    board.clock.timestamp -= 3600
+    board.run(30, every=30)
+    assert _looks(board, 210) == [30, 90, 210]
+
+
+def test_a_restarted_board_begins_the_pauses_again(board):
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.step(3)
+    board.run(1200, every=30)
+    board.restart()
+    board.run(30, every=30)
+    assert _looks(board, 210) == [30, 90, 210]
+
+
+@pytest.mark.parametrize("wrote_after", [20, 100, 1000, 5000])
+def test_the_wake_goes_out_within_two_minutes_after_a_short_turn(board, wrote_after):
+    _change_chat(board, outcome="interrupted")
+    board.ask()
+    board.step(3)
+    board.run(wrote_after)
+    standin.start_turn(board.program, CHAT)
+    standin.end_turn(board.program, CHAT)
+    waited = 0
+    while not board.sends():
+        board.run(10)
+        waited += 10
+    assert waited <= 130 and board.charges() == 1
+
+
+def test_thirty_stopped_chats_cost_little_and_let_new_work_pass(tmp_path, monkeypatch, caplog):
+    with chat_board(tmp_path, monkeypatch, agents=31) as board:
+        *stopped, fresh = board.agents
+        for name in stopped:
+            _change_chat(board, chat=board.chats[name], outcome="interrupted")
+            board.ask(agent=name)
+        board.step(3)
+        board.run(1200, every=30)
+        caplog.set_level(logging.INFO)
+        before = board.commands()
+        board.run(120, every=30)
+        # One look with four commands for each chat in two minutes, and no new line in the log.
+        assert board.commands() - before == 30 * 4
+        assert "wake_hold" not in caplog.text
+        # All thirty are due again when new work comes for another chat.
+        lane = board.runtime.lane
+        board.clock.advance(120)
+        lane._maintain()
+        assert len(lane._due) == 30
+        board.ask(agent=fresh)
+        board.clock.advance(3)
+        for key in board.runtime._doorbells._scan():
+            board.runtime._doorbells.deliver(key)
+        before = board.commands()
+        served = []
+        serve = lane._serve
+        monkeypatch.setattr(lane, "_serve", lambda key, *args, **options: served.append(key.agent) or serve(key, *args, **options))
+        while lane._has_work():
+            lane.round()
+        assert fresh in served[:2] and board.sends() == 1
+        assert sorted(served) == sorted(board.agents)
+
+
 def test_a_notice_waiting_in_an_interrupted_chat_stays_there(board):
     standin.start_turn(board.program, CHAT)
     board.ask()
@@ -234,6 +397,20 @@ def test_a_notice_waiting_in_an_interrupted_chat_stays_there(board):
     board.ask("new work")
     board.run(2400)
     assert (board.sends(), board.charges(), board.inside()["turns"], len(board.inside()["inbox"])) == (1, 1, 0, 1)
+
+
+def test_a_git_command_that_cannot_start_does_not_say_that_the_chat_moved(board, monkeypatch):
+    def fails(*_, **__):
+        raise OSError(errno.EMFILE, "no file")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_repo.subprocess, "run", fails)
+        board.ask()
+        board.step(3)
+    assert _said(board)[::2] == ("unavailable", "opencode_unclear")
+    assert (board.sends(), board.charges()) == (0, 0)
+    board.run(60)
+    assert (_said(board)[0], board.sends(), board.charges()) == ("verified", 1, 1)
 
 
 # A busy chat.
@@ -487,7 +664,8 @@ def test_a_hold_that_ends_soon_is_not_told(board):
 
 def test_a_hold_that_is_looked_at_all_the_time_is_told_once(board):
     # The person's next turn runs for a long time, so every pass looks again and finds the old outcome.
-    _change_chat(board, outcome="interrupted", time={"created": 1, "idle": 90, "busy": 100})
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
     question = board.ask()
     board.step(3)
     board.run(570, every=30)
@@ -554,7 +732,8 @@ def test_a_hold_counts_on_while_opencode_is_closed(board):
 def test_a_notice_without_a_recipient_is_tried_again(board, monkeypatch):
     asked = []
     monkeypatch.setattr(holds, "coordinator_for", lambda *_: asked.append(board.clock.now()))
-    _change_chat(board, outcome="interrupted", time={"created": 1, "idle": 90, "busy": 100})
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
     board.ask()
     board.run(3000, every=30)
     # Every ten minutes, although the chat is looked at every thirty seconds.

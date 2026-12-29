@@ -1,6 +1,7 @@
 """A harmless stand-in for the OpenCode command. It works on one state file and never opens a network port.
 
-The answers copy what versions 2.1.4 and 2.4.5 print. It is as dangerous as the real command: ``api``
+The answers copy what versions 2.1.4 and 2.4.5 print. A running turn shows only in ``session.active``, as
+the service 2.1.4 has it; with ``shows_busy`` the chat carries ``time.busy`` too. It is as dangerous as the real command: ``api``
 starts a service when none runs and sends a signal to one that hangs, and a repeated notice id can
 start a turn in a stopped or reverted chat. The tests prove that the board causes none of this.
 
@@ -114,14 +115,15 @@ def _inside(state: dict[str, Any], name: str) -> dict[str, Any]:
 def _begin(state: dict[str, Any], name: str) -> None:
     kept, times = _inside(state, name), state["chats"][name]["time"]
     kept.update(busy=True, turns=kept["turns"] + 1)
-    times["busy"] = times.get("idle", times["created"]) + 1
+    if state.get("shows_busy"):
+        times["busy"] = times.get("idle", times["created"]) + 1
 
 
 def _end(state: dict[str, Any], name: str, outcome: str) -> None:
     shown = state["chats"][name]
     _inside(state, name)["busy"] = False
     shown["outcome"] = outcome
-    shown["time"]["idle"] = shown["time"].get("busy", shown["time"]["created"]) + 1
+    shown["time"]["idle"] = max(shown["time"].get(name, 0) for name in ("created", "busy", "idle")) + 1
 
 
 def _deliver(state: dict[str, Any], name: str, item: dict[str, Any]) -> None:
@@ -217,6 +219,8 @@ def _synthetic(state: dict[str, Any], name: str, data: str | None) -> tuple[str,
 
 
 def _api(operation: str, state: dict[str, Any], parameters: dict[str, str], data: str | None) -> tuple[str, dict[str, object]]:
+    if operation == "session.active":
+        return "200 OK", {"data": {name: {"type": "running"} for name, kept in state["inside"].items() if kept["busy"]}}
     name = parameters.get("sessionID", "")
     if name not in state["chats"]:
         return "404 Not Found", {"_tag": "SessionNotFoundError", "sessionID": name, "message": f"Session not found: {name}"}
@@ -236,7 +240,7 @@ def _api(operation: str, state: dict[str, Any], parameters: dict[str, str], data
 
 _OPERATIONS: dict[str, tuple[set[str], bool]] = {
     "session.get": ({"sessionID"}, False), "session.message.get": ({"sessionID", "messageID"}, False),
-    "session.inbox.list": ({"sessionID"}, False), "session.synthetic": ({"sessionID"}, True),
+    "session.inbox.list": ({"sessionID"}, False), "session.synthetic": ({"sessionID"}, True), "session.active": (set(), False),
 }
 
 
@@ -281,6 +285,11 @@ def _main(arguments: list[str]) -> int:
     if given is None or set(given[0]) != names or (given[1] is not None) != takes_data:
         print("Unrecognized flag or operation", file=sys.stderr)
         return 2
+    if operation == "session.active":
+        time.sleep(state.get("slow_active", 0))
+        if state.get("active") is not None or state.get("active_exit"):
+            sys.stdout.write(state["active"] or "")
+            return int(state.get("active_exit", 0))
     if takes_data:
         _wait(state, "before_send")
     with _locked(ROOT) as stored:

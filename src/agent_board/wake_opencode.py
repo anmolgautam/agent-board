@@ -23,7 +23,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from .errors import NotGitRoot
-from .store_repo import git
+from .store_repo import GitGaveNoAnswer, git
 from .trusted_program import NO_ROOM, NoRoom, configured_path, is_named, is_present, trusted_executable
 from .wake_methods import OPENCODE_CHAT
 
@@ -80,7 +80,8 @@ class ChatLook:
     # The last turn was stopped. This stays so while the next turn runs, until that one ends.
     was_interrupted: bool = False
     has_open_revert: bool = False
-    is_busy: bool = False
+    # After a Stop: whether a turn runs again. None when nobody asked or OpenCode did not say.
+    runs_again: bool | None = None
     # Where the notice is that the caller asked about.
     notice: NoticeState | None = None
 
@@ -114,12 +115,19 @@ def plain(text: str, limit: int) -> str:
 
 
 def in_project(folder: str, git_dir: str) -> bool:
-    """Whether a folder belongs to a repository. Its subfolders and linked worktrees do."""
+    """Whether a folder belongs to a repository. Its subfolders and linked worktrees do.
+
+    Raise ``HostUnavailable`` when that cannot be found out now.
+    """
     try:
         common = git(Path(folder), "rev-parse", "--path-format=absolute", "--git-common-dir", deadline=monotonic() + _COMMAND_SECONDS)
         return Path(common).samefile(git_dir)
-    except (NotGitRoot, OSError, ValueError):
+    except GitGaveNoAnswer:
+        raise HostUnavailable("opencode_unclear") from None
+    except (NotGitRoot, FileNotFoundError, NotADirectoryError, ValueError):
         return False
+    except OSError:
+        raise HostUnavailable("opencode_unclear") from None
 
 
 class OpenCode:
@@ -139,7 +147,10 @@ class OpenCode:
             program, pid = self._service(deadline)
             chat = self._answer(program, "session.get", "--param", f"sessionID={chat_id}", deadline=deadline).get("data")
             look = _read_chat(chat, chat_id, pid)
-            return look if notice_id is None else replace(look, notice=self._notice(program, chat_id, notice_id, deadline))
+            if notice_id is not None:
+                look = replace(look, notice=self._notice(program, chat_id, notice_id, deadline))
+            # Only a stopped chat needs this, and it comes last, so that it cannot cost the look its other answers.
+            return replace(look, runs_again=self._runs(program, chat_id, deadline)) if look.was_interrupted else look
 
     def send(self, chat_id: str, notice_id: str, text: str) -> SendResult:
         """Put one notice into a chat, right after a look. Never send the same id twice: that can start a stopped chat."""
@@ -193,6 +204,18 @@ class OpenCode:
         for url in urls:
             _require_local(url)
         return program, pid
+
+    def _runs(self, program: _Program, chat_id: str, deadline: float) -> bool | None:
+        """Whether a turn runs in this chat now, or None when OpenCode does not say.
+
+        The times in the chat do not tell: the service 2.1.4 shows no start of a turn. The answer names every
+        running chat of the service and nothing else, and the board keeps none of the others.
+        """
+        try:
+            running = self._answer(program, "session.active", deadline=deadline).get("data")
+        except HostUnavailable:
+            return None
+        return chat_id in running if isinstance(running, dict) else None
 
     def _notice(self, program: _Program, chat_id: str, notice_id: str, deadline: float) -> NoticeState:
         chat = f"sessionID={chat_id}"
@@ -333,10 +356,8 @@ def _read_chat(chat: object, chat_id: str, pid: int) -> ChatLook:
         times, place, title = chat.get("time"), chat.get("location"), chat.get("title", "")
         folder = place.get("directory") if isinstance(place, dict) else None
         if isinstance(times, dict) and isinstance(title, str) and isinstance(folder, str) and os.path.isabs(folder):
-            began, ended = times.get("busy"), times.get("idle")
             return ChatLook(
                 pid, chat.get("parentID") is not None, times.get("archived") is not None, title, folder,
                 was_interrupted=chat.get("outcome") == "interrupted", has_open_revert=chat.get("revert") is not None,
-                is_busy=isinstance(began, (int, float)) and not (isinstance(ended, (int, float)) and ended >= began),
             )
     raise HostUnavailable("opencode_unclear")

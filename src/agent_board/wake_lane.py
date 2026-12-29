@@ -28,10 +28,15 @@ _LOOK_SECONDS = 10.0
 _SEND_SECONDS = 4.0
 REST_SECONDS = 30.0
 LOOK_AGAIN_SECONDS = 600.0
+# After a Stop a person's short turn can begin and end between two looks, so these come sooner for a day.
+_STOPPED_LOOK_SECONDS = 120.0
+_STOPPED_DAY_SECONDS = 86_400.0
 _QUEUE_CAPACITY = 8
 _JOIN_SECONDS = 2.0
 _OUTCOMES: dict[SendResult, dispatch.Outcome] = {"accepted": "sent", "refused": "failed", "unknown": "uncertain"}
 _CONFIRMED: dict[SendResult, DeliveryOutcome] = {"accepted": "sent", "refused": "unavailable", "unknown": "ambiguous"}
+# A confirmation is not repeated when the turn ends, so its reason must not promise that.
+_UNCONFIRMED = "interrupted_unconfirmed"
 # These can pass by themselves within seconds, so the second look comes soon.
 _MAY_PASS = frozenset({holds.UNKNOWN, "opencode_unclear"})
 # These say nothing about the chat, so a hold that was found in it goes on behind them.
@@ -61,6 +66,8 @@ class Hold:
     # When the coordinator hears about it, for a hold that only a person or the chat can end.
     tell_at: float | None = None
     tries_left: int = _TELL_TRIES
+    # When the chat was first found stopped and at rest.
+    rests_since: float | None = None
     # The agent called the board after this hold began.
     used_since: bool = False
 
@@ -68,6 +75,17 @@ class Hold:
 def new_notice_id() -> str:
     """Return a random id. A counted one could return after a database is restored, and the host would ignore it."""
     return f"msg_{secrets.token_hex(16)}"
+
+
+def _pause(reason: str, is_new: bool, now: float, rests_since: float | None) -> float:
+    """Return how long a hold waits for its next look, unless something else asks for one before."""
+    if reason == holds.INTERRUPTED and rests_since is not None:
+        rested = now - rests_since
+        # Half a minute, a minute, then every two.
+        return min(_STOPPED_LOOK_SECONDS, REST_SECONDS + rested) if rested < _STOPPED_DAY_SECONDS else LOOK_AGAIN_SECONDS
+    # These end by themselves, or may pass within seconds.
+    soon = reason in (holds.RUNS_AGAIN, "opencode_stopped") or (reason in _MAY_PASS and is_new)
+    return REST_SECONDS if soon else LOOK_AGAIN_SECONDS
 
 
 class ChatLane:
@@ -88,6 +106,7 @@ class ChatLane:
         self._confirmations: deque[HandshakeReservation] = deque()
         self._holds: OrderedDict[str, Hold] = OrderedDict()
         self._current: dispatch.BindingKey | None = None
+        self._new_first = True
         self._maintenance = False
         self._rest_until = 0.0
         self._down: str | None = None
@@ -222,7 +241,12 @@ class ChatLane:
         with self._changed:
             if self._stopping or not self._due or (self._resting() and self._down is None):
                 return None
-            key, again = self._due.popitem(last=False)
+            key = next(iter(self._due))
+            if self._new_first:
+                key = next((one for one, again in self._due.items() if not again), key)
+            again = self._due.pop(key)
+            # New work and looks at held chats take turns, so neither waits for the whole line of the other.
+            self._new_first = again
             self._current = key
             return key, again
 
@@ -240,10 +264,10 @@ class ChatLane:
         chat, notice = before.target.thread, before.earlier.notice_id if before.earlier else None
         try:
             look = self._chats.look(chat, notice, seconds=seconds)
+            moved = not look.is_archived and not in_project(look.folder, before.git_dir)
         except HostUnavailable as error:
             self._refused(before, error.reason, again=again)
             return
-        moved = not look.is_archived and not in_project(look.folder, before.git_dir)
         earlier_hold = self._holds.get(key.agent)
         used_since = earlier_hold is not None and earlier_hold.used_since and earlier_hold.reason == holds.UNKNOWN
         found: list[holds.Decision] = []
@@ -254,7 +278,7 @@ class ChatLane:
 
         self._deliver(key, ready)
         if found and (reason := found[0].reason) is not None:
-            self._remember(key, reason, soon=look.is_busy and reason == holds.INTERRUPTED)
+            self._remember(key, reason)
             if reason in holds.TOLD:
                 self._tell_late(key)
         elif found:
@@ -283,14 +307,17 @@ class ChatLane:
             holds.hold(self._store._db, key, reason, now)
         self._remember(key, reason)
 
-    def _remember(self, key: dispatch.BindingKey, reason: str, *, soon: bool = False) -> None:
+    def _remember(self, key: dispatch.BindingKey, reason: str) -> None:
         now = self._store._clock.now()
         with self._changed:
             old = self._holds.pop(key.agent, None)
             if old is not None and old.generation != key.generation:
                 old = None
-            soon = soon or reason == "opencode_stopped" or (reason in _MAY_PASS and (old is None or old.reason != reason))
-            look_at, tell_at, tries_left = now + (REST_SECONDS if soon else LOOK_AGAIN_SECONDS), None, _TELL_TRIES
+            is_new = old is None or old.reason != reason
+            rests_since = old.rests_since if old is not None and (reason == holds.INTERRUPTED or reason in _SAYS_NOTHING) else None
+            if reason == holds.INTERRUPTED:
+                rests_since = min(now, now if rests_since is None else rests_since)
+            look_at, tell_at, tries_left = now + _pause(reason, is_new, now, rests_since), None, _TELL_TRIES
             if old is not None and old.tell_at is not None and (reason in holds.TOLD or reason in _SAYS_NOTHING):
                 # Never later than a full wait from now, also when the clock was set back.
                 tell_at, tries_left = min(old.tell_at, now + holds.TOLD_AFTER_SECONDS), old.tries_left
@@ -299,10 +326,11 @@ class ChatLane:
             if reason in holds.TOLD and tries_left and tell_at is not None:
                 # Only a look can confirm the hold, so there is one when the notice is due.
                 look_at = min(look_at, max(tell_at, now + REST_SECONDS))
-            self._holds[key.agent] = Hold(key.generation, reason, now, look_at, tell_at, tries_left)
+            self._holds[key.agent] = Hold(key.generation, reason, now, look_at, tell_at, tries_left, rests_since)
             if len(self._holds) > dispatch.READY_CAPACITY:
                 self._holds.popitem(last=False)
-        _LOG.info("wake_hold agent=%s generation=%d reason=%s", key.agent, key.generation, reason)
+        if is_new:
+            _LOG.info("wake_hold agent=%s generation=%d reason=%s", key.agent, key.generation, reason)
 
     def _forget(self, key: dispatch.BindingKey) -> None:
         with self._changed:
@@ -374,6 +402,8 @@ class ChatLane:
         except HostUnavailable as error:
             reason = error.reason
         if reason is not None:
+            if reason == holds.RUNS_AGAIN:
+                reason = _UNCONFIRMED
             self._remember(dispatch.BindingKey(reservation.agent, 0), reason)
             self._settle(reservation, "reserved", "unavailable")
             return "unavailable"

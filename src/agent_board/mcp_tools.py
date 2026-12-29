@@ -1,12 +1,13 @@
 """Phase-one MCP tool calls, independent of JSON-RPC and local filesystem access."""
 
 from copy import deepcopy
+from contextlib import suppress
 from dataclasses import dataclass
 import json
 import re
 from typing import Any
 
-from . import cli_opencode, cli_pickup, post_notice, reachability, wrong_folder
+from . import cli_opencode, cli_pickup, mcp_inputs, post_notice, reachability, wrong_folder
 from .agent_kinds import CHOICES, KINDS, canonical_kind
 from .cli_errors import fix_line
 from .client import InvalidResponse
@@ -115,11 +116,10 @@ class _Tool:
 
 _TOOLS = {
     "board_join": _Tool(
-        "Mode new requires role and channel. You can also supply team. "
-        "Mode helper requires as, role and channel. Use the bound parent name for as. "
-        "Mode resume requires name and handle. "
-        "The returned resume handle is a lookup key for resuming after an app restart. "
-        "Keep it in your private notes.",
+        f"Join as a new agent, join a helper, or resume an agent. {mcp_inputs.join_modes()} "
+        "Send no other field. For a helper, as is the bound parent name. "
+        "The reply's resume part has the kind, name and handle to resume with after an app restart. "
+        "The handle is a lookup key. Keep all three in your private notes.",
         ("mode", "kind"), ("as", "role", "channel", "team", "name", "handle", "op_key"),
     ),
     "board_status": _Tool(
@@ -179,11 +179,7 @@ _TOOLS = {
     ),
 }
 _INPUTS = {name: frozenset((*tool.required, *tool.optional)) for name, tool in _TOOLS.items()}
-_JOIN_MODES = {
-    "new": (("role", "channel"), ("team",)),
-    "helper": (("as", "role", "channel"), ()),
-    "resume": (("name", "handle"), ()),
-}
+_JOIN_MODES = mcp_inputs.JOIN_MODES
 _PROPERTIES: dict[str, dict[str, object]] = {
     "as": {"type": "string", "minLength": 1, "description": "Agent name bound in this process."},
     "mode": {"type": "string", "enum": list(_JOIN_MODES)},
@@ -198,18 +194,27 @@ _PROPERTIES: dict[str, dict[str, object]] = {
     "task": {"type": "string", "pattern": f"^{_TASK.pattern}$"},
     "all": {"type": "boolean", "description": "Include completed tasks."},
     "unrouted": {"type": "boolean", "description": "List tasks with no team. Supply channel."},
-    "next": {"type": "boolean"},
+    "next": {"type": "boolean", "description": "Goes only with channel."},
     "result": {"type": "string", "enum": list(_RESULTS)},
-    "op_key": {"type": "string", "pattern": f"^{OPERATION_KEY_PATTERN.pattern}$"},
+    "op_key": {"type": "string", "pattern": f"^{OPERATION_KEY_PATTERN.pattern}$",
+               "description": "Optional. Send the same new key again to repeat this call safely."},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,32}$", "description": "Agent name without @ and the handle."},
+    "handle": {"type": "string", "pattern": "^[a-z0-9]{1,32}$", "description": "Handle from the resume part of the join reply."},
+}
+# Fields whose form differs by tool.
+_TOOL_PROPERTIES: dict[tuple[str, str], dict[str, object]] = {
+    ("board_pending", "after"): {"type": "string", "pattern": f"^{_WAKE_CURSOR.pattern}$"},
+    ("board_read", "target"): {"type": "string", "pattern": f"^(?:{_TASK.pattern}|{_EVENT.pattern})$"},
+    ("board_read", "before"): {"type": "string", "pattern": f"^{_EVENT.pattern}$"},
+    ("board_review", "commit"): {"type": "string", "pattern": f"^{_FULL_COMMIT.pattern}$"},
+    ("board_tasks", "before"): {"type": "string", "pattern": f"^{_TASK.pattern}$", "description": "Only with unrouted."},
 }
 
 
-def _schema(tool: _Tool) -> _Row:
-    properties = {key: _PROPERTIES.get(key, {"type": "string", "minLength": 1}) for key in (*tool.required, *tool.optional)}
-    if tool is _TOOLS["board_pending"]:
-        properties["after"] = {"type": "string", "pattern": f"^{_WAKE_CURSOR.pattern}$"}
-    if tool is _TOOLS["board_review"]:
-        properties["commit"] = {"type": "string", "pattern": f"^{_FULL_COMMIT.pattern}$"}
+def _schema(name: str) -> _Row:
+    tool = _TOOLS[name]
+    properties = {key: _TOOL_PROPERTIES.get((name, key)) or _PROPERTIES.get(key, {"type": "string", "minLength": 1})
+                  for key in (*tool.required, *tool.optional)}
     if tool.default_limit is not None:
         properties["limit"] = properties["limit"] | {"default": tool.default_limit}
     return {
@@ -226,7 +231,7 @@ def tool_descriptors() -> list[dict[str, object]]:
         {
             "name": name,
             "description": f"{tool.description} {_PICKUP_TEXT if name == 'board_pickup' else _BOARD_TEXT}",
-            "inputSchema": _schema(tool),
+            "inputSchema": _schema(name),
         }
         for name, tool in _TOOLS.items()
     ]
@@ -410,7 +415,11 @@ def _join(ctx: ToolContext, args: _Row, codex_call: CodexToolCall | None) -> tup
                       "resume": {"name": session.name, "handle": session.handle, "kind": kind}}
         # A helper is run by its parent. A resume needs the board's answer to know it is not one.
         if mode == "new" or (mode == "resume" and info and info.get("joined_by") is None):
-            data[_REACH] = reachability.note(kind, session.name)
+            wake = None
+            if mode == "resume":
+                with suppress(BoardError, OSError, RuntimeError):
+                    wake = ctx.client.request(session, "GET", "/wake", {})
+            data[_REACH] = reachability.note(kind, session.name, tools=True, wake=wake)
         return binding, data
 
 
@@ -765,7 +774,16 @@ def _fix(ctx: ToolContext, name: str, args: dict[str, object], exc: BoardError) 
         return wrong_folder.line(exc.details, _join_again(ctx, args) if name == "board_join" else None)
     if exc.code == "not_git_root" and ctx.cwd:
         return wrong_folder.not_root(ctx.cwd)
-    return _hint(exc, ctx.host_kind or args.get("kind"))
+    line = _hint(exc, ctx.host_kind or args.get("kind"))
+    if exc.code == "too_large":
+        return line or mcp_inputs.too_long(args, MAX_PAGE_SIZE)
+    if exc.code != "invalid_input":
+        return line
+    if name not in _TOOLS:
+        return "This server has no such tool. Use a name from its tool list."
+    words = mcp_inputs.InputWords(name, _schema(name), args)
+    # A fixed line explains one value. It helps only when the call has the right fields.
+    return words.text() if line is None or words.is_incomplete else line
 
 
 def call_tool(

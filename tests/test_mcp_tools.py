@@ -541,10 +541,31 @@ def test_pickup_names_the_follow_up_without_repeating_the_request_text(context, 
 
 def test_join_and_resume_say_how_to_stay_reachable(context):
     joined = join(context)
-    assert joined["next"] == reachability.note("codex", "codex-builder")
+    assert joined["next"] == reachability.note("codex", "codex-builder", tools=True)
     assert "next" not in joined["data"]
     resumed = run(context, "join", mode="resume", kind="codex", name="codex-builder", handle="123456789abc", op_key="resume-key1")
     assert resumed["next"] == joined["next"]
+    assert [path for _, _, path, _, _ in context.client.calls if path == "/wake"] == ["/wake"]  # A new agent has no wake yet.
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_resume_with_wake_on_does_not_ask_for_the_setup_again(context, fails):
+    join(context)
+    original = context.client.request
+
+    def request(session, method, path, fields, *, op_key=None):
+        if path != "/wake":
+            return original(session, method, path, fields, op_key=op_key)
+        if fails:
+            raise NoSession()
+        return {"agent": session.name, "wake": "verified", "thread": "…ab12", "handshake": "sent", "parent_route": None,
+                "binding_state": "ready"}
+
+    context.client.request = request
+    resumed = run(context, "join", mode="resume", kind="codex", name="codex-builder", handle="123456789abc", op_key="resume-key1")
+    assert resumed["ok"]
+    # Without an answer the reply says only what always holds.
+    assert resumed["next"].startswith("You cannot be reached once your turn ends unless wake is on" if fails else "Wake is on")
 
 
 @pytest.mark.parametrize("mode", ["helper", "resume"])
