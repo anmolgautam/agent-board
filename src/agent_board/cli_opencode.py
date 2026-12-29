@@ -35,6 +35,32 @@ WAITS = {
     "revert": "Finish or undo the revert in OpenCode.",
     "notice_unknown": "The last wake cannot be found in the chat. Write in the chat, or enable wake again.",
 }
+# Nothing repeats a confirmation that was not sent, so there the words say how to get another one.
+_NOT_CONFIRMED = {
+    "opencode_stopped": "OpenCode is not running, so the confirmation was not sent. Open it, then enable wake again in the chat.",
+    "opencode_missing": "The OpenCode program was not found. Write its path in BOARD_HOME/opencode-path, then enable wake again in the chat.",
+    "opencode_version": "This OpenCode version is not supported. Update OpenCode, then enable wake again in the chat.",
+    "opencode_not_local": "OpenCode accepts connections from other computers. Set it back to this computer only, then enable wake again "
+                          "in the chat.",
+    "opencode_unclear": "The board could not read this chat or its project folder, so the confirmation was not sent. "
+                        "Enable wake again in the chat.",
+    "opencode_archived": "That chat is archived. Restore it, and enable wake again in the chat.",
+    "opencode_moved": "That chat now works in another project. Move it back, then enable wake again in the chat.",
+    "interrupted": "The chat was interrupted. Write in it. When that turn has ended, enable wake again in the chat.",
+    "revert": "Finish or undo the revert in OpenCode, and enable wake again in the chat.",
+}
+_UNSENT = "unsent_"
+_WORDS = WAITS | {_UNSENT + reason: words for reason, words in _NOT_CONFIRMED.items()}
+
+
+def not_confirmed(reason: str) -> str:
+    """Return the code of `waits` for a reason that kept a confirmation back."""
+    return _UNSENT + reason if reason in _NOT_CONFIRMED else reason
+
+
+def waits(code: str | None) -> str | None:
+    """Say why wake waits for a chat and what ends that, or nothing for a code that is not about OpenCode."""
+    return _WORDS.get(code or "")
 
 
 def chat_id(env: Mapping[str, str]) -> str | None:

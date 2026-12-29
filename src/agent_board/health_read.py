@@ -10,6 +10,7 @@ import json
 import sqlite3
 from typing import Literal, NamedTuple, cast
 
+from .cli_opencode import not_confirmed
 from .store_pickup_read import _RESOLVE_TARGETS
 from .store_threads import AllBoards, BoardScope
 from .store_wake_binding import binding_status
@@ -126,6 +127,8 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Coll
         reason, ran_at = runtime.hold_reason(row["agent"], row["wake_generation"]), runtime.last_ran(row["agent"], row["wake_generation"])
         if reason is not None and reason not in SENT_BY_ITSELF:
             cause = "notice_unknown" if reason == UNKNOWN else reason
+            if state == "approved":
+                cause = not_confirmed(cause)
             return WakeView("unavailable", "wake_on_hold", chat_gone=reason == "opencode_gone", cause=cause, ran_at=ran_at)
     if state != "verified":
         return WakeView(cast(WakeState, state or "off"))

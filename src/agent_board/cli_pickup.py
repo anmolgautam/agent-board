@@ -208,8 +208,9 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             explanation = _UNAVAILABLE_WAKE.get(reason) if isinstance(reason, str) else None
             suffix = f" | {explanation}" if explanation else ""
             wake = _wake_value(result, "wake")
-            if isinstance(reason, str) and reason in cli_opencode.WAITS:
-                suffix = f" | {cli_opencode.WAITS[reason]}"
+            is_confirmed = result.get("binding_state") != "awaiting_verification"
+            if isinstance(reason, str) and (words := cli_opencode.waits(reason if is_confirmed else cli_opencode.not_confirmed(reason))):
+                suffix = f" | {words}"
                 if wake in ("unavailable", "held"):
                     wake += f" ({reason})"
             if result.get("wake") == "pending":

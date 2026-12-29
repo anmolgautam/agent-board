@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_board import cli_opencode, cli_pickup, cli_status, server_status, store_chat_owner
+from agent_board import cli_opencode, cli_pickup, cli_status, next_steps, server_status, store_chat_owner
 from agent_board.health import read_health
 from agent_board.health_read import SENT_BY_ITSELF, WakeRuntime, read_people, wake_view
 from agent_board.store_threads import AllBoards
@@ -205,6 +205,17 @@ def test_a_turn_of_an_earlier_wake_is_no_sign_of_life(board):
     generation = board.key.generation
     assert board.runtime.last_ran(AGENT, generation) is not None
     assert board.runtime.last_ran(AGENT, generation + 1) is None
+
+
+def test_the_page_says_how_to_repeat_a_confirmation_that_was_not_sent(board):
+    with board.store._write():
+        board.store._db.execute("UPDATE wake_targets SET state='approved'")
+    view = _wake(board, "opencode_stopped")
+    fix = next_steps.reachable_again(next_steps.Chat(AGENT, "OpenCode"), "opencode", view)
+    assert view.reason == "wake_on_hold" and fix.then == "OpenCode is not running, so the confirmation was not sent. " \
+        "Open it, then enable wake again in the chat."
+    archived = next_steps.reachable_again(next_steps.Chat(AGENT, "OpenCode"), "opencode", _wake(board, "opencode_archived"))
+    assert archived.say == "Open its OpenCode chat. That chat is archived. Restore it, and enable wake again in the chat. Then paste:"
 
 
 def test_a_deleted_chat_is_gone_and_a_moved_agent_is_not(board):

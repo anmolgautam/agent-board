@@ -1,4 +1,4 @@
-"""What a person can do next, in words. Only the words about an OpenCode chat have their own place, `cli_opencode.WAITS`.
+"""What a person can do next, in words. Only the words about an OpenCode chat have their own place, `cli_opencode.waits`.
 
 The page, the Agents page and `board status` show them as they are, so each one names a step that a person can take,
 and none says more than the board knows.
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from .agent_kinds import kind_label
-from .cli_opencode import WAITS
+from .cli_opencode import not_confirmed, waits
 
 if TYPE_CHECKING:
     from .health_read import WakeView, Work
@@ -20,7 +20,7 @@ _NO_CHAT = "Its chat no longer exists."
 _LABELS = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode"}
 _UNNAMED = kind_label("other", None)
 # These come first: an archived chat takes no line before it is restored, and a line must not decide about an open revert.
-_BEFORE_THE_LINE = frozenset({"revert", "opencode_archived"})
+_BEFORE_THE_LINE = frozenset(code for reason in ("revert", "opencode_archived") for code in (reason, not_confirmed(reason)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,7 +132,7 @@ def codex_wake_off(reason: object) -> str | None:
 
 def why_not_now(cause: str | None) -> str | None:
     """Say what keeps the board from starting a chat now, and whether that ends by itself or somebody must act."""
-    return WAITS.get(cause or "") or codex_wake_off(cause)
+    return waits(cause) or codex_wake_off(cause)
 
 
 def app_label(kind: str, tool: str | None) -> str:
