@@ -97,6 +97,10 @@ describe("reach: the first match wins", () => {
     [{ state: "unavailable", unavailable_reason: "unsupported_tool" }, "this tool cannot be woken"],
     [{ state: "unavailable", unavailable_reason: "codex_unavailable" }, "Codex wake is off on this machine"],
     [{ state: "unavailable", unavailable_reason: "wake_on_hold" }, "wake is on hold"],
+    [{ state: "unavailable", unavailable_reason: "other_project", board: "second" }, "its wake is for second"],
+    // The reader may not see that project.
+    [{ state: "unavailable", unavailable_reason: "other_project", board: null }, "its wake is for another project"],
+    [{ state: "unavailable", unavailable_reason: "other_project" }, "its wake is for another project"],
   ] as const)("says why an agent cannot be reached: %j", (wake, reason) => {
     // What to do about it is the board's own text (`fix`), never this page's.
     expect(reachOf(agent({ wake }), NOW)).toEqual({ key: "unreachable", label: "Not reachable", reason });
@@ -127,6 +131,10 @@ describe("reach: the first match wins", () => {
     expect(reachOf(helper, NOW, [helper, { ...parent, status: "waiting" }]).label).toBe("Run by codex-coordinator");
     expect(reachOf(helper, NOW, [helper]).label).toBe("Run by codex-coordinator");
   });
+});
+
+it("a wake that works reads the same with the project it is for: the page does not know the agent's other projects", () => {
+  expect(reachOf(agent({ wake: { ...verified, board: "second" } }), NOW).label).toBe("Starts when asked, until 4 Jan");
 });
 
 describe("what the board does not know now", () => {

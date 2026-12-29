@@ -25,6 +25,7 @@ const UNAVAILABLE: Record<NonNullable<PresenceWake["unavailable_reason"]>, strin
   unsupported_tool: "this tool cannot be woken",
   codex_unavailable: "Codex wake is off on this machine",
   wake_on_hold: "wake is on hold",
+  other_project: "its wake is for another project",
 };
 const OFF = "wake is off", BROKEN = "wake no longer works", RAN_OUT = "wake ran out";
 
@@ -39,6 +40,7 @@ function whyNot(agent: PresenceItem, now: Date): string {
   if (agent.status === "not seen") return "not seen yet";
   const { wake } = agent;
   if (!wake) return OFF;
+  if (wake.unavailable_reason === "other_project" && wake.board) return `its wake is for ${wake.board}`;
   if (wake.unavailable_reason) return UNAVAILABLE[wake.unavailable_reason];
   if (endPassed(agent, now)) return RAN_OUT;
   switch (wake.state) {

@@ -110,6 +110,11 @@ it("defines the mock's card shadow token for both themes", () => {
   ]);
 });
 
+it("fills the room under the top bar and any notice, no more, so that a short task never scrolls", () => {
+  const view = /\n\.task-view \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(view).toMatch(/min-height:\s*calc\(100% - var\(--head-h, 0px\) - var\(--notice-h, 0px\)\)/);
+});
+
 describe("the column beside the thread", () => {
   const rule = (selector: string) => new RegExp(`\\n${selector.replace(/[.>]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
   const column = rule(".task-rail, .task-rail-stack");
