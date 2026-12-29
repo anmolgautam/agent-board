@@ -542,7 +542,7 @@ def test_a_confirmation_never_reaches_the_codex_program(desk, monkeypatch):
 @pytest.mark.parametrize(("chat", "result", "attempt", "charges", "sends"), [
     ({"reason": "opencode_stopped"}, "accepted", "unavailable", 0, 0), ({"interrupted": False}, "accepted", "unavailable", 0, 0),
     ({"reason": "opencode_unclear"}, "accepted", "unavailable", 0, 0),
-    ({"interrupted": True}, "accepted", "unavailable", 0, 0),
+    ({"interrupted": True}, "accepted", "unavailable", 0, 0), ({"interrupted": True, "asks": True}, "accepted", "unavailable", 0, 0),
     ({"folder": "/"}, "accepted", "unavailable", 0, 0), ({}, "refused", "unavailable", 0, 1), ({}, "unknown", "ambiguous", 1, 1),
 ])
 def test_a_confirmation_that_cannot_go_out_is_not_charged(desk, monkeypatch, chat, result, attempt, charges, sends):
@@ -557,11 +557,12 @@ def test_a_confirmation_that_cannot_go_out_is_not_charged(desk, monkeypatch, cha
         # The approval looks first. The confirmation looks again, right before it sends.
         if len(desk.host.looks) > looks:
             for field_name, value in chat.items():
-                if field_name != "interrupted":
+                if field_name not in ("interrupted", "asks"):
                     setattr(desk.host, field_name, value)
         found = look(name)
         is_second = len(desk.host.looks) > looks + 1
-        return replace(found, was_interrupted=is_second and "interrupted" in chat, runs_again=chat.get("interrupted"))
+        return replace(found, was_interrupted=is_second and "interrupted" in chat, runs_again=chat.get("interrupted"),
+                       asks_person=is_second and "asks" in chat)
 
     monkeypatch.setattr(desk.host, "look", changed)
     assert _owner(desk, agent=NAME, request=shown["request"])[1]["handshake"] == "queued"

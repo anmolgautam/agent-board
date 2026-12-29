@@ -459,7 +459,7 @@ class PickupRuntime:
         return self.lane.reason(agent, generation) if self.lane is not None else None
 
     def last_ran(self, agent: str, generation: int) -> float | None:
-        """Return when a look last found that a turn of this binding's chat runs or has just ended."""
+        """Return when a look last found that a turn of this binding's chat runs."""
         return self.lane.last_ran(agent, generation) if self.lane is not None else None
 
     @property

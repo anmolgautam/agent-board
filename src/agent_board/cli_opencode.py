@@ -31,6 +31,7 @@ WAITS = {
     "opencode_gone": "That chat no longer exists. Enable wake again.",
     "interrupted": "The chat was interrupted. Write in it to let wakes through.",
     "interrupted_running": "The chat runs again. The wake goes out when this turn ends.",
+    "interrupted_asks": "The chat waits for an answer or a permission in OpenCode. Give it there, and the wake goes out when that turn ends.",
     "interrupted_unconfirmed": "The chat ran again, so the confirmation was not sent. When that turn has ended, enable wake again in the chat.",
     "revert": "Finish or undo the revert in OpenCode.",
     "notice_unknown": "The last wake cannot be found in the chat. Write in the chat, or enable wake again.",

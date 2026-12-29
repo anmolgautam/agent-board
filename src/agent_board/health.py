@@ -21,6 +21,7 @@ from .presence import idle_without_wait
 from .store_common import thread_subject
 from .store_presence import PresenceActivity, _status
 from .store_threads import BoardScope
+from .store_wake_hold import ASKS
 from .wake_methods import KINDS as WAKE_KINDS
 
 # A listener is back in a wait within half a minute of a restart. Before that, nobody can be called silent.
@@ -281,6 +282,11 @@ def _late(duty: Duty, silence: float, now: float) -> bool:
     return min(silence, now - duty.picked_up_at) >= policy.escalation_seconds[1]
 
 
+def _held_up(duty: Duty, chat: _Person) -> bool:
+    """Whether new work waits only because a person has to act in this chat now. Then its silence says nothing."""
+    return duty.picked_up_at is None and chat.cause == ASKS
+
+
 def _unreachable(
     project: Project, owed: Mapping[str, Sequence[Duty]], people: _People, now: float, starting: bool,
 ) -> tuple[tuple[Unreachable, ...], frozenset[str]]:
@@ -293,7 +299,8 @@ def _unreachable(
         parent = people.top_parent(project.name, person)
         late = [
             duty for duty in duties
-            if _late(duty, person.silence, now) and (parent is None or _late(duty, parent.silence, now))
+            if _held_up(duty, parent or person)
+            or (_late(duty, person.silence, now) and (parent is None or _late(duty, parent.silence, now)))
         ]
         if not late:
             continue

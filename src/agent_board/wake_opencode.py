@@ -82,6 +82,8 @@ class ChatLook:
     has_open_revert: bool = False
     # After a Stop: whether a turn runs again. None when nobody asked or OpenCode did not say.
     runs_again: bool | None = None
+    # That turn waits for a permission or an answer from the person. False also when OpenCode did not say.
+    asks_person: bool = False
     # Where the notice is that the caller asked about.
     notice: NoticeState | None = None
 
@@ -182,7 +184,10 @@ class OpenCode:
             if notice_id is not None:
                 look = replace(look, notice=self._notice(program, chat_id, notice_id, deadline))
             # Only a stopped chat needs this, and it comes last, so that it cannot cost the look its other answers.
-            return replace(look, runs_again=self._runs(program, chat_id, deadline)) if look.was_interrupted else look
+            if not look.was_interrupted:
+                return look
+            runs = self._runs(program, chat_id, deadline)
+            return replace(look, runs_again=runs, asks_person=runs is True and self._asks(program, chat_id, deadline))
 
     def send(self, chat_id: str, notice_id: str, text: str) -> SendResult:
         """Put one notice into a chat, right after a look. Never send the same id twice: that can start a stopped chat."""
@@ -248,6 +253,17 @@ class OpenCode:
         except HostUnavailable:
             return None
         return chat_id in running if isinstance(running, dict) else None
+
+    def _asks(self, program: _Program, chat_id: str, deadline: float) -> bool:
+        """Whether OpenCode lists an open permission or question for this chat. What it asks can quote the chat and is not read."""
+        for operation in ("session.permission.list", "session.form.list"):
+            try:
+                waiting = self._answer(program, operation, "--param", f"sessionID={chat_id}", deadline=deadline).get("data")
+            except HostUnavailable:
+                continue
+            if isinstance(waiting, list) and waiting:
+                return True
+        return False
 
     def _notice(self, program: _Program, chat_id: str, notice_id: str, deadline: float) -> NoticeState:
         chat = f"sessionID={chat_id}"

@@ -67,6 +67,12 @@ def start_turn(program: Path, name: str) -> None:
         _inside(stored, name)["turns"] -= 1
 
 
+def ask_person(program: Path, name: str, operation: str | None) -> None:
+    """The running turn waits for a permission or an answer, or with None it goes on."""
+    with _locked(program.parent) as stored:
+        _inside(stored, name)["asks"] = operation
+
+
 def end_turn(program: Path, name: str, outcome: str = "succeeded") -> None:
     """End the running turn. After anything but a Stop the first waiting notice starts the next turn."""
     with _locked(program.parent) as stored:
@@ -121,7 +127,7 @@ def _begin(state: dict[str, Any], name: str) -> None:
 
 def _end(state: dict[str, Any], name: str, outcome: str) -> None:
     shown = state["chats"][name]
-    _inside(state, name)["busy"] = False
+    _inside(state, name).update(busy=False, asks=None)
     shown["outcome"] = outcome
     shown["time"]["idle"] = max(shown["time"].get(name, 0) for name in ("created", "busy", "idle")) + 1
 
@@ -231,6 +237,9 @@ def _api(operation: str, state: dict[str, Any], parameters: dict[str, str], data
     kept = _inside(state, name)
     if operation == "session.inbox.list":
         return "200 OK", {"data": [{"id": item["id"], "sessionID": name, "type": "synthetic", "payload": {"text": item["text"]}} for item in kept["inbox"]]}
+    if operation in _LISTS:
+        # Each entry quotes what the chat wants to do.
+        return "200 OK", {"data": [{"id": "x_1", "sessionID": name, "text": "SECRET"}] if kept.get("asks") == operation else []}
     wanted = parameters.get("messageID", "")
     found = next((item for item in kept["messages"] if item["id"] == wanted), None)
     if found is None:
@@ -238,9 +247,11 @@ def _api(operation: str, state: dict[str, Any], parameters: dict[str, str], data
     return "200 OK", {"data": {"type": "synthetic", "time": {"created": 1}, **found}}
 
 
+_LISTS = ("session.permission.list", "session.form.list")
 _OPERATIONS: dict[str, tuple[set[str], bool]] = {
     "session.get": ({"sessionID"}, False), "session.message.get": ({"sessionID", "messageID"}, False),
     "session.inbox.list": ({"sessionID"}, False), "session.synthetic": ({"sessionID"}, True), "session.active": (set(), False),
+    **{name: ({"sessionID"}, False) for name in _LISTS},
 }
 
 
@@ -282,9 +293,16 @@ def _main(arguments: list[str]) -> int:
         return 0
     given = _parameters(arguments[2:])
     names, takes_data = _OPERATIONS.get(operation, (set(), False))
-    if given is None or set(given[0]) != names or (given[1] is not None) != takes_data:
+    if operation in state.get("unknown", ()) or given is None or set(given[0]) != names or (given[1] is not None) != takes_data:
         print("Unrecognized flag or operation", file=sys.stderr)
         return 2
+    if operation == state.get("refuses"):
+        return _refuse("500 Internal Server Error", _tag="UnknownError", message="SECRET")
+    if operation in _LISTS:
+        time.sleep(state.get("slow_asks", 0))
+        if state.get("asks_answer") is not None:
+            sys.stdout.write(state["asks_answer"])
+            return 0
     if operation == "session.active":
         time.sleep(state.get("slow_active", 0))
         if state.get("active") is not None or state.get("active_exit"):
