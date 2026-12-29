@@ -38,12 +38,12 @@ vi.mock("../../data", () => ({
         status: "success",
         data: {
           items: [
-            { ...agent, name: "ola", status: "quiet", team: "claude", needs_you: true, fix: paste("Codex"),
+            { ...agent, name: "ola", status: "quiet", team: "claude", needs_you: true, reviews_owed: [{ task: "T7", request_event: "e-41", picked_up_at: null }], fix: paste("Codex"),
               not_listening: { idle_seconds: 720, oldest_event: "e-41", oldest_task: "T6", oldest_at: "2026-12-08T10:00:00Z", reason: "action" } },
             { ...agent, name: "wen", status: "waiting", team: "claude", not_listening: null },
             { ...agent, name: "uma", status: "quiet", team: "claude", needs_you: true, fix: fix("Open its Codex chat and paste:", "Turn wake on."),
               not_listening: { idle_seconds: 900, oldest_event: "e-3", oldest_task: null, oldest_at: "2026-12-08T10:00:00Z", reason: "inbox_backlog" } },
-            { ...agent, name: "ida", status: "quiet", needs_you: true, fix: paste("Codex"), wake: { state: "verified", expires_at: "2099-01-01T00:00:00Z" } },
+            { ...agent, name: "ida", status: "quiet", needs_you: true, claims: [{ task: "T3", title: "x", state: "building" }], fix: paste("Codex"), wake: { state: "verified", expires_at: "2099-01-01T00:00:00Z" } },
             { ...agent, name: "kit", status: "quiet", needs_you: null,
               not_listening: { idle_seconds: 720, oldest_event: "e-4", oldest_task: "T8", oldest_at: "2026-12-08T10:00:00Z", reason: "action" } },
           ],
@@ -216,6 +216,19 @@ it("shows what waits for an agent in the words of the Dashboard, and never flags
   await user.selectOptions(screen.getByLabelText("Status"), "Has work that waits");
   for (const name of ["wen", "kit"]) expect(screen.queryByText(name)).toBeNull();
   for (const name of ["ola", "uma", "ida"]) expect(screen.getByText(name)).toBeTruthy();
+});
+
+it("says once what waits for an agent, and never that it is idle or has no open task", () => {
+  notListening.value = true;
+  render(<AgentsTab />);
+  const doing = (name: string) => screen.getByText(name).closest("li")?.querySelector(".agent-doing")?.textContent;
+  // The same task: the sentence about the problem says it.
+  expect(doing("ola")).toBeUndefined();
+  // Nothing claimed, but work waits.
+  expect(doing("uma")).toBeUndefined();
+  // Another task: that is news.
+  expect(doing("ida")).toBe("Building T3");
+  expect(doing("wen")).toBe("Idle");
 });
 
 it("says in plain words how each agent can be reached, and never the old wake words", () => {

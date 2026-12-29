@@ -79,6 +79,8 @@ function AgentRow({ row: { agent, reach, doing, waiting }, now, taskHref, agentH
   taskHref?: AgentsProps["taskHref"];
   agentHref?: AgentsProps["agentHref"];
 }): ReactElement {
+  // Work that waits is said once, below: not again as what the agent does, and never beside "Idle".
+  const said = agent.needs_you && (doing.task === null || doing.task === waiting?.subject.id);
   const lastSeen = agent.last_seen_at ? new Date(agent.last_seen_at) : null;
   return (
     <li className="agent-row">
@@ -100,7 +102,7 @@ function AgentRow({ row: { agent, reach, doing, waiting }, now, taskHref, agentH
           <span>{reach.label}{reach.reason && ": "}</span>
           {reach.reason && (agent.fix ? <WakeHint short={reach.reason} full={<Steps fix={agent.fix} />} /> : reach.reason)}
         </p>
-        <Doing doing={doing} taskHref={taskHref} />
+        {!said && <Doing doing={doing} taskHref={taskHref} />}
         {agent.needs_you && (
           <p className="agent-meta agent-alert">
             {waiting === null ? "Has work that waits" : <WaitsFor item={waiting} taskHref={taskHref} now={now} />}

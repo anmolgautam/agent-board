@@ -1,8 +1,9 @@
 import type { ReactElement } from "react";
+import { readTime } from "../../components/last-updated";
 import { useStoppedAt } from "../../components/stopped-at";
 import { TaskLink } from "../../components/ui/task-link";
 import type { NeedsYou, PresenceItem } from "../../data";
-import { PresencePages, presencePageLimit } from "../agents/presence-pages";
+import { PresencePages, presencePageLimit, type PresenceResult } from "../agents/presence-pages";
 import { doingOf, reachOf, type ReachKey } from "../agents/reach";
 import type { TaskHref } from "../needs/rows";
 import { QueryNotice, Section } from "./section";
@@ -27,33 +28,50 @@ type CanReceiveProps = { board?: string; needs?: NeedsYou; taskHref?: TaskHref; 
 export function CanReceive(props: CanReceiveProps): ReactElement {
   return (
     <PresencePages board={props.board} pages={presencePageLimit}>
-      {({ agents, status, refresh, refreshFailed, updatedAt }) => (
+      {(read) => (
         <Section id="dashboard-reach" title="Can receive work">
-          {agents.length === 0 && (status === "loading" || status === "error")
-            ? <QueryNotice status={status} refresh={refresh} />
-            : <Roster {...props} agents={agents} stale={refreshFailed} updatedAt={updatedAt} />}
+          {read.agents.length === 0 && (read.status === "loading" || read.status === "error")
+            ? <QueryNotice status={read.status} refresh={read.refresh} />
+            : <Roster {...props} {...read} />}
         </Section>
       )}
     </PresencePages>
   );
 }
 
-function Roster({ agents, needs, taskHref, agentsHref, stale, updatedAt }: Omit<CanReceiveProps, "board"> & {
-  agents: readonly PresenceItem[]; stale: boolean; updatedAt?: number;
-}): ReactElement {
+/** What was not read, so that the section never says more than it knows. Nothing after a complete, fresh read. */
+function Unread({ agents, status, refresh, refreshFailed, stopped }: PresenceResult & { stopped: boolean }): ReactElement | null {
+  if (status === "loading") return <p role="status" className="dashboard-muted">Loading the other agents…</p>;
+  if (status === "error" || (refreshFailed && !stopped)) {
+    return (
+      <p className="dashboard-muted">
+        {status === "error" ? "Could not load every agent." : "Could not refresh."}
+        {stopped ? null : <> <button type="button" className="dashboard-link" onClick={refresh}>Retry</button></>}
+      </p>
+    );
+  }
+  return status === "partial" ? <p className="dashboard-muted">Only the first {agents.length} agents were checked.</p> : null;
+}
+
+function Roster({ needs, taskHref, agentsHref, ...result }: Omit<CanReceiveProps, "board"> & PresenceResult): ReactElement {
+  const { agents, status, refreshFailed, updatedAt } = result;
   const now = new Date();
   const read = updatedAt === undefined ? now : new Date(updatedAt);
-  const late = { now, stale: useStoppedAt() !== null || stale };
+  const stopped = useStoppedAt() !== null;
+  const late = { now, stale: stopped || refreshFailed };
+  const complete = status === "complete";
   const own = agents.filter((agent) => !agent.helper_of && agent.status !== "ended");
   const known = own.filter(({ needs_you }) => needs_you === false).map((agent) => ({ agent, reach: reachOf(agent, read, agents, late) }));
   const can = known.filter(({ reach }) => REACHED.has(reach.key)).sort((a, b) => rank(a.agent) - rank(b.agent));
   const named = namedIn(needs);
   const cannot = known.filter(({ agent, reach }) => !REACHED.has(reach.key) && !named.has(agent.name)).length;
   const unknown = own.filter(({ needs_you }) => needs_you === null).length;
+  // A page that is missing can hold more of each.
+  const [atLeast, forSome] = complete ? ["", "For "] : ["At least ", "For at least "];
   const rest = [
-    can.length > LISTED ? `${can.length - LISTED} more can.` : "",
-    cannot > 0 ? `${cannot} more ${cannot === 1 ? "is" : "are"} not reachable, and no work waits for ${cannot === 1 ? "it" : "them"}.` : "",
-    unknown === 0 ? "" : known.length === 0 ? "It is not known yet." : `For ${unknown} more it is not known yet.`,
+    can.length > LISTED ? `${atLeast}${can.length - LISTED} more can.` : "",
+    cannot > 0 ? `${atLeast}${cannot} more ${cannot === 1 ? "is" : "are"} not reachable, and no work waits for ${cannot === 1 ? "it" : "them"}.` : "",
+    unknown === 0 ? "" : known.length === 0 ? "It is not known yet." : `${forSome}${unknown} more it is not known yet.`,
   ].filter(Boolean).join(" ");
   return (
     <>
@@ -72,8 +90,9 @@ function Roster({ agents, needs, taskHref, agentsHref, stale, updatedAt }: Omit<
             );
           })}
         </ul>
-      ) : unknown === 0 ? <p className="dashboard-muted">Nobody right now.</p> : null}
+      ) : complete && unknown === 0 ? <p className="dashboard-muted">{late.stale ? `Nobody at ${readTime(read, now)}.` : "Nobody right now."}</p> : null}
       {rest === "" ? null : <p className="dashboard-muted dashboard-reach-rest">{rest} <a href={agentsHref} className="dashboard-link">Agents</a></p>}
+      <Unread {...result} stopped={stopped} />
     </>
   );
 }

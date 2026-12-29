@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // "Can receive work": who gets the next task when it comes, what they do now, and how they are reached.
 import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { Stopped } from "../../components/stopped-at";
 import type { PresenceItem } from "../../data";
@@ -8,13 +9,18 @@ import { needsOf } from "../lane/fixtures";
 import { wakeEnd, withProblems } from "../needs/fixtures";
 import { CanReceive } from "./can-receive";
 
-const roster = vi.hoisted(() => ({ items: [] as unknown[], status: "success", updatedAt: 0, next: null as string | null }));
+const roster = vi.hoisted(() => ({ items: [] as unknown[], status: "success", updatedAt: 0, second: "none" as "none" | "read" | "failed" | "loading" | "endless" | "old", more: [] as unknown[], retry: vi.fn() }));
 vi.mock("../../data", async (original) => ({
   ...await original<object>(),
-  usePresence: ({ before }: { before?: string }) => ({
-    status: roster.status, updatedAt: roster.updatedAt, refresh: vi.fn(),
-    data: roster.items.length === 0 && roster.status !== "success" ? undefined : { items: before === undefined ? roster.items : [], next_cursor: null },
-  }),
+  usePresence: ({ before }: { before?: string }) => {
+    const { second, updatedAt } = roster;
+    if (before === undefined) {
+      const data = roster.items.length === 0 && roster.status !== "success" ? undefined : { items: roster.items, next_cursor: second === "none" ? null : "2" };
+      return { status: roster.status, updatedAt, refresh: vi.fn(), data };
+    }
+    const data = second === "failed" || second === "loading" ? undefined : { items: roster.more, next_cursor: second === "endless" ? `${Number(before) + 1}` : null };
+    return { status: second === "failed" || second === "old" ? "error" : second === "loading" ? "loading" : "success", updatedAt, refresh: roster.retry, data };
+  },
 }));
 
 const at = (hours: number, minutes: number) => new Date(new Date().setHours(hours, minutes, 0, 0)).toISOString();
@@ -32,7 +38,7 @@ function show(items: PresenceItem[], needs = needsOf([])): void {
 }
 const section = () => within(screen.getByRole("region", { name: "Can receive work" }));
 const rows = () => section().queryAllByRole("listitem").map((row) => row.textContent);
-afterEach(() => { cleanup(); roster.items = []; roster.status = "success"; });
+afterEach(() => { cleanup(); roster.items = []; roster.more = []; roster.second = "none"; roster.status = "success"; roster.retry.mockClear(); });
 
 it("names who can be reached, what they do and how, the lead first and then who has work", () => {
   show([
@@ -77,6 +83,58 @@ it("never says that nobody can when it does not know", () => {
   cleanup();
   show([agent("asleep", { status: "quiet" })]);
   expect(section().getByText("Nobody right now.")).toBeTruthy();
+});
+
+const words = () => screen.getByRole("region", { name: "Can receive work" }).textContent?.replace("Can receive work", "");
+
+it("never says that nobody can while a later page is missing, and reads it again on Retry", async () => {
+  roster.second = "failed";
+  show([agent("asleep", { status: "quiet" }), agent("gone", { status: "ended" })]);
+  expect(words()).toBe("At least 1 more is not reachable, and no work waits for it. AgentsCould not load every agent. Retry");
+  await userEvent.click(section().getByRole("button", { name: "Retry" }));
+  expect(roster.retry).toHaveBeenCalledTimes(1);
+  cleanup();
+  roster.second = "loading";
+  show([agent("gone", { status: "ended" })]);
+  expect(words()).toBe("Loading the other agents…");
+  expect(section().getByRole("status").textContent).toBe("Loading the other agents…");
+  cleanup();
+  roster.second = "endless";
+  show([agent("gone", { status: "ended" })]);
+  expect(words()).toBe("Only the first 1 agents were checked.");
+});
+
+it("keeps who it has read beside a page that failed, and counts the others as a lower bound", () => {
+  roster.second = "failed";
+  show([...Array.from({ length: 9 }, (_, n) => agent(`agent-${n}`)), agent("new-one", { needs_you: null })]);
+  expect(rows()).toHaveLength(8);
+  expect(words()).toMatch(/At least 1 more can\. For at least 1 more it is not known yet\. AgentsCould not load every agent\. Retry$/);
+});
+
+it("says that nobody can once every page is read, and names one who stands on a later page", () => {
+  roster.second = "read";
+  show([agent("gone", { status: "ended" })]);
+  expect(words()).toBe("Nobody right now.");
+  cleanup();
+  roster.more = [agent("claude-juno")];
+  show([agent("gone", { status: "ended" })]);
+  expect(rows()).toEqual(["claude-junoIdleListening"]);
+});
+
+it("gives an old read its time, and offers to read it again", async () => {
+  roster.second = "old";
+  show([agent("gone", { status: "ended" })]);
+  expect(words()).toBe("Nobody at 14:05.Could not refresh. Retry");
+  await userEvent.click(section().getByRole("button", { name: "Retry" }));
+  expect(roster.retry).toHaveBeenCalledTimes(1);
+});
+
+it("leaves Retry to the one line about the board while it has stopped", () => {
+  roster.second = "failed";
+  roster.items = [agent("gone", { status: "ended" })];
+  roster.updatedAt = new Date(at(14, 5)).getTime();
+  render(<Stopped value={new Date(at(14, 5))}><CanReceive board="lantern" needs={needsOf([])} /></Stopped>);
+  expect(words()).toBe("Could not load every agent.");
 });
 
 it("does not list one whose wake a limit holds back", () => {
