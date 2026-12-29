@@ -410,10 +410,12 @@ class UninstallResult:
         """All filesystem outcomes, including retained project files."""
         return self.project_files + self.skill_links
 
-    def text(self, paths: Paths | None = None) -> str:
-        """Render the actions and how to stop the service and delete board state."""
-        lines = [change.text() for change in self.skill_links]
-        if not self.changes:
+    def text(self, paths: Paths | None = None, *, tools: bool = False) -> str:
+        """Render the actions and how to stop the service and delete board state. ``tools`` says that lines about them stand above."""
+        lines = [
+            change.text() if change.action == "kept" else f"{change.action.capitalize()} the link {change.path}" for change in self.skill_links
+        ]
+        if not self.changes and not tools:
             lines.append("Nothing from board init was found.")
         lines.append("Uninstall does not stop the board or delete its state.")
         lines.append("To remove them, run `board down` in the owner terminal, then delete these directories:")
@@ -616,7 +618,7 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
         mcp = install_mcp.remove(record=install_mcp.record_path(paths.home), home=Path.home(), dry_run=args.dry_run)
         if not args.dry_run:
             paths.save_declined(frozenset())
-        text = "\n".join([*(change.text() for change in mcp), uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)])
+        text = "\n".join([*(change.text() for change in mcp), uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths, tools=bool(mcp))])
         if mcp:
             payload["mcp"] = [change.json() for change in mcp]
     else:

@@ -66,9 +66,9 @@ def main() -> int:
     cli_lifecycle._spawn = lambda *_args: os._exit(98)
     cli_owner.subprocess = SimpleNamespace(run=lambda *_args, **_kwargs: None, DEVNULL=None, SubprocessError=OSError)
     if build := os.environ.get("TEST_BUILD"):
-        from agent_board import install_look
+        from agent_board import client, install_look
 
-        install_look.build_id = lambda: build
+        client.build_id = install_look.build_id = lambda: build
     if touch := os.environ.get("TEST_TOUCH"):
         Path(touch).open("a").close()
     if interrupt := os.environ.get("TEST_INTERRUPT"):

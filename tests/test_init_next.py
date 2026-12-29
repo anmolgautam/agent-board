@@ -166,6 +166,20 @@ def test_a_board_from_before_the_upgrade(computer, monkeypatch):
     assert "\nThe running board is older than this program, so it cannot tell whether the project is attached. " \
         "Restart it when no agent is in the middle of work.\n" in text
     assert next_step(text) == "board down && board up && board init"
+    assert "board upgrade" not in text and "differ" not in text and text.count("board down") == 1
+
+
+def test_an_older_board_that_still_answers_is_only_named(computer):
+    computer.app("claude", tools="on")
+    computer.commit_gate()
+    with computer.board() as store:
+        computer.paste(f"Next: {ATTACH}")
+        lead(store, "claude-lead", "shop")
+        text = computer.run(TEST_BUILD="0" * 16)[1]
+        opened = computer.run(command="open", TEST_BUILD="0" * 16)[1]
+    assert text.endswith("\nThe running board is another version than this program.\n\nNext: board open\n")
+    assert "board upgrade" not in text and "board down" not in text and "differ" not in text
+    assert "Run board upgrade. Restart in the owner terminal with `board down && board up`." in opened
 
 
 def test_a_board_that_hangs_costs_a_few_seconds_once(computer):

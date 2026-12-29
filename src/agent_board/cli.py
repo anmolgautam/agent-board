@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from dataclasses import asdict
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from errno import EADDRINUSE
 from io import TextIOWrapper
 import json
@@ -974,7 +974,8 @@ def main() -> int:
             if args.host is not None:
                 return _serve_mcp(Paths(), host=args.host)
             return _serve_mcp(Paths())
-        with check_server_build():
+        # Init names the build in words of its own, so that its last line is the only step.
+        with nullcontext() if args.command == "init" else check_server_build():
             return cast(int, getattr(args, "execute_local", _execute)(args, Paths(), output))
     except KeyboardInterrupt:
         return 130

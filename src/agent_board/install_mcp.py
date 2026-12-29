@@ -105,6 +105,8 @@ class McpChange:
     # What a foreign entry does instead, and the places that hide the user's entry. Both are ready to show.
     foreign: str = ""
     hidden: tuple[str, ...] = ()
+    # What happened to the file, where the action and the path alone would say something else.
+    told: str = ""
 
     @property
     def shown(self) -> str:
@@ -114,7 +116,7 @@ class McpChange:
     def text(self) -> str:
         """Render the action, the note and the preview or approval step."""
         suffix = f". {self.note}" if self.note else ""
-        lines = [f"MCP {self.app}: {self.action.capitalize()} {self.shown}{suffix}"]
+        lines = [f"MCP {self.app}: {self.told or f'{self.action.capitalize()} {self.shown}{suffix}'}"]
         if self.action in ("would add", "skipped") and self.preview:
             lines.append(self.preview)
         if self.action in ("added", "would add") and self.hint:
@@ -856,13 +858,15 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
     """
     app, path = str(item.get("app")), Path(str(item.get("path")))
 
-    def change(action: _Action, note: str = "", code: str = "") -> McpChange:
-        return McpChange(app, path, action, note, home=home, code=code)
+    shown = _tilde(path, home)
 
-    def forget(note: str) -> McpChange:
+    def change(action: _Action, note: str = "", code: str = "", told: str = "") -> McpChange:
+        return McpChange(app, path, action, note, home=home, code=code, told=told)
+
+    def forget(note: str, told: str = "") -> McpChange:
         if not dry_run:
             _settle(ledger, app, path, None)
-        return change("kept", note)
+        return change("kept", note, told=told)
 
     if app not in APPS:
         return change("kept", "Unknown app in the ownership record.")
@@ -874,13 +878,16 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
         if snap.resolved != item.get("target"):
             return change("kept", "The config now resolves to a different file than the board edited, so it was left alone.", _MOVED)
         if snap.raw is None:
-            return forget("The config file is gone; nothing to remove.")
+            return forget("The config file is gone; nothing to remove.", f"{shown} is gone already. Nothing to remove.")
         new, reason = _drop(app, snap.text, item)
         if new is None:
             return forget(reason)
         payload = _restored(app, new, item)
         if dry_run:
-            return change("would remove", "The file will be deleted, because the board created it." if payload is None else "")
+            if payload is None:
+                return change("would remove", "The file will be deleted, because the board created it.",
+                              told=f"Would delete {shown}. The board created it, and nothing else is in it.")
+            return change("would remove", told=f"Would take the board tools out of {shown}. The rest of the file would stay as it is.")
         removing = {**item, "state": "removing", "old_sha": _digest(snap.raw), "new_sha": _digest(payload)}
         try:
             ledger.commit(app, path, removing)
@@ -894,15 +901,18 @@ def _remove_one(item: dict[str, object], home: Path | None, dry_run: bool, ledge
         except (_Unsafe, OSError) as error:
             _settle(ledger, app, path, item)
             raise error
+        told = (f"Deleted {shown}. The board created it, and nothing else was in it." if payload is None
+                else f"Took the board tools out of {shown}. The rest of the file is unchanged.")
         try:
             ledger.commit(app, path, None)
         except (_Unsafe, OSError):
-            return change("removed", "The entry is gone, but the ownership record could not be updated; the next run will settle it.")
+            note = "The entry is gone, but the ownership record could not be updated; the next run will settle it."
+            return change("removed", note, told=f"{told} {note}")
     except _Unsafe as error:
         return change("kept", str(error), error.code)
     except OSError as error:
         return change("kept", f"Could not access the file ({error.strerror or 'I/O error'}); ownership was kept for a retry.")
-    return change("removed")
+    return change("removed", told=told)
 
 
 def remove(*, record: Path, home: Path | None = None, dry_run: bool = False) -> tuple[McpChange, ...]:

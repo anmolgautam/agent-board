@@ -235,6 +235,8 @@ class _Setup:
 
     def _next(self, places: Places | None) -> str:
         why, step = install_next.next_step(self.args, self.board, self.root, self.apps, places)
+        if not why and self.board.is_old:
+            why = "The running board is another version than this program."
         if why:
             self.out.part(why)
         return step
