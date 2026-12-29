@@ -15,7 +15,7 @@ from .store_threads import AllBoards, BoardScope
 from .store_wake_binding import binding_status
 from .store_wake_hold import QUEUED, UNKNOWN
 from .store_wake_limit import LimitHold
-from .wake_methods import DEFAULT_METHOD, KINDS as WAKE_KINDS, METHODS, bound_kind, is_wake_method
+from .wake_methods import DEFAULT_METHOD, KINDS as WAKE_KINDS, METHODS, bound_kind, capabilities, is_wake_method, matching
 
 # Reasons of the chat's own lane that are no hold: the work goes on by itself and needs nobody. A chat that a person has
 # stopped is not one of them. It stays quiet until somebody writes in it.
@@ -59,10 +59,10 @@ class WakeRuntime(NamedTuple):
 DETACHED = WakeRuntime()
 
 # One agent's wake facts, for a statement that names the agent `a` and joins WAKE_JOINS.
-WAKE_COLUMNS = """
+WAKE_COLUMNS = f"""
     a.kind, s.handle, w.method AS wake_method, w.state AS wake_state, w.generation AS wake_generation,
     w.expires_at AS wake_expires_at, w.channel AS wake_project, w.session_handle IS NOT s.handle AS wake_replaced,
-    CASE WHEN a.kind='claude' AND w.method='claude_channel'
+    CASE WHEN a.kind='claude' AND w.method{matching(lambda method: method.needs_connector)}
               AND w.state IN ('pending','approved','verified') AND w.session_handle=s.handle
          THEN w.thread_uuid END AS wake_binding
 """
@@ -101,7 +101,8 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Coll
         return None
     if state in ("off", "stale", "failed"):
         # A replaced session also makes a binding stale, but then the live one has another handle.
-        gone = state == "stale" and method == "opencode_session" and row["handle"] is not None and not row["wake_replaced"]
+        asked = is_wake_method(method) and capabilities(method).own_lane  # Only such a host says whether a chat exists.
+        gone = asked and state == "stale" and row["handle"] is not None and not row["wake_replaced"]
         return WakeView(cast(WakeState, state), chat_gone=gone)
     if kind not in WAKE_KINDS:
         return WakeView("unavailable", "unsupported_tool")
