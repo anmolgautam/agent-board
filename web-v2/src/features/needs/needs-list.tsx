@@ -43,7 +43,7 @@ export function NeedsList({ needs, taskHref, tasksHref, agentsHref }: NeedsListP
   const readAt = useStoppedAt();
   const { decisions, merges, wake_requests: requests, unreachable, wakes } = needs;
   const now = new Date();
-  if (needs.count === 0 && !needs.capped) return <p className="dashboard-muted">{nothingWaiting(readAt)}</p>;
+  if (needs.count === 0 && !needs.capped) return <p className="dashboard-muted">{readAt === null ? "Nothing waits for you" : nothingWaiting(readAt)}</p>;
   // An agent whose wake works is not "not reachable": it has only given no answer.
   const silent = unreachable.items.filter(({ state }) => state === "no_answer");
   const lost = unreachable.items.filter(({ state }) => state !== "no_answer");

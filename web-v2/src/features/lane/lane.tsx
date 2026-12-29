@@ -25,6 +25,8 @@ type RowContext = {
   glyph?: GlyphSlot;
   /** The one list of what waits for the owner: its things that are no tasks come from here. */
   needs?: NeedsYou | null;
+  /** The page beside it lists what needs the owner: here the group is one line, with its number and the way there. */
+  needsInPage?: boolean;
 };
 
 type LaneProps = RowContext & {
@@ -142,10 +144,11 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
   // Needs you at zero says "Nothing waiting" instead of a count and a link to an empty list (the all-clear
   // mock); every other group keeps both. A folded group with nothing in it has nothing to unfold.
   const clear = section.key === "needs_you" && section.count === 0 && !ctx.needs?.capped;
-  const count = clear ? null : <span className="ln-n">{countLabel(section.count, section.key === "needs_you" && ctx.needs?.capped)}</span>;
+  const line = section.key === "needs_you" && ctx.needsInPage === true;
+  const count = clear && !line ? null : <span className="ln-n">{countLabel(section.count, section.key === "needs_you" && ctx.needs?.capped)}</span>;
   const rows = section.key === "needs_you" && ctx.needs ? needsRows(section.rows, notices(ctx.needs, ctx.now)) : { problems: [], tasks: section.rows, asks: [] };
   const toggles = section.folded && section.count > 0;
-  const shown = open && (!section.folded || toggles);
+  const shown = !line && open && (!section.folded || toggles);
   return (
     <section className="ln-sec" data-key={section.key} aria-label={section.label}>
       <h2 className="ln-h">
@@ -301,7 +304,7 @@ export function Lane(props: LaneProps): ReactElement {
       ) : folded ? (
         <FoldedGroups groups={groups} needs={props.needs} activeFilter={activeFilter} view={view} />
       ) : (
-        <LaneGroups groups={groups} needs={props.needs} selectedTaskId={props.selectedTaskId} now={props.now} glyph={props.glyph} />
+        <LaneGroups groups={groups} needs={props.needs} needsInPage={view === "dashboard"} selectedTaskId={props.selectedTaskId} now={props.now} glyph={props.glyph} />
       )}
       <footer className="ln-foot">
         <Working names={working} more={workingMore} retry={workingRetry} />

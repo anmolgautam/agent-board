@@ -35,8 +35,7 @@ function open(url: string): void {
 }
 
 it("a click on a row opens the Dashboard with its item marked, on the screen and with the focus", async () => {
-  open("/activity?board=board");
-  await userEvent.click(await lane().findByRole("link", { name: /Needs you/ }));
+  open("/?board=board");
   await userEvent.click(await lane().findByRole("link", { name: /Wake request from claude-juno/ }));
   expect(here()).toBe("/dashboard?board=board#needs-request-claude-juno");
   const item = document.getElementById("needs-request-claude-juno")!;
@@ -50,17 +49,14 @@ it("a click on a row opens the Dashboard with its item marked, on the screen and
   expect(document.activeElement).toBe(within(item).getByRole("button", { name: /Copy/ }));
 });
 
-it("a second click on the same row leads there again", async () => {
-  open("/dashboard?board=board");
-  const row = await lane().findByRole("link", { name: /Wake request from codex-fern/ });
-  await userEvent.click(row);
-  const item = document.getElementById("needs-request-codex-fern")!;
-  await waitFor(() => expect(document.activeElement).toBe(item));
-  row.focus();
-  scrolled.mockClear();
-  await userEvent.click(row);
-  expect(document.activeElement).toBe(item);
-  expect(scrolled.mock.contexts).toEqual([item]);
+it("a second way to the same item, after Back, leads there again", async () => {
+  open("/?board=board");
+  for (const _ of [1, 2]) {
+    await userEvent.click(await lane().findByRole("link", { name: /Wake request from codex-fern/ }));
+    await waitFor(() => expect(document.activeElement?.id).toBe("needs-request-codex-fern"));
+    expect(lane().queryByRole("link", { name: /Wake request/ })).toBeNull();
+    window.history.back();
+  }
 });
 
 it("opening an address with an item marks it once the list has come", async () => {
