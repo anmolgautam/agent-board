@@ -24,7 +24,7 @@ with ``--reader`` when the asker is neither. It never writes into a chat and pri
 import argparse
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import fcntl
 import json
 import os
@@ -353,12 +353,19 @@ def _read(setup: Setup, operation: str, chat: str, *more: str) -> object:
         return setup.host._answer(program, operation, "--param", f"sessionID={chat}", *more, deadline=deadline).get("data")
 
 
+def _runs(setup: Setup, chat: str) -> bool | None:
+    """Whether a turn runs in the chat now. The chat itself does not show it on every service."""
+    with setup.host._alone(10) as deadline:
+        program, _ = setup.host._service(deadline)
+        return setup.host._runs(program, chat, deadline)
+
+
 def _chat(setup: Setup, chat: str) -> dict[str, object]:
-    """Return what changes with a new turn or message: outcome, times, token counts and the queue."""
+    """Return what changes with a new turn or message: outcome, times, token counts, the queue and a running turn."""
     shown = _read(setup, "session.get", chat)
     waiting = _read(setup, "session.inbox.list", chat)
     assert isinstance(shown, dict) and isinstance(waiting, list)
-    return {**{name: shown.get(name) for name in ("outcome", "time", "tokens", "cost")}, "waiting": len(waiting)}
+    return {**{name: shown.get(name) for name in ("outcome", "time", "tokens", "cost")}, "waiting": len(waiting), "runs": _runs(setup, chat)}
 
 
 def _pause(setup: Setup, seconds: float) -> None:
@@ -379,14 +386,18 @@ def _until(setup: Setup, ready: Callable[[], bool], seconds: float) -> bool:
 
 
 def _look(setup: Setup, chat: str) -> tuple[ChatLook | None, int, str]:
-    """Return a look at one chat, the length of its queue, and words. A fixed reason takes the place of an error."""
+    """Return a look at one chat, the length of its queue, and words. A fixed reason takes the place of an error.
+
+    Here ``runs_again`` is asked for every chat, stopped or not.
+    """
     try:
-        look = setup.host.look(chat)
+        look = replace(setup.host.look(chat), runs_again=_runs(setup, chat))
         waiting = _read(setup, "session.inbox.list", chat)
     except HostUnavailable as error:
         return None, 0, error.reason
+    words = "unclear" if look.runs_again is None else "busy" if look.runs_again else "idle"
     held = blocked(look, moved=False) or ("a sub-agent's chat" if look.is_sub_agent else None)
-    return look, len(waiting) if isinstance(waiting, list) else 1, held or ("busy" if look.is_busy else "idle")
+    return look, len(waiting) if isinstance(waiting, list) else 1, held or words
 
 
 def _names(setup: Setup, report: Report) -> bool:
@@ -415,7 +426,7 @@ def _before_wake(setup: Setup, report: Report) -> Binding | None:
     wanted = "busy" if report.scenario == "busy" else "idle"
     report.check(look is not None and words == wanted and waiting == 0, f"before the question the chat is {words}, with {waiting} notices in its queue")
     look, waiting, words = _look(setup, setup.silent)
-    report.check(look is not None and not look.is_busy and waiting == 0, f"the silent chat is {words}, with {waiting} notices in its queue")
+    report.check(look is not None and look.runs_again is False and waiting == 0, f"the silent chat is {words}, with {waiting} notices in its queue")
     _records_agree(setup, report)
     older = setup.records.older(setup.task)
     report.check(older is None, f"nothing older waits for the target{'' if older is None else f': {older}'}")
@@ -435,7 +446,7 @@ def _before_quiet(setup: Setup, report: Report) -> str | None:
     look, _, words = _look(setup, setup.chat)
     is_stopped = words == "opencode_stopped" and _processes(setup) == 0
     # A new turn of the person ends the hold, so an interrupted chat counts only while it rests.
-    is_held = look is not None and look.was_interrupted and not look.is_busy and not look.is_archived
+    is_held = look is not None and look.was_interrupted and look.runs_again is False and not look.is_archived
     _records_agree(setup, report)
     binding = setup.records.binding(setup.chat, setup.now())
     report.check(binding.is_off or (binding.is_bound and (is_stopped or is_held)),

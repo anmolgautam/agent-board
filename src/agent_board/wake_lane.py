@@ -254,11 +254,18 @@ class ChatLane:
 
         self._deliver(key, ready)
         if found and (reason := found[0].reason) is not None:
-            self._remember(key, reason, soon=look.is_busy and reason == holds.INTERRUPTED)
+            self._remember(key, reason, soon=reason == holds.INTERRUPTED and self._may_run(earlier_hold, look))
             if reason in holds.TOLD:
                 self._tell_late(key)
         elif found:
             self._forget(key)
+
+    @staticmethod
+    def _may_run(earlier: Hold | None, look: ChatLook) -> bool:
+        """Whether a stopped chat may be in a turn that ends soon. Without an answer that is assumed once, not each time."""
+        if look.runs_again is None:
+            return earlier is None or earlier.reason != holds.INTERRUPTED
+        return look.runs_again
 
     def _refused(self, before: holds.Before, reason: str, *, again: bool) -> None:
         key = before.target.key

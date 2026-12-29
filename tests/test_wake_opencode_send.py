@@ -110,23 +110,64 @@ def test_a_chat_without_a_title_can_be_read(host: OpenCode, program: Path, tmp_p
     assert host.look(CHAT).title == ""
 
 
-def test_stop_revert_and_a_running_turn_are_seen(host: OpenCode, program: Path) -> None:
-    def seen() -> tuple[bool, bool, bool]:
-        look = host.look(CHAT)
-        return look.was_interrupted, look.has_open_revert, look.is_busy
+@pytest.mark.parametrize("shows_busy", [False, True], ids=["as 2.1.4 answers", "with time.busy"])
+def test_stop_revert_and_a_turn_after_the_stop_are_seen(host: OpenCode, program: Path, shows_busy: bool) -> None:
+    standin.update(program, shows_busy=shows_busy)
 
-    assert seen() == (False, False, False)
+    def seen() -> tuple[bool, bool, bool | None]:
+        look = host.look(CHAT)
+        return look.was_interrupted, look.has_open_revert, look.runs_again
+
+    # Without a Stop nobody needs to know, so it is not asked.
+    assert seen() == (False, False, None)
     standin.start_turn(program, CHAT)
-    assert seen() == (False, False, True)
+    assert seen() == (False, False, None)
     standin.press_stop(program, CHAT)
     assert seen() == (True, False, False)
     # The old outcome stays while the person's next turn runs.
     standin.start_turn(program, CHAT)
     assert seen() == (True, False, True)
     standin.end_turn(program, CHAT)
-    assert seen() == (False, False, False)
+    assert seen() == (False, False, None)
     standin.revert(program, CHAT, commit=False)
-    assert seen() == (False, True, False)
+    assert seen() == (False, True, None)
+
+
+@pytest.mark.parametrize("answer", ["{", "[]", '{"data":[]}', '{"data":{"' + "x" * 70_000 + '":1}}', None],
+                         ids=["broken", "a list", "no table", "too long", "refused"])
+def test_an_unclear_list_of_running_chats_says_nothing(host: OpenCode, program: Path, answer: str | None) -> None:
+    standin.start_turn(program, CHAT)
+    standin.press_stop(program, CHAT)
+    standin.update(program, active=answer, active_exit=int(answer is None))
+    look = host.look(CHAT)
+    assert (look.was_interrupted, look.runs_again) == (True, None)
+
+
+def test_a_slow_list_of_running_chats_does_not_spoil_the_look(host: OpenCode, program: Path) -> None:
+    _direct(program)
+    standin.start_turn(program, CHAT)
+    standin.press_stop(program, CHAT)
+    standin.update(program, slow_active=30)
+    look = host.look(CHAT, NOTICE, seconds=30)
+    assert (look.was_interrupted, look.notice, look.runs_again) == (True, "delivered", None)
+
+
+def test_another_running_chat_is_not_this_one(host: OpenCode, program: Path, tmp_path: Path) -> None:
+    other = "ses_" + "0b" * 13
+    standin.write(program, chats={CHAT: standin.chat(tmp_path, outcome="interrupted"), other: standin.chat(tmp_path)})
+    standin.start_turn(program, other)
+    assert host.look(CHAT).runs_again is False
+
+
+def test_only_a_stopped_chat_costs_one_more_command(host: OpenCode, program: Path) -> None:
+    host.look(CHAT)
+    before = len(standin.calls(program))
+    host.look(CHAT)
+    normal = len(standin.calls(program)) - before
+    standin.press_stop(program, CHAT)
+    host.look(CHAT)
+    assert (normal, len(standin.calls(program)) - before - normal) == (3, 4)
+    assert standin.calls(program)[-1]["arguments"] == ["api", "session.active"]
 
 
 def test_an_earlier_notice_is_queued_delivered_or_missing(host: OpenCode, program: Path) -> None:

@@ -225,6 +225,33 @@ def test_nothing_enters_an_interrupted_chat_until_somebody_writes_in_it(board):
     assert (board.sends(), board.charges()) == (2, 2)
 
 
+@pytest.mark.parametrize("shows_busy", [False, True], ids=["as 2.1.4 answers", "with time.busy"])
+def test_the_wake_goes_out_soon_after_the_turn_that_follows_a_stop(board, shows_busy):
+    standin.update(board.program, shows_busy=shows_busy)
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    board.ask()
+    board.run(300)
+    assert board.sends() == 0
+    standin.end_turn(board.program, CHAT)
+    board.run(60)
+    assert board.sends() == 1
+
+
+def test_a_chat_that_cannot_tell_whether_it_runs_is_looked_at_soon_but_only_once(board):
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    standin.update(board.program, active="{")
+    board.ask()
+    board.step(3)
+    looked = board.commands()
+    board.run(60)
+    again = board.commands()
+    assert again > looked and _said(board)[::2] == ("held", "interrupted")
+    board.run(60)
+    assert board.commands() == again
+
+
 def test_a_notice_waiting_in_an_interrupted_chat_stays_there(board):
     standin.start_turn(board.program, CHAT)
     board.ask()
@@ -487,7 +514,8 @@ def test_a_hold_that_ends_soon_is_not_told(board):
 
 def test_a_hold_that_is_looked_at_all_the_time_is_told_once(board):
     # The person's next turn runs for a long time, so every pass looks again and finds the old outcome.
-    _change_chat(board, outcome="interrupted", time={"created": 1, "idle": 90, "busy": 100})
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
     question = board.ask()
     board.step(3)
     board.run(570, every=30)
@@ -554,7 +582,8 @@ def test_a_hold_counts_on_while_opencode_is_closed(board):
 def test_a_notice_without_a_recipient_is_tried_again(board, monkeypatch):
     asked = []
     monkeypatch.setattr(holds, "coordinator_for", lambda *_: asked.append(board.clock.now()))
-    _change_chat(board, outcome="interrupted", time={"created": 1, "idle": 90, "busy": 100})
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
     board.ask()
     board.run(3000, every=30)
     # Every ten minutes, although the chat is looked at every thirty seconds.
