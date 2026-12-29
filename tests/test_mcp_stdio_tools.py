@@ -49,9 +49,9 @@ def test_join_advertises_supported_modes_and_kinds():
 def test_join_describes_the_inputs_for_each_mode():
     descriptor = next(d for d in mcp_tools.tool_descriptors() if d["name"] == "board_join")
     description = descriptor["description"]
-    assert "new requires role and channel" in description
-    assert "helper requires as, role and channel" in description
-    assert "resume requires name and handle" in description
+    assert 'mode "new" takes kind, role and channel; team and op_key are optional.' in description
+    assert 'mode "helper" takes kind, as, role and channel; op_key is optional.' in description
+    assert 'mode "resume" takes kind, name and handle; op_key is optional.' in description
     assert "lookup key" in description
     assert "private notes" in description
 
