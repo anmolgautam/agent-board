@@ -12,7 +12,7 @@ import pytest
 from agent_board import mcp_chats, mcp_stdio, window_files
 from agent_board.client import Client
 from agent_board.errors import WorktreeMismatch
-from agent_board.mcp_context import Binding, ToolContext
+from agent_board.mcp_context import Binding, StdioClient, ToolContext
 from agent_board.mcp_tools import _TOOLS, call_tool
 from agent_board.paths import Paths
 from agent_board.store import Store
@@ -488,12 +488,29 @@ def test_a_resume_takes_only_a_well_formed_chat_of_the_same_tool(desk, change): 
     assert desk.board.call("GET", "/whoami", as_agent=NAME).status == 200
 
 
-def test_a_new_join_names_no_chat(desk):  # noqa: F811
-    repo = Repository.inspect(desk.board.repo)
-    body = {"kind": "opencode", "channels": [CHANNEL], "repo": repo.root, "git_dir": repo.git_dir}
-    reply = desk.board.call("POST", "/join", unix=True, body={**body, "opencode_chat": CHAT})
-    assert (reply.status, reply.data["error"]) == (400, "invalid_input")
-    assert desk.board.call("POST", "/join", unix=True, body=body).status == 200
+def test_an_agent_belongs_to_the_chat_that_joined_it(tools, desk):  # noqa: F811
+    first, second = tools.join(CHAT)["as"], tools.join(OTHER_CHAT)["as"]
+    assert _sql(desk.board, "SELECT name,opencode_chat FROM agents WHERE name IN (?,?) ORDER BY rowid", first, second) == [
+        (first, CHAT), (second, OTHER_CHAT)]
+
+
+def test_a_helper_cannot_join_with_its_parents_chat(tools, desk):  # noqa: F811
+    """OpenCode names only the calling chat. A sub-agent joins from its own shell."""
+    name = tools.join(CHAT)["as"]
+    before = _sql(desk.board, "SELECT name FROM agents")
+    reply = tools.call(CHAT, "join", mode="helper", kind="opencode", role="helper", channel=CHANNEL, **{"as": name})
+    assert "helper's own chat" in _refused(reply, "parent_chat") and _sql(desk.board, "SELECT name FROM agents") == before
+
+
+def test_a_plain_tool_process_cannot_join_an_opencode_agent(desk, monkeypatch):  # noqa: F811
+    monkeypatch.chdir(desk.board.repo)
+    repo, client = Repository.inspect(desk.board.repo), StdioClient(Paths())
+    context = ToolContext(client, repo.root, repo.root, repo.git_dir, None, connection_id=client.connection_id)
+    try:
+        reply = json.loads(call_tool(context, "board_join", ARGUMENTS["board_join"])["content"][0]["text"])
+        assert "board mcp --host opencode" in _refused(reply, "no_chat")
+    finally:
+        client.close()
 
 
 def test_an_agent_of_another_tool_names_no_opencode_chat(desk):  # noqa: F811

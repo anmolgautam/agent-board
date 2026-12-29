@@ -94,7 +94,7 @@ class ChatBoard:
         return dispatch.BindingKey(AGENT, self.row("wake_targets")["generation"])
 
     def add_agent(self, name: str, chat: str) -> None:
-        self.agents[name] = self.store.join(name, "opencode", channels=[CHANNEL])
+        self.agents[name] = self.store.join(name, "opencode", channels=[CHANNEL], opencode_chat=chat)
         self.chats[name] = chat
         with standin._locked(self.program.parent) as state:
             state["chats"][chat] = standin.chat(self.project)

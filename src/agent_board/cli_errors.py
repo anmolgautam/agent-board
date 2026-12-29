@@ -130,7 +130,7 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     if args is not None and (line := _lost_selector_line(error, args)) is not None:
         return line
     reason = error_reason(error.code, error.details.get("reason"))
-    if reason == "invalid_cursor" or (reason is not None and reason.startswith("opencode_")):
+    if reason in ("invalid_cursor", "no_chat", "parent_chat") or (reason is not None and reason.startswith("opencode_")):
         return why_line(error.code, reason)
     if reason == "not_bound_here":
         return "Join this connection or select one of its bound agent names."

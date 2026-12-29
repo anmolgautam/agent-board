@@ -33,7 +33,7 @@ _ERROR_REASONS: dict[str, tuple[str, ...]] = {
                       "workspace_required", "op_key_expired", "cursor_invalid", "setting_too_loose"),
     "busy": ("limit_reached", "deadline_exceeded"),
     "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned",
-                          "as_mismatch"),
+                          "as_mismatch", "no_chat", "parent_chat"),
     "invalid_transition": ("approval_void", *_OPENCODE_WHY),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
@@ -113,6 +113,14 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "as_mismatch": (
             "The selected agent is not the agent this credential belongs to.",
             "Select the agent that owns the credential, or select none.",
+        ),
+        "no_chat": (
+            "An OpenCode agent belongs to one chat, and this call names none.",
+            "Run it from inside the OpenCode chat. Start the board's tools for OpenCode with board mcp --host opencode.",
+        ),
+        "parent_chat": (
+            "A helper needs an OpenCode chat of its own. This one is its parent's, or the board does not know the parent's.",
+            "Run the join in the helper's own chat, with the parent's selector.",
         ),
     },
     "membership_unchecked": {

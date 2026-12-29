@@ -1,0 +1,38 @@
+"""The one OpenCode chat that an agent belongs to.
+
+A new agent stores the chat it joins from. A resume or a wake request never fills or changes it.
+Callers own the transaction.
+"""
+
+import sqlite3
+
+from .errors import IdentityConflict, InvalidInput
+from .wake_methods import OPENCODE_CHAT
+
+_KIND = "opencode"
+
+
+def check_form(kind: str, chat: str | None) -> None:
+    """Refuse a malformed chat id, and any chat id for an agent of another tool."""
+    if chat is not None and (kind != _KIND or not isinstance(chat, str) or not OPENCODE_CHAT.fullmatch(chat)):
+        raise InvalidInput()
+
+
+def stored_chat(db: sqlite3.Connection, agent: str) -> str | None:
+    """Return the chat this agent belongs to, or None for another tool and for an agent from before the column."""
+    row = db.execute("SELECT opencode_chat FROM agents WHERE name=?", (agent,)).fetchone()
+    return None if row is None or row[0] is None else str(row[0])
+
+
+def check_new_agent(db: sqlite3.Connection, kind: str, chat: str | None, parent: str | None) -> None:
+    """Refuse a new OpenCode agent whose own chat is not known. A parent's chat is never its helper's."""
+    check_form(kind, chat)
+    if kind != _KIND:
+        return
+    if chat is None:
+        raise IdentityConflict(reason="no_chat")
+    if parent is None:
+        return
+    row = db.execute("SELECT kind,opencode_chat FROM agents WHERE name=?", (parent,)).fetchone()
+    if row["kind"] == _KIND and row["opencode_chat"] in (None, chat):
+        raise IdentityConflict(reason="parent_chat")

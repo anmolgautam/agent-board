@@ -216,7 +216,7 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
             session = store.resume_join(proof, kind, cwd=fields.text("cwd"), codex_thread=codex_thread,
                                         opencode_chat=opencode_chat, recover=recover, observed=observed)
     else:
-        if (proof is not None) != helper or "cwd" in values or opencode_chat is not None or (helper and "codex_thread" in values):
+        if (proof is not None) != helper or "cwd" in values or (helper and "codex_thread" in values):
             raise InvalidInput()
         repo = _repository(fields)
         policy = JoinName("helper" if helper else "builder", fields.optional("role"), fields.optional("focus"))
@@ -224,7 +224,7 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
         with arm_op_key(op_key):
             session = store.join_named(policy, name, kind, tool=tool, parent=proof, repository=repo,
                                        channels=fields.array("channels") if "channels" in values else None,
-                                       team=fields.optional("team"), codex_thread=codex_thread)
+                                       team=fields.optional("team"), codex_thread=codex_thread, opencode_chat=opencode_chat)
     return asdict(session)
 
 

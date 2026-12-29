@@ -9,6 +9,8 @@ from agent_board.store_wake_controls import binding_generation
 from conftest import BUILDER, REVIEWER
 from helpers_server import CHANNEL
 
+_OWN_CHAT = "ses_firstchat00000Aab12"
+
 
 def test_wake_page_skips_mentions_without_starving_questions(board):
     store = board.store
@@ -65,7 +67,7 @@ def test_outermost_parent_requires_unbroken_membership(board):
     store = board.store
     parent = store.join("round-parent", "codex", channels=[CHANNEL])
     middle = store.join("round-middle", "codex", parent=parent)
-    leaf = store.join("round-leaf", "opencode", parent=middle)
+    leaf = store.join("round-leaf", "opencode", parent=middle, opencode_chat="ses_otherchat00000Bcd34")
     assert store_pickup_read.top_parent(store._db, CHANNEL, leaf.name) == parent.name
     assert store_pickup_read.top_parent(store._db, CHANNEL, parent.name) is None
     with store._write():
@@ -88,7 +90,7 @@ def test_bound_parent_sees_nested_helper_request_and_return(board):
     store = board.store
     task = board.create()
     parent = store.join("parent-session", "codex", channels=[CHANNEL])
-    middle = store.join("middle-session", "opencode", parent=parent)
+    middle = store.join("middle-session", "opencode", parent=parent, opencode_chat=_OWN_CHAT)
     helper = store.join("leaf-session", "codex", parent=middle)
     _binding(board, parent)
     ask = store.ask(BUILDER, task, helper.name, "Please check?")
@@ -146,7 +148,7 @@ def test_reassigned_reviewer_wakes_after_its_mark_and_picks_up_original_request(
     task, claim = board.start()
     sha = "c" * 40
     original = store.review_request(BUILDER, task, claim.id, sha)
-    replacement = store.join("new-reviewer", "opencode", channels=[CHANNEL], team="claude")
+    replacement = store.join("new-reviewer", "opencode", channels=[CHANNEL], team="claude", opencode_chat=_OWN_CHAT)
     ask = store.ask(BUILDER, task, replacement.name, "Earlier question?")
     answered = store.answer(replacement.name, ask.data["question_id"], "Already handled.")
     assert _number(original) < _number(answered)
@@ -172,7 +174,7 @@ def test_helper_review_retarget_uses_handoff_and_ignores_pool_change_without_new
     sha = "c" * 40
     original = store.review_request(BUILDER, task, claim.id, sha)
     parent = store.join("review-parent", "codex", channels=[CHANNEL], team="claude")
-    helper = store.join("review-helper", "opencode", parent=parent)
+    helper = store.join("review-helper", "opencode", parent=parent, opencode_chat=_OWN_CHAT)
     _binding(board, parent)
     moved = store_review.set_pool(store, COORDINATOR, task, [helper.name])
     unchanged_primary = store_review.set_pool(store, COORDINATOR, task, [helper.name, REVIEWER])
@@ -274,7 +276,7 @@ def test_reassigned_helper_duty_is_not_carried_by_the_parent(board):
 
     store = board.store
     parent, helper = _parent_helper(board)
-    reviewer = store.join("route-reviewer", "opencode", channels=[CHANNEL], team="claude")
+    reviewer = store.join("route-reviewer", "opencode", channels=[CHANNEL], team="claude", opencode_chat=_OWN_CHAT)
     task = store.create_task(COORDINATOR, CHANNEL, "Router", builder=helper.name, reviewer=reviewer.name)
     assert _number(task) in _duties(board, parent.name)
     store.task_assign(COORDINATOR, task.task_id, builder=BUILDER, cause=task.id)

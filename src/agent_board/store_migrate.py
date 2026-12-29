@@ -26,6 +26,7 @@ from .store_schema import (
     V16_TABLES,
     V17_COLUMNS,
     V18_COLUMNS,
+    V19_COLUMNS,
     QUESTION_TABLE,
     SCHEMA,
     SCHEMA_VERSION,
@@ -581,7 +582,7 @@ def _restore_wake_targets(db: sqlite3.Connection) -> None:
 
 
 def _v18_to_v19(db: sqlite3.Connection, now: float) -> None:
-    """Rebuild the wake target table with one more method, and keep every row and rowid."""
+    """Rebuild the wake target table with one more method, keep every row and rowid, and add the empty chat column."""
     # An extra column, trigger or unique index would be lost with the old table, so a surprise is refused first.
     if store_layout.differences(db, SCHEMA_V18):
         raise MigrationFailed(stage="layout_v18")
@@ -604,6 +605,7 @@ def _v18_to_v19(db: sqlite3.Connection, now: float) -> None:
     for sql in kept:
         db.execute(sql)
     db.execute("DROP TABLE temp.saved_wake_targets")
+    _statements(db, V19_COLUMNS)
     _verify_layout(db, SCHEMA_V19, 19)
 
 

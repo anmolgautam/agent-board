@@ -29,8 +29,8 @@ from .store import MAX_BRIEF_BYTES, MAX_PAGE_SIZE
 from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
-    cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
-    cli_wait, cli_worktrees, post_notice, reachability,
+    cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_opencode, cli_owner, cli_pickup, cli_review, cli_run, cli_show,
+    cli_tasks, cli_wait, cli_worktrees, post_notice, reachability,
 )
 from .store_identity import Session, canonical_name, window
 from .store_signoff import blocking_reviewer
@@ -572,6 +572,8 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
         repo = Repository.inspect(Path.cwd())
         fields.update(repo=repo.root, git_dir=repo.git_dir)
 
+    if fields["kind"] == "opencode":
+        fields["opencode_chat"] = cli_opencode.chat_id(os.environ)
     proof = paths.read_session(selected) if selected is not None else None
     client = Client(paths.socket, proof)
     paths.prepare_sessions()

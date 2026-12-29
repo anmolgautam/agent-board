@@ -682,5 +682,10 @@ V18_COLUMNS = (
     "CHECK (permission_reported_at IS NULL OR (typeof(permission_reported_at) = 'real' AND permission_reported_at >= 0))",
 )
 SCHEMA_V18 = (*SCHEMA_V17, *V18_COLUMNS)
-SCHEMA_V19 = tuple(WAKE_TARGET_V19 if ddl == WAKE_TARGET_V12 else ddl for ddl in SCHEMA_V18)
+# The one chat that an OpenCode agent belongs to. It is empty for every other tool and for an agent from before this column.
+V19_COLUMNS = (
+    "ALTER TABLE agents ADD COLUMN opencode_chat TEXT "
+    "CHECK (opencode_chat IS NULL OR (kind = 'opencode' AND typeof(opencode_chat) = 'text'))",
+)
+SCHEMA_V19 = (*(WAKE_TARGET_V19 if ddl == WAKE_TARGET_V12 else ddl for ddl in SCHEMA_V18), *V19_COLUMNS)
 SCHEMA = SCHEMA_V19

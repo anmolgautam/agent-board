@@ -360,7 +360,7 @@ def _join(ctx: ToolContext, args: _Row, codex_call: CodexToolCall | None) -> tup
         unsafe_resume = kind == "codex" and mode == "resume" and codex_call is not None and codex_call.unsafe_mode
         if kind == "codex" and mode in ("new", "resume") and codex_call is not None and not unsafe_resume:
             fields["codex_thread"] = codex_call.thread
-        if mode == "resume" and ctx.opencode_chat is not None:
+        if ctx.opencode_chat is not None:
             fields["opencode_chat"] = ctx.opencode_chat
         key = ctx.operation_key(args)
         try:

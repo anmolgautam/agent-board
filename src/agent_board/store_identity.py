@@ -18,7 +18,7 @@ from .clock import Clock
 from .errors import (
     AlreadyExists, Busy, IdentityConflict, InvalidInput, NameTaken, NoSession, NotAllowed, NotFound, SessionReplaced,
 )
-from . import store_roles, store_wake, wrong_folder
+from . import store_chat_owner, store_roles, store_wake, wrong_folder
 from .store_repo import Repository
 from .store_wake_binding import owner_chat
 from .wake_methods import OPENCODE_CHAT
@@ -237,20 +237,22 @@ class IdentityStore(ABC):
 
     def join(self, name: str | None, kind: str, *, channels: Sequence[str] | None = None,
              parent: Session | None = None, team: str | None = None, repository: Repository | None = None,
-             tool: str | None = None) -> Session:
+             tool: str | None = None, opencode_chat: str | None = None) -> Session:
         """Join one channel, enroll in its team and issue a window atomically."""
         with self._write():
-            return self._join_locked(name, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool)
+            return self._join_locked(name, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool,
+                                     opencode_chat=opencode_chat)
 
     def join_named(self, naming: JoinName, name: str | None, kind: str, *, channels: Sequence[str] | None = None,
                    parent: Session | None = None, team: str | None = None, repository: Repository | None = None,
-                   tool: str | None = None, codex_thread: str | None = None) -> Session:
+                   tool: str | None = None, codex_thread: str | None = None, opencode_chat: str | None = None) -> Session:
         """Allocate a public agent name and register it in one transaction."""
         kind = canonical_kind(kind)
         with self._write() as now:
             self._match_wake_pin(kind, codex_thread, now)
             chosen = self._allocate_name_locked(naming, name, kind, tool)
-            return self._join_locked(chosen, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool)
+            return self._join_locked(chosen, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool,
+                                     opencode_chat=opencode_chat)
 
     def _allocate_name_locked(self, naming: JoinName, name: str | None, kind: str, tool: str | None) -> str:
         def taken(value: str) -> bool:
@@ -272,7 +274,7 @@ class IdentityStore(ABC):
 
     def _join_locked(self, name: str | None, kind: str, *, channels: Sequence[str] | None = None,
              parent: Session | None = None, team: str | None = None, repository: Repository | None = None,
-             tool: str | None = None) -> Session:
+             tool: str | None = None, opencode_chat: str | None = None) -> Session:
         if name is not None:
             name = canonical_name(name)
             if name in {"lead", "leads", "team", "system"} or name.startswith("owner"):
@@ -297,6 +299,7 @@ class IdentityStore(ABC):
         existing = self._db.execute("SELECT git_dir FROM channels WHERE channel=?", (channel,)).fetchone()
         if repository is not None and existing is not None and existing[0] != repository.git_dir:
             raise wrong_folder.refusal(self._db, channel, repository.root)
+        store_chat_owner.check_new_agent(self._db, kind, opencode_chat, joined_by)
         ensure_channel(self._db, channel)
         if repository is not None and existing is None:
             self._db.execute("UPDATE channels SET git_dir=?,repo=? WHERE channel=?",
@@ -318,6 +321,8 @@ class IdentityStore(ABC):
         identity = (name, kind, json.dumps([channel]), joined_by)
         if kind == "other":
             self._db.execute("INSERT INTO agents(name,kind,channels,joined_by,tool_name) VALUES (?,?,?,?,?)", (*identity, tool))
+        elif kind == "opencode":
+            self._db.execute("INSERT INTO agents(name,kind,channels,joined_by,opencode_chat) VALUES (?,?,?,?,?)", (*identity, opencode_chat))
         else:
             self._db.execute("INSERT INTO agents(name,kind,channels,joined_by) VALUES (?,?,?,?)", identity)
         self._db.execute("INSERT INTO team_members(channel,agent,team) VALUES(?,?,?)", (channel, name, team))

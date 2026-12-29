@@ -68,7 +68,8 @@ def desk(http_board, monkeypatch, tmp_path):
 
 def _join(board, name, kind="opencode", **options):
     with closing(Store(board.database, clock=board.clock)) as store:
-        session = store.join(name, kind, **{"channels": [CHANNEL], "team": "claude", **options})
+        own = {"opencode_chat": CHAT} if kind == "opencode" else {}
+        session = store.join(name, kind, **{"channels": [CHANNEL], "team": "claude", **own, **options})
     board.tokens[name] = f"{session.name}@{session.handle}.{session.secret}"
     return session
 
@@ -192,7 +193,7 @@ def test_a_malformed_request_reaches_no_program(desk, body):
 def test_only_a_live_opencode_agent_with_a_project_may_ask(desk):
     assert _enable(desk, name=BUILDER) == (403, {"error": "not_allowed"})
     parent = _join(desk.board, "other-opener")
-    _join(desk.board, "small-helper", parent=parent, channels=None, team=None)
+    _join(desk.board, "small-helper", parent=parent, channels=None, team=None, opencode_chat=OTHER_CHAT)
     assert _enable(desk, name="small-helper") == (403, {"error": "not_allowed"})
     _sql(desk.board, "UPDATE channels SET git_dir=NULL WHERE channel=?", CHANNEL)
     assert _enable(desk) == _refused("opencode_no_project")
