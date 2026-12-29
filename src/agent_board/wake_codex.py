@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
+import errno
 import math
 import os
 from pathlib import Path
@@ -30,7 +31,10 @@ _MIN_VERSION = (0, 171, 0)
 _VERSION = re.compile(rb"codex-cli (\d{1,5})\.(\d{1,5})\.(\d{1,5})(-[\w.-]{1,40})?(?:\+[\w.-]{1,20})?")
 _AGENT_WINDOW = 5 * 60
 _BOARD_WINDOW = 60 * 60
-VersionStatus = Literal["supported", "unsupported", "unavailable"]
+# The computer had no room for a process just now; that says nothing about the program.
+_NO_ROOM = frozenset({errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE})
+# Only "no_answer" is a check that could not finish. "unavailable" is an answer that names no version.
+VersionStatus = Literal["supported", "unsupported", "unavailable", "not_set_up", "not_allowed", "no_answer"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,18 +205,24 @@ def probe_codex_version(
     configured = _configured_path(path_file)
     executable = _trusted_executable(configured) if configured is not None else None
     if executable is None or configured is None:
-        return "unavailable"
+        return "not_allowed" if os.path.lexists(path_file) else "not_set_up"
+    env = _launch_env(configured, executable)
+    if env is None:
+        return "not_allowed"
     try:
-        env = _launch_env(configured, executable)
-        if env is None:
-            return "unavailable"
         result = runner(
             [str(executable), "--version"], timeout=_VERSION_TIMEOUT, cwd=cwd, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             shell=False, check=False,
         )
-    except (OSError, OverflowError, ValueError, subprocess.SubprocessError):
+    except subprocess.TimeoutExpired:
+        return "no_answer"
+    except OSError as error:
+        return "no_answer" if error.errno in _NO_ROOM else "unavailable"
+    except (OverflowError, ValueError, subprocess.SubprocessError):
         return "unavailable"
+    if result.returncode < 0:
+        return "no_answer"  # Something ended it with a signal before it could answer.
     version = result.stdout
     if result.returncode != 0 or not isinstance(version, bytes) or len(version) > _VERSION_BYTES:
         return "unavailable"
