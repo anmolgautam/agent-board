@@ -44,7 +44,7 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
    board init
    ```
 
-   It asks before it changes the settings of an app, and keeps a copy of the old file. Its last line, `Next:`, is always the one next step. Do that step and run `board init` again until the project is attached: it commits the gate files, then attaches the project to a channel with a working branch of its own.
+   It asks before it changes the settings of an app, and keeps a copy of the old file. Its last line, `Next:`, is always the one next step. Paste it, and go on until it tells you to open a tool: the steps commit the gate files, start the board and attach the project to a channel with a working branch of its own.
 
    The guide covers [previewing setup, missing tools and optional CI](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project) and [how the gate works](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#commit-the-gate-files).
 

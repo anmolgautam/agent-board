@@ -137,6 +137,7 @@ class Paths:
         self.db = self.home / "board.db"
         self.codex_path_file = self.home / "codex-path"
         self.opencode_path_file = self.home / "opencode-path"
+        self._answers = self.home / "init-answers.json"
         self.state = Path(os.environ.get("BOARD_STATE", home / ".local/state/agent-board"))
         self.claims = self.state / "claims"
         self.sessions = self.state / "sessions"
@@ -201,6 +202,8 @@ class Paths:
 
     def owner_token(self) -> str | None:
         """Read the private startup credential for owner terminal access."""
+        if not (self.home / "tokens").exists():
+            return None
         with self._owner_files() as directory:
             value = _read_private(directory / "owner", owner_only=True)
         return value.strip() if value is not None else None
@@ -224,6 +227,8 @@ class Paths:
 
     def pending_owner(self) -> str | None:
         """Read a staged owner credential during rotation recovery."""
+        if not (self.home / "tokens").exists():
+            return None
         with self._owner_files() as directory:
             value = _read_private(directory / "owner-pending", owner_only=True)
         return value.strip() if value is not None else None
@@ -242,6 +247,24 @@ class Paths:
         """Remove a staged credential after verifying the prior one is current."""
         with self._owner_files(write=True) as directory:
             (directory / "owner-pending").unlink(missing_ok=True)
+
+    def declined(self) -> frozenset[str]:
+        """Read what the owner said no to in ``board init``. A missing or damaged record means that nobody asked."""
+        try:
+            names = json.loads(_read_private(self._answers) or "null")["no"]
+        except (LocalFiles, OSError, ValueError, TypeError, KeyError, RecursionError):
+            return frozenset()
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            return frozenset()
+        return frozenset(names)
+
+    def save_declined(self, names: frozenset[str]) -> None:
+        """Keep the owner's answers in a private file, or remove it when there is no ``no`` left."""
+        if names:
+            self.prepare_home()
+            _write_private(self._answers, json.dumps({"no": sorted(names)}) + "\n")
+        else:
+            self._answers.unlink(missing_ok=True)
 
     def prepare_sessions(self) -> None:
         """Prepare private state before requesting a new credential."""

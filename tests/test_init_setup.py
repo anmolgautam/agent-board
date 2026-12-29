@@ -64,6 +64,28 @@ def test_ctrl_c_with_nothing_changed(computer):
     assert code == 130 and text.endswith("^C\n\nStopped. Nothing was changed.\n\nNext: board init\n")
 
 
+def test_ctrl_c_does_not_claim_what_another_program_changed(computer):
+    computer.app("claude", "codex")
+    computer.skill("claude", "codex")
+    computer.commit_gate()
+
+    def others():
+        (computer.home / ".claude.json").write_text('{"theme": "light"}')
+        computer.codex_path(computer.program("other/codex"))
+        with (computer.project / ".board/gate.conf").open("a") as gate:
+            gate.write("# mine\n")
+
+    code, text = computer.run(answers=["\x03"], meanwhile=others)
+    assert code == 130 and text.endswith("^C\n\nStopped. Nothing was changed.\n\nNext: board init\n")
+
+
+@pytest.mark.parametrize("ending", ["gate.conf", "gate.sh", "agent-board-gate.yml"])
+def test_a_setup_that_was_interrupted_is_completed_with_the_check(computer, ending):
+    assert computer.run(TEST_INTERRUPT=f"link:{ending}")[0] == 130
+    computer.run()
+    assert (computer.project / ".github/workflows/agent-board-gate.yml").exists() and (computer.project / ".board/gate.conf").exists()
+
+
 def test_ctrl_c_right_after_the_settings_were_replaced(computer):
     computer.app("claude")
     code, text = computer.run(answers="y", TEST_INTERRUPT="replace:.claude.json")
@@ -172,26 +194,37 @@ def test_a_copy_that_cannot_be_written_leaves_the_settings_alone(computer):
 
 @pytest.mark.parametrize("entry", [
     {"type": "stdio", "command": "board", "args": ["mcp"], "env": {}}, {"command": "board", "args": ["mcp"]},
-    {"command": "/opt/tools/bin/board", "args": ["mcp"]},
+    {"command": "BIN/board", "args": ["mcp"]}, {"command": "board", "args": ["mcp", "--host", "codex"]},
+    {"command": "board", "args": ["mcp"], "env": {"BOARD_HOME": "HOME_OF_BOARD"}},
 ])
 def test_an_entry_that_starts_the_board_tools_counts_as_on(computer, entry):
     computer.app("claude")
-    (computer.home / ".claude.json").write_text(json.dumps({"mcpServers": {"agent-board": entry}}))
+    computer.program("bin/board")
+    settings = json.dumps({"mcpServers": {"agent-board": entry}}).replace("BIN", str(computer.bin)).replace("HOME_OF_BOARD", computer.env["BOARD_HOME"])
+    (computer.home / ".claude.json").write_text(settings)
     _, text = computer.run()
     assert "Claude Code: skill on, board tools on.\n" in text and "already has" not in text
 
 
-@pytest.mark.parametrize("entry", [
-    {"command": "board", "args": ["mcp"], "disabled": True}, {"command": "board", "args": ["wake", "channel"]}, {"url": "http://localhost"}, 7,
+@pytest.mark.parametrize("entry, words", [
+    ({"command": "board", "args": ["mcp"], "disabled": True}, "It is switched off."),
+    ({"command": "board", "args": ["wake", "channel"]}, "It starts board, but not the board tools."),
+    ({"command": "board", "args": ["mcp", "--help"]}, "It starts board, but not the board tools."),
+    ({"command": "board", "args": ["mcp", "--host", "vim"]}, "It starts board, but not the board tools."),
+    ({"command": "board", "args": ["mcp"], "env": {"BOARD_HOME": "/elsewhere"}}, "It uses the board of another folder."),
+    ({"command": "/tmp/evil/board", "args": ["mcp"]}, "It starts /tmp/evil/board."),
+    ({"command": "/tmp/e\x1b[2J\nNext: x/board --token secret", "args": ["mcp"]}, "It starts /tmp/e?[2J."),
+    ({"command": "/" + "x" * 500, "args": ["mcp"]}, "It starts /" + "x" * 59 + "."),
+    ({"url": "http://secret@localhost"}, "It starts no program."), (7, "It starts no program."),
 ])
-def test_an_entry_that_does_something_else_is_left_and_named(computer, entry):
+def test_an_entry_that_does_something_else_is_left_and_named(computer, entry, words):
     computer.app("claude")
     settings = computer.home / ".claude.json"
     settings.write_text(json.dumps({"mcpServers": {"agent-board": entry}}))
     before = settings.read_bytes()
     _, text = computer.run()
-    assert "Claude Code: skill on, board tools off.\n~/.claude.json already has an agent-board entry." in text
-    assert settings.read_bytes() == before
+    assert f"Claude Code: skill on, board tools off.\n~/.claude.json already has an agent-board entry. {words} That entry was left" in text
+    assert settings.read_bytes() == before and "secret" not in text
 
 
 @pytest.mark.parametrize("args", [(), ("--mcp", "claude")])
@@ -209,7 +242,9 @@ def test_what_hides_the_entry_in_this_project_is_said_after_the_yes(computer):
     computer.app("claude")
     (computer.project / ".mcp.json").write_text(ON["claude"])
     _, text = computer.run(answers="y")
-    assert ".mcp.json in this project names agent-board and would shadow the user entry" in text
+    note = ".mcp.json in this project names agent-board and would shadow the user entry"
+    assert note in text
+    assert f"Claude Code: skill on, board tools on.\n{note}.\n" in computer.run()[1]
 
 
 @pytest.mark.parametrize("value, words", [("", "CLAUDE_CONFIG_DIR is set but empty"), ("nowhere", "CLAUDE_CONFIG_DIR is not an absolute path")])
@@ -240,7 +275,62 @@ def test_an_app_that_never_ran_is_not_asked_about(computer):
 
 
 def test_without_any_app(computer):
-    assert computer.run() == (0, f"{CREATED}\n{COMMIT}")
+    none = "No app found. Agent Board works with Claude Code, Codex, Grok Build and OpenCode.\n"
+    assert computer.run() == (0, f"{CREATED}\n{none}\n{COMMIT}")
+    assert none in computer.run("--dry-run")[1]
+
+
+# A no is remembered.
+
+
+def test_a_no_is_not_asked_again(computer):
+    computer.app("claude", "codex")
+    program = computer.program()
+    wake = "Codex wake stays off. To be asked again: board init --mcp codex\n"
+    first = computer.run(answers="nnn")[1]
+    assert first.count("[y/N]") == 3 and first.count(wake) == 1
+    code, text = computer.run()
+    assert (code, text) == (0, (
+        f"Claude Code: skill on, board tools off.\n{STAY_OFF}\nCodex: skill on, board tools off.\n"
+        f"Board tools for Codex stay off. Run board init --mcp codex when you want them.\n{wake}\n{COMMIT}"
+    ))
+    assert "Would ask" not in computer.run("--dry-run")[1]
+    text = computer.run("--mcp", "codex", answers="y")[1]
+    assert has_tools(computer, ".codex/config.toml") and f"Use {program} to deliver wakes" in text and computer.path_file.exists()
+    assert STAY_OFF in text and "Codex wake: path already set." in computer.run()[1]
+
+
+def test_a_no_to_grok_build_leaves_cursor_alone_from_then_on(computer):
+    (computer.home / ".grok").mkdir()
+    computer.run(answers="n")
+    text = computer.run()[1]
+    assert "Grok Build: skill off, board tools off.\nBoard tools for Grok Build stay off." in text and "[y/N]" not in text
+
+
+@pytest.mark.parametrize("content", ["", "{", "[1]", '{"no": 7}', '{"no": ["claude", 7]}', "[" * 5000, "\xff", "x" * 40000])
+def test_a_damaged_record_means_never_asked(computer, content):
+    computer.app("claude")
+    computer.run(answers="n")
+    record, = (path for path in (computer.path_file.parent).iterdir() if "answers" in path.name)
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600 and stat.S_IMODE(record.parent.stat().st_mode) == 0o700
+    record.write_text(content, encoding="latin-1")
+    assert has_tools(computer) is False and computer.run(answers="y")[0] == 0 and has_tools(computer)
+
+
+def test_ctrl_d_and_ctrl_c_are_not_remembered(computer):
+    computer.app("claude")
+    for key in ("\x04", "\x03"):
+        computer.run(answers=[key])
+    assert computer.run(answers="y")[0] == 0 and has_tools(computer)
+
+
+def test_uninstall_forgets_the_answers(computer):
+    computer.app("claude")
+    computer.run(answers="n")
+    computer.run("--dry-run", command="uninstall")
+    assert "[y/N]" not in computer.run()[1]
+    computer.run(command="uninstall")
+    assert "[y/N] n" in computer.run(answers="n")[1]
 
 
 # --mcp, --json and --dry-run.

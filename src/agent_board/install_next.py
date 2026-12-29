@@ -2,6 +2,7 @@
 
 from argparse import Namespace
 from collections.abc import Sequence
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -11,9 +12,8 @@ from typing import cast
 from .cli_lifecycle import owner_terminal
 from .errors import BoardError, InvalidInput, NotGitRoot
 from .install import InstallChange, UnsafeInstallPath, project_root
-from .install_look import GATE_FILES, App, Attached, Places, attach_request, harmless, look_at_attached, runs, short, uncommitted_gate
-from .paths import Paths
-from .release import all_skill_locations
+from .install_look import GATE_FILES, App, BoardLook, Places, harmless, short, uncommitted_gate
+from .release import RESTART_COMMAND, all_skill_locations, is_dev_skill, packaged_skill
 
 _MAX_NAME = 40
 
@@ -34,44 +34,90 @@ def paste_line(folder: str, channel: str, role: str) -> str:
     return f"Use the Agent Board skill in {folder}. Join channel {channel} as {role}."
 
 
-def next_step(args: Namespace, paths: Paths, root: Path, apps: Sequence[App], place: Attached | None) -> str:
-    """Name the next step. ``place`` is the channel that this run attached; without it the board is asked."""
+def _again(args: Namespace, *, attached: bool = False, **changes: object) -> str:
+    """Write the run that comes after a step. What this run did already is left out, so nothing is done twice."""
+    done: dict[str, object] = {"force": False, "link_skills": None, "mcp": None}
+    if attached:
+        done |= {"channel": None, "branch": None, "create_branch": False}
+    return init_command(args, **{**done, **changes})
+
+
+def _commit(root: Path, waiting: Sequence[str]) -> str:
+    names = shlex.join(os.path.relpath(root / name) for name in waiting)
+    return f'git add -f {names} && git commit --only -m "Add the Agent Board gate" -- {names}'
+
+
+def next_step(args: Namespace, board: BoardLook, root: Path, apps: Sequence[App], places: Places | None) -> tuple[str, str]:
+    """Return what could not be seen, or "", and the next step.
+
+    ``places`` holds the channels that the board named, or None when it could not be asked. Every step leads on by itself:
+    a command goes on with ``board init`` until the project is attached and an app can be opened.
+    """
+    ready = next((app for app in apps if app.found and app.skill), None)
+    if ready is None and _needs_dev(args, apps):
+        return "", _again(args, attached=places is not None and bool(places.items), dev=True)
     if waiting := uncommitted_gate(root):
-        names = shlex.join(os.path.relpath(root / name) for name in waiting)
-        return f'git add -f {names} && git commit --only -m "Add the Agent Board gate" -- {names}'
-    places = Places((place,)) if place is not None else look_at_attached(paths, root)
+        return "", f"{_commit(root, waiting)} && {_again(args, attached=places is not None and bool(places.items))}"
     if places is None:
-        # Only the owner's terminal may ask. There, a board that runs and gives no answer has a check of its own.
-        return "board status" if owner_terminal() and runs(paths) else "board up"
-    if not places.items:
-        return attach_command(args, paths, root)
-    free = places.items[0]
-    if free.lead is not None:
+        return _without_an_answer(args, board)
+    if places.items and places.items[0].lead is not None:
         # One lead is enough to work. An open seat in another channel may be an old one that nobody wants filled.
-        return "board open"
-    folder, first = short(free.checkout), next((app.label for app in apps if app.found), None)
-    line = paste_line(folder, free.channel, "lead")
-    return f"open {first or 'Claude Code, Codex, Grok Build or OpenCode'} in {folder} and paste: {line}"
+        return "", "board open"
+    if ready is None:
+        return "", _skill_step(apps)
+    if not places.items:
+        return "", attach_command(args, board, root)
+    free = places.items[0]
+    folder = short(free.checkout)
+    return "", f"open {ready.label} in {folder} and paste: {paste_line(folder, free.channel, 'lead')}"
 
 
-def attach_command(args: Namespace, paths: Paths, root: Path, *, avoid: str | None = None) -> str:
+def _needs_dev(args: Namespace, apps: Sequence[App]) -> bool:
+    """Whether only ``--dev`` can link the skill: this program runs from a checkout, and an app waits for its skill."""
+    return not args.dev and is_dev_skill(packaged_skill()) and any(app.found and app.config.is_dir() for app in apps)
+
+
+def _skill_step(apps: Sequence[App]) -> str:
+    """Name what brings the skill to a first app. Without it no agent understands an invitation."""
+    found = [app for app in apps if app.found]
+    if not found:
+        return "install Claude Code, Codex, Grok Build or OpenCode, open it once, then run board init"
+    first = found[0]
+    if first.tool == "cursor":
+        return "board init --mcp grok"  # It is a yes to creating ~/.cursor, which Grok Build itself never does.
+    if first.moved:
+        return f"board init --link-skills {first.tool}"
+    return f"open {first.label} once, then run board init"
+
+
+def _without_an_answer(args: Namespace, board: BoardLook) -> tuple[str, str]:
+    """Say why nobody can tell whether the project is attached, and what helps."""
+    again, mine = _again(args), owner_terminal()
+    if not board.runs:
+        why, step = "The board is not running, so this cannot tell whether the project is attached.", f"board up && {again}"
+    elif not mine:
+        why, step = "Only your own terminal can tell whether the project is attached.", again
+    elif board.is_old:
+        why = ("The running board is older than this program, so it cannot tell whether the project is attached. "
+               "Restart it when no agent is in the middle of work.")
+        step = f"{RESTART_COMMAND} && {again}"
+    else:
+        word = "refused the question" if board.answers else "does not answer"
+        why, step = f"The board {word}, so this cannot tell whether the project is attached.", "board status"
+    return why, step if mine else f"run this in your own terminal: {step}"
+
+
+def attach_command(args: Namespace, board: BoardLook, root: Path, *, avoid: str | None = None) -> str:
     """Write an attach command that works as it stands: a free channel, a working branch, and the options that the gate needs."""
     base = _plain_name(root.name)
-    options = [] if os.path.lexists(root / GATE_FILES[2]) else ["--no-ci"]
-    options += ["--dev"] if getattr(args, "dev", False) else []
-    for number in range(1, 10):
-        name = base if number == 1 else f"{base}-{number}"
-        if name != avoid and _is_free(paths, root, name):
-            break
-    return shlex.join(["board", "init", *options, "--channel", name, "--branch", f"{name}-work", "--create-branch"])
-
-
-def _is_free(paths: Paths, root: Path, channel: str) -> bool:
-    try:
-        reply = attach_request(paths, None, channel=channel, repo=str(root), branch=f"{channel}-work", create_branch=True, dry_run=True)
-    except BoardError:
-        return True  # Nobody can tell now. The attach itself checks it again.
-    return reply.get("reason") not in {"channel_bound_elsewhere", "branch_mismatch"}
+    # The last name belongs to this folder alone, so a computer with many projects of one name still gets a free one.
+    names = [base, *(f"{base}-{number}" for number in range(2, 10)), f"{base}-{sha256(os.fsencode(root)).hexdigest()[:6]}"]
+    name = next((name for name in names if name != avoid and board.is_free(root, name)), None)
+    options = {"force": False, "link_skills": None, "mcp": None, "create_branch": True}
+    if name is None:
+        command = init_command(args, **options, channel="NAME", branch="NAME-work")
+        return f"choose a channel name that no other project has, for example the name of your team, and use it in both places: {command}"
+    return init_command(args, **options, channel=name, branch=f"{name}-work")
 
 
 def spare_place() -> Path:
@@ -94,21 +140,29 @@ def after_conflict(args: Namespace, change: InstallChange, spare: Path) -> str:
     return again
 
 
-def after_refusal(args: Namespace, paths: Paths, root: Path, reason: str, checkout: str) -> str:
-    """Name what the owner does after the board refused to attach the project."""
+def _gate_step(args: Namespace, root: Path, create: str, again: str) -> str | None:
+    """Return ``create`` when gate files are missing, a commit that goes on with ``again`` when Git lacks them, or None."""
+    if any(not os.path.lexists(root / name) for name in GATE_FILES[:2 if args.no_ci else 3]):
+        return create
+    waiting = uncommitted_gate(root)
+    return f"{_commit(root, waiting)} && {again}" if waiting else None
+
+
+def after_refusal(args: Namespace, board: BoardLook, root: Path, reason: str, checkout: str) -> str:
+    """Name what the owner does after the board refused to attach the project. Nothing was done, so every option is kept."""
+    plain = init_command(args, channel=None, branch=None, create_branch=False)
     match reason:
         case "unreachable":
-            return "board up"
+            return "board status" if board.runs else f"board up && {init_command(args)}"
         case "branch_mismatch":
             return init_command(args, branch=None, create_branch=False)
         case "branch_missing":
             return init_command(args, create_branch=True)
         case "gate_files_uncommitted":
-            if any(not os.path.lexists(root / name) for name in GATE_FILES[:2 if args.no_ci else 3]) or not uncommitted_gate(root):
-                return init_command(args, channel=None, branch=None, create_branch=False)
-            return next_step(args, paths, root, (), None)
+            return _gate_step(args, root, plain, init_command(args)) or plain
         case "channel_bound_elsewhere":
-            return attach_command(args, paths, root, avoid=args.channel)
+            # Without the gate a new channel would be refused as well.
+            return _gate_step(args, root, plain, plain) or attach_command(args, board, root, avoid=args.channel)
         case "not_git_root":
             return f"cd {shlex.quote(checkout)} && {init_command(args)}"
     return init_command(args, branch=f"{_plain_name(args.channel)}-work", create_branch=True)

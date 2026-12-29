@@ -12,7 +12,7 @@ from typing import Any, NoReturn, cast
 
 from . import cli_status
 from .install import execute_cli
-from .install_mcp import CHOICES as MCP_APPS
+from .install_mcp import CHOICES as MCP_APPS, HOSTS as MCP_HOSTS
 from .release import TOOLS, installed_version
 from .store_common import MAX_PAGE_SIZE
 from .web_startup import DEFAULT_PORT
@@ -389,7 +389,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument("--as", dest="selector", metavar="NAME@HANDLE")
     commands = parser.add_subparsers(required=True, dest="command", metavar="COMMAND", parser_class=_Parser)
     mcp = _command(commands, "mcp", "serve board tools over stdio")
-    mcp.add_argument("--host", choices=("codex", "opencode"), help="name the app that starts this command, so that each chat acts only as its own agents")
+    mcp.add_argument("--host", choices=MCP_HOSTS, help="name the app that starts this command, so that each chat acts only as its own agents")
     _doc_commands(commands)
 
     init = _command(commands, "init", "set up a Git repository and install the agent-board skill")

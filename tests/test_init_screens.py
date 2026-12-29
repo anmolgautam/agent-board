@@ -105,7 +105,7 @@ def test_c_everything_on_and_the_board_is_stopped(computer):
     ready(computer, wake=True)
     computer.commit_gate()
     code, text = computer.run()
-    assert (code, text) == (0, f"{ALL_ON}Codex wake: path already set.\n\n{NOT_RUNNING}\nNext: board up\n")
+    assert (code, text) == (0, f"{ALL_ON}Codex wake: path already set.\n\n{NOT_RUNNING}\nNext: board up && board init\n")
 
 
 def test_c_everything_on_and_attached(computer):
@@ -130,9 +130,9 @@ def test_d_a_second_project(computer):
         computer.run("--channel", "shop", "--branch", "shop-work", "--create-branch")
         code, text = computer.run(project=blog)
         assert (code, text) == (0, f"{CREATED}\n{ALL_ON}\n{COMMIT}")
-        computer.shell(COMMIT.removeprefix("Next: "), project=blog)
-        code, text = computer.run("--channel", "blog", "--branch", "blog-work", "--create-branch", project=blog)
-        assert (code, text) == (0, attached("blog"))
+        text = computer.paste(text, project=blog)
+        assert text.endswith(f"{ALL_ON}\nNext: board init --channel blog --branch blog-work --create-branch\n")
+        assert computer.paste(text, project=blog) == attached("blog")
 
 
 def test_e_no_to_one_app(computer):
@@ -154,7 +154,7 @@ def test_f_another_entry_with_our_name(computer):
     code, text = computer.run()
     assert text == (
         f"{CREATED}\nClaude Code: skill on, board tools off.\n"
-        "~/.claude.json already has an agent-board entry. That entry was left as it is. "
+        "~/.claude.json already has an agent-board entry. It starts other-board. That entry was left as it is. "
         f"Remove or rename it yourself, then run board init --mcp claude.\n\n{COMMIT}"
     )
     assert code == 0 and settings.read_bytes() == before

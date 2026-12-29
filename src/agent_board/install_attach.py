@@ -9,8 +9,7 @@ from . import cli_owner
 from .client import Unreachable
 from .errors import InvalidInput
 from .install import InitResult
-from .install_look import GATE_FILES, attach_request
-from .paths import Paths
+from .install_look import GATE_FILES, BoardLook, attach_request
 from .store_repo import Repository, exclude_board
 
 
@@ -27,14 +26,16 @@ def _selected(args: Namespace) -> str | None:
     return args.selector or os.environ.get("BOARD_AS")
 
 
-def request(args: Namespace, paths: Paths, root: Path, *, preview: bool, plan: InitResult | None = None) -> dict[str, object]:
+def request(args: Namespace, board: BoardLook, root: Path, *, preview: bool, plan: InitResult | None = None) -> dict[str, object]:
     """Ask the board to attach this checkout, or what it would do. A refusal is part of the answer."""
+    wanted = {"channel": args.channel, "repo": str(root), "branch": args.branch, "create_branch": args.create_branch}
     try:
-        binding = attach_request(
-            paths, _selected(args), channel=args.channel, repo=str(root), branch=args.branch, create_branch=args.create_branch, dry_run=preview,
-        )
+        if preview:
+            binding = board.ask(_selected(args), **wanted)
+        else:
+            binding = attach_request(board.paths, _selected(args), **wanted, dry_run=False)
     except (Unreachable, cli_owner.OwnerRefused) as error:
-        if isinstance(error, cli_owner.OwnerRefused) and paths.socket.exists():
+        if isinstance(error, cli_owner.OwnerRefused) and board.paths.socket.exists():
             raise
         return {"channel": args.channel, "checkout": str(root), "branch": args.branch, "lead": None, "action": "refused", "reason": "unreachable"}
     gate = {root / name for name in GATE_FILES}

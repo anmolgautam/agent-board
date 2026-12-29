@@ -5,11 +5,12 @@ The last line is always the one next step.
 """
 
 from argparse import Namespace
-from collections.abc import Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 import os
 from pathlib import Path
+import sys
 from tempfile import mkstemp
 from typing import Protocol
 
@@ -27,7 +28,9 @@ _APPS = {"claude": "claude", "codex": "codex", "cursor": "grok"}
 _CONFIGURED = "Board tools configured. Reopen this app's chat to load them."
 _OPENCODE = "OpenCode: It uses the board in its shell. Nothing to add."
 _NO_CURSOR = "Grok Build uses Cursor's skill and tools files. ~/.cursor is missing. Cursor will see the tools too."
-_NOT_RUNNING = "The board is not running, so this cannot tell whether the project is attached."
+_NO_APP = "No app found. Agent Board works with Claude Code, Codex, Grok Build and OpenCode."
+_WAKE_OFF = "Codex wake stays off. To be asked again: board init --mcp codex"
+_WAKE = "codex-wake"
 _REPAIR = {
     "codex_not_allowed": "Repair that", "codex_too_old": "Update Codex", "codex_no_version": "Repair or reinstall it",
     "codex_no_answer": "Wait a minute", "codex_not_set_up": "Look at the board's folder",
@@ -65,12 +68,12 @@ class Writer:
             if self.live:
                 self._output.show({}, line)
 
-    def ask(self, question: str) -> bool:
-        """Ask the person at the terminal. Only a typed yes counts; Ctrl-C ends the whole setup."""
+    def ask(self, question: str) -> bool | None:
+        """Ask the person at the terminal. Only a typed yes is one; None when no line was typed. Ctrl-C ends the whole setup."""
         with suppress(cli_owner.OwnerTerminalOnly):
             typed = cli_owner.typed_line(f"{harmless(question)} ")
-            return typed is not None and typed.strip().lower() in {"y", "yes"}
-        return False
+            return None if typed is None else typed.strip().lower() in {"y", "yes"}
+        return None
 
     @property
     def text(self) -> str:
@@ -80,73 +83,120 @@ class Writer:
 
 class _Setup:
     def __init__(self, args: Namespace, paths: Paths, output: Output) -> None:
-        self.args = args
         self.paths = paths
+        self.board = install_look.BoardLook(paths)
         self.home = Path.home()
         self.terminal = cli_lifecycle.owner_terminal() and not getattr(args, "json", False)
         self.asks = self.terminal and not args.dry_run and args.channel is None
         self.out = Writer(output, live=self.terminal)
         self.direct = tuple(dict.fromkeys(install_mcp.canonical(app) for app in args.mcp or ()))
         self.root = project_root()
+        self.args = Namespace(**{**vars(args), "no_ci": args.no_ci or install_look.leaves_out_the_check(self.root)})
         self.result: InitResult | None = None
         self.binding: dict[str, object] | None = None
         self.apps: list[App] = []
         self.codex = install_look.CodexProgram(None)
         self.mcp: dict[str, install_mcp.McpChange] = {}
-        self.before: _State | None = None
+        self.declined: frozenset[str] = frozenset()
+        self.writing: _Writing | None = None
+        self.changed: list[str] = []
+        self.copies: list[Path] = []
         self.offered = False
 
     def run(self) -> tuple[int, str]:
         """Do everything and return the exit code with the next step."""
-        args = self.args
+        args = self.args  # A project that was set up without the workflow stays so.
         self.result = self._install(dry_run=True)
         if self.result.blocked:
             return self._conflict()
         if args.channel is not None:
-            self.binding = install_attach.request(args, self.paths, self.root, preview=True, plan=self.result)
+            self.binding = install_attach.request(args, self.board, self.root, preview=True, plan=self.result)
             if self.binding["action"] == "refused":
                 return self._refused()
         self._look()
-        places = None if args.channel is not None else install_look.look_at_attached(self.paths, self.root)
+        places = None if args.channel is not None else self.board.attached(self.root)
         if places is not None and places.items and self._is_settled():
             self.out.part("Everything is set up.")
             self.out.part(*_places_lines(places))
-            return 0, self._next(None)
-        self.before = self._state()
+            return 0, self._next(places)
         if not args.dry_run:
-            self.result = self._install(dry_run=False)
+            with self._writes(self._files):
+                self.result = self._install(dry_run=False)
             if self.result.blocked:
                 return self._conflict()
         self._say_files()
-        place = None
         if args.channel is None:
             self._each_app()
         else:
             for app in self._wanted(only=self.direct):
                 self._app(app)
             if not args.dry_run:
-                self.binding = install_attach.request(args, self.paths, self.root, preview=False)
+                with self._writes(self._channel):
+                    self.binding = install_attach.request(args, self.board, self.root, preview=False)
                 if self.binding["action"] == "refused":
                     return self._refused()
-            place = self._attached()
+            places = Places((self._attached(),))
         if args.dry_run:
             self.out.part("Nothing was asked or changed.")
             return 0, install_next.init_command(args)
-        if place is None and not install_look.uncommitted_gate(self.root) and not install_look.runs(self.paths):
-            self.out.part(_NOT_RUNNING)
-        return 0, self._next(place)
+        return 0, self._next(places)
 
     def stop(self) -> tuple[int, str]:
-        """End after Ctrl-C. What was changed comes from a new look, because the key can fall between a change and its line."""
-        before, now = self.before, self._state() if self.before is not None else None
-        changed, copies = now.since(before) if before is not None and now is not None else ([], [])
-        unknown = before is not None and now is not None and before.attached is False and now.attached is None
+        """End after Ctrl-C. Only what this run began to write is looked at, so a change of another program is not claimed."""
+        self._settle()
+        unknown = self.writing is not None  # The board gave no answer about its own change.
+        ending = f"Stopped. Changed until then: {', '.join(self.changed)}." if self.changed else "Stopped." if unknown else "Stopped. Nothing was changed."
         self.out.part(
-            f"Stopped. Changed until then: {', '.join(changed)}." if changed else "Stopped." if unknown else "Stopped. Nothing was changed.",
-            *(["The board does not answer, so this cannot tell whether the project is attached."] if unknown else []),
-            *(line for copy in copies if (line := _kept_copy(short(copy))) not in self.out.lines),
+            ending, *(["The board does not answer, so this cannot tell whether the project is attached."] if unknown else []),
+            *(line for copy in self.copies if (line := _kept_copy(short(copy))) not in self.out.lines),
         )
         return STOPPED, install_next.init_command(self.args)
+
+    # What this run writes.
+
+    @contextmanager
+    def _writes(self, read: "_Read", settings: Path | None = None) -> Iterator[None]:
+        """Look before and after one step that writes. The key can fall into the step, so only the comparison tells what landed."""
+        self.writing = _Writing(read, read(), settings, frozenset(install_mcp.copies(settings)) if settings is not None else frozenset())
+        try:
+            yield
+        finally:
+            if not isinstance(sys.exception(), KeyboardInterrupt):
+                self._settle()
+
+    def _settle(self) -> None:
+        """Note what the step in progress changed. It stays in progress when nobody can tell."""
+        step = self.writing
+        if step is None:
+            return
+        now = step.read()
+        self.changed += [name for name, content in now.items() if content not in (step.before[name], None) and name not in self.changed]
+        if step.settings is not None:
+            self.copies += [copy for copy in install_mcp.copies(step.settings) if copy not in step.copies and copy not in self.copies]
+        if None not in now.values():
+            self.writing = None
+
+    def _files(self) -> dict[str, object]:
+        return {
+            "the gate files": tuple(_content(self.root / name) for name in install_look.GATE_FILES),
+            "the skill links": tuple(_content(app.skill_path) for app in self.apps),
+        }
+
+    def _settings(self, app: App) -> dict[str, object]:
+        path = app.tools.path if app.tools is not None else app.config
+        folder = {"the folder ~/.cursor": app.config.is_dir()} if app.tool == "cursor" else {}
+        return {**folder, "the skill links": _content(app.skill_path), f"the settings of {app.label}": _content(path)}
+
+    def _codex_path(self) -> dict[str, object]:
+        return {"the Codex path": _content(self.paths.codex_path_file)}
+
+    def _channel(self) -> dict[str, object]:
+        """Ask the board whether the channel of this command has this project. None when it gives no answer."""
+        with suppress(BoardError):
+            binding = install_attach.request(self.args, self.board, self.root, preview=True)
+            if binding.get("reason") != "unreachable":
+                return {"the project is attached to its channel": binding["action"] == "kept"}
+        return {"the project is attached to its channel": None}
 
     # What is there.
 
@@ -156,43 +206,21 @@ class _Setup:
             Path.cwd(), install_ci=not args.no_ci, dry_run=dry_run, dev=args.dev, force=args.force, link_skills=tuple(args.link_skills or ()),
         )
 
-    def _state(self) -> "_State":
-        """Read everything that this command may change."""
-        settings = {app.label: app.tools.path for app in self.apps if app.tools is not None}
-        return _State(
-            files={
-                "the gate files": tuple(_content(self.root / name) for name in install_look.GATE_FILES),
-                "the skill links": tuple(_content(app.skill_path) for app in self.apps),
-                **{f"the settings of {label}": (_content(path),) for label, path in settings.items()},
-                "the Codex path": (_content(self.paths.codex_path_file),),
-                "the folder ~/.cursor": (str((self.home / ".cursor").is_dir()),),
-            },
-            copies=frozenset(copy for path in settings.values() for copy in install_mcp.copies(path)),
-            attached=self._holds_channel(),
-        )
-
-    def _holds_channel(self) -> bool | None:
-        """Ask the board whether the channel of this command has this project. None without a channel or an answer."""
-        if self.args.channel is None:
-            return None
-        with suppress(BoardError):
-            binding = install_attach.request(self.args, self.paths, self.root, preview=True)
-            return None if binding.get("reason") == "unreachable" else binding["action"] == "kept"
-        return None
-
     def _in_project(self, change: InstallChange) -> bool:
         return any(change.path == self.root / name for name in install_look.GATE_FILES)
 
     def _look(self) -> None:
         found = {app.tool: app for app in install_look.look_at_apps(self.paths, project=self.root)}
         self.apps = [found[tool] for tool in _ORDER]
+        # A direct yes takes back an earlier no. For Codex it opens the question about wakes again.
+        self.declined = self.paths.declined() - {*self.direct, *([_WAKE] if "codex" in self.direct else [])}
         if any(app.tool == "codex" and app.found for app in self.apps):
             self.codex = install_look.look_at_codex(self.paths, self.root)
 
     def _is_settled(self) -> bool:
         apps = [app for app in self.apps if app.found]
         return (
-            bool(apps) and all(app.skill and (app.tools is None or app.tools_on) for app in apps) and self.codex.settled
+            bool(apps) and all(app.skill and (app.tools is None or (app.tools_on and not app.tools.hidden)) for app in apps) and self.codex.settled
             and not self.direct and not install_look.uncommitted_gate(self.root)
             and not any(change.action.startswith("would") for change in self._result.changes)
         )
@@ -203,8 +231,24 @@ class _Setup:
             raise RuntimeError("The first look comes before everything else")
         return self.result
 
-    def _next(self, place: Attached | None) -> str:
-        return install_next.next_step(self.args, self.paths, self.root, self.apps, place)
+    def _next(self, places: Places | None) -> str:
+        why, step = install_next.next_step(self.args, self.board, self.root, self.apps, places)
+        if why:
+            self.out.part(why)
+        return step
+
+    def _answer(self, name: str, question: str) -> bool:
+        """Ask, and remember a no, so that the next run does not ask again."""
+        answer = self.out.ask(question)
+        if answer is not None:
+            self._remember(self.declined - {name} if answer else self.declined | {name})
+        return bool(answer)
+
+    def _remember(self, declined: frozenset[str]) -> None:
+        self.declined = declined
+        with suppress(BoardError, OSError):  # An answer that cannot be kept is only asked for once more.
+            if declined != self.paths.declined():
+                self.paths.save_declined(declined)
 
     # What stands in the way.
 
@@ -219,8 +263,9 @@ class _Setup:
 
     def _refused(self) -> tuple[int, str]:
         binding = self.binding or {}
-        self.out.part(install_attach.refusal(binding))
-        return 3, install_next.after_refusal(self.args, self.paths, self.root, str(binding["reason"]), str(binding["checkout"]))
+        silent = binding["reason"] == "unreachable" and self.board.runs
+        self.out.part("Attach refused (unreachable). The board does not answer." if silent else install_attach.refusal(binding))
+        return 3, install_next.after_refusal(self.args, self.board, self.root, str(binding["reason"]), str(binding["checkout"]))
 
     # The project.
 
@@ -243,7 +288,9 @@ class _Setup:
         place = Attached(str(binding["channel"]), str(binding["checkout"]), str(binding["branch"]), None if lead is None else str(lead))
         label = {"create": "Would attach", "created": "Attached", "kept": "Already attached"}[str(binding["action"])]
         self.out.part(*_attached_lines(label, place))
-        found = [app for app in self.apps if app.found]
+        if not any(app.found for app in self.apps):
+            self.out.part(_NO_APP)
+        found = [app for app in self.apps if app.found and app.skill]
         folder = short(place.checkout)
         for number, app in enumerate(found):
             role = "lead" if number == 0 and place.lead is None else "builder"
@@ -258,6 +305,10 @@ class _Setup:
         return [app for app in self.apps if _APPS.get(app.tool, "") in self.direct or (only is None and app.found)]
 
     def _each_app(self) -> None:
+        if not self.args.dry_run and self.direct:
+            self._remember(self.declined)
+        if not self._wanted():
+            self.out.part(_NO_APP)
         for app in self._wanted():
             self._app(app)
             if app.tool == "codex" and app.found and (app.config.is_dir() or app.moved):
@@ -283,6 +334,7 @@ class _Setup:
     def _already_on(self, app: App, tools: install_mcp.McpChange) -> None:
         other = tools.entry != install_mcp.SERVER_NAME
         why = [] if app.skill or app.config.is_dir() else [self._run_it_once(app)]
+        why += [f"{note}." for note in tools.hidden]
         self.out.part(_stands(app, "on"), *why, tall=other or bool(why))
         if other:
             self.out.say(f"They are in {tools.shown} under the name {install_mcp.printable(tools.entry)}.")
@@ -296,6 +348,9 @@ class _Setup:
         name = _APPS[app.tool]
         no_cursor = app.tool == "cursor" and not app.config.is_dir()
         self.out.part(_stands(app, "off" if tools.state != "unknown" else "unknown"))
+        if name in self.declined and (no_cursor or tools.action == "would add"):
+            self.out.say(_stay_off(app, name))
+            return
         if no_cursor:
             self.out.say(_NO_CURSOR)
         elif not app.config.is_dir() and not app.moved:
@@ -312,21 +367,22 @@ class _Setup:
         if not self.asks:
             self.offered = True
             self.out.say(f"To add the board tools: board init --mcp {name}")
-        elif self.out.ask(_question(app, no_cursor=no_cursor)):
+        elif self._answer(name, _question(app, no_cursor=no_cursor)):
             self._add(app)
         else:
-            self.out.say(f"Board tools for {app.label} stay off. Run board init --mcp {name} when you want them.")
+            self.out.say(_stay_off(app, name))
 
     def _add(self, app: App) -> None:
         """Write the entry and say what is true afterwards. An error here ends this app only."""
         name = _APPS[app.tool]
         try:
-            if app.tool == "cursor" and app.found and not app.config.is_dir():
-                app.config.mkdir()
-                install_skills(policy="preserve", dev=self.args.dev, home=self.home, tool_dirs=(app.config / "skills",))
-            change, = install_mcp.configure(
-                (name,), home=self.home, record=install_mcp.record_path(self.paths.home), project=self.root, env=os.environ,
-            )
+            with self._writes(lambda: self._settings(app), app.tools.path if app.tools is not None else None):
+                if app.tool == "cursor" and app.found and not app.config.is_dir():
+                    app.config.mkdir()
+                    install_skills(policy="preserve", dev=self.args.dev, home=self.home, tool_dirs=(app.config / "skills",))
+                change, = install_mcp.configure(
+                    (name,), home=self.home, record=install_mcp.record_path(self.paths.home), project=self.root, env=os.environ,
+                )
         except (OSError, BoardError) as error:
             reason = error.strerror or "I/O error" if isinstance(error, OSError) else error.code
             self.out.say(f"Could not set up {app.label} ({reason}).")
@@ -342,9 +398,11 @@ class _Setup:
         elif change.state == "foreign":
             self.out.say(_foreign(change, name))
         elif change.action == "skipped":
-            self.out.say(f"{change.shown}: {change.note}", "To add it by hand:", change.preview.rstrip())
+            self.out.say(f"{change.shown}: {change.note}", "To add it by hand:", *change.preview.rstrip().splitlines())
         elif change.entry != install_mcp.SERVER_NAME:
             self.out.say(f"They are in {change.shown} under the name {install_mcp.printable(change.entry)}.")
+        if change.action == "kept" and change.state == "on":
+            self.out.say(*(f"{note}." for note in change.hidden))
 
     def _preview(self, app: App, tools: install_mcp.McpChange) -> None:
         name = _APPS[app.tool]
@@ -353,10 +411,13 @@ class _Setup:
         if not app.skill and app.config.is_dir():
             words.append("Would link the skill.")
         ready = tools.action == "would add" or no_cursor
-        if ready and name not in self.direct:
+        no = ready and name in self.declined
+        if ready and name not in self.direct and not no:
             words.append(f"Would ask: {_question(app, no_cursor=no_cursor)}")
         self.out.part(" ".join(words), tall=False)
-        if no_cursor:
+        if no:
+            self.out.say(_stay_off(app, name))
+        elif no_cursor:
             self.out.say(_NO_CURSOR)
         elif tools.state == "foreign":
             self.out.say(_foreign(tools, name))
@@ -366,7 +427,9 @@ class _Setup:
             if no_cursor:
                 tools = replace(tools, action="would add", note="Would create ~/.cursor first.")
             self.mcp[name] = tools
-            self.out.say(tools.text())
+            self.out.say(*tools.text().splitlines())
+        elif tools.state == "on":
+            self.out.say(*(f"{note}." for note in tools.hidden))
 
     # Codex wake.
 
@@ -377,14 +440,21 @@ class _Setup:
         if look.offer is None:
             self.out.say(*look.refusal)
             return
+        if _WAKE in self.declined:
+            self.out.say(_WAKE_OFF)
+            return
         self.out.say(f"Codex found at {look.offer}")
         question = f"Use {look.offer} to deliver wakes to individually approved Codex chats? [y/N]"
         if self.args.dry_run:
             self.out.say(f"Would ask: {question}")
         elif not self.asks:
             self.out.say("To allow Codex wake: run board init in your own terminal.")
-        elif self.out.ask(question):
-            self.out.say(self._save_codex(look.offer))
+        elif self._answer(_WAKE, question):
+            with self._writes(self._codex_path):
+                line = self._save_codex(look.offer)
+            self.out.say(line)
+        else:
+            self.out.say(_WAKE_OFF)
 
     def _save_codex(self, program: Path) -> str:
         """Save the path only after the board's own check has started exactly that program."""
@@ -406,35 +476,32 @@ class _Setup:
                 trial.unlink(missing_ok=True)
         except (OSError, UnicodeError) as error:
             return f"Could not write the Codex path ({getattr(error, 'strerror', None) or 'I/O error'})."
-        if install_look.runs(self.paths):
+        if self.board.runs:
             return "Wrote the Codex path. Restart the board when no agent is in the middle of work: board down, then board up."
         return "Wrote the Codex path. The board uses it from its next start."
 
 
+type _Read = Callable[[], dict[str, object]]
+
+
 @dataclass(frozen=True)
-class _State:
-    """What stands on this computer at one moment, for everything that this command may change."""
+class _Writing:
+    """One step that writes: how to look at what it may change, and what stood there before."""
 
-    files: dict[str, tuple[bytes | str | None, ...]]
+    read: _Read
+    before: dict[str, object]
+    settings: Path | None
     copies: frozenset[Path]
-    attached: bool | None
-
-    def since(self, before: "_State") -> tuple[list[str], list[Path]]:
-        """Name what is different from ``before``, and the copies of old settings that are new."""
-        changed = [name for name, content in self.files.items() if content != before.files.get(name)]
-        if self.attached and before.attached is False:
-            changed.append("the project is attached to its channel")
-        return changed, sorted(self.copies - before.copies)
 
 
-def _content(path: Path) -> bytes | str | None:
+def _content(path: Path) -> str:
     """Tell one state of a file or link from another. A file that cannot be read stands for itself."""
     try:
         if path.is_symlink() and path.is_dir():
             return os.readlink(path)
         return install_mcp.digest(path)
     except OSError as error:
-        return error.strerror
+        return error.strerror or "unreadable"
 
 
 def _what_lies_there(path: Path) -> str:
@@ -468,9 +535,13 @@ def _question(app: App, *, no_cursor: bool) -> str:
     return f"Add the board tools to {app.label}?{' Cursor will see the tools too.' if app.tool == 'cursor' else ''} [y/N]"
 
 
+def _stay_off(app: App, name: str) -> str:
+    return f"Board tools for {app.label} stay off. Run board init --mcp {name} when you want them."
+
+
 def _foreign(tools: install_mcp.McpChange, name: str) -> str:
     return (
-        f"{tools.shown} already has an agent-board entry. That entry was left as it is. "
+        f"{tools.shown} already has an agent-board entry. {tools.foreign} That entry was left as it is. "
         f"Remove or rename it yourself, then run board init --mcp {name}."
     )
 

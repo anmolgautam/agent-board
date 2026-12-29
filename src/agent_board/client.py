@@ -75,7 +75,7 @@ def whole_deadline(deadline: float) -> Iterator[None]:
 
     Unlike a request's own deadline, which bounds attempts and retry pauses, this makes the time
     left the only clock for each socket send and receive: the per-operation timeout does not
-    apply, and a reply that drips slowly is cut off. The CLI never sets it.
+    apply, and a reply that drips slowly is cut off. In the CLI only the first look of ``board init`` sets it.
     """
     token = _whole_deadline.set(deadline)
     try:

@@ -49,7 +49,9 @@ def test_a_program_that_fails_the_check_is_not_saved(codex, text, words):
 
 def test_no_leaves_nothing_behind(codex):
     codex.program()
-    assert codex.run(answers="n")[0] == 0 and not codex.path_file.exists()
+    code, text = codex.run(answers="n")
+    assert code == 0 and not codex.path_file.exists()
+    assert "[y/N] n\nCodex wake stays off. To be asked again: board init --mcp codex\n" in text
 
 
 @pytest.mark.parametrize("place", ["file", "folder", "target"])
@@ -137,6 +139,6 @@ def test_everything_is_not_set_up_while_wake_is_off(codex):
         codex.paste("Next: board init --channel shop --branch shop-work --create-branch")
         text = codex.run(answers="n")[1]
         assert "Everything is set up." not in text
-        assert "Restart the board when no agent is in the middle of work: board down, then board up." in codex.run(answers="y")[1]
+        assert "Restart the board when no agent is in the middle of work: board down, then board up." in codex.run("--mcp", "codex", answers="y")[1]
         assert codex.run()[1].startswith("Everything is set up.\n")
     next_step(text)

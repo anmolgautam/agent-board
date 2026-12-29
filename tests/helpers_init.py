@@ -1,6 +1,6 @@
 """A computer of its own for `board init`: home, project, apps, programs and board, and the whole text it shows."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 import json
@@ -25,7 +25,7 @@ from waits import MUST_HAPPEN
 ROOT = Path(__file__).resolve().parents[1]
 GATE = (".board/gate.conf", "skills/agent-board/scripts/gate.sh", ".github/workflows/agent-board-gate.yml")
 CREATED = "".join(f"Created {path}\n" for path in GATE)
-COMMIT = f'Next: git add -f {" ".join(GATE)} && git commit --only -m "Add the Agent Board gate" -- {" ".join(GATE)}\n'
+COMMIT = f'Next: git add -f {" ".join(GATE)} && git commit --only -m "Add the Agent Board gate" -- {" ".join(GATE)} && board init\n'
 TOOLS = {"claude": ".claude.json", "codex": ".codex/config.toml", "grok": ".cursor/mcp.json"}
 ON = {
     "claude": '{"mcpServers": {"agent-board": {"type": "stdio", "command": "board", "args": ["mcp"]}}}\n',
@@ -104,11 +104,11 @@ class Computer:
         """Put the three gate files in place and commit them, as after an earlier init."""
         project = project or self.project
         assert self.run("--no-attach", project=project, terminal=False)[0] == 0
-        self.shell(COMMIT.removeprefix("Next: "), project=project)
+        self.shell(COMMIT.removeprefix("Next: ").removesuffix(" && board init\n"), project=project)
 
     def run(
         self, *args: str, answers: Sequence[str] = (), terminal: bool = True, project: Path | None = None,
-        command: str = "init", early: str = "", **env: str,
+        command: str = "init", early: str = "", meanwhile: Callable[[], object] | None = None, **env: str,
     ) -> tuple[int, str]:
         """Run ``board init`` and return its exit code and everything that it showed, in order."""
         argv = [sys.executable, str(ROOT / "tests/init_child.py"), command, *args]
@@ -121,16 +121,17 @@ class Computer:
             return _checked(done.returncode, done.stdout)
         # A control key is pressed alone. Anything else is a line.
         keys = [answer.encode() if answer in ("\x03", "\x04") else f"{answer}\n".encode() for answer in answers]
-        return _checked(*_in_terminal(argv, cwd, every, keys, early.encode()))
+        return _checked(*_in_terminal(argv, cwd, every, keys, early.encode(), meanwhile))
 
-    def paste(self, text: str, *, project: Path | None = None) -> str:
+    def paste(self, text: str, *, answers: str = "", project: Path | None = None) -> str:
         """Run the command after "Next:" in a shell, as the owner would, and return what it showed."""
         board = self.bin / "board"
         if not board.exists():
             board.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests/init_child.py"}" "$@"\n')
             board.chmod(0o755)
         self.env.update(GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@example.invalid")
-        code, shown = _checked(*_in_terminal(["/bin/sh", "-c", next_step(text)], str(project or self.project), self.env, [], b""))
+        keys = [f"{answer}\n".encode() for answer in answers]
+        code, shown = _checked(*_in_terminal(["/bin/sh", "-c", next_step(text)], str(project or self.project), self.env, keys, b"", None))
         assert code == 0, shown
         return shown
 
@@ -174,7 +175,8 @@ def _checked(code: int, shown: bytes) -> tuple[int, str]:
     return code, text
 
 
-def _in_terminal(argv: list[str], cwd: str, env: dict[str, str], answers: list[bytes], early: bytes) -> tuple[int, bytes]:
+def _in_terminal(argv: list[str], cwd: str, env: dict[str, str], answers: list[bytes], early: bytes,
+                 meanwhile: Callable[[], object] | None) -> tuple[int, bytes]:
     terminal, inside = pty.openpty()
     # A board of the test runs in threads here, so nothing is forked. The new program takes the terminal as its own.
     child = subprocess.Popen(  # noqa: S603 - this Python and a file of the tests
@@ -199,6 +201,8 @@ def _in_terminal(argv: list[str], cwd: str, env: dict[str, str], answers: list[b
             shown += chunk
             if shown.endswith(_ASKS) and shown.count(_ASKS) > sent:
                 assert sent < len(answers), f"a question without an answer:\n{shown.decode('utf-8', 'replace')}"
+                if meanwhile is not None and sent == 0:
+                    meanwhile()  # Another program works while the question stands there.
                 os.write(terminal, answers[sent])
                 sent += 1
         code = child.wait(timeout=MUST_HAPPEN)

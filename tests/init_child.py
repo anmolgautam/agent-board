@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import pwd
 import sys
+from types import SimpleNamespace
 
 _REAL_HOME = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
 _CODE = tuple(os.path.realpath(path) for path in (*sys.path, sys.prefix, sys.base_prefix, Path(__file__).parents[1]) if path)
@@ -56,11 +57,18 @@ def main() -> int:
         os.write(2, b"\nTOUCHED THE REAL HOME: HOME is not a test folder\n")
         return 97
     sys.addaudithook(_guard)
-    from agent_board import cli, release
+    from agent_board import cli, cli_lifecycle, cli_owner, release
 
     skill = Path(os.environ["TEST_SKILL"])
     release._SYSTEM_APPS = Path(os.environ["TEST_APPS"])
     release.packaged_skill = lambda: skill
+    # No test starts a server of its own or opens the browser of this computer.
+    cli_lifecycle._spawn = lambda *_args: os._exit(98)
+    cli_owner.subprocess = SimpleNamespace(run=lambda *_args, **_kwargs: None, DEVNULL=None, SubprocessError=OSError)
+    if build := os.environ.get("TEST_BUILD"):
+        from agent_board import install_look
+
+        install_look.build_id = lambda: build
     if touch := os.environ.get("TEST_TOUCH"):
         Path(touch).open("a").close()
     if interrupt := os.environ.get("TEST_INTERRUPT"):

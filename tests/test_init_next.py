@@ -1,14 +1,19 @@
 """The last line of `board init`. A next step that is a command is pasted into a shell here and has to work."""
 
+from argparse import Namespace
+from contextlib import closing
 import json
 import os
+import socket
+from time import monotonic
 
 import pytest
 
-from agent_board.install_look import look_at_attached
+from agent_board import install_next
+from agent_board.install_look import BoardLook
 from agent_board.paths import Paths
 from agent_board.store_repo import owner_attach
-from helpers_init import GATE, ON, computer, next_step  # noqa: F401
+from helpers_init import COMMIT, GATE, ON, computer, next_step  # noqa: F401
 
 ATTACH = "board init --channel shop --branch shop-work --create-branch"
 
@@ -23,7 +28,8 @@ def test_the_commit_names_only_files_that_are_there_and_works_from_any_folder(co
     inner.mkdir(parents=True)
     _, text = computer.run("--no-ci", project=inner)
     assert "agent-board-gate.yml" not in text and "../../.board/gate.conf" in next_step(text)
-    computer.paste(text, project=inner)
+    assert next_step(text).endswith(" && board init --no-ci")
+    assert next_step(computer.paste(text, project=inner)) == "board up && board init --no-ci"
     assert set(computer.git("ls-files").splitlines()) == set(GATE[:2])
 
 
@@ -32,16 +38,17 @@ def test_after_the_commit_the_attach_works_as_it_stands(computer, folder, channe
     project = computer.folder(folder)
     computer.app("claude", tools="on")
     with computer.board() as store:
-        computer.paste(computer.run("--no-ci", project=project)[1], project=project)
-        text = computer.run("--no-ci", project=project)[1]
+        text = computer.paste(computer.run("--no-ci", project=project)[1], project=project)
         assert next_step(text) == f"board init --no-ci --channel {channel} --branch {channel}-work --create-branch"
         shown = computer.paste(text, project=project)
         assert f"to channel {channel} on branch {channel}-work.\nLead seat open." in shown
         lead(store, "claude-lead", channel)
-        assert next_step(computer.run("--no-ci", project=project)[1]) == "board open"
+        assert next_step(computer.run(project=project)[1]) == "board open"
+        assert not (project / GATE[2]).exists()
 
 
 def test_a_name_that_another_project_has_is_not_proposed(computer):
+    computer.app("claude", tools="on")
     computer.commit_gate()
     twin = computer.home / "work/shop"
     twin.parent.mkdir()
@@ -57,6 +64,7 @@ def test_a_name_that_another_project_has_is_not_proposed(computer):
 
 def test_an_attached_project_without_a_lead_asks_for_one(computer):
     computer.app("codex", tools="on")
+    computer.skill("codex")
     computer.commit_gate()
     with computer.board():
         computer.paste(f"Next: {ATTACH}")
@@ -91,8 +99,135 @@ def test_a_gate_file_that_was_changed_afterwards_comes_first(computer):
             gate.write("# mine\n")
         text = computer.run()[1]
         assert "Everything is set up." not in text and next_step(text).startswith(f"git add -f {GATE[0]} && ")
-        computer.paste(text)
-        assert computer.run()[1].startswith("Everything is set up.\n")
+        assert "Everything is set up.\n" in computer.paste(text)
+
+
+def test_the_options_of_the_project_stay(computer):
+    """A project without the check keeps it so, and a refusal alone never leaves the check out."""
+    computer.app("claude", tools="on")
+    with computer.board():
+        text = computer.run("--no-ci")[1]
+        assert next_step(text).endswith("&& board init --no-ci")
+        text = computer.run()[1]
+        assert "Created" not in text and not (computer.project / GATE[2]).exists()
+        computer.paste(computer.paste(text))
+        blog = computer.folder("blog")
+        code, text = computer.run("--channel", "shop", "--branch", "q", "--create-branch", project=blog)
+        assert code == 3 and next_step(text) == "board init"
+        for _ in range(3):
+            text = computer.paste(text, project=blog)
+            if next_step(text).startswith("open "):
+                break
+        assert "Join channel blog as lead." in text and (blog / GATE[2]).exists()
+
+
+def test_a_board_from_before_the_upgrade(computer, monkeypatch):
+    from agent_board import store_repo
+
+    attach = store_repo.owner_attach
+    monkeypatch.setattr(store_repo, "owner_attach", lambda store, values: attach(store, {"channel": "", **values}))
+    computer.app("claude", tools="on")
+    computer.commit_gate()
+    with computer.board():
+        text = computer.run(TEST_BUILD="0" * 16)[1]
+    assert "\nThe running board is older than this program, so it cannot tell whether the project is attached. " \
+        "Restart it when no agent is in the middle of work.\n" in text
+    assert next_step(text) == "board down && board up && board init"
+
+
+def test_a_board_that_hangs_costs_a_few_seconds_once(computer):
+    computer.app("claude", tools="on")
+    computer.commit_gate()
+    with computer.board():
+        pass
+    with closing(socket.socket(socket.AF_UNIX)) as silent:
+        Paths().socket.unlink(missing_ok=True)
+        silent.bind(str(Paths().socket))
+        silent.listen(16)
+        started = monotonic()
+        text = computer.run()[1]
+        assert monotonic() - started < 9 and next_step(text) == "board status"
+        assert "\nThe board does not answer, so this cannot tell whether the project is attached.\n" in text
+        started = monotonic()
+        code, text = computer.run(*ATTACH.split()[2:])
+        assert monotonic() - started < 9 and code == 3 and next_step(text) == "board status"
+
+
+def test_a_look_creates_nothing(computer):
+    computer.app("claude", "codex")
+    fresh = computer.base / "fresh"
+    text = computer.run("--dry-run", BOARD_HOME=str(fresh))[1]
+    assert "Nothing was asked or changed." in text and not fresh.exists()
+
+
+def test_only_an_app_with_the_skill_is_invited(computer):
+    (computer.base / "Applications/Claude.app").mkdir()
+    computer.app("codex", tools="on")
+    computer.commit_gate()
+    with computer.board():
+        text = computer.paste(f"Next: {ATTACH}")
+    folder = "~/projects/shop"
+    line = f"Use the Agent Board skill in {folder}. Join channel shop as lead."
+    assert "Claude Code" not in text and text.count("Join channel") == 2 and next_step(text) == f"open Codex in {folder} and paste: {line}"
+
+
+def test_without_an_app_that_has_the_skill_the_app_comes_first(computer):
+    computer.commit_gate()
+    with computer.board():
+        text = computer.run()[1]
+        assert next_step(text) == "install Claude Code, Codex, Grok Build or OpenCode, open it once, then run board init"
+        (computer.base / "Applications/Claude.app").mkdir()
+        assert next_step(computer.run()[1]) == "open Claude Code once, then run board init"
+        text = computer.paste(f"Next: {ATTACH}")
+        assert "Join channel" not in text and next_step(text) == "open Claude Code once, then run board init"
+        computer.app("claude", tools="on")
+        assert "Join channel shop as lead." in next_step(computer.run()[1])
+
+
+def test_grok_build_alone_needs_its_folder_first(computer):
+    (computer.home / ".grok").mkdir()
+    computer.commit_gate()
+    with computer.board():
+        text = computer.run(answers="n")[1]
+        assert next_step(text) == "board init --mcp grok"
+        assert next_step(computer.paste(text)) == ATTACH
+
+
+def test_a_checkout_links_its_skill_first(computer):
+    checkout = computer.base / "checkout-skill"
+    checkout.symlink_to(computer.env["TEST_SKILL"], target_is_directory=True)
+    computer.env["TEST_SKILL"] = str(checkout)
+    computer.app("claude", tools="on")
+    with computer.board():
+        text = computer.run("--no-ci")[1]
+        assert "skill off" in text and next_step(text) == "board init --no-ci --dev"
+        text = computer.paste(text)
+        assert "Claude Code: skill on" in text and next_step(text).endswith(" && board init --no-ci --dev")
+        text = computer.paste(text)
+        assert "Join channel shop as lead." in computer.paste(text)
+        assert "Join channel shop as lead." in next_step(computer.run()[1])
+
+
+def test_names_for_the_channel_run_out(monkeypatch, tmp_path):
+    asked = []
+
+    class Board:
+        def is_free(self, _root, channel):
+            asked.append(channel)
+            return len(asked) > free
+
+    args = Namespace(no_ci=False, dev=False)
+    root = tmp_path / "shop"
+    for free, names in ((8, 9), (9, 10), (99, 10)):
+        asked.clear()
+        step = install_next.attach_command(args, Board(), root)
+        assert len(asked) == names and "shop-9" in asked
+        if free == 99:
+            assert step == ("choose a channel name that no other project has, for example the name of your team, and use it in both places: "
+                            "board init --channel NAME --branch NAME-work --create-branch")
+        else:
+            assert step == f"board init --channel {asked[-1]} --branch {asked[-1]}-work --create-branch"
+    assert asked[-1].startswith("shop-") and len(set(asked)) == 10
 
 
 def test_a_long_list_never_hides_the_lead(computer):
@@ -115,8 +250,8 @@ def test_the_question_about_channels_changes_nothing_and_knows_only_this_project
         computer.paste(f"Next: {ATTACH}")
         before = list(store._db.iterdump())
         monkeypatch.setattr("agent_board.cli_lifecycle.owner_terminal", lambda: True)
-        assert [item.channel for item in look_at_attached(Paths(), computer.project).items] == ["shop"]
-        assert look_at_attached(Paths(), blog).items == ()
+        assert [item.channel for item in BoardLook(Paths()).attached(computer.project).items] == ["shop"]
+        assert BoardLook(Paths()).attached(blog).items == ()
         assert list(store._db.iterdump()) == before
 
 
@@ -124,7 +259,12 @@ def test_an_agent_is_never_told_that_the_project_is_attached(computer):
     computer.commit_gate()
     with computer.board():
         code, text = computer.run(CLAUDECODE="1")
-    assert (code, text) == (0, "Next: board up\n")
+    assert (code, text) == (0, (
+        "No app found. Agent Board works with Claude Code, Codex, Grok Build and OpenCode.\n\n"
+        "Only your own terminal can tell whether the project is attached.\n\nNext: run this in your own terminal: board init\n"
+    ))
+    text = computer.run("--no-ci", CLAUDECODE="1")[1]
+    assert "The board is not running" in text and next_step(text) == "run this in your own terminal: board up && board init --no-ci"
 
 
 def test_the_seat_of_a_lead_is_not_offered_again(computer):
@@ -229,11 +369,10 @@ def test_attaching_before_the_gate_is_committed(computer):
         code, text = computer.run(*attach)
         assert code == 3 and "(gate_files_uncommitted)" in text and next_step(text) == "board init"
         assert not (computer.project / ".board").exists()
-        written = computer.paste(text)
+        assert next_step(computer.paste(text)) == next_step(COMMIT)
         code, text = computer.run(*attach)
-        assert code == 3 and next_step(text) == next_step(written)
-        computer.paste(text)
-        assert computer.run(*attach)[0] == 0
+        assert code == 3 and next_step(text) == f"{next_step(COMMIT).removesuffix('board init')}{ATTACH}"
+        assert "Attached ~/projects/shop to channel shop" in computer.paste(text)
 
 
 @pytest.mark.parametrize("others", [0, 11])
@@ -249,18 +388,21 @@ def test_ctrl_c_right_after_the_board_attached_the_project(computer, others):
 
 
 def test_a_folder_name_cannot_steer_the_terminal(computer):
-    project = computer.folder("a\x1b[2Jb")
+    project = computer.folder("a\x1b[2Jb\nNext: rm -rf x")
     computer.app("claude", tools="on")
     computer.commit_gate(project=project)
     with computer.board():
         for args in ((), ("--channel", "shop", "--branch", "shop-work", "--create-branch")):
             code, text = computer.run(*args, project=project)
             assert code == 0 and "\x1b" not in text, text
+            next_step(text)
 
 
 def test_attaching_while_the_board_is_stopped(computer):
     code, text = computer.run(*ATTACH.split()[2:])
-    assert code == 3 and "(unreachable)" in text and next_step(text) == "board up"
+    assert code == 3 and "(unreachable)" in text and next_step(text) == f"board up && {ATTACH}"
+    text = computer.run("--no-ci", "--mcp", "codex", *ATTACH.split()[2:])[1]
+    assert next_step(text) == f"board up && board init --no-ci --mcp codex {ATTACH.removeprefix('board init ')}"
 
 
 def test_attaching_from_an_agent(computer):

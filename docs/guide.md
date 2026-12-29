@@ -20,9 +20,9 @@ If browser sign-in says “Try again shortly,” wait two seconds and reload the
 
 Inside your project's Git checkout, `board init --dry-run` previews the gate policy, check script, CI workflow and skill links for detected tools. Run `board init` to install them, or `board init --no-ci` to omit the workflow. Init does not commit them. Review them and [commit the gate files](#commit-the-gate-files) before the first task.
 
-In your own terminal, init goes through the tools it finds. For each one it says whether the skill and the board tools are on, and asks before it changes that tool's settings. Only a typed `y` or `yes` counts. It keeps a private copy of the old file beside it, named `….agent-board-backup`, and never replaces an `agent-board` entry that is already there. When it finds Codex, it also asks whether the board may start that program to [wake Codex chats](#wake-a-codex-window). Ctrl-C stops the whole setup and says what was changed until then. Without a terminal, or from an agent, init asks nothing and changes no settings. It prints the commands instead.
+In your own terminal, init goes through the tools it finds. For each one it says whether the skill and the board tools are on, and asks before it changes that tool's settings. Only a typed `y` or `yes` counts. A no is remembered, so the next run does not ask again; `board init --mcp APP` turns that tool on, and `board init --mcp codex` also asks about Codex wake again. It keeps a private copy of the old file beside it, named `….agent-board-backup`, and never replaces an `agent-board` entry that is already there. When it finds Codex, it also asks whether the board may start that program to [wake Codex chats](#wake-a-codex-window). Ctrl-C stops the whole setup and says what was changed until then. Without a terminal, or from an agent, init asks nothing and changes no settings. It prints the commands instead.
 
-The last line, `Next:`, is always the one next step: commit the gate files, attach the project, invite the lead or open the board. When nothing is left to do, init says “Everything is set up.”
+The last line, `Next:`, is always the one next step. Paste it into your terminal, and it leads on by itself: commit the gate files, start the board, attach the project, then open a tool and invite the lead. Only tools that have the skill are invited. When nothing is left to do, init says “Everything is set up.”
 
 `board init --dry-run` shows what would happen and what would be asked. Use `--json` to see under `tools` how init found each tool and where its skill goes. Init checks for a command on PATH, a config directory and, on macOS, an app in `/Applications` or `~/Applications`.
 
@@ -60,7 +60,7 @@ git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows
 git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
 ```
 
-With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`.
+With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`. Later runs of `board init` keep it so. To add the workflow after all, move `.board/gate.conf` away, run `board init`, and put your file back.
 
 Then run `board init --channel demo --branch demo-work --create-branch` in your terminal to attach that working branch.
 
@@ -425,7 +425,7 @@ The board retains pruned IDs and metadata and removes stored bytes after their l
 
 Init adds one server entry named `agent-board` that runs `board mcp`, so the app must find `board` on its `PATH`. It keeps the rest of the file as it was. If `CLAUDE_CONFIG_DIR` is set, the Claude entry goes in `$CLAUDE_CONFIG_DIR/.claude.json`. If `CODEX_HOME` is set, the Codex entry goes in `$CODEX_HOME/config.toml`. A variable that is empty, not an absolute path or not an existing folder skips that app and writes nothing for it. Your app may ask you to approve the server; init prints the step.
 
-Init never replaces an existing `agent-board` entry. If that entry is a wake channel entry, it has no board tools; init tells you what to do. It skips a file it cannot edit safely, for example one that is not a regular file, is not UTF-8 or cannot be parsed, or that changed while it worked. It also skips `codex` or `grok` when the app's configuration folder is missing. A skipped app is named in the output, with `--mcp` also the entry to add by hand, and the command can still exit successfully. If the board tools are already there under another name, init names that entry and adds nothing. Read the output.
+Init never replaces an existing `agent-board` entry. If that entry is a wake channel entry, it has no board tools; init tells you what to do. It skips a file it cannot edit safely, for example one that is not a regular file, is not UTF-8 or cannot be parsed, or that changed while it worked. It also skips `codex` or `grok` when the app's configuration folder is missing. A skipped app is named in the output, with `--mcp` also the entry to add by hand, and the command can still exit successfully. If the board tools are already there under another name, init names that entry and adds nothing. An entry counts as the board tools only when it runs `board mcp` with the `board` on your `PATH` and this board's folder; for any other `agent-board` entry, init names the program it starts and leaves it to you. When a project's own settings hide your entry, each run says so. Read the output.
 
 `board uninstall` (preview with `--dry-run`) removes the entries the board recorded, if they are still as it wrote them. It deletes a configuration file it created when nothing else is left in it.
 

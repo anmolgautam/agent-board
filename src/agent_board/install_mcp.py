@@ -24,7 +24,9 @@ import json
 import os
 from pathlib import Path
 import re
+from shutil import which
 import stat
+import sys
 import tempfile
 from time import monotonic, sleep
 import tomllib
@@ -36,6 +38,7 @@ APPS = ("claude", "codex", "grok")
 _ALIASES = {"cursor": "grok"}
 CHOICES = (*APPS, *_ALIASES)
 SERVER_NAME = "agent-board"
+HOSTS = ("codex", "opencode")
 _COMMAND = "board"
 _ARGS = ["mcp"]
 _JSON_ENTRY = {
@@ -98,6 +101,9 @@ class McpChange:
     backup: str = ""
     state: _State = "unknown"
     entry: str = SERVER_NAME
+    # What a foreign entry does instead, and the places that hide the user's entry. Both are ready to show.
+    foreign: str = ""
+    hidden: tuple[str, ...] = ()
 
     @property
     def shown(self) -> str:
@@ -282,7 +288,7 @@ def _keep_backup(path: Path, raw: bytes) -> Path:
 
 @contextmanager
 def _locked(record: Path) -> Iterator[None]:
-    record.parent.mkdir(parents=True, exist_ok=True)
+    record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (record.parent / (record.name + ".lock")).open("a") as lock:
         deadline = monotonic() + _LOCK_SECONDS
         while True:
@@ -490,19 +496,44 @@ def _shadows(app: str, data: dict[str, object], project: Path | None) -> list[st
     return notes
 
 
-def _runs_board_tools(entry: object) -> bool:
-    """Whether an entry starts ``board mcp``, by name or by its full path, and is not switched off."""
-    if not isinstance(entry, dict) or entry.get("enabled") is False or entry.get("disabled") is True:
+def _is_this_board(command: str) -> bool:
+    """Whether a command is ``board`` as the app finds it, or the full path of the program that runs now."""
+    if command == _COMMAND:
+        return True
+    if not os.path.isabs(command):
         return False
-    command, args = entry.get("command"), entry.get("args")
-    return isinstance(command, str) and os.path.basename(command) == _COMMAND and isinstance(args, list) and args[:1] == ["mcp"]
+    for program in (which(_COMMAND), sys.argv[0]):
+        with suppress(OSError, ValueError):
+            if program and os.path.samefile(command, program):
+                return True
+    return False
 
 
-def _present(servers: Mapping[str, object]) -> tuple[_State, str]:
-    """Say whether the board tools are there already, and the name of the entry that decides it."""
+def _instead(entry: object, board_home: Path) -> str:
+    """Say what an entry does instead of serving the tools of this board, or "" when it serves them.
+
+    The words name a program by the first word of its command only. Arguments, addresses and variables can hold secrets.
+    """
+    command = entry.get("command") if isinstance(entry, dict) else None
+    if not isinstance(entry, dict) or not isinstance(command, str) or not command.split():
+        return "It starts no program."
+    if not _is_this_board(command):
+        return f"It starts {printable(command.split()[0])[:60]}."
+    if entry.get("args") not in (["mcp"], *(["mcp", "--host", host] for host in HOSTS)):
+        return "It starts board, but not the board tools."
+    env = entry.get("env")
+    other = env.get("BOARD_HOME") if isinstance(env, dict) else None
+    if other is not None and (not isinstance(other, str) or os.path.realpath(other) != os.path.realpath(board_home)):
+        return "It uses the board of another folder."
+    return "It is switched off." if entry.get("enabled") is False or entry.get("disabled") is True else ""
+
+
+def _present(servers: Mapping[str, object], board_home: Path) -> tuple[_State, str, str]:
+    """Say whether the board tools are there already, the name of the entry that decides it, and what it does instead."""
     if SERVER_NAME in servers:
-        return ("on" if _runs_board_tools(servers[SERVER_NAME]) else "foreign"), SERVER_NAME
-    return next((("on", name) for name, entry in servers.items() if _runs_board_tools(entry)), ("off", SERVER_NAME))
+        instead = _instead(servers[SERVER_NAME], board_home)
+        return ("foreign" if instead else "on"), SERVER_NAME, instead
+    return next((("on", name, "") for name, entry in servers.items() if not _instead(entry, board_home)), ("off", SERVER_NAME, ""))
 
 
 def _existing_note(app: str, existing: object, owned: dict[str, object] | None, target: str) -> str:
@@ -624,12 +655,14 @@ def _add(
     app: str, home: Path, target: tuple[Path, str], project: Path | None, dry_run: bool, ledger: _Ledger,
 ) -> McpChange:
     path, refusal = target
+    instead = ""
+    hidden: tuple[str, ...] = ()
 
     def change(
         action: _Action, note: str = "", preview: str = "", code: str = "", *, state: _State = "unknown", entry: str = SERVER_NAME, backup: str = "",
     ) -> McpChange:
         preview = preview or (_manual_entry(app) if action == "skipped" else "")
-        return McpChange(app, path, action, note, preview, _HINTS[app], home, code, backup, state, entry)
+        return McpChange(app, path, action, note, preview, _HINTS[app], home, code, backup, state, entry, instead, hidden)
 
     if refusal:
         return change("skipped", refusal, state="off")
@@ -645,8 +678,9 @@ def _add(
         snap = _snapshot(path)
         data = _parse(app, snap.text)
         notes = _shadows(app, data, project)
+        hidden = tuple(notes)
         servers = _servers(app, data)
-        state, name = _present(servers)
+        state, name, instead = _present(servers, ledger.record.parent)
         if state != "off":
             notes.insert(0, _existing_note(app, servers[name], ledger.row(app, path), snap.resolved) if name == SERVER_NAME
                          else "The board tools are there already, under another name.")

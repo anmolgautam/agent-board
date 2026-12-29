@@ -2,17 +2,19 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 import os
 from pathlib import Path
 from shutil import which
 import stat
+from time import monotonic
 from typing import cast
 
-from . import install_mcp, release
+from . import build_id, install_mcp, release
 from .cli_owner import owner_operation
-from .client import Client, InvalidResponse, Unreachable
+from .client import Client, InvalidResponse, Unreachable, whole_deadline
 from .codex_check import reason_for
-from .errors import BoardError, NotGitRoot
+from .errors import BoardError, Busy, NotGitRoot
 from .next_steps import CODEX_OFF
 from .paths import Paths
 from .store_repo import git
@@ -21,6 +23,7 @@ from .wake_codex import probe_codex_version
 
 LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Grok Build", "opencode": "OpenCode"}
 GATE_FILES = (".board/gate.conf", "skills/agent-board/scripts/gate.sh", ".github/workflows/agent-board-gate.yml")
+_LOOK_SECONDS = 5.0
 _SETTINGS = {"claude": "claude", "codex": "codex", "cursor": "grok"}
 
 
@@ -151,6 +154,11 @@ def _inside(path: Path, project: Path) -> bool:
         return False
 
 
+def leaves_out_the_check(root: Path) -> bool:
+    """Whether this project was set up without the GitHub workflow. Setup writes the configuration last, so this is a choice."""
+    return os.path.lexists(root / GATE_FILES[0]) and not os.path.lexists(root / GATE_FILES[2])
+
+
 def uncommitted_gate(root: Path) -> tuple[str, ...]:
     """Name the gate files that are here and that Git does not hold as they are."""
     present = [name for name in GATE_FILES if os.path.lexists(root / name)]
@@ -190,29 +198,71 @@ def attach_request(paths: Paths, selected: str | None, **fields: str | bool | No
     return owner_operation(paths, selected, ask)
 
 
-def look_at_attached(paths: Paths, root: Path) -> Places | None:
-    """Ask the board which channels this project has. None when it does not run or cannot be asked from here."""
-    try:
-        reply = attach_request(paths, None, repo=str(root), dry_run=True)
-    except BoardError:
-        return None  # It is stopped, this is no terminal of the owner, or the board is older than the question.
-    return Places(tuple(
-        Attached(str(item["channel"]), str(item["checkout"]), str(item["branch"]), cast("str | None", item["lead"]))
-        for item in cast(Sequence[Mapping[str, object]], reply.get("attached") or ())
-    ), cast(int, reply.get("more", 0)))
+class BoardLook:
+    """Questions to the board that change nothing. Together they wait for it no longer than ``_LOOK_SECONDS``."""
 
+    def __init__(self, paths: Paths) -> None:
+        self.paths = paths
+        self._left = _LOOK_SECONDS
 
-def runs(paths: Paths) -> bool:
-    """Whether a board answers on this computer."""
-    try:
-        return release.probe_server_build(paths) is not None
-    except (Unreachable, InvalidResponse):
-        return True
+    def ask(self, selected: str | None, **fields: str | bool | None) -> dict[str, object]:
+        """Ask what an attach would do. A board that used up the time is not asked again."""
+        if self._left <= 0:
+            raise Unreachable()
+        started = monotonic()
+        try:
+            with whole_deadline(started + self._left):
+                return attach_request(self.paths, selected, dry_run=True, **fields)
+        except Busy:
+            raise Unreachable() from None
+        finally:
+            self._left -= monotonic() - started
+
+    def attached(self, root: Path) -> Places | None:
+        """Ask which channels this project has. None when the board does not run or cannot be asked from here."""
+        try:
+            reply = self.ask(None, repo=str(root))
+        except BoardError:
+            return None  # It is stopped, this is no terminal of the owner, or the board is older than the question.
+        return Places(tuple(
+            Attached(str(item["channel"]), str(item["checkout"]), str(item["branch"]), cast("str | None", item["lead"]))
+            for item in cast(Sequence[Mapping[str, object]], reply.get("attached") or ())
+        ), cast(int, reply.get("more", 0)))
+
+    def is_free(self, root: Path, channel: str) -> bool:
+        """Whether this project could have the channel. True when nobody can tell: the attach itself checks it again."""
+        try:
+            reply = self.ask(None, channel=channel, repo=str(root), branch=f"{channel}-work", create_branch=True)
+        except BoardError:
+            return True
+        return reply.get("reason") not in {"channel_bound_elsewhere", "branch_mismatch"}
+
+    @cached_property
+    def _build(self) -> str | None:
+        try:
+            return release.probe_server_build(self.paths)
+        except (Unreachable, InvalidResponse):
+            return ""
+
+    @property
+    def runs(self) -> bool:
+        """Whether there is a board, also one that does not answer."""
+        return self._build is not None
+
+    @property
+    def answers(self) -> bool:
+        """Whether the board said anything at all."""
+        return bool(self._build) and self._left > 0
+
+    @property
+    def is_old(self) -> bool:
+        """Whether another version of the board runs than the one this program would start."""
+        return self.answers and self._build != build_id()
 
 
 def harmless(text: str) -> str:
     """Replace what could steer the terminal. A folder may have any name."""
-    return "".join(character if character.isprintable() or character == "\n" else "?" for character in text)
+    return "".join(character if character.isprintable() else "?" for character in text)
 
 
 def short(path: Path | str, home: Path | None = None) -> str:

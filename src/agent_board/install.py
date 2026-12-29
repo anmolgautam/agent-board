@@ -377,10 +377,8 @@ def init_repository(
     plan, rows = skills(True)
     if any(change.action == "conflict" for change in plan):
         return InitResult(plan, tools=rows)
-    changes = [
-        _write_new(root / relative, asset.read_bytes(), mode=mode, dry_run=dry_run)
-        for relative, asset, mode in assets
-    ]
+    # The configuration of the gate is written last. When it is there without the workflow, the owner left the workflow out.
+    changes = [_write_new(root / relative, asset.read_bytes(), mode=mode, dry_run=dry_run) for relative, asset, mode in reversed(assets)][::-1]
     if not dry_run:
         plan, rows = skills(False)
     return InitResult((*changes, *plan), staging_hint=_staging_hint(root, install_ci=install_ci), tools=rows)
@@ -616,6 +614,8 @@ def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
     payload: dict[str, object] = {}
     if args.command == "uninstall":
         mcp = install_mcp.remove(record=install_mcp.record_path(paths.home), home=Path.home(), dry_run=args.dry_run)
+        if not args.dry_run:
+            paths.save_declined(frozenset())
         text = "\n".join([*(change.text() for change in mcp), uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)])
         if mcp:
             payload["mcp"] = [change.json() for change in mcp]
