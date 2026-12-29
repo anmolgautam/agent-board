@@ -22,11 +22,13 @@ if TYPE_CHECKING:
 INTERRUPTED, REVERT, UNKNOWN, QUEUED = "interrupted", "revert", "unknown", "queued"
 # Somebody has written in the chat after the Stop, and that turn has not ended yet. The notice then goes out by itself.
 RUNS_AGAIN = "interrupted_running"
+# These are no holds: the notice goes out, or is picked up, without anybody's help. So the wake works, and nobody is told or
+# asked. A chat that a person has stopped is not one of them: it stays quiet until somebody writes in it.
+SENT_BY_ITSELF = frozenset({QUEUED, RUNS_AGAIN})
 TOLD_AFTER_SECONDS = 600.0
 # Holds that only a person or the chat itself can end, so a long one is told to the coordinator.
 TOLD = {
     INTERRUPTED: "its chat was interrupted and waits until somebody writes in it",
-    RUNS_AGAIN: "its chat runs again after an interruption and gets the wake when that turn ends",
     REVERT: "a revert is open in its chat",
     UNKNOWN: "the last notice cannot be found in its chat",
 }

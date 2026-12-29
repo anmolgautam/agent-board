@@ -64,4 +64,6 @@ def test_every_reason_of_the_page_has_its_words_and_a_step(reason):
 
 def test_what_goes_out_by_itself_is_the_notice_in_the_chat_and_a_chat_that_runs_again():
     assert {store_wake_hold.QUEUED, store_wake_hold.RUNS_AGAIN} == SENT_BY_ITSELF
+    # Nobody hears of these, neither the owner on the page nor the coordinator.
+    assert SENT_BY_ITSELF.isdisjoint(store_wake_hold.TOLD)
     assert health_read.SENT_BY_ITSELF.isdisjoint({"interrupted", "interrupted_unconfirmed"})

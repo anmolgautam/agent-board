@@ -27,7 +27,8 @@ def board(tmp_path, monkeypatch):
 
 
 def _runtime(board, hold=None):
-    return WakeRuntime(hold_reason=board.runtime.hold_reason if hold is None else lambda *_: hold, limit_hold=board.runtime.limit_hold)
+    return WakeRuntime(hold_reason=board.runtime.hold_reason if hold is None else lambda *_: hold, limit_hold=board.runtime.limit_hold,
+                       last_ran=board.runtime.last_ran)
 
 
 def _wake(board, hold=None):
@@ -177,6 +178,33 @@ def test_a_chat_that_was_stopped_once_more_is_a_problem_in_every_place(board):
     code, lines = _status(board)
     assert (needs.unreachable.count, row.needs_you, row.wake.unavailable_reason) == (1, True, "wake_on_hold")
     assert code == 1 and any(cli_opencode.WAITS["interrupted"] in line for line in lines)
+
+
+def test_the_end_of_a_turn_that_the_board_saw_is_a_sign_of_life(board):
+    _stop_then_write_again(board)
+    standin.end_turn(board.program, CHAT)
+    board.run(60)
+    assert board.sends() == 1 and _problem(board) is None
+    board.run(500)
+    assert _problem(board) is None
+    board.run(120)
+    assert _problem(board).state == "no_answer"
+
+
+def test_a_second_stop_leaves_ten_minutes_before_the_chat_is_a_problem(board):
+    _stop_then_write_again(board)
+    standin.press_stop(board.program, CHAT)
+    board.run(500)
+    assert board.runtime.hold_reason(AGENT, board.key.generation) == "interrupted" and _problem(board) is None
+    board.run(160)
+    assert _problem(board).state == "not_reachable"
+
+
+def test_a_turn_of_an_earlier_wake_is_no_sign_of_life(board):
+    _stop_then_write_again(board)
+    generation = board.key.generation
+    assert board.runtime.last_ran(AGENT, generation) is not None
+    assert board.runtime.last_ran(AGENT, generation + 1) is None
 
 
 def test_a_deleted_chat_is_gone_and_a_moved_agent_is_not(board):

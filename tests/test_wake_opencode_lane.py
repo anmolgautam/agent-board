@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from agent_board import cli_opencode, cli_pickup, store_repo, store_wake_dispatch as dispatch, store_wake_hold as holds, wake_lane
+from agent_board import cli_opencode, cli_pickup, reachability, store_repo, store_wake_dispatch as dispatch, store_wake_hold as holds, wake_lane
 from agent_board.clock import FakeClock
 from agent_board.pickup_scheduler import WakeScheduler
 from agent_board.wake_opencode import OpenCode
@@ -183,7 +183,7 @@ def test_wake_show_asks_nobody_to_write_in_a_chat_that_runs_again(board):
     board.ask()
     board.step(3)
     text, status = cli_pickup._wake_format("show", board.show())
-    assert status == 0 and f"{AGENT} wake held (interrupted_running) " in text
+    assert status == 0 and f"{AGENT} wake verified " in text and "deferred (waiting for the chat)" in text
     assert "| The chat runs again. The wake goes out when this turn ends. |" in text and "Write in it" not in text
     # A second Stop ends that turn, so the chat waits for the person once more.
     standin.press_stop(board.program, CHAT)
@@ -192,13 +192,29 @@ def test_wake_show_asks_nobody_to_write_in_a_chat_that_runs_again(board):
     assert f"{AGENT} wake held (interrupted) " in text and "Write in it" in text
 
 
-def test_the_coordinator_is_not_told_that_a_running_chat_waits_for_a_person(board):
+def test_an_agent_that_resumes_while_its_chat_runs_again_hears_that_its_wake_is_on(board):
     _change_chat(board, outcome="interrupted")
     standin.start_turn(board.program, CHAT)
+    board.ask()
+    board.step(3)
+    assert reachability.note("opencode", AGENT, wake=board.show()) == reachability._ON
+
+
+def test_the_coordinator_hears_only_of_a_chat_that_waits_for_a_person(board):
+    _change_chat(board, outcome="interrupted")
     question = board.ask()
-    board.run(660)
+    board.run(300)
+    standin.start_turn(board.program, CHAT)
+    board.calls_board()
+    board.run(3600)
+    assert (_said(board)[2], board.told()) == ("interrupted_running", [])
+    # The ten minutes begin with the second Stop.
+    standin.press_stop(board.program, CHAT)
+    board.run(600)
+    assert (_said(board)[2], board.told()) == ("interrupted", [])
+    board.run(60)
     told, = board.told()
-    assert "waits until somebody writes" not in told and "when that turn ends" in told and question.id in told
+    assert "waits until somebody writes" in told and question.id in told
 
 
 def test_wake_show_names_a_lost_notice(board):
@@ -683,9 +699,7 @@ def test_a_hold_that_ends_soon_is_not_told(board):
 
 
 def test_a_hold_that_is_looked_at_all_the_time_is_told_once(board):
-    # The person's next turn runs for a long time, so every pass looks again and finds the old outcome.
     _change_chat(board, outcome="interrupted")
-    standin.start_turn(board.program, CHAT)
     question = board.ask()
     board.step(3)
     board.run(570, every=30)
@@ -753,10 +767,9 @@ def test_a_notice_without_a_recipient_is_tried_again(board, monkeypatch):
     asked = []
     monkeypatch.setattr(holds, "coordinator_for", lambda *_: asked.append(board.clock.now()))
     _change_chat(board, outcome="interrupted")
-    standin.start_turn(board.program, CHAT)
     board.ask()
     board.run(3000, every=30)
-    # Every ten minutes, although the chat is looked at every thirty seconds.
+    # Every ten minutes, although the chat is looked at more often.
     assert board.told() == [] and len(asked) == 4
     monkeypatch.undo()
     monkeypatch.setattr(wake_lane, "Thread", StillThread)

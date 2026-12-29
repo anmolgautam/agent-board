@@ -38,6 +38,7 @@ def wake_runtime(board: "BoardService") -> WakeRuntime:
     runtime = board.pickup_runtime
     return WakeRuntime(
         runtime.wake_available, getattr(runtime, "channel_connected", None), runtime.hold_reason, runtime.limit_hold, runtime.codex_reason,
+        runtime.last_ran,
     )
 
 

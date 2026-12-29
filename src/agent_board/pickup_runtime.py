@@ -458,6 +458,10 @@ class PickupRuntime:
         """Return why this binding's own lane keeps its work back, if it found a reason."""
         return self.lane.reason(agent, generation) if self.lane is not None else None
 
+    def last_ran(self, agent: str, generation: int) -> float | None:
+        """Return when a look last found that a turn of this binding's chat runs or has just ended."""
+        return self.lane.last_ran(agent, generation) if self.lane is not None else None
+
     @property
     def lane(self) -> ChatLane | None:
         """The worker for chats whose host answers slowly."""

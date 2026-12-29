@@ -105,6 +105,8 @@ class ChatLane:
         self._due: OrderedDict[dispatch.BindingKey, bool] = OrderedDict()
         self._confirmations: deque[HandshakeReservation] = deque()
         self._holds: OrderedDict[str, Hold] = OrderedDict()
+        # When a look last found a turn after a Stop, or its end, for each agent and generation.
+        self._ran: OrderedDict[str, tuple[int, float]] = OrderedDict()
         self._current: dispatch.BindingKey | None = None
         self._new_first = True
         self._maintenance = False
@@ -163,6 +165,12 @@ class ChatLane:
         with self._changed:
             hold = self._holds.get(agent)
         return hold.reason if hold is not None and hold.generation == generation else None
+
+    def last_ran(self, agent: str, generation: int) -> float | None:
+        """Return when a look last saw that this binding's chat works, which only a stopped chat is asked for."""
+        with self._changed:
+            seen, ran_at = self._ran.get(agent, (0, None))
+        return ran_at if seen == generation else None
 
     def send(self, job: dispatch.Dispatch, count: int) -> dispatch.Outcome:
         """Send one charged notice. Only a delivery that this lane started comes here."""
@@ -269,6 +277,8 @@ class ChatLane:
             self._refused(before, error.reason, again=again)
             return
         earlier_hold = self._holds.get(key.agent)
+        if look.runs_again or (earlier_hold is not None and earlier_hold.reason == holds.RUNS_AGAIN):
+            self._note_run(key)
         used_since = earlier_hold is not None and earlier_hold.used_since and earlier_hold.reason == holds.UNKNOWN
         found: list[holds.Decision] = []
 
@@ -331,6 +341,14 @@ class ChatLane:
                 self._holds.popitem(last=False)
         if is_new:
             _LOG.info("wake_hold agent=%s generation=%d reason=%s", key.agent, key.generation, reason)
+
+    def _note_run(self, key: dispatch.BindingKey) -> None:
+        now = self._store._clock.now()
+        with self._changed:
+            self._ran.pop(key.agent, None)
+            self._ran[key.agent] = (key.generation, now)
+            if len(self._ran) > dispatch.READY_CAPACITY:
+                self._ran.popitem(last=False)
 
     def _forget(self, key: dispatch.BindingKey) -> None:
         with self._changed:
