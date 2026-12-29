@@ -253,6 +253,13 @@ def test_the_apps_on_this_computer_are_shown_without_changing_them(status, this_
     assert _files(this_computer) == before
 
 
+def test_a_setup_file_that_cannot_be_read_is_not_called_missing(status, this_computer):
+    (this_computer / ".claude/skills").mkdir(parents=True)
+    (this_computer / ".claude/skills/agent-board").symlink_to(release.packaged_skill())
+    (this_computer / ".claude.json").write_text("{ broken")
+    assert json.loads(status("--json")[1])["apps"] == [{"app": "Claude", "skill": True, "tools": None}]
+
+
 def _files(root: Path):
     return {path: path.read_bytes() if path.is_file() else None for path in sorted(root.rglob("*")) if not path.is_symlink()}
 

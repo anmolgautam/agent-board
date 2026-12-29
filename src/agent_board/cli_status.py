@@ -88,7 +88,8 @@ def _apps(paths: Paths) -> list[dict[str, object]]:
     source = release.packaged_skill()
     found = [location for location in release.discover_tools() if location.evidence]
     entries = {
-        change.app: change.action == "kept"
+        # A setup file that cannot be read is skipped. Then nobody can say whether the tools are set up.
+        change.app: {"kept": True, "would add": False}.get(change.action)
         for change in install_mcp.configure(
             [_entry(place.tool) for place in found if _entry(place.tool) in install_mcp.APPS], home=Path.home(),
             record=install_mcp.record_path(paths.home), dry_run=True, env=os.environ,
