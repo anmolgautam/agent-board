@@ -19,7 +19,7 @@ https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
 
 ## Quickstart
 
-Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a project with a committed `main` branch. You also need Claude Code and Codex, installed and signed in. With only one of them, do steps 1 to 3, then [close a task with one tool](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#close-a-task-with-one-tool).
+Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a project with a committed `main` branch. You also need at least two of Claude Code, Codex, Grok Build and OpenCode, installed and signed in. With only one of them, do steps 1 to 3, then [close a task with one tool](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#close-a-task-with-one-tool).
 
 1. **Install Agent Board from PyPI.**
 
@@ -44,11 +44,11 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
    board init
    ```
 
-   Then commit the gate files that `board init` named, and attach the project with the channel and branch you choose. Do not paste those later commands into the setup questions.
+   It asks before it changes the settings of an app, and keeps a copy of the old file. Its last line, `Next:`, is always the one next step. Do that step and run `board init` again until the project is attached: it commits the gate files, then attaches the project to a channel with a working branch of its own.
 
-   The `demo` channel now uses a separate working branch. The guide covers [previewing setup, missing tools and optional CI](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project) and [how the gate works](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#commit-the-gate-files).
+   The guide covers [previewing setup, missing tools and optional CI](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project) and [how the gate works](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#commit-the-gate-files).
 
-4. **Hand off one task.** Open the tools that are present — Claude Code, Codex, Grok Build or OpenCode — in that project. After attach, paste the invitation `board init` printed, with the real channel name. Give the first opened tool this instruction first, using that channel.
+4. **Hand off one task.** Open the tools that are present — Claude Code, Codex, Grok Build or OpenCode — in that project. Paste the invitation that `board init` printed for each tool. Then give the lead a first task, for example this one, with the name of your channel instead of `demo` here and in the steps below.
 
    > Use the agent-board skill. Join channel demo as lead and create team docs. When Codex joins that team, assign it a task to suggest one clearer sentence for our README. Ask it to post the original and its rewrite in the task thread for me to review.
 

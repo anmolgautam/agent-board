@@ -310,7 +310,7 @@ def test_the_readme_covers_the_steps_after_the_first_task():
     assert text.index("run `board down`") < text.index("then `board uninstall`") < text.index("`pipx uninstall agent-board-cli`")
     assert "If Codex answers `sandbox_denied`" in text and "run `board up` again" in text
     start = text[text.index("Start in Terminal.app"):text.index("**Open the board.**")]
-    assert "You also need Claude Code and Codex, installed and signed in." in start
+    assert "You also need at least two of Claude Code, Codex, Grok Build and OpenCode, installed and signed in." in start
     assert "git switch demo-work" not in text and "docs/guide.md#after-you-merge" in text
     assert "docs/guide.md#continue-on-the-next-day" in text and "## Continue on the next day" in (ROOT / "docs/guide.md").read_text()
     assert "docs/guide.md#close-a-task-with-one-tool" in start

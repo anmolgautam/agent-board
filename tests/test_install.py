@@ -201,6 +201,25 @@ def test_editable_links_require_opt_in(git_root, installation, monkeypatch):
     assert "The skill is current." in retained.text() and "pip install" not in retained.text()
 
 
+def test_upgrade_from_a_checkout_says_once_that_the_skill_is_current(installation, monkeypatch, tmp_path):
+    from agent_board.install import upgrade_installation
+    from agent_board.paths import Paths
+
+    home, tracked = installation
+    checkout_skill = tracked.parent / "checkout-skill"
+    checkout_skill.symlink_to(tracked, target_is_directory=True)
+    monkeypatch.setattr(release, "packaged_skill", lambda: checkout_skill)
+    for tool in (".claude", ".codex"):
+        (home / tool / "skills").mkdir(parents=True)
+        (home / tool / "skills/agent-board").symlink_to(checkout_skill)
+    text = upgrade_installation(Paths()).text()
+    assert text.splitlines()[0] == "The skill is current." and text.count("current") == 1 and "pip install" not in text
+    (home / ".codex/skills/agent-board").unlink()
+    (home / ".codex/skills/agent-board").symlink_to(tmp_path)
+    text = upgrade_installation(Paths()).text()
+    assert "The skill is current." in text and text.count("pip install") == 1
+
+
 def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp_path):
     import shutil
     import subprocess
@@ -524,7 +543,8 @@ def test_symlinked_skills_parent_refuses_before_writing_links(git_root, installa
     assert cli.main() == 3
     captured = capsys.readouterr()
     assert "unsafe_install_path" in captured.err and str(home.parent) not in captured.err
-    assert not captured.out
+    step = "Next: replace the linked folder with a real one, then run board init\n"
+    assert captured.out == (step if arguments[0] == "init" else "")
     assert list(git_root.iterdir()) == [git_root / ".git"]
     assert list(shared.iterdir()) == list((home / ".claude/skills").iterdir()) == []
 

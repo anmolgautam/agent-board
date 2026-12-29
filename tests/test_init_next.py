@@ -221,6 +221,14 @@ def test_attaching_before_the_gate_is_committed(computer):
         assert computer.run(*attach)[0] == 0
 
 
+def test_ctrl_c_right_after_the_board_attached_the_project(computer):
+    computer.commit_gate()
+    with computer.board():
+        code, text = computer.run(*ATTACH.split()[2:], TEST_INTERRUPT="attached:")
+        assert (code, text) == (130, f"Stopped. Changed until then: the project is attached to channel shop.\n\nNext: {ATTACH}\n")
+        assert "Already attached" in computer.paste(text)
+
+
 def test_attaching_while_the_board_is_stopped(computer):
     code, text = computer.run(*ATTACH.split()[2:])
     assert code == 3 and "(unreachable)" in text and next_step(text) == "board up"

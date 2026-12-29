@@ -32,6 +32,14 @@ def _guard(event: str, args: tuple[object, ...]) -> None:
 
 def _interrupt_after(call: str, ending: str) -> None:
     """Press Ctrl-C right after the first ``call`` of os that put a file with this ending in place."""
+    if call == "attached":
+        from agent_board import install_attach
+
+        def stop(_repository: object) -> bool:
+            raise KeyboardInterrupt
+
+        install_attach.exclude_board = stop
+        return
     real = getattr(os, call)
 
     def interrupted(source: object, target: object, *args: object, **kwargs: object) -> None:

@@ -189,7 +189,7 @@ def test_readme_quickstart_reaches_builder_claim_on_fresh_board(tmp_path, monkey
     from threading import Event, Thread
     from types import SimpleNamespace
 
-    from agent_board import cli_owner
+    from agent_board import cli_owner, release
     from agent_board.server import create_server
     from agent_board.store import Store
     from conftest import init_committed_git
@@ -207,6 +207,9 @@ def test_readme_quickstart_reaches_builder_claim_on_fresh_board(tmp_path, monkey
         monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(repo)
     monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    # The tools of this computer play no part, and a question never reaches its real terminal.
+    monkeypatch.setattr(release, "_SYSTEM_APPS", tmp_path / "Applications")
+    monkeypatch.setattr(cli_owner, "typed_line", lambda _text: "n")
     opened = []
     # Exercise owner login with a disposable credential, suppressing the system browser.
     monkeypatch.setattr(cli_owner, "subprocess", SimpleNamespace(DEVNULL=subprocess.DEVNULL, run=lambda *args, **kw: opened.append(True)))
