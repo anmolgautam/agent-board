@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import math
 from pathlib import Path
 import re
@@ -12,7 +14,7 @@ from typing import Any, NoReturn, cast
 
 from . import cli_status
 from .install import execute_cli
-from .install_mcp import CHOICES as MCP_APPS
+from .install_mcp import CHOICES as MCP_APPS, HOSTS as MCP_HOSTS
 from .release import TOOLS, installed_version
 from .store_common import MAX_PAGE_SIZE
 from .web_startup import DEFAULT_PORT
@@ -389,7 +391,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument("--as", dest="selector", metavar="NAME@HANDLE")
     commands = parser.add_subparsers(required=True, dest="command", metavar="COMMAND", parser_class=_Parser)
     mcp = _command(commands, "mcp", "serve board tools over stdio")
-    mcp.add_argument("--host", choices=("codex", "opencode"), help="name the app that starts this command, so that each chat acts only as its own agents")
+    mcp.add_argument("--host", choices=MCP_HOSTS, help="name the app that starts this command, so that each chat acts only as its own agents")
     _doc_commands(commands)
 
     init = _command(commands, "init", "set up a Git repository and install the agent-board skill")
@@ -556,6 +558,18 @@ def _command_parser(parser: argparse.ArgumentParser, args: argparse.Namespace) -
             if isinstance(action, argparse._SubParsersAction) and name in action.choices:
                 found = action.choices[name]
     return cast(_Parser, found)
+
+
+def serves_tools(words: Sequence[str]) -> bool:
+    """Whether ``board`` followed by these words serves the board tools. The parser decides, and what it would print is dropped."""
+    command = parser()
+    with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+        try:
+            args = command.parse_args(list(words))
+            validate(command, args)
+        except SystemExit:
+            return False
+    return bool(args.command == "mcp")
 
 
 def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

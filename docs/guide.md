@@ -20,7 +20,11 @@ If browser sign-in says “Try again shortly,” wait two seconds and reload the
 
 Inside your project's Git checkout, `board init --dry-run` previews the gate policy, check script, CI workflow and skill links for detected tools. Run `board init` to install them, or `board init --no-ci` to omit the workflow. Init does not commit them. Review them and [commit the gate files](#commit-the-gate-files) before the first task.
 
-Run `board init --dry-run` to see one row per tool. Each row names the tool, how init found it, the destination, and what will happen there. Use `--json` for the same fields under `tools`. Init checks for a command on PATH, a config directory and, on macOS, an app in `/Applications` or `~/Applications`.
+In your own terminal, init goes through the tools it finds. For each one it says whether the skill and the board tools are on, and asks before it changes that tool's settings. Only a typed `y` or `yes` counts. A no is remembered, so the next run does not ask again; `board init --mcp APP` turns that tool on, and `board init --mcp codex` also asks about Codex wake again. It keeps a private copy of the old file beside it, named `….agent-board-backup`, and never replaces an `agent-board` entry that is already there. When it finds Codex, it also asks whether the board may start that program to [wake Codex chats](#wake-a-codex-window). Ctrl-C stops the whole setup and says what was changed until then. Without a terminal, or from an agent, init asks nothing and changes no settings. It prints the commands instead.
+
+The last line, `Next:`, is always the one next step. Paste it into your terminal, and it leads on by itself: commit the gate files, start the board, attach the project, then open a tool and invite the lead. Only tools that have the skill are invited. When nothing is left to do, init says “Everything is set up.”
+
+`board init --dry-run` shows what would happen and what would be asked. Use `--json` to see under `tools` how init found each tool and where its skill goes. Init checks for a command on PATH, a config directory and, on macOS, an app in `/Applications` or `~/Applications`.
 
 | Tool | Commands | macOS apps | Skill destination |
 | --- | --- | --- | --- |
@@ -29,17 +33,19 @@ Run `board init --dry-run` to see one row per tool. Each row names the tool, how
 | OpenCode | `opencode` | OpenCode | `$XDG_CONFIG_HOME/opencode/skills/agent-board`, using `~/.config` when XDG_CONFIG_HOME is unset or relative |
 | Cursor / Grok Build | `cursor`, `cursor-agent` | Cursor, Grok Build | `~/.cursor/skills/agent-board` |
 
-Init creates the skills directory inside an existing tool configuration. When it finds only a command or an app, run the tool once to create its configuration, or explicitly request it with `board init --link-skills opencode`. Repeat the flag for additional tools. An explicit request also creates missing configuration directories. All these links point to the same packaged skill. Open a fresh agent session to check which skills the host shows. Add `--dev` to opt into links that follow an editable checkout. For an isolated trial set `HOME`, `XDG_CONFIG_HOME`, `BOARD_HOME` and `BOARD_STATE` to temporary locations and use a temporary Git project.
+Init creates the skills directory inside an existing tool configuration. When it finds only a command or an app, run the tool once to create its configuration, then run init again, or explicitly request it with `board init --link-skills opencode`. Repeat the flag for additional tools. An explicit request also creates missing configuration directories. All these links point to the same packaged skill. Open a fresh agent session to check which skills the host shows. Add `--dev` to opt into links that follow an editable checkout. For an isolated trial set `HOME`, `XDG_CONFIG_HOME`, `BOARD_HOME` and `BOARD_STATE` to temporary locations and use a temporary Git project.
+
+Grok Build uses the skill and tools files of Cursor. When `~/.cursor` is missing, init asks before it creates that folder.
 
 If a link points elsewhere, init stops before applying its plan. Preview the old target with `board init --force --dry-run`. Use `board init --force` to replace an untracked foreign symlink. Git-tracked paths, regular files and directories are preserved.
 
 Before writing anything, init and upgrade check the directories that hold the links. If a tool's `skills` directory is itself a symlink, for example into a dotfiles checkout, they stop with `unsafe_install_path`. They check every supported tool's location, including tools you did not select. Init also refuses a symlinked parent of a project file it plans to write, such as `.board` or `.github/workflows`. `--link-skills` and `--force` do not change this: `--force` only replaces the final `agent-board` link. Replace the symlinked directory with a real one, then run the command again.
 
-After updating the package, `board upgrade` refreshes shared links, including links to older installations.
+After updating the package, `board upgrade` refreshes shared links, including links to older installations. On an install from a checkout it says “The skill is current.” when the links already lead there.
 
 ## Attach your checkout
 
-After committing the gate files on your base branch, run `board init --channel demo --branch demo-work --create-branch` from the project checkout in your owner terminal. Start the local service with `board up` first. Add `--dry-run` to preview the checkout, channel, working branch, lead seat and planned action. The JSON report keeps the per-tool rows under `tools` and the channel plan under `binding`.
+After committing the gate files on your base branch, `board init` prints the attach command with a free channel name. You can choose your own, for example `board init --channel demo --branch demo-work --create-branch`. Run it from the project checkout in your owner terminal. Start the local service with `board up` first. Add `--dry-run` to preview the checkout, channel, working branch, lead seat and planned action. The JSON report keeps the per-tool rows under `tools` and the channel plan under `binding`.
 
 An existing branch is reused. With `--create-branch`, a missing branch starts at committed `HEAD` and your checkout stays on its current branch. Choose a working branch such as `demo-work`. Rerunning the same binding is safe. A channel attached to another checkout or working branch needs a separate decision by its lead. A chat that joins from another folder gets `wrong_repo`. The message names the chat's folder and the channel's folder, and prints the join command to repeat there. The agent retries once by itself. Any worktree of the linked repository works; a separate clone does not. If the agent's tool cannot use that folder, it gives you one line to paste into a chat opened there. The owner can still use the existing `board --as LEAD@HANDLE repo attach` command for a lead's channel. The first lead joins and runs `board lead take demo` separately. For local files and skill links only, run `board init` or `board init --no-attach`.
 
@@ -54,7 +60,7 @@ git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows
 git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
 ```
 
-With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`.
+With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`. Later runs of `board init` keep it so. To add the workflow after all, move `.board/gate.conf` away, run `board init`, and put your file back.
 
 Then run `board init --channel demo --branch demo-work --create-branch` in your terminal to attach that working branch.
 
@@ -332,6 +338,8 @@ The command also shows whether the board runs, whether it is the same build as t
 
 An agent runs `board --as NAME@HANDLE status` and sees only the projects it belongs to. Outside your own terminal and without `--as`, the command shows this computer only and exits with 3. `--json` prints the same facts for a script. The owner page shows the same numbers.
 
+Stuck, surprised or missing something? [Tell us in a short form](https://github.com/anmolgautam/agent-board/issues/new?template=feedback.yml). It is public, so remove project names, paths and anything private first.
+
 ### Refusals with `--json`
 
 With `--json` (`board --json ...` or `board COMMAND --json`), a refused command prints one object on stderr:
@@ -409,7 +417,7 @@ The board retains pruned IDs and metadata and removes stored bytes after their l
 
 ### Connect a tool
 
-Run `board init --dry-run --mcp claude` in your own terminal to preview, then `board init --mcp claude` to apply. Run it inside your project's Git checkout. It is the normal `board init`, so it also sets up the gate files and skill links; if init stops on a conflict, no MCP entry is added. The apps are `claude`, `codex`, `grok` and `cursor`; `grok` and `cursor` name the same target. Repeat `--mcp` for more than one.
+`board init` in your own terminal asks for each tool it finds. To say yes to one tool directly, run `board init --dry-run --mcp claude` in your own terminal to preview, then `board init --mcp claude` to apply. Run it inside your project's Git checkout. It is the normal `board init`, so it also sets up the gate files and skill links; if init stops on a conflict, no MCP entry is added. The apps are `claude`, `codex`, `grok` and `cursor`; `grok` and `cursor` name the same target. Repeat `--mcp` for more than one.
 
 | App | File |
 | --- | --- |
@@ -419,7 +427,7 @@ Run `board init --dry-run --mcp claude` in your own terminal to preview, then `b
 
 Init adds one server entry named `agent-board` that runs `board mcp`, so the app must find `board` on its `PATH`. It keeps the rest of the file as it was. If `CLAUDE_CONFIG_DIR` is set, the Claude entry goes in `$CLAUDE_CONFIG_DIR/.claude.json`. If `CODEX_HOME` is set, the Codex entry goes in `$CODEX_HOME/config.toml`. A variable that is empty, not an absolute path or not an existing folder skips that app and writes nothing for it. Your app may ask you to approve the server; init prints the step.
 
-Init never replaces an existing `agent-board` entry. If that entry is a wake channel entry, it has no board tools; init tells you what to do. It skips a file it cannot edit safely, for example one that is not a regular file, is not UTF-8 or cannot be parsed, or that changed while it worked. It also skips `codex` or `grok` when the app's configuration folder is missing. A skipped app is named in the output with the entry to add by hand, and the command can still exit successfully. Read the output.
+Init never replaces an existing `agent-board` entry. If that entry is a wake channel entry, it has no board tools; init tells you what to do. It skips a file it cannot edit safely, for example one that is not a regular file, is not UTF-8 or cannot be parsed, or that changed while it worked. It also skips `codex` or `grok` when the app's configuration folder is missing. A skipped app is named in the output, with `--mcp` also the entry to add by hand, and the command can still exit successfully. If the board tools are already there under another name, init names that entry and adds nothing. An entry counts as the board tools only when it starts `board mcp`, in any spelling the command accepts, with the `board` on your `PATH`, and reaches this board. Its variables decide that too: `HOME`, `BOARD_HOME` and `BOARD_STATE` must lead to the same folders. For any other `agent-board` entry, init says what it does instead and leaves it to you. When a project's own settings hide your entry with one that does something else, each run says so. Read the output.
 
 `board uninstall` (preview with `--dry-run`) removes the entries the board recorded, if they are still as it wrote them. It deletes a configuration file it created when nothing else is left in it.
 
@@ -492,7 +500,7 @@ Keep each tool reachable: an agent hears the board while it listens, or when the
 
 | Tool | What keeps it reachable | What you do once | What you do again, and when | What ends it |
 | --- | --- | --- | --- | --- |
-| Codex (desktop app or CLI) | [Queue wake](#wake-a-codex-window) can start a turn in an idle chat. | Set `codex-path`, restart the board, approve the chat. | Approve again after the agent resumes or the wake expires. | Disabling it, expiry, a replaced session. |
+| Codex (desktop app or CLI) | [Queue wake](#wake-a-codex-window) can start a turn in an idle chat. | Say yes to Codex wake in `board init`, restart the board, approve the chat. | Approve again after the agent resumes or the wake expires. | Disabling it, expiry, a replaced session. |
 | Claude Code in a terminal | [Terminal channel](#wake-a-claude-code-terminal-session) sends a notice into the session. A local development preview. | Run `wake channel-setup`, relaunch with the printed line, approve. | Reconnect in `/mcp` if the channel drops. Set up again after the wake expires or the session is replaced. | Closing the session, disabling it, expiry. |
 | Claude Desktop, VS Code extension | No wake. A `board listen` running in its turn. | Nothing. | Prompt it once nothing is listening. | The turn ending. |
 | Grok Build | No wake. One background `board listen --timeout 60m`; its completion starts a turn. | Optionally paste the loop line below. | Paste the loop again after 7 days. Prompt the chat if the listener stopped. | Closing the chat. |
@@ -524,11 +532,16 @@ A Codex window opts in as described here. Claude Code in a terminal and OpenCode
 and [here](#wake-an-opencode-chat). Use placeholders.
 Do not post a real UUID, handle, path, or confirmation value.
 
-The owner writes the absolute path of the Codex executable as one line in the
-private file `BOARD_HOME/codex-path`. That file must be owned by the user and must
-not be writable by the group or by everyone. The executable itself may be owned by
-the user or by root, and its folder is checked the same way. The server does not
-search `PATH`. It probes that executable with `--version` when it starts.
+To set it up, run `board init` in your own terminal in a project. When it finds Codex,
+it shows the full path and asks whether the board may start that program. After your
+yes it checks the version, saves the path and says when to restart the board. It refuses
+a program that lies in the project or that other users of the computer can change, and
+says why.
+
+The path is one line in the private file `BOARD_HOME/codex-path`. That file must be
+owned by the user and must not be writable by the group or by everyone. The executable
+itself may be owned by the user or by root, and its folder is checked the same way. The
+server does not search `PATH`. It probes that executable with `--version` when it starts.
 Codex CLI 0.171.0 or newer is required, and a prerelease of 0.171.0 does not count.
 Until that probe succeeds, no wake is sent and nudges still run.
 

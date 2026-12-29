@@ -3,13 +3,13 @@
 from argparse import Namespace
 from datetime import datetime
 import os
-from pathlib import Path
 from typing import Protocol, cast
 
-from . import build_id, cli_lifecycle, install_mcp, release
+from . import build_id, cli_lifecycle, release
 from .cli_owner import owner_operation
 from .client import Client, InvalidResponse, Unreachable
 from .errors import BoardError, Busy, IdentityConflict, InvalidInput, NotFound
+from .install_look import look_at_apps
 from .next_steps import app_label
 from .paths import Paths
 from .store_identity import window
@@ -85,25 +85,8 @@ def _say(output: _Output, code: int, result: dict[str, object], lines: list[str]
 
 def _apps(paths: Paths) -> list[dict[str, object]]:
     """Name the apps found here, and whether each has the skill and the board tools. Nothing is started or changed."""
-    source = release.packaged_skill()
-    found = [location for location in release.discover_tools() if location.evidence]
-    entries = {
-        # A setup file that cannot be read is skipped. Then nobody can say whether the tools are set up.
-        change.app: {"kept": True, "would add": False}.get(change.action)
-        for change in install_mcp.configure(
-            [_entry(place.tool) for place in found if _entry(place.tool) in install_mcp.APPS], home=Path.home(),
-            record=install_mcp.record_path(paths.home), dry_run=True, env=os.environ,
-        )
-    }
-    return [
-        # The board has no entry of its own for OpenCode, so nothing here can tell whether its tools are set up.
-        {"app": app_label(place.tool, None), "skill": release.matches_skill(place.path, source), "tools": entries.get(_entry(place.tool))}
-        for place in found
-    ]
-
-
-def _entry(tool: str) -> str:
-    return "grok" if tool == "cursor" else tool
+    # The board has no entry of its own for OpenCode, so nothing here can tell whether its tools are set up.
+    return [{"app": app_label(app.tool, None), "skill": app.skill, "tools": app.tools_on} for app in look_at_apps(paths) if app.found]
 
 
 def _app_state(app: dict[str, object]) -> str:

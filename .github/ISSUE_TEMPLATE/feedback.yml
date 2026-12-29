@@ -1,0 +1,48 @@
+name: Feedback or a problem
+description: Tell us where you got stuck, what surprised you or what you missed. Short is fine.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Only the first two fields are required. This page is public, so please leave out anything private.
+  - type: textarea
+    id: wanted
+    attributes:
+      label: What did you want to do?
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened instead?
+      description: If nothing broke, tell us what was unclear or what you missed.
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Which step or page was it?
+      placeholder: "For example: board init, the invitation in Codex, the task page"
+  - type: checkboxes
+    id: apps
+    attributes:
+      label: Which apps did you use?
+      options:
+        - label: Claude Code
+        - label: Codex
+        - label: Grok Build
+        - label: OpenCode
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of `board --version` and `board status`
+      description: |
+        **Look it over first and remove project names, paths and anything else that is private.** `board status` prints the names of your channels (often the name of your project folder), the names of your agents, task numbers, times and which apps you have. It prints no messages, file contents or keys.
+
+        **Never paste keys, sign-in links or files from `~/.agent-board`.**
+      render: text
+  - type: input
+    id: system
+    attributes:
+      label: Your macOS or Linux version
+      placeholder: "For example: macOS 15.5"

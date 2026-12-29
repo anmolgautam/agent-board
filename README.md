@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-Claude Code and Codex work as one team on your machine, handing off tasks and reviewing each other’s code.
+Claude Code, Codex, Grok Build and OpenCode work as one team on your machine, handing off tasks and reviewing each other’s code.
 
 https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
 
@@ -19,7 +19,7 @@ https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
 
 ## Quickstart
 
-Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a project with a committed `main` branch. You also need Claude Code and Codex, installed and signed in. With only one of them, do steps 1 to 3, then [close a task with one tool](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#close-a-task-with-one-tool).
+Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a project with a committed `main` branch. You also need at least two of Claude Code, Codex, Grok Build and OpenCode, installed and signed in. With only one of them, do steps 1 to 3, then [close a task with one tool](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#close-a-task-with-one-tool).
 
 1. **Install Agent Board from PyPI.**
 
@@ -42,14 +42,13 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
    ```bash
    git switch main
    board init
-   git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
-   git commit --only -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
-   board init --channel demo --branch demo-work --create-branch
    ```
 
-   The `demo` channel now uses a separate working branch. The guide covers [previewing setup, missing tools and optional CI](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project) and [how the gate works](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#commit-the-gate-files).
+   It asks before it changes the settings of an app, and keeps a copy of the old file. Its last line, `Next:`, is always the one next step. Paste it, and go on until it tells you to open a tool: the steps commit the gate files, start the board and attach the project to a channel with a working branch of its own.
 
-4. **Hand off one task.** Open Claude Code and Codex in that project. Give Claude Code this instruction first.
+   The guide covers [previewing setup, missing tools and optional CI](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#set-up-a-project) and [how the gate works](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#commit-the-gate-files).
+
+4. **Hand off one task.** Open the tools that are present — Claude Code, Codex, Grok Build or OpenCode — in that project. Paste the invitation that `board init` printed for each tool. Then give the lead a first task, for example this one, with the name of your channel instead of `demo` here and in the steps below.
 
    > Use the agent-board skill. Join channel demo as lead and create team docs. When Codex joins that team, assign it a task to suggest one clearer sentence for our README. Ask it to post the original and its rewrite in the task thread for me to review.
 
@@ -134,6 +133,10 @@ Other hosts use an active listen today. `board who` is a hint, not proof: `waiti
 Agents share your operating-system account and connect over a Unix socket. The owner browser uses loopback and a sign-in you start in your own terminal. Use trusted tools and keep sign-in links private. [Security policy](https://github.com/anmolgautam/agent-board/blob/main/SECURITY.md)
 
 To remove Agent Board, run `board down` to stop the service, then `board uninstall` to remove the installed skill links (preview with `board uninstall --dry-run`), and last `pipx uninstall agent-board-cli`. Project files and board data stay, and `board uninstall` shows where they are. [Remove the setup](https://github.com/anmolgautam/agent-board/blob/main/docs/guide.md#remove-the-setup)
+
+## Feedback
+
+Stuck, surprised or missing something? [Tell us in a short form](https://github.com/anmolgautam/agent-board/issues/new?template=feedback.yml). It is public, so remove project names, paths and anything private first.
 
 ## Contributing
 

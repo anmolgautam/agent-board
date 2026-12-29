@@ -147,18 +147,25 @@ def test_owner_client_allows_only_the_new_attach_operation(monkeypatch):
     assert requested == [("POST", "http://localhost/owner/repo/attach")]
 
 
-def test_missing_optional_gate_file_in_plan_blocks_branch_creation_before_writes(setup, monkeypatch, capsys):
+def test_missing_gate_file_in_plan_blocks_branch_creation_before_writes(setup, monkeypatch, capsys):
     repo = setup.repo
     init_repository(repo, tool_dirs=(), install_ci=False)
-    git(repo, "add", "-f", ".board/gate.conf", "skills/agent-board/scripts/gate.sh")
+    script = repo / "skills/agent-board/scripts/gate.sh"
+    text = script.read_bytes()
+    script.unlink()
+    git(repo, "add", "-f", ".board/gate.conf")
     git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Install local gate")
     args = ("--channel", "trial", "--branch", "new-work", "--create-branch")
     for extra in (("--dry-run",), ()):
         code, result, _ = invoke(monkeypatch, capsys, *args, *extra)
         assert code != 0 and result["binding"]["reason"] == "gate_files_uncommitted"
-        assert not (repo / ".github/workflows/agent-board-gate.yml").exists()
-        assert bound(setup) is None
-    assert invoke(monkeypatch, capsys, *args, "--no-ci")[0] == 0
+        assert not script.exists() and bound(setup) is None
+    script.write_bytes(text)
+    git(repo, "add", "-f", "skills/agent-board/scripts/gate.sh")
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Install the script")
+    # The project was set up without the workflow. That stays so without the option.
+    assert invoke(monkeypatch, capsys, *args)[0] == 0
+    assert not (repo / ".github/workflows/agent-board-gate.yml").exists()
 
 
 def test_local_skill_conflict_prevents_binding(setup, monkeypatch, capsys):
@@ -189,7 +196,7 @@ def test_readme_quickstart_reaches_builder_claim_on_fresh_board(tmp_path, monkey
     from threading import Event, Thread
     from types import SimpleNamespace
 
-    from agent_board import cli_owner
+    from agent_board import cli_owner, release
     from agent_board.server import create_server
     from agent_board.store import Store
     from conftest import init_committed_git
@@ -207,6 +214,9 @@ def test_readme_quickstart_reaches_builder_claim_on_fresh_board(tmp_path, monkey
         monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(repo)
     monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    # The tools of this computer play no part, and a question never reaches its real terminal.
+    monkeypatch.setattr(release, "_SYSTEM_APPS", tmp_path / "Applications")
+    monkeypatch.setattr(cli_owner, "typed_line", lambda _text: "n")
     opened = []
     # Exercise owner login with a disposable credential, suppressing the system browser.
     monkeypatch.setattr(cli_owner, "subprocess", SimpleNamespace(DEVNULL=subprocess.DEVNULL, run=lambda *args, **kw: opened.append(True)))
@@ -240,6 +250,12 @@ def test_readme_quickstart_reaches_builder_claim_on_fresh_board(tmp_path, monkey
                 else:
                     assert program == "board"
                     board_cmd(*args)
+            git(repo, "add", "-f", ".board/gate.conf", "skills/agent-board/scripts/gate.sh",
+                ".github/workflows/agent-board-gate.yml")
+            git(repo, "commit", "--only", "-m", "Add the Agent Board gate", "--",
+                ".board/gate.conf", "skills/agent-board/scripts/gate.sh",
+                ".github/workflows/agent-board-gate.yml")
+            board_cmd("init", "--channel", "demo", "--branch", "demo-work", "--create-branch")
             lead = board_cmd("join", "claude-lead", "--kind", "claude", "--channel", "demo").split()[-1]
             board_cmd("--as", lead, "lead", "take", "demo")
             board_cmd("--as", lead, "team", "create", "demo", "docs")

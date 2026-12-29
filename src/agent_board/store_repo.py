@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 
 PREFLIGHT_SECONDS = 2.0
+_ATTACHED_LIMIT = 10
 FENCE_SECONDS = 0.75
 # Generated checkouts are T{task}-{actor}, then T{task}-{actor}-2 up to this suffix (the CLI picks the first free).
 MAX_GENERATED_SUFFIX = 9
@@ -438,8 +439,32 @@ def _gate_committed(root: Path, sha: str, deadline: float) -> bool:
     return True
 
 
+def _attached(store: "Store", checkout: str) -> dict[str, object]:
+    from .store_tx import LOCAL_SCOPE
+
+    if not Path(checkout).is_absolute():
+        raise InvalidInput()
+    try:
+        repo = Repository.inspect(checkout, deadline=monotonic() + PREFLIGHT_SECONDS)
+    except NotGitRoot:
+        return {"checkout": checkout, "attached": []}
+    with store.transaction(LOCAL_SCOPE, write=False) as tx:
+        # A channel with a lead comes first, so a short list never hides that this checkout has one.
+        rows = tx.execute(
+            "SELECT channel,repo,branch,lead,COUNT(*) OVER () AS every FROM channels WHERE git_dir=? AND branch IS NOT NULL "
+            "ORDER BY lead IS NULL, channel LIMIT ?",
+            (repo.git_dir, _ATTACHED_LIMIT),
+        ).fetchall()
+    return {"checkout": checkout, "more": rows[0]["every"] - len(rows) if rows else 0, "attached": [
+        {"channel": row["channel"], "checkout": row["repo"] or repo.root, "branch": row["branch"], "lead": row["lead"]} for row in rows
+    ]}
+
+
 def owner_attach(store: "Store", values: dict[str, object]) -> dict[str, object]:
-    """Preview or bind a channel from an authenticated owner request, preserving its lead seat."""
+    """Preview or bind a channel from an authenticated owner request, preserving its lead seat.
+
+    A preview without a channel lists the channels that this checkout is attached to.
+    """
     from .store_common import _check_text
     from .store_identity import ensure_channel
 
@@ -447,6 +472,8 @@ def owner_attach(store: "Store", values: dict[str, object]) -> dict[str, object]
         raise InvalidInput()
     channel, checkout, branch = values.get("channel"), values.get("repo"), values.get("branch")
     preview, create = values.get("dry_run", False), values.get("create_branch", False)
+    if channel is None and preview is True and isinstance(checkout, str) and not values.keys() - {"repo", "dry_run"}:
+        return _attached(store, checkout)
     if not isinstance(channel, str) or not channel.strip() or not isinstance(checkout, str) or not Path(checkout).is_absolute():
         raise InvalidInput()
     if not isinstance(preview, bool) or not isinstance(create, bool) or (branch is not None and not isinstance(branch, str)):

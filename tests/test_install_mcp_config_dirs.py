@@ -10,8 +10,9 @@ from typing import cast
 
 import pytest
 
-from agent_board import cli, cli_parser, install
+from agent_board import cli, cli_parser, install, release
 from agent_board.paths import Paths
+from conftest import init_git
 
 ENTRY = {"type": "stdio", "command": "board", "args": ["mcp"]}
 TOML_ENTRY = {"command": "board", "args": ["mcp"]}
@@ -47,14 +48,15 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name, _, _ in VARIABLES.values():
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    init_git(repo)
     monkeypatch.chdir(repo)
-    # Only the MCP step is under test; the repository and skill setup has its own tests.
-    from agent_board import install_attach
-
-    class _Setup:
-        tools: tuple[object, ...] = ()
-
-    monkeypatch.setattr(install_attach, "setup", lambda args, paths: (_Setup(), None, "", False))
+    skill = tmp_path / "package/skill"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Agent Board\n")
+    (skill / "scripts/gate.sh").write_text("#!/bin/sh\n")
+    monkeypatch.setattr(release, "packaged_skill", lambda: skill)
+    monkeypatch.setattr(release, "which", lambda _name: None)
+    monkeypatch.setattr(release, "_SYSTEM_APPS", tmp_path / "Applications")
     return home
 
 
@@ -136,7 +138,7 @@ def test_invalid_variable_is_refused_and_nothing_is_written(home: Path, tmp_path
     row = out.mcp[0]
     assert row["action"] == "skipped"
     assert f"{variable} {reason}" in row["note"] and "nothing was written" in row["note"]
-    assert [name for name in _files(tmp_path) if name not in before and not name.startswith("board-")] == []
+    assert [name for name in _files(tmp_path) if name not in before and not name.startswith(("board-", "repo/"))] == []
 
 
 def test_one_refused_app_does_not_stop_the_others(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

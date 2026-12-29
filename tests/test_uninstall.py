@@ -202,7 +202,7 @@ def test_uninstall_from_home_removes_owned_links(installation, monkeypatch, caps
         link.symlink_to(source)
     for dry_run in (True, False):
         lines = _uninstall_cli(home, monkeypatch, capsys, dry_run=dry_run)
-        action = "Would remove" if dry_run else "Removed"
+        action = "Would remove the link" if dry_run else "Removed the link"
         for link in links:
             assert f"{action} {link}" in lines
             assert link.is_symlink() == dry_run

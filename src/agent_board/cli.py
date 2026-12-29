@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from dataclasses import asdict
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from errno import EADDRINUSE
 from io import TextIOWrapper
 import json
@@ -951,6 +951,13 @@ def _permission_hook(args: argparse.Namespace) -> int:
     return 0
 
 
+def _say_next(args: argparse.Namespace, error: BoardError | None) -> None:
+    if args.command == "init" and not args.json:
+        from .install_next import after_error
+
+        print(f"Next: {after_error(error, args)}", flush=True)
+
+
 def main() -> int:
     """Run the installed board command and return its process exit status."""
     for stream in (sys.stdout, sys.stderr):
@@ -967,17 +974,20 @@ def main() -> int:
             if args.host is not None:
                 return _serve_mcp(Paths(), host=args.host)
             return _serve_mcp(Paths())
-        with check_server_build():
+        # Init names the build in words of its own, so that its last line is the only step.
+        with nullcontext() if args.command == "init" else check_server_build():
             return cast(int, getattr(args, "execute_local", _execute)(args, Paths(), output))
     except KeyboardInterrupt:
         return 130
     except BoardError as error:
         hint = cli_pickup.error_hint(args, error) or cli_worktrees.error_hint(error)
         output.error(error, hint=hint, args=args)
+        _say_next(args, error)
         if isinstance(error, IdentityConflict):
             return 2
     except (OSError, UnicodeError):
         output.error(LocalFiles())
+        _say_next(args, None)
     except sqlite3.Error:
         output.error(StorageError())
     return 3

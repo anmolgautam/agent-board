@@ -105,15 +105,15 @@ function ToPaste({ text, what }: { text: string; what: string }): ReactElement {
 }
 
 /** As in step 3 of the README's Quickstart. */
-const ATTACH = "board init --channel demo --branch demo-work --create-branch";
+const SETUP = "board init";
 
 /** No project is set up yet, which only the owner can do: how, and read the board list again on request. */
 export function NoBoards({ onRefresh }: { onRefresh: () => void }): ReactElement {
   return (
     <section className="ab-page" aria-labelledby="ab-noboards-h">
       <h1 id="ab-noboards-h">No project yet</h1>
-      <p className="ab-lede">In your project's folder, commit the gate files as step 3 of the README shows. Then run this in your own terminal and refresh.</p>
-      <ToPaste text={ATTACH} what="command" />
+      <p className="ab-lede">In your project's folder, run this in your own terminal as step 3 of the README shows. Then commit the gate files it names, attach the project, and refresh.</p>
+      <ToPaste text={SETUP} what="command" />
       <button type="button" className="ab-retry" onClick={onRefresh}>
         Refresh
       </button>
@@ -175,7 +175,7 @@ export function EmptyBoard({ board }: { board: string }): ReactElement {
   return (
     <section className="ab-page" aria-labelledby="ab-empty-h">
       <h1 id="ab-empty-h">Open your first task</h1>
-      <p className="ab-lede">Open Claude Code and Codex in your project. Give Claude Code this instruction first.</p>
+      <p className="ab-lede">Open Claude Code, Codex, Grok Build or OpenCode in your project. Give Claude Code this instruction first.</p>
       <ToPaste text={claude} what="instruction for Claude Code" />
       <p className="ab-lede">Once Claude has created the team, give Codex this.</p>
       <ToPaste text={codex} what="instruction for Codex" />
