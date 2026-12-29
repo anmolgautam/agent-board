@@ -3,7 +3,6 @@
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
-import errno
 from functools import partial
 import math
 import os
@@ -17,7 +16,9 @@ from typing import Literal
 
 from .errors import BoardError, InvalidInput
 from .store_identity import window
-from .trusted_program import configured_path as _configured_path, trusted_executable as _trusted_executable
+from .trusted_program import (
+    NO_ROOM as _NO_ROOM, NoRoom, configured_path as _configured_path, is_named, trusted_executable as _trusted_executable,
+)
 
 _THREAD_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _QUEUE_RECEIPT = re.compile(rf"Queued message ({_THREAD_ID.pattern}) for thread ({_THREAD_ID.pattern})\.?\n?")
@@ -33,8 +34,6 @@ _MIN_VERSION = (0, 171, 0)
 _VERSION = re.compile(rb"codex-cli (\d{1,5})\.(\d{1,5})\.(\d{1,5})(-[\w.-]{1,40})?(?:\+[\w.-]{1,20})?")
 _AGENT_WINDOW = 5 * 60
 _BOARD_WINDOW = 60 * 60
-# The computer had no room for a process just now; that says nothing about the program.
-_NO_ROOM = frozenset({errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE})
 # Only "no_answer" is a check that could not finish. "unavailable" is an answer that names no version.
 VersionStatus = Literal["supported", "unsupported", "unavailable", "not_set_up", "not_allowed", "no_answer"]
 
@@ -118,6 +117,16 @@ def _launch_env(configured: Path, executable: Path) -> dict[str, str] | None:
     env = {name: os.environ[name] for name in ("HOME", "LANG", "USER", "CODEX_HOME") if name in os.environ}
     env["PATH"] = os.pathsep.join([*directories, "/usr/bin", "/bin"])
     return env
+
+
+def _launch(path_file: Path) -> tuple[Path, dict[str, str]] | None:
+    """Return the named program and its environment, or None when it may not run. ``NoRoom`` passes through."""
+    configured = _configured_path(path_file)
+    executable = _trusted_executable(configured) if configured is not None else None
+    if executable is None or configured is None:
+        return None
+    env = _launch_env(configured, executable)
+    return None if env is None else (executable, env)
 
 
 def _run_group(
@@ -221,13 +230,13 @@ def probe_codex_version(
     """
     if stopped is not None:
         runner = partial(runner, stopped=stopped)
-    configured = _configured_path(path_file)
-    executable = _trusted_executable(configured) if configured is not None else None
-    if executable is None or configured is None:
-        return "not_allowed" if os.path.lexists(path_file) else "not_set_up"
-    env = _launch_env(configured, executable)
-    if env is None:
-        return "not_allowed"
+    try:
+        launch = _launch(path_file)
+        if launch is None:
+            return "not_allowed" if is_named(path_file) else "not_set_up"
+    except NoRoom:
+        return "no_answer"
+    executable, env = launch
     try:
         result = runner(
             [str(executable), "--version"], timeout=_VERSION_TIMEOUT, cwd=cwd, env=env,
@@ -287,18 +296,18 @@ def run_wake(
     if not math.isfinite(timeout) or timeout <= 0:
         raise InvalidInput("Expected a positive finite wake timeout")
     started = clock()
-    configured = _configured_path(job.codex_path_file)
-    executable = _trusted_executable(configured) if configured is not None else None
-    if executable is None or configured is None:
+    try:
+        launch = _launch(job.codex_path_file)
+    except NoRoom:
+        launch = None  # Nothing was started, so nothing can have been sent.
+    if launch is None:
         return WakeResult("unavailable", None, clock() - started)
+    executable, env = launch
     argv = [str(executable), "queue", "--thread", job.thread_id]
     if not isinstance(job, DoorbellJob):
         argv.append("--resume")
     argv.extend(("--message", message))
     try:
-        env = _launch_env(configured, executable)
-        if env is None:
-            return WakeResult("unavailable", None, clock() - started)
         process = runner(
             argv, shell=False, check=False, timeout=timeout, cwd=job.cwd, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if isinstance(job, DoorbellJob) else subprocess.DEVNULL,
