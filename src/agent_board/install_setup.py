@@ -42,6 +42,11 @@ class Output(Protocol):
         """Print one result."""
 
 
+def _harmless(text: str) -> str:
+    """Replace what could steer the terminal. A folder may have any name."""
+    return "".join(character if character.isprintable() or character == "\n" else "?" for character in text)
+
+
 class Writer:
     """Say each line once. In the owner's terminal it appears at once, otherwise as one text at the end."""
 
@@ -60,7 +65,7 @@ class Writer:
 
     def say(self, *lines: str) -> None:
         """Say lines that belong to the part above."""
-        for line in lines:
+        for line in map(_harmless, lines):
             self.lines.append(line)
             if self.live:
                 self._output.show({}, line)
@@ -68,7 +73,7 @@ class Writer:
     def ask(self, question: str) -> bool:
         """Ask the person at the terminal. Only a typed yes counts; Ctrl-C ends the whole setup."""
         with suppress(cli_owner.OwnerTerminalOnly):
-            typed = cli_owner.typed_line(f"{question} ")
+            typed = cli_owner.typed_line(f"{_harmless(question)} ")
             return typed is not None and typed.strip().lower() in {"y", "yes"}
         return False
 
@@ -140,8 +145,10 @@ class _Setup:
         """End after Ctrl-C. What was changed comes from a new look, because the key can fall between a change and its line."""
         before, now = self.before, self._state() if self.before is not None else None
         changed, copies = now.since(before) if before is not None and now is not None else ([], [])
+        unknown = before is not None and now is not None and before.attached is False and now.attached is None
         self.out.part(
-            f"Stopped. Changed until then: {', '.join(changed)}." if changed else "Stopped. Nothing was changed.",
+            f"Stopped. Changed until then: {', '.join(changed)}." if changed else "Stopped." if unknown else "Stopped. Nothing was changed.",
+            *(["The board does not answer, so this cannot tell whether the project is attached."] if unknown else []),
             *(line for copy in copies if (line := _kept_copy(short(copy))) not in self.out.lines),
         )
         return STOPPED, install_next.init_command(self.args)
@@ -157,7 +164,6 @@ class _Setup:
     def _state(self) -> "_State":
         """Read everything that this command may change."""
         settings = {app.label: app.tools.path for app in self.apps if app.tools is not None}
-        places = install_look.look_at_attached(self.paths, self.root) if self.args.channel is not None else None
         return _State(
             files={
                 "the gate files": tuple(_content(self.root / name) for name in install_look.GATE_FILES),
@@ -167,8 +173,17 @@ class _Setup:
                 "the folder ~/.cursor": (str((self.home / ".cursor").is_dir()),),
             },
             copies=frozenset(copy for path in settings.values() for copy in install_mcp.copies(path)),
-            channels=frozenset(item.channel for item in places.items) if places is not None else None,
+            attached=self._holds_channel(),
         )
+
+    def _holds_channel(self) -> bool | None:
+        """Ask the board whether the channel of this command has this project. None without a channel or an answer."""
+        if self.args.channel is None:
+            return None
+        with suppress(BoardError):
+            binding = install_attach.request(self.args, self.paths, self.root, preview=True)
+            return None if binding.get("reason") == "unreachable" else binding["action"] == "kept"
+        return None
 
     def _in_project(self, change: InstallChange) -> bool:
         return any(change.path == self.root / name for name in install_look.GATE_FILES)
@@ -407,12 +422,13 @@ class _State:
 
     files: dict[str, tuple[bytes | str | None, ...]]
     copies: frozenset[Path]
-    channels: frozenset[str] | None
+    attached: bool | None
 
     def since(self, before: "_State") -> tuple[list[str], list[Path]]:
         """Name what is different from ``before``, and the copies of old settings that are new."""
         changed = [name for name, content in self.files.items() if content != before.files.get(name)]
-        changed += [f"the project is attached to channel {channel}" for channel in sorted((self.channels or frozenset()) - (before.channels or frozenset()))]
+        if self.attached and before.attached is False:
+            changed.append("the project is attached to its channel")
         return changed, sorted(self.copies - before.copies)
 
 
@@ -477,6 +493,7 @@ def execute(args: Namespace, paths: Paths, output: Output) -> int:
         code, step = setup.run()
     except KeyboardInterrupt:
         code, step = setup.stop()
+    step = _harmless(step)
     setup.out.part(f"Next: {step}")
     if not setup.out.live:
         output.show(_payload(setup, step), setup.out.text)

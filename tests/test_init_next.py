@@ -221,12 +221,26 @@ def test_attaching_before_the_gate_is_committed(computer):
         assert computer.run(*attach)[0] == 0
 
 
-def test_ctrl_c_right_after_the_board_attached_the_project(computer):
+@pytest.mark.parametrize("others", [0, 11])
+def test_ctrl_c_right_after_the_board_attached_the_project(computer, others):
     computer.commit_gate()
-    with computer.board():
+    computer.git("branch", "work")
+    with computer.board() as store:
+        for number in range(10, 10 + others):
+            owner_attach(store, {"channel": f"c{number}", "repo": str(computer.project), "branch": "work"})
         code, text = computer.run(*ATTACH.split()[2:], TEST_INTERRUPT="attached:")
-        assert (code, text) == (130, f"Stopped. Changed until then: the project is attached to channel shop.\n\nNext: {ATTACH}\n")
+        assert (code, text) == (130, f"Stopped. Changed until then: the project is attached to its channel.\n\nNext: {ATTACH}\n")
         assert "Already attached" in computer.paste(text)
+
+
+def test_a_folder_name_cannot_steer_the_terminal(computer):
+    project = computer.folder("a\x1b[2Jb")
+    computer.app("claude", tools="on")
+    computer.commit_gate(project=project)
+    with computer.board():
+        for args in ((), ("--channel", "shop", "--branch", "shop-work", "--create-branch")):
+            code, text = computer.run(*args, project=project)
+            assert code == 0 and "\x1b" not in text, text
 
 
 def test_attaching_while_the_board_is_stopped(computer):
