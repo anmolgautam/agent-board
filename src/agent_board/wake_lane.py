@@ -84,7 +84,7 @@ def _pause(reason: str, is_new: bool, now: float, rests_since: float | None) -> 
         # Half a minute, a minute, then every two.
         return min(_STOPPED_LOOK_SECONDS, REST_SECONDS + rested) if rested < _STOPPED_DAY_SECONDS else LOOK_AGAIN_SECONDS
     # These end by themselves, or may pass within seconds.
-    soon = reason in (holds.RUNS_AGAIN, "opencode_stopped") or (reason in _MAY_PASS and is_new)
+    soon = reason in (holds.RUNS_AGAIN, holds.ASKS, "opencode_stopped") or (reason in _MAY_PASS and is_new)
     return REST_SECONDS if soon else LOOK_AGAIN_SECONDS
 
 
@@ -105,7 +105,7 @@ class ChatLane:
         self._due: OrderedDict[dispatch.BindingKey, bool] = OrderedDict()
         self._confirmations: deque[HandshakeReservation] = deque()
         self._holds: OrderedDict[str, Hold] = OrderedDict()
-        # When a look last found a turn after a Stop, or its end, for each agent and generation.
+        # When a look last found a turn after a Stop, for each agent and generation. Its end comes at most one look later.
         self._ran: OrderedDict[str, tuple[int, float]] = OrderedDict()
         self._current: dispatch.BindingKey | None = None
         self._new_first = True
@@ -277,7 +277,7 @@ class ChatLane:
             self._refused(before, error.reason, again=again)
             return
         earlier_hold = self._holds.get(key.agent)
-        if look.runs_again or (earlier_hold is not None and earlier_hold.reason == holds.RUNS_AGAIN):
+        if look.runs_again and not look.asks_person:
             self._note_run(key)
         used_since = earlier_hold is not None and earlier_hold.used_since and earlier_hold.reason == holds.UNKNOWN
         found: list[holds.Decision] = []
@@ -420,7 +420,7 @@ class ChatLane:
         except HostUnavailable as error:
             reason = error.reason
         if reason is not None:
-            if reason == holds.RUNS_AGAIN:
+            if reason in (holds.RUNS_AGAIN, holds.ASKS):
                 reason = _UNCONFIRMED
             self._remember(dispatch.BindingKey(reservation.agent, 0), reason)
             self._settle(reservation, "reserved", "unavailable")

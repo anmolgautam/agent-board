@@ -46,8 +46,8 @@ def test_every_reason_has_words_for_the_owner_and_for_the_agent(reason):
     assert (CODEX_OFF[reason].for_agent if reason in CODEX_OFF else words) in shown
 
 
-# These two are found only for a wake that is already confirmed.
-AT_A_CONFIRMATION = sorted({*OPENCODE} - {store_wake_hold.RUNS_AGAIN, "notice_unknown"})
+# These are found only for a wake that is already confirmed.
+AT_A_CONFIRMATION = sorted({*OPENCODE} - {store_wake_hold.RUNS_AGAIN, store_wake_hold.ASKS, "notice_unknown"})
 
 
 @pytest.mark.parametrize("reason", AT_A_CONFIRMATION)

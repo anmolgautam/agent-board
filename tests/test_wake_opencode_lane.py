@@ -217,6 +217,26 @@ def test_the_coordinator_hears_only_of_a_chat_that_waits_for_a_person(board):
     assert "waits until somebody writes" in told and question.id in told
 
 
+@pytest.mark.parametrize("operation", standin._LISTS)
+def test_a_chat_that_waits_for_its_person_is_a_hold_until_it_goes_on(board, operation):
+    _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    standin.ask_person(board.program, CHAT, operation)
+    question = board.ask()
+    board.step(3)
+    assert _said(board)[::2] == ("held", "interrupted_asks")
+    assert cli_opencode.WAITS["interrupted_asks"] in cli_pickup.wake_text("show", board.show())
+    board.run(660)
+    told, = board.told()
+    assert "waits for an answer or a permission in OpenCode" in told and question.id in told
+    standin.ask_person(board.program, CHAT, None)
+    board.run(40)
+    assert _said(board)[::2] == ("verified", "interrupted_running") and board.sends() == 0
+    standin.end_turn(board.program, CHAT)
+    board.run(40)
+    assert (board.sends(), board.charges()) == (1, 1)
+
+
 def test_wake_show_names_a_lost_notice(board):
     board.ask()
     board.step(3)
@@ -699,7 +719,10 @@ def test_a_hold_that_ends_soon_is_not_told(board):
 
 
 def test_a_hold_that_is_looked_at_all_the_time_is_told_once(board):
+    # The person's next turn waits for them, so every pass looks again and finds the same.
     _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    standin.ask_person(board.program, CHAT, "session.form.list")
     question = board.ask()
     board.step(3)
     board.run(570, every=30)
@@ -767,9 +790,11 @@ def test_a_notice_without_a_recipient_is_tried_again(board, monkeypatch):
     asked = []
     monkeypatch.setattr(holds, "coordinator_for", lambda *_: asked.append(board.clock.now()))
     _change_chat(board, outcome="interrupted")
+    standin.start_turn(board.program, CHAT)
+    standin.ask_person(board.program, CHAT, "session.form.list")
     board.ask()
     board.run(3000, every=30)
-    # Every ten minutes, although the chat is looked at more often.
+    # Every ten minutes, although the chat is looked at every thirty seconds.
     assert board.told() == [] and len(asked) == 4
     monkeypatch.undo()
     monkeypatch.setattr(wake_lane, "Thread", StillThread)

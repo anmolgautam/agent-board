@@ -152,6 +152,72 @@ def test_a_slow_list_of_running_chats_does_not_spoil_the_look(host: OpenCode, pr
     assert (look.was_interrupted, look.notice, look.runs_again) == (True, "delivered", None)
 
 
+@pytest.mark.parametrize("operation", standin._LISTS)
+def test_a_turn_after_a_stop_that_waits_for_the_person_is_seen(host: OpenCode, program: Path, operation: str) -> None:
+    standin.start_turn(program, CHAT)
+    standin.press_stop(program, CHAT)
+    standin.start_turn(program, CHAT)
+    look = host.look(CHAT)
+    assert (look.runs_again, look.asks_person) == (True, False)
+    standin.ask_person(program, CHAT, operation)
+    look = host.look(CHAT)
+    assert (look.runs_again, look.asks_person) == (True, True)
+    assert "SECRET" not in repr(look)
+    standin.ask_person(program, CHAT, None)
+    assert not host.look(CHAT).asks_person
+
+
+def test_a_failed_question_for_a_permission_does_not_spoil_the_look(host: OpenCode, program: Path) -> None:
+    standin.start_turn(program, CHAT)
+    standin.press_stop(program, CHAT)
+    standin.start_turn(program, CHAT)
+    standin.ask_person(program, CHAT, "session.form.list")
+    standin.update(program, refuses="session.permission.list")
+    # The other list still counts.
+    assert host.look(CHAT).asks_person
+    standin.update(program, refuses="session.form.list")
+    look = host.look(CHAT)
+    assert (look.was_interrupted, look.runs_again, look.asks_person) == (True, True, False)
+
+
+@pytest.mark.parametrize("answer", ["{", "[]", "{}", '{"data":{"a":1}}', '{"data":[]}', '{"data":"yes"}', '{"data":["' + "x" * 70_000 + '"]}'],
+                         ids=["broken", "a list", "no data", "a table", "none", "a word", "too long"])
+def test_an_unexpected_answer_about_permissions_changes_nothing(host: OpenCode, program: Path, answer: str) -> None:
+    standin.start_turn(program, CHAT)
+    standin.press_stop(program, CHAT)
+    standin.start_turn(program, CHAT)
+    standin.update(program, asks_answer=answer)
+    look = host.look(CHAT)
+    assert (look.was_interrupted, look.runs_again, look.asks_person) == (True, True, False)
+
+
+def test_an_opencode_without_the_two_lists_behaves_as_before(host: OpenCode, program: Path) -> None:
+    standin.start_turn(program, CHAT)
+    standin.press_stop(program, CHAT)
+    standin.start_turn(program, CHAT)
+    standin.ask_person(program, CHAT, "session.form.list")
+    standin.update(program, unknown=list(standin._LISTS))
+    look = host.look(CHAT)
+    assert (look.was_interrupted, look.runs_again, look.asks_person) == (True, True, False)
+
+
+def test_a_slow_answer_about_permissions_does_not_spoil_the_look(host: OpenCode, program: Path) -> None:
+    standin.start_turn(program, CHAT)
+    standin.press_stop(program, CHAT)
+    standin.start_turn(program, CHAT)
+    standin.update(program, slow_asks=30)
+    look = host.look(CHAT, seconds=30)
+    assert (look.was_interrupted, look.runs_again, look.asks_person) == (True, True, False)
+
+
+def test_a_chat_at_rest_is_not_asked_whether_it_waits(host: OpenCode, program: Path) -> None:
+    standin.start_turn(program, CHAT)
+    host.look(CHAT)
+    standin.press_stop(program, CHAT)
+    host.look(CHAT)
+    assert not [call for call in standin.calls(program) if set(standin._LISTS) & set(call["arguments"])]
+
+
 def test_another_running_chat_is_not_this_one(host: OpenCode, program: Path, tmp_path: Path) -> None:
     other = "ses_" + "0b" * 13
     standin.write(program, chats={CHAT: standin.chat(tmp_path, outcome="interrupted"), other: standin.chat(tmp_path)})

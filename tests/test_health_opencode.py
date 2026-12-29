@@ -200,6 +200,24 @@ def test_a_second_stop_leaves_ten_minutes_before_the_chat_is_a_problem(board):
     assert _problem(board).state == "not_reachable"
 
 
+def test_a_running_chat_that_waits_for_its_person_comes_back_to_the_owner(board):
+    _stop_then_write_again(board)
+    standin.ask_person(board.program, CHAT, "session.permission.list")
+    # The next look finds it, and nobody waits ten minutes more.
+    board.run(40)
+    needs, row = _page(board)
+    code, lines = _status(board)
+    assert (needs.unreachable.count, row.needs_you, row.wake.unavailable_reason, code) == (1, True, "wake_on_hold", 1)
+    assert _problem(board).fix.say == f"Open its OpenCode chat. {cli_opencode.WAITS['interrupted_asks']} Then paste:"
+    # A turn that stands still is no sign of life.
+    ran_at = board.runtime.last_ran(AGENT, board.key.generation)
+    board.run(120)
+    assert board.runtime.last_ran(AGENT, board.key.generation) == ran_at
+    standin.ask_person(board.program, CHAT, None)
+    board.run(60)
+    assert _problem(board) is None
+
+
 def test_a_turn_of_an_earlier_wake_is_no_sign_of_life(board):
     _stop_then_write_again(board)
     generation = board.key.generation

@@ -20,7 +20,7 @@ _NO_CHAT = "Its chat no longer exists."
 _LABELS = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode"}
 _UNNAMED = kind_label("other", None)
 # These come first: an archived chat takes no line before it is restored, and a line must not decide about an open revert.
-_BEFORE_THE_LINE = frozenset(code for reason in ("revert", "opencode_archived") for code in (reason, not_confirmed(reason)))
+_BEFORE_THE_LINE = frozenset(code for reason in ("revert", "opencode_archived", "interrupted_asks") for code in (reason, not_confirmed(reason)))
 
 
 @dataclass(frozen=True, slots=True)

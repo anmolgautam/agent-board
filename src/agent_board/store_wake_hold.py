@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 INTERRUPTED, REVERT, UNKNOWN, QUEUED = "interrupted", "revert", "unknown", "queued"
 # Somebody has written in the chat after the Stop, and that turn has not ended yet. The notice then goes out by itself.
 RUNS_AGAIN = "interrupted_running"
+# That turn has stopped at a question or a permission, so it does not end without the person.
+ASKS = "interrupted_asks"
 # These are no holds: the notice goes out, or is picked up, without anybody's help. So the wake works, and nobody is told or
 # asked. A chat that a person has stopped is not one of them: it stays quiet until somebody writes in it.
 SENT_BY_ITSELF = frozenset({QUEUED, RUNS_AGAIN})
@@ -29,6 +31,7 @@ TOLD_AFTER_SECONDS = 600.0
 # Holds that only a person or the chat itself can end, so a long one is told to the coordinator.
 TOLD = {
     INTERRUPTED: "its chat was interrupted and waits until somebody writes in it",
+    ASKS: "its chat waits for an answer or a permission in OpenCode",
     REVERT: "a revert is open in its chat",
     UNKNOWN: "the last notice cannot be found in its chat",
 }
@@ -139,6 +142,8 @@ def blocked(look: ChatLook, *, moved: bool) -> str | None:
     if moved:
         return "opencode_moved"
     if look.was_interrupted:
+        if look.asks_person:
+            return ASKS
         return RUNS_AGAIN if look.runs_again else INTERRUPTED
     return REVERT if look.has_open_revert else None
 
