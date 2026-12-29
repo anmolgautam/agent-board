@@ -481,7 +481,10 @@ def test_a_binding_is_renewed_only_for_the_same_project(desk, change, renewed, p
         desk.board.ok("GET", "/wake", as_agent=NAME)
     else:
         desk.board.ok("GET", "/pending?mode=wake", as_agent=NAME)
-    ((after,),) = _sql(desk.board, expires, NAME)
+    # A page renews only once it has been delivered, so its reader can be here first.
+    until = time.monotonic() + (20 if renewed else 1)
+    while (after := _sql(desk.board, expires, NAME)[0][0]) == before and time.monotonic() < until:
+        time.sleep(0.01)
     assert (after > before) is renewed
     assert desk.host.looks == [CHAT] * 4
 
