@@ -5,13 +5,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import logging
 import sqlite3
-from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
 from . import store_actions, store_wake, store_wake_delivery, store_wake_dispatch
 from . import store_wake_recovery as recovery
 from . import store_wake_budget as budget
+from .codex_check import CodexCheck, Probe
 from .errors import BoardError, Busy
 from .paths import Paths
 from .pickup_scheduler import PickupScheduler, WakeScheduler
@@ -19,10 +19,10 @@ from .pickup_worker import PickupWorker
 from .presence import waiting_since
 from .store import MAX_PAGE_SIZE, Store
 from .store_identity import Session
-from .store_pickup_due import Reserve, WakeStage
+from .store_pickup_due import DueBatch, Reserve, WakeStage
 from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
-from .wake_codex import ConfirmedEnqueue, DoorbellJob, HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
+from .wake_codex import ConfirmedEnqueue, DoorbellJob, HandshakeJob, WakeJob, WakeResult, run_wake
 
 from .store_wake_hold import coordinator_for, is_used
 from .store_wake_limit import LimitHold
@@ -75,9 +75,10 @@ class _Doorbells:
         listener_live: Callable[[str, str], bool],
         channel_connected: Callable[[str, str, str], bool],
         send: Callable[[store_wake_dispatch.Dispatch, int, float], store_wake_dispatch.Outcome | ConfirmedEnqueue],
-        lane: Callable[["_Doorbells"], ChatLane] | None = None,
+        lane: Callable[["_Doorbells"], ChatLane] | None = None, codex_ready: Callable[[], bool] = lambda: False,
     ) -> None:
         self._store = store
+        self._codex_ready = codex_ready
         self._duties = duties
         self._count = count
         self._listener_live = listener_live
@@ -157,6 +158,8 @@ class _Doorbells:
                 if maintenance:
                     store_wake_dispatch.recover(self._store._db, now, startup=False)
                     store_wake_dispatch.prune(self._store._db, now)
+                    if self._codex_ready():
+                        store_wake_dispatch.offer_held(self._store._db, now)
                     recovery.prune(self._store._db, now, 500)
                     budget.prune(self._store._db, now)
                     recovery.reconcile(self._store._db, now, store_wake.MAX_ACTIVE_BINDINGS)
@@ -290,6 +293,11 @@ class _Doorbells:
             _LOG.info("wake_doorbell generation=%d outcome=%s", key.generation, outcome)
         return settled
 
+    def codex_is_back(self) -> None:
+        """Offer the work that waited for the Codex program with the next scan, not with the next maintenance."""
+        self._next_maintenance = 0.0
+        self.scheduler.signal()
+
     def _slice_last(self, db: sqlite3.Connection, target: store_wake_dispatch.Binding, after: int) -> int:
         remaining = _DOORBELL_ITEM_LIMIT
         while remaining:
@@ -352,14 +360,14 @@ class PickupRuntime:
         settle: Callable[[_Reservation, AttemptState, DeliveryOutcome], None] | None = None,
         runner: ReminderRunner = run_wake,
         reserve: Reserve = store_wake.reserve,
-        version_probe: Callable[[Path, Path], VersionStatus] = probe_codex_version,
+        version_probe: Probe | None = None,
     ) -> None:
         self._store = store
         self._paths = paths
         self._begin_reminder = begin_reminder if begin_reminder is not None else self._begin
         self._settle = settle if settle is not None else self._finish
         self._runner = runner
-        self._version_probe = version_probe
+        self._codex = CodexCheck(paths.codex_path_file, paths.state, version_probe)
         self._lifecycle = Lock()
         self._shutdown = Lock()
         self._started = False
@@ -369,11 +377,8 @@ class PickupRuntime:
         self.channels = ChannelRegistry()
         self.chats = OpenCode(paths.opencode_path_file, paths.state)
         self._reserve = reserve
-        self._worker: PickupWorker[_Reservation] = PickupWorker(self._dispatch, self._cancel, self._overflow)
-        self._scheduler = PickupScheduler(
-            lambda: store.pickup_due(reserve=self._enabled_reserver()),
-            notify_waiters, self._submit, self._cancel,
-        )
+        self._worker: PickupWorker[_Reservation | CodexCheck] = PickupWorker(self._dispatch, self._cancel, self._overflow)
+        self._scheduler = PickupScheduler(self._due, notify_waiters, self._submit, self._cancel)
 
     def configure_wake(
         self, duties: store_wake_dispatch.DutyQuery, count: DutyCount, listener_live: Callable[[str, str], bool],
@@ -383,6 +388,7 @@ class PickupRuntime:
         self._doorbells = _Doorbells(
             self._store, duties, count, listener_live, self.channels.connected, send,
             lambda doorbells: ChatLane(self._store, self.chats, listener_live, doorbells.deliver, self._settle),
+            lambda: self._wake_available,
         )
 
     def configure_host_wake(self, board: "BoardService") -> None:
@@ -457,6 +463,12 @@ class PickupRuntime:
         """The worker for chats whose host answers slowly."""
         return self._doorbells.lane if self._doorbells is not None else None
 
+    def _due(self) -> DueBatch:
+        """Offer a due check of the Codex program to the worker, then run the due reminders."""
+        if not self._wake_available and self._codex.take(self._store._clock.now()) and not self._worker.submit(self._codex):
+            self._codex.drop()
+        return self._store.pickup_due(reserve=self._enabled_reserver())
+
     def _enabled_reserver(self) -> Reserve | None:
         return self._reserve_connected if self._wake_available or self.channels.active() else None
 
@@ -481,20 +493,20 @@ class PickupRuntime:
 
     @property
     def wake_available(self) -> bool:
-        """Whether startup verified the configured wake executable."""
+        """Whether the last check verified the configured wake executable."""
         return self._wake_available
+
+    @property
+    def codex_reason(self) -> str | None:
+        """Why Codex cannot be woken now, as a code without a path."""
+        return None if self.wake_available else self._codex.reason
 
     def start(self) -> bool:
         """Recover and start once, while the caller owns the server lifetime lock."""
         with self._lifecycle:
             if self._started or self._closing:
                 return False
-            version = self._version_probe(self._paths.codex_path_file, self._paths.state)
-            self._wake_available = version == "supported"
-            if version == "unavailable":
-                _LOG.info("wake_runtime_%s", version)
-            elif version == "unsupported":
-                _LOG.warning("wake_runtime_%s", version)
+            self._wake_available = self._codex.look(self._store._clock.now())
             with self._store._write() as now:
                 store_wake.recover_startup(self._store._db)
                 if self._doorbells is not None:
@@ -518,6 +530,7 @@ class PickupRuntime:
         Joins are bounded by each component. Pending cancellation runs on this
         caller and its duration is separate from the join budgets.
         """
+        self._codex.stop()
         with self._lifecycle:
             self._closing = True
         if not self._shutdown.acquire(blocking=False):
@@ -529,6 +542,7 @@ class PickupRuntime:
 
     def wait_closed(self) -> None:
         """Wait from the deferred shutdown owner until both components finish."""
+        self._codex.stop()
         with self._lifecycle:
             self._closing = True
         with self._shutdown:
@@ -579,8 +593,9 @@ class PickupRuntime:
         if isinstance(reservation, (store_wake.Reservation, HandshakeReservation)):
             self._settle(reservation, "reserved", "cancelled")
 
-    def _overflow(self, reservation: _Reservation) -> None:
-        self._settle(reservation, "reserved", "rate_limited")
+    def _overflow(self, reservation: _Reservation | CodexCheck) -> None:
+        if not isinstance(reservation, CodexCheck):
+            self._settle(reservation, "reserved", "rate_limited")
 
     def _begin(self, reservation: store_wake.Reservation) -> ReminderDelivery | None:
         with self._store._write() as now:
@@ -608,7 +623,13 @@ class PickupRuntime:
                                 ChannelNotice(reservation.attempt_id, event_number=delivery.event_number))
         return WakeJob(delivery.event_number, delivery.thread_id, config, cwd)
 
-    def _dispatch(self, reservation: _Reservation) -> None:
+    def _dispatch(self, reservation: _Reservation | CodexCheck) -> None:
+        if isinstance(reservation, CodexCheck):
+            if reservation.run():
+                self._wake_available = True
+                if self._doorbells is not None:
+                    self._doorbells.codex_is_back()
+            return
         job = self._job(reservation)
         if job is None:
             return

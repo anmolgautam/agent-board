@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from .errors import NotGitRoot
 from .store_repo import git
-from .trusted_program import configured_path, trusted_executable
+from .trusted_program import NO_ROOM, NoRoom, configured_path, is_named, is_present, trusted_executable
 from .wake_methods import OPENCODE_CHAT
 
 Reason = Literal[
@@ -219,8 +219,8 @@ class OpenCode:
         path = self._find()
         try:
             info = path.stat()
-        except OSError:
-            raise HostUnavailable("opencode_missing") from None
+        except OSError as error:
+            raise HostUnavailable("opencode_unclear" if error.errno in NO_ROOM else "opencode_missing") from None
         program = _Program(path, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
         if program != self._checked:
             self._checked = None
@@ -232,12 +232,15 @@ class OpenCode:
         return program
 
     def _find(self) -> Path:
-        if os.path.lexists(self._path_file):
-            # The owner's own choice decides. A bad one is an error and never falls through.
-            chosen = configured_path(self._path_file)
-        else:
-            chosen = next((place for place in _PLACES if place.exists()), None)
-        path = trusted_executable(chosen) if chosen is not None else None
+        try:
+            if is_named(self._path_file):
+                # The owner's own choice decides. A bad one is an error and never falls through.
+                chosen = configured_path(self._path_file)
+            else:
+                chosen = next((place for place in _PLACES if is_present(place)), None)
+            path = trusted_executable(chosen) if chosen is not None else None
+        except NoRoom:
+            raise HostUnavailable("opencode_unclear") from None
         if path is None:
             raise HostUnavailable("opencode_missing")
         return path
