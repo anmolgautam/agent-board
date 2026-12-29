@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 from threading import Lock
 from time import monotonic
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, NamedTuple
 
 from fastapi import Depends, Request
 
@@ -22,6 +22,7 @@ from ..server_capacity import MAX_OWNER_ATTACHMENT_DOWNLOADS
 from ..server_presence import snapshot_activity
 from ..store_presence import PresenceActivity
 from ..store_threads import AllBoards, BoardScope
+from ..store_wake_limit import LimitHold
 from .commit_lookup import CommitLinks
 from .errors import ApiError
 from .live_feed import LiveFeed
@@ -32,6 +33,18 @@ if TYPE_CHECKING:
     from ..server import BoardService
 
 ChannelConnected = Callable[[str, str, str], bool]
+FindLimit = Callable[[str, int], LimitHold | None]
+
+
+class WakeRuntime(NamedTuple):
+    """What the running server knows about waking agents. Without a server it can wake nobody through a window."""
+
+    codex_available: bool = False
+    channel_connected: ChannelConnected | None = None
+    limit_hold: FindLimit = lambda _agent, _generation: None
+
+
+DETACHED = WakeRuntime()
 
 
 class BootstrapCache:
@@ -118,12 +131,12 @@ class ApiContext:
             return self.scope
         return self._current_scope()
 
-    def wake_runtime(self) -> tuple[bool, ChannelConnected | None]:
+    def wake_runtime(self) -> WakeRuntime:
         """Return the live wake capabilities, or their detached defaults."""
         if self._service is None:
-            return False, None
+            return DETACHED
         runtime = self._service.pickup_runtime
-        return runtime.wake_available, getattr(runtime, "channel_connected", None)
+        return WakeRuntime(runtime.wake_available, getattr(runtime, "channel_connected", None), runtime.limit_hold)
 
     async def compute[T](self, work: Callable[[], T]) -> T:
         """Run bounded computation outside the reader snapshot."""

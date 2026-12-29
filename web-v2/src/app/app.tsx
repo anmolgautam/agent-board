@@ -123,7 +123,7 @@ function header(route: Route, shell: ShellRead, now: Date, actions: ReactNode): 
   }
   const count = route.view === "all" && shell.allCount !== null ? <span className="ln-mono">{shell.allCount}</span> : undefined;
   const feedList = route.view === "activity" || route.view === "all";
-  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} centred={feedList} feedList={feedList} />;
+  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} feedList={feedList} />;
 }
 
 /** Where the shell is, for its frame: the route, the screen and the clock. */
@@ -325,8 +325,12 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
       content={
         <>
           <span className="sr-only" aria-live="polite">{needsCount === null ? "" : needsSpoken(needsCount, needs?.capped)}</span>
-          {!inLane && !homeError ? note.lane : null}
-          {note.count}
+          {(!inLane && !homeError && note.lane) || note.count ? (
+            <div className="ab-notices">
+              {!inLane && !homeError ? note.lane : null}
+              {note.count}
+            </div>
+          ) : null}
           {content}
         </>
       }

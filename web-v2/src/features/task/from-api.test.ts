@@ -34,6 +34,23 @@ it("treats a decision ask as the owner's and a system event as folded chatter", 
   expect(events.find((e) => e.id === "e-9")).toMatchObject({ type: "status", label: "pickup" });
 });
 
+it("reads a pickup reminder as the Activity sentence, naming the agent who was reminded", () => {
+  const named: PublicEvent = {
+    ...base, id: "e-21", type: "pickup.nudge", author: null, cause_id: null, created_at: at(8),
+    payload: { target: "codex-builder" },
+  };
+  const unnamed: PublicEvent = {
+    ...base, id: "e-22", type: "pickup.nudge", author: null, cause_id: null, created_at: at(8),
+    payload: { target: null },
+  };
+  expect(eventsFromApi([named])[0]).toMatchObject({
+    type: "status", author: "codex-builder", label: "was reminded to pick it up",
+  });
+  expect(eventsFromApi([unnamed])[0]).toMatchObject({
+    type: "status", label: "still waits for someone to pick it up",
+  });
+});
+
 it("shows a pull request milestone at the reviewed head", () => {
   const url = "https://github.com/example/project/pull/3";
   const pr = {

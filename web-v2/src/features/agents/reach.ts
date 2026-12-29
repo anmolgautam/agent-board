@@ -3,9 +3,9 @@
 import { readTime } from "../../components/last-updated";
 import type { NotListening, PresenceItem, PresenceWake } from "../../data";
 
-export type ReachKey = "listening" | "starts" | "busy" | "unreachable" | "helper";
+export type ReachKey = "listening" | "starts" | "held" | "busy" | "unreachable" | "helper";
 
-/** `reason` and `help` come only with "Not reachable": why, and the next step. */
+/** `reason` and `help` come only with "Not reachable" and with a wake that a limit holds back: why, and the next step. */
 export type Reach = { key: ReachKey; label: string; reason?: string; help?: string };
 
 /** The task sits after the words: "Building T6". `more` counts the rest of the agent's open work. */
@@ -92,6 +92,15 @@ function startable(agent: PresenceItem, now: Date): string | null {
   return live(agent) && agent.wake?.state === "verified" && !endPassed(agent, now) ? agent.wake.expires_at ?? null : null;
 }
 
+/** The limit that holds its wake back, until the time of the next possible wake. */
+function limitOf({ wake_limit: held }: PresenceItem, now: Date): { limit: string; next: string } | null {
+  if (!held || Date.parse(held.next_wake_at) <= now.getTime()) return null;
+  return {
+    limit: `${held.limit === "day" ? "Daily" : "Hourly"} wake limit reached`,
+    next: `next wake possible at ${hour.format(new Date(held.next_wake_at))}`,
+  };
+}
+
 /**
  * How the owner can reach this agent. `read` is when the rows were read; `others` names a helper's parent, when
  * the page has it. After a failed refresh the words are in the past, with the time.
@@ -109,6 +118,11 @@ export function reachOf(
     return { key: "helper", label: by + (lost ? ", not reachable" : agent.status === "active" ? seen(agent, read) : "") };
   }
   const end = startable(agent, now);
+  const held = end && limitOf(agent, now);
+  if (held) return {
+    key: "held", help: "To continue now, write in this agent's chat.",
+    ...(stale ? { label: `Could not start${then}`, reason: `${held.limit.toLowerCase()}, ${held.next}` } : { label: held.limit, reason: held.next }),
+  };
   if (end) return { key: "starts", label: stale ? `Could start when asked${then}` : `Starts when asked, until ${untilLabel(end, now)}` };
   if (agent.status === "active") return { key: "busy", label: `Busy${stale ? then : seen(agent, read)}` };
   // A wake that ended after the read did still work then, so its row claims no time.

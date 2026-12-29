@@ -149,6 +149,16 @@ def test_wake_show_and_disable_are_self_scoped(bound_context, tool, method, path
     assert invalid["error"] == "invalid_input" and bound_context.client.calls == before
 
 
+@pytest.mark.parametrize(("kind", "method"), [("claude", "claude_channel"), ("codex", "codex_queue")])
+def test_wake_show_names_the_limit_and_the_next_possible_wake(bound_context, monkeypatch, kind, method):
+    reply = {"agent": f"{kind}-builder", "method": method, "wake": "verified", "handshake": "confirmed",
+             "parent_route": None, "binding_state": "ready", "delivery_state": "daily wake limit reached", "expires_at": 1000090.0,
+             "wake_limit": "day", "next_wake_at": 1000050.0}
+    monkeypatch.setattr(bound_context.client, "request", lambda *_args, **_options: dict(reply))
+    data = run(bound_context, "wake_show", **{"as": f"{kind}-builder"})["data"]
+    assert (data["delivery_state"], data["wake_limit"], data["next_wake_at"]) == ("daily wake limit reached", "day", 1000050.0)
+
+
 @pytest.mark.parametrize("status", ["binding_unavailable", "unbound"])
 def test_pending_keeps_the_read_only_receipt_reason(bound_context, status):
     bound_context.client.receipt = {"receipt_status": status}

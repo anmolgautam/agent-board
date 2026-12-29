@@ -2730,6 +2730,16 @@
                 "type": "null"
               }
             ]
+          },
+          "wake_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PresenceWakeLimit"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2851,6 +2861,31 @@
           "state"
         ],
         "title": "PresenceWake",
+        "type": "object"
+      },
+      "PresenceWakeLimit": {
+        "additionalProperties": false,
+        "description": "The wake limit that keeps this agent's waiting work back, and when the next wake is possible.",
+        "properties": {
+          "limit": {
+            "enum": [
+              "hour",
+              "day"
+            ],
+            "title": "Limit",
+            "type": "string"
+          },
+          "next_wake_at": {
+            "format": "date-time",
+            "title": "Next Wake At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limit",
+          "next_wake_at"
+        ],
+        "title": "PresenceWakeLimit",
         "type": "object"
       },
       "Prose": {

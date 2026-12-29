@@ -105,7 +105,7 @@ _BASES = [
     ("deferred", None, None, None, "deferred (waiting for the window)"),
     ("uncertain", None, None, None, "uncertain"),
     ("failed", None, None, None, "failed"),
-    ("queued", "budget held", None, None, "budget held"),
+    ("queued", "daily wake limit reached", None, None, "daily wake limit reached"),
     ("sent", "needs owner", 40.0, None, "needs owner"),
     ("sent", "stalled", 40.0, None, "stalled"),
     ("sent", "Awaiting pickup", 40.0, None, "Awaiting pickup"),
@@ -129,7 +129,6 @@ def test_every_label_gains_the_suffix_only_while_a_lapsed_prompt_is_recorded(
     (None, "needs permission"),
     ("stalled", "stalled" + _OPEN),
     ("needs owner", "needs owner" + _OPEN),
-    ("budget held", "budget held"),
 ])
 @pytest.mark.parametrize("reported_at", [None, 5.0])
 def test_during_the_hold_the_label_is_unchanged(recovery: str | None, expected: str, reported_at: float | None) -> None:
@@ -142,17 +141,16 @@ def test_a_missing_label_never_gains_a_suffix(state: str | None, received_at: fl
     assert api_wake._delivery_label(state, None, 110.0, sent_at=None, received_at=received_at, reported_at=5.0) is None
 
 
-def test_budget_held_gains_the_suffix_after_the_lapse(
+def test_a_reached_limit_gains_the_suffix_after_the_lapse(
     wake_recovery: RecoveryBoard, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     board = wake_recovery
     _lapse(board)
-    with board.store._write():
-        board.store._db.execute("UPDATE wake_dispatch SET state='queued',retry_at=1e9 WHERE agent=?", (board.key.agent,))
-    monkeypatch.setattr(store_wake_budget, "available_at", lambda _db, _agent, now: now + 60)
-    assert _label(board) == "budget held" + _OPEN
+    board.questions(1)
+    monkeypatch.setattr(store_wake_budget, "opening", lambda _db, _agent, now: store_wake_budget.Opening(now + 60, "day"))
+    assert _label(board) == "daily wake limit reached" + _OPEN
     _clear(board)
-    assert _label(board) == "budget held"
+    assert _label(board) == "daily wake limit reached"
 
 
 def test_nothing_to_label_stays_unlabelled(wake_recovery: RecoveryBoard) -> None:

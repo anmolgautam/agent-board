@@ -1,6 +1,7 @@
-import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
 import { CommitId } from "../../../components/ui/commit-id";
 import { BEAT_LABEL } from "../beats";
+import { beatsThatFit } from "./beats-fit";
 import { Var } from "./css-var";
 import { dayClock, sinceBrief } from "./format";
 import type { Replay } from "./model";
@@ -61,8 +62,10 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
   const step = steps[control.index];
   const root = useRef<HTMLElement>(null);
   const axis = useRef<HTMLDivElement>(null);
+  const beats = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
   const stride = Math.ceil(count / TICKS);
+  const [fit, setFit] = useState<Set<string> | null>(null);
   useReplayKeys(root, control);
 
   const fromX = (event: ReactPointerEvent<HTMLElement>): number => {
@@ -75,6 +78,25 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
   const stateLabel = control.index === 0 && replay.startAt === "" ? "Earlier history not loaded" : step.word;
   const lineText = step.line.map((part) => part.text).join("");
   const currentBeat = steps.reduce((found, item, index) => (item.beat !== undefined && index <= control.index ? index : found), 0);
+  useLayoutEffect(() => {
+    const row = beats.current;
+    if (row === null) return;
+    const measure = () => {
+      const track = row.getBoundingClientRect().width;
+      const places = [...row.querySelectorAll<HTMLElement>("[data-beat]")].map((node) => ({
+        key: node.dataset.beat ?? "",
+        at: Number(node.style.getPropertyValue("--at") || 0),
+        width: node.scrollWidth,
+        current: node.dataset.cur === "true",
+      }));
+      setFit(beatsThatFit(places, track));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(row);
+    return () => watch.disconnect();
+  }, [count, control.index, currentBeat]);
 
   return (
     <section ref={root} className="task-replay" aria-label="Task replay" data-playing={control.playing}>
@@ -162,7 +184,7 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
           })}
         </div>
       </div>
-      <div className="task-replay-beats" aria-hidden="true">
+      <div ref={beats} className="task-replay-beats" aria-hidden="true">
         {steps.map((item, index) =>
           item.beat === undefined ? null : (
             <Var
@@ -172,6 +194,7 @@ export function ReplayBar({ replay, control, nowMs = Date.now(), timeZone }: Rep
               data-edge={index === 0 ? "first" : index === count - 1 ? "last" : undefined}
               data-on={index <= control.index}
               data-cur={index === currentBeat}
+              data-fit={fit === null || fit.has(item.beat) ? "true" : "false"}
               vars={{ "--at": pos(index, count) }}
             >
               {BEAT_LABEL[item.beat]}

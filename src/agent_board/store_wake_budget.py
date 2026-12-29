@@ -1,30 +1,51 @@
 """Charge potentially turn-starting sends in the caller's immediate SQLite transaction."""
 
+from dataclasses import dataclass
 import sqlite3
 from typing import Literal
 
 from .board_policy import BoardPolicyContext, resolve_board_policy
 
 ChargeSource = Literal["dispatch_attempt_id", "legacy_attempt_id"]
+Limit = Literal["hour", "day"]
+
+
+@dataclass(frozen=True, slots=True)
+class Opening:
+    """When every window has a free slot. ``limit`` names the closed one that opens last."""
+
+    at: float
+    # The minute window is never named: it passes by itself.
+    limit: Limit | None
 
 
 def available_at(db: sqlite3.Connection, agent: str, now: float) -> float:
     """Find the earliest simultaneous opening in the agent's rolling send windows."""
-    next_time = now
+    return opening(db, agent, now).at
+
+
+def opening(db: sqlite3.Connection, agent: str, now: float) -> Opening:
+    """Find the earliest simultaneous opening, and the hour or day limit behind it."""
+    next_time = limit_time = now
+    named: Limit | None = None
     policy = resolve_board_policy(BoardPolicyContext())
-    for seconds, count in (
-        (60.0, policy.wake_minute_budget),
-        (3600.0, policy.wake_hourly_budget),
-        (86400.0, policy.wake_daily_budget),
-    ):
+    windows: tuple[tuple[float, int, Limit | None], ...] = (
+        (60.0, policy.wake_minute_budget, None),
+        (3600.0, policy.wake_hourly_budget, "hour"),
+        (86400.0, policy.wake_daily_budget, "day"),
+    )
+    for seconds, count, limit in windows:
         row = db.execute(
             """SELECT at FROM wake_budget_charges WHERE agent=? AND at>?
                ORDER BY at DESC LIMIT 1 OFFSET ?""",
             (agent, now - seconds, count - 1),
         ).fetchone()
         if row is not None:
-            next_time = max(next_time, float(row[0]) + seconds)
-    return next_time
+            free_at = float(row[0]) + seconds
+            next_time = max(next_time, free_at)
+            if limit is not None and free_at > now and free_at >= limit_time:
+                limit_time, named = free_at, limit
+    return Opening(next_time, named)
 
 
 def acquire(db: sqlite3.Connection, agent: str, source: ChargeSource, attempt: int, now: float) -> bool:

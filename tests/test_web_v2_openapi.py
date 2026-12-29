@@ -28,6 +28,18 @@ def test_presence_schema_exposes_only_public_wake_state_and_reason():
     }
 
 
+def test_presence_schema_names_the_wake_limit_and_the_next_wake():
+    import json
+
+    models = json.loads(openapi_bytes())["components"]["schemas"]
+    item = models["PresenceItem"]
+    assert "wake_limit" not in item["required"]
+    assert item["properties"]["wake_limit"]["anyOf"] == [{"$ref": "#/components/schemas/PresenceWakeLimit"}, {"type": "null"}]
+    limit = models["PresenceWakeLimit"]
+    assert set(limit["required"]) == set(limit["properties"]) == {"limit", "next_wake_at"}
+    assert set(limit["properties"]["limit"]["enum"]) == {"hour", "day"}
+
+
 def test_docs_schema_exposes_raw_media_json_errors_and_typed_fields():
     import json
 

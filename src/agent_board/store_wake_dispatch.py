@@ -17,6 +17,8 @@ READY_CAPACITY = 64
 _BINDING_CAPACITY = 32
 _RETRY_SECONDS = (5.0, 15.0)
 _STALL_SECONDS = 30.0
+# Queued work never waits longer than the minute window for its next look.
+_LONGEST_DELAY_SECONDS = 60.0
 _RETENTION = 7 * 86400
 _PRUNE_LIMIT = 500
 _PAIR_WINDOW = 600.0
@@ -169,8 +171,13 @@ def _pending(db: sqlite3.Connection, key: BindingKey) -> sqlite3.Row | None:
 
 def due_marks(db: sqlite3.Connection, key: BindingKey, now: float) -> tuple[int, int] | None:
     """Report the received and newest marks for a due binding."""
+    return queued_marks(db, key, now)
+
+
+def queued_marks(db: sqlite3.Connection, key: BindingKey, until: float) -> tuple[int, int] | None:
+    """Report the received and newest marks of queued work that is due by then."""
     row = _pending(db, key)
-    if row is None or row["state"] != "queued" or row["retry_at"] > now or row["newest_event_id"] is None:
+    if row is None or row["state"] != "queued" or row["retry_at"] > until or row["newest_event_id"] is None:
         return None
     return _range_start(db, key, row), int(row["newest_event_id"])
 
@@ -230,7 +237,14 @@ def begin(
         return None
     if target is None:
         return None
-    eligible_at = now + COALESCE_SECONDS if listener_live else next_allowed(db, key, now)
+    if listener_live:
+        eligible_at = now + COALESCE_SECONDS
+    else:
+        opening = budget.opening(db, key.agent, now)
+        if opening.limit is not None:
+            # The row stays due, so every later scan, also after a restart, still finds what the limit keeps back.
+            return None
+        eligible_at = opening.at
     if eligible_at > now:
         db.execute(
             "UPDATE wake_dispatch SET retry_at=? WHERE agent=? AND generation=?",
@@ -577,6 +591,9 @@ def recover(db: sqlite3.Connection, now: float, *, startup: bool = True) -> None
                 """UPDATE wake_dispatch SET retry_at=? WHERE agent=? AND generation=? AND state='queued'""",
                 (now, key.agent, key.generation),
             )
+    if startup:
+        # Earlier versions put a row off until its day or hour limit opened, and no scan could see it meanwhile.
+        db.execute("UPDATE wake_dispatch SET retry_at=? WHERE state='queued' AND retry_at>?", (now, now + _LONGEST_DELAY_SECONDS))
 
 
 def prune(db: sqlite3.Connection, now: float) -> int:

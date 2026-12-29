@@ -119,6 +119,7 @@
   padding: 0;
   padding-block: 4px;
   margin-block: -4px;
+  text-align: start;
   color: var(--t2);
   font-size: var(--fs-12);
   cursor: help;

@@ -105,6 +105,16 @@ def _timestamp(value: object) -> str:
         raise InvalidResponse() from exc
 
 
+def _clock_time(value: object) -> str:
+    """Return the local time of day of a moment within the next day."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidResponse()
+    try:
+        return datetime.fromtimestamp(value).strftime("%H:%M")
+    except (OverflowError, OSError, ValueError) as exc:
+        raise InvalidResponse() from exc
+
+
 def _wake_value(reply: dict[str, object], key: str) -> str:
     value = _field(reply, key)
     if value is None:
@@ -180,6 +190,8 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
                 suffix += f" | binding {_line(_text(result, 'binding_state'))}"
                 if result.get("delivery_state"):
                     suffix += f" | {_line(_text(result, 'delivery_state'))}"
+                    if result.get("next_wake_at") is not None:
+                        suffix += f", next wake possible at {_clock_time(result['next_wake_at'])}"
                 for key, label in (("sent_at", "sent"), ("received_at", "received"), ("expires_at", "expires")):
                     if result.get(key) is not None:
                         suffix += f" | {label} {_timestamp(result[key])}"

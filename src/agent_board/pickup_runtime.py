@@ -22,7 +22,9 @@ from .store_identity import Session
 from .store_pickup_due import Reserve, WakeStage
 from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
+from .store_wake_limit import LimitHold, coordinator_for
 from .wake_codex import ConfirmedEnqueue, DoorbellJob, HandshakeJob, VersionStatus, WakeJob, WakeResult, probe_codex_version, run_wake
+from .wake_limits import LimitWatch
 
 if TYPE_CHECKING:
     from .server import BoardService
@@ -73,6 +75,7 @@ class _Doorbells:
         self._next_codex_notice = float("inf")
         self._reconnect_lock = Lock()
         self._next_reconnect: OrderedDict[store_wake_dispatch.BindingKey, float] = OrderedDict()
+        self.limits = LimitWatch(store, listener_live)
         self.scheduler = WakeScheduler(self._scan, self.deliver, clock=store._clock.now)
         store.configure_wake_dispatch(duties, self.scheduler.signal)
 
@@ -82,14 +85,7 @@ class _Doorbells:
         if store_wake_dispatch.binding(db, key, now) is None:
             return
         channel = target["channel"]
-        coordinator = db.execute(
-            """SELECT holder.agent FROM team_members m JOIN teams t ON t.channel=m.channel AND t.name=m.team
-               JOIN team_members holder ON holder.channel=t.channel AND holder.agent=t.coordinator
-               WHERE m.channel=? AND m.agent=? AND holder.agent<>m.agent""",
-            (channel, key.agent),
-        ).fetchone()
-        recipient = (coordinator[0] if coordinator else None) or self._store._coordinator(channel)
-        if recipient is None or recipient == key.agent:
+        if (recipient := coordinator_for(self._store, key.agent, channel)) is None:
             return
         for row in store_actions.codex_outstanding_ranges(db, key.agent, key.generation, channel,
                                                            target["newest_event_id"] or 0, missed_by=missed_by):
@@ -154,7 +150,10 @@ class _Doorbells:
                     self._next_codex_notice = self._missed_codex_notices(now)
         with self._store._read() as now:
             db = self._store._db
-            ready = [key for key in store_wake_dispatch.due(db, now) if budget.available_at(db, key.agent, now) <= now]
+            ready: list[store_wake_dispatch.BindingKey] = []
+            closed: list[store_wake_dispatch.BindingKey] = []
+            for key in store_wake_dispatch.due(db, now):
+                (ready if budget.available_at(db, key.agent, now) <= now else closed).append(key)
             candidates: dict[store_wake_dispatch.BindingKey, store_wake_dispatch.Binding] = {}
             for row in db.execute(recovery.DUE_QUERY, (now, store_wake_dispatch.READY_CAPACITY)):
                 key = store_wake_dispatch.BindingKey(row["agent"], row["generation"])
@@ -170,12 +169,13 @@ class _Doorbells:
                 db = self._store._db
                 for target in quiet:
                     key = target.key
-                    if (
-                        store_wake_dispatch.binding(db, key, now) == target
-                        and budget.available_at(db, key.agent, now) <= now
-                        and recovery.offer(db, key.agent, key.generation, target.channel, target.method, now)
-                    ):
+                    if store_wake_dispatch.binding(db, key, now) != target:
+                        continue
+                    if budget.available_at(db, key.agent, now) > now:
+                        closed.append(key)
+                    elif recovery.offer(db, key.agent, key.generation, target.channel, target.method, now):
                         ready.append(key)
+        self.limits.look(closed)
         return ready[:store_wake_dispatch.READY_CAPACITY]
 
     def deliver(self, key: store_wake_dispatch.BindingKey) -> bool:
@@ -403,6 +403,10 @@ class PickupRuntime:
         """Recheck the durable wake queue after an external committed operation."""
         if self._doorbells is not None:
             self._doorbells.scheduler.signal()
+
+    def limit_hold(self, agent: str, generation: int) -> LimitHold | None:
+        """Return the wake limit that keeps this binding's work back, as the last scan found it."""
+        return self._doorbells.limits.hold(agent, generation) if self._doorbells is not None else None
 
     def _enabled_reserver(self) -> Reserve | None:
         return self._reserve_connected if self._wake_available or self.channels.active() else None

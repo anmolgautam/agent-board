@@ -10,24 +10,22 @@ type Props = {
   /** One muted fact beside it: a date, a count, what the view lists. */
   detail?: ReactNode;
   mono?: boolean;
-  /** A pushed task screen on a phone: a back arrow to Workspace, and the title centred. */
+  /** A pushed task screen on a phone: a back arrow to Workspace in front of the title. */
   back?: boolean;
   /** Previous and next task in lane order. Both absent: no arrows. `null`: that end, so the arrow is disabled. */
   onPrev?: (() => void) | null;
   onNext?: (() => void) | null;
   /** Phone-only controls on the right (search). */
   actions?: ReactNode;
-  /** Centre the title on a phone (Activity, All tasks), as a pushed task screen does. */
-  centred?: boolean;
   /** Align with the shared desktop reading column on the two list views. */
   feedList?: boolean;
 };
 
 /** The 52 px edge above the content: one line saying where you are. Shares its height with the lane head. */
-export function ContextHeader({ title, detail, mono = false, back = false, onPrev, onNext, actions, centred = back, feedList = false }: Props): ReactElement {
+export function ContextHeader({ title, detail, mono = false, back = false, onPrev, onNext, actions, feedList = false }: Props): ReactElement {
   const arrows = onPrev !== undefined || onNext !== undefined;
   return (
-    <header className="ab-ctx" data-centred={centred ? "" : undefined} data-feed-list={feedList ? "" : undefined}>
+    <header className="ab-ctx" data-feed-list={feedList ? "" : undefined}>
       {back ? (
         <Link to={{ view: "workspace" }} className="ab-back ln-iconbtn" aria-label="Back to Workspace">
           <Glyph name="back" />

@@ -18,7 +18,7 @@ from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOP
 from ..store_pickup_read import _RESOLVE_TARGETS
 from ..store_presence import ISSUED_AT_SQL, NotListening, PresenceActivity, _status, flag_not_listening, idle_agents
 from ..store_threads import AllBoards, BoardScope, scoped_channels
-from .context import ApiContext, ChannelConnected, OwnerContext
+from .context import DETACHED, ApiContext, OwnerContext, WakeRuntime
 from .errors import ApiError
 from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
 from .scope import board_scope_clause, require_board
@@ -26,7 +26,6 @@ from .tasks import EventPage, TaskPage, TaskState, read_activity, read_tasks
 from .titles import shown_title
 
 router = APIRouter()
-type WakeRuntime = tuple[bool, ChannelConnected | None]
 
 Role = Literal["lead", "coordinator", "helper"]
 Status = Literal["active", "waiting", "quiet", "ended", "not seen"]
@@ -98,6 +97,13 @@ class PresenceWake(_Projection):
     expires_at: datetime | None = None
 
 
+class PresenceWakeLimit(_Projection):
+    """The wake limit that keeps this agent's waiting work back, and when the next wake is possible."""
+
+    limit: Literal["hour", "day"]
+    next_wake_at: datetime
+
+
 class PresenceItem(_Projection):
     """One agent's authorized role, status and open work."""
 
@@ -117,6 +123,7 @@ class PresenceItem(_Projection):
     pickup: PresenceCount
     not_listening: NotListeningItem | None = None
     wake: PresenceWake | None = None
+    wake_limit: PresenceWakeLimit | None = None
     helper_of: str | None = Field(default=None, description="The visible agent that started this helper.")
 
 
@@ -484,7 +491,6 @@ def _utc(value: float | None) -> datetime | None:
 
 def presence_wake(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> PresenceWake | None:
     """Read one agent's wake state from WAKE_COLUMNS and what this server can wake now."""
-    codex_available, channel_connected = runtime
     method, state, kind = row["wake_method"], row["wake_state"], row["kind"]
     if method == "parent":
         return None
@@ -499,9 +505,9 @@ def presence_wake(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> Presenc
         binding = row["wake_binding"]
         if binding is None:
             return PresenceWake(state="unavailable", unavailable_reason="terminal_channel_required")
-        if channel_connected is None or not channel_connected(row["agent"], row["handle"], binding):
+        if runtime.channel_connected is None or not runtime.channel_connected(row["agent"], row["handle"], binding):
             return PresenceWake(state="unavailable", unavailable_reason="channel_disconnected")
-    elif state is not None and not codex_available:
+    elif state is not None and not runtime.codex_available:
         return PresenceWake(state="unavailable", unavailable_reason="codex_unavailable")
     elif state is not None and (method != "codex_queue" or row["wake_replaced"]):
         # Another window holds the name now, so neither an approval nor a wake can reach the bound one.
@@ -509,10 +515,18 @@ def presence_wake(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> Presenc
     return PresenceWake(state=state or "off", expires_at=_utc(row["wake_expires_at"]) if readiness == "ready" else None)
 
 
+def _wake_limit(row: sqlite3.Row, shown: PresenceWake | None, runtime: WakeRuntime) -> PresenceWakeLimit | None:
+    """Name the limit that the last scan found, for a wake that works otherwise. This reads no table."""
+    if shown is None or shown.state != "verified":
+        return None
+    held = runtime.limit_hold(row["agent"], row["wake_generation"])
+    return PresenceWakeLimit(limit=held.limit, next_wake_at=datetime.fromtimestamp(held.opens_at, UTC)) if held is not None else None
+
+
 def read_presence(
     db: sqlite3.Connection, scope: BoardScope, *, board: str | None, before: str | None, limit: int,
     now: float, activity: PresenceActivity | None = None,
-    wake: WakeRuntime = (False, None),
+    wake: WakeRuntime = DETACHED,
 ) -> list[PresenceItem]:
     """Page authorized agent names and read their bounded visible work and status."""
     require_board(db, scope, board)
@@ -538,6 +552,7 @@ def read_presence(
         current = claims.get(name, [])
         owed = reviews.get(name, [])
         alert = flagged.get(name)
+        shown = presence_wake(row, wake, now)
         result.append(PresenceItem(
             name=name, kind=row["kind"], tool_name=row["tool_name"], team=row["team"],
             roles=[role for role in _ROLES if row[role]],
@@ -549,7 +564,7 @@ def read_presence(
                 idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
                 oldest_at=cast(datetime, _utc(alert.oldest_at)), reason=alert.reason,
             ),
-            wake=presence_wake(row, wake, now), helper_of=row["helper_of"],
+            wake=shown, wake_limit=_wake_limit(row, shown, wake), helper_of=row["helper_of"],
         ))
     return result
 
