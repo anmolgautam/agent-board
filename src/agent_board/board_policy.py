@@ -21,7 +21,7 @@ class BoardPolicy:
     not_listening_after_seconds: int = 600
     wake_minute_budget: int = 2
     wake_hourly_budget: int = 10
-    wake_daily_budget: int = 50
+    wake_daily_budget: int = 200
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "helper_archive_after_seconds", clamp_after_seconds(self.helper_archive_after_seconds))

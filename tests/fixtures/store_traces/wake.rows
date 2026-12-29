@@ -1,7 +1,7 @@
 == action_results 0
 == agents 2
-["recovery-sender", "codex", "[\"general\"]", null, null, null]
-["recovery-window", "claude", "[\"general\"]", null, null, null]
+["recovery-sender", "codex", "[\"general\"]", null, null, null, null]
+["recovery-window", "claude", "[\"general\"]", null, null, null, null]
 == attachment_board_usage 0
 == attachments 0
 == board_control 0

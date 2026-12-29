@@ -99,7 +99,7 @@ def _check_other_claim(db: sqlite3.Connection, task: int, actor: str, now: float
 
 def reclaim(
     store: "Store", actor: str, task_id: str, worktree: str | Path, *,
-    from_claim: str, proof: Session, cause: str | None,
+    from_claim: str, proof: Session, cause: str | None, opencode_chat: str | None,
 ) -> tuple[Claim, Session]:
     """Recover one expired claim, returning the replacement selector only to its caller."""
     if store.authenticate(proof).name != actor:
@@ -135,7 +135,7 @@ def reclaim(
 
         # A cause links this event in the thread. It is never used to replay a private result.
         cause_number, _ = store._cause(task, actor, "claim.reclaimed", cause, {})
-        new_proof = store._replace_session(proof, store._agent(actor).kind, now, path)
+        new_proof = store._replace_session(proof, store._agent(actor).kind, now, path, opencode_chat)
         db.execute("UPDATE claims SET superseded=1 WHERE id=?", (old["id"],))
         task = store._set_state(task, transition(task["state"], "reclaim", resume_state=task["resume_state"]))
         claim = store._new_claim(task, actor, path, now)

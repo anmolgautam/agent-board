@@ -210,7 +210,7 @@ def test_budget_defaults_and_limits_belong_to_the_board_policy() -> None:
     from agent_board.board_policy import BoardPolicy
 
     policy = BoardPolicy()
-    assert (policy.wake_minute_budget, policy.wake_hourly_budget, policy.wake_daily_budget) == (2, 10, 50)
+    assert (policy.wake_minute_budget, policy.wake_hourly_budget, policy.wake_daily_budget) == (2, 10, 200)
 
 
 def test_only_the_exact_grant_holder_can_consume_and_settle(wake_recovery: RecoveryBoard) -> None:

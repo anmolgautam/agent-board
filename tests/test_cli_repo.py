@@ -39,7 +39,8 @@ def test_concurrent_cli_up_one_lead_one_login_and_bound_repo(http_board):
     for command in (("join", "grok-builder", "--kind", "cursor"), ("up", "codex-builder", "--kind", "codex")):
         refused = invoke(*command, "--channel", "concurrent", cwd=nested)
         assert refused.returncode == 3 and refused.stderr.startswith("wrong_repo")
-    assert invoke("join", "opencode-builder", "--kind", "opencode", "--channel", "concurrent", cwd=root).returncode == 0
+    assert invoke("join", "opencode-builder", "--kind", "opencode", "--channel", "concurrent", cwd=root,
+                  chat="ses_firstchat00000Aab12").returncode == 0
     assert invoke("join", "codex-helper", "--kind", "codex", "--helper", identity=selector,
                   cwd=nested).stderr.startswith("wrong_repo")
 

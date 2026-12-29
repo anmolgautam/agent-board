@@ -190,7 +190,8 @@ class WakeScheduler:
             return
         with self._ready_lock:
             now = self._clock()
-            self._backoff_until = {key: until for key, until in self._backoff_until.items() if until > now}
+            # A clock that was set back must not prolong the short wait of a key.
+            self._backoff_until = {key: until for key, until in self._backoff_until.items() if now < until <= now + COALESCE_SECONDS}
         for key in due:
             with self._ready_lock:
                 if key in self._ready or key in self._backoff_until or self._stop.is_set():

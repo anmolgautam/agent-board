@@ -121,7 +121,7 @@ it("rows read from the lane read: exact counts, owner rows that ask you, and Vie
   await within(needs).findByRole("link", { name: /Pick the idle timeout/ });
   expect(within(needs).getByText("2")).toBeTruthy();
   expect(within(needs).getByRole("link", { name: /Pick the idle timeout/ }).textContent).toContain("Asks you");
-  expect(within(needs).getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard");
+  expect(within(needs).getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard#needs-all");
   expect(within(group("In motion")).getByRole("link", { name: /Group results/ }).textContent).toContain("codex-a building");
 });
 
@@ -129,13 +129,13 @@ it("Workspace with nothing waiting is the all-clear page with today's merges cou
   mount(withLane(QUIET));
   expect(await within(content()).findByRole("heading", { level: 1, name: "You're caught up." })).toBeTruthy();
   expect(within(content()).getByText(/No merges yet today/)).toBeTruthy();
-  expect(here()).toBe("/");
+  expect(here()).toBe("/?board=board");
 });
 
 it("Workspace on a desktop opens the first task that needs you, replacing the bare entry", async () => {
   const before = window.history.length;
   mount(withLane(ASKED));
-  await vi.waitFor(() => expect(here()).toBe("/tasks/T71"));
+  await vi.waitFor(() => expect(here()).toBe("/tasks/T71?board=board"));
   expect(window.history.length).toBe(before);
   expect(await taskTitle(/Bind the window/)).toBeTruthy();
 });
@@ -149,7 +149,7 @@ it("Workspace on a phone lists the lane groups as the page, and stays on it", as
     return node as HTMLElement;
   });
   expect(within(page).getByRole("region", { name: "Needs you" })).toBeTruthy();
-  expect(here()).toBe("/");
+  expect(here()).toBe("/?board=board");
   // The search lives in the header on a phone, not in the hidden lane.
   expect(within(lane()).queryByRole("button", { name: /Search/ })).toBeNull();
   expect(within(content()).getByRole("button", { name: /Search/ })).toBeTruthy();
@@ -160,7 +160,7 @@ it("the phone tab bar badges the Needs you count", async () => {
   const tabs = screen.getByRole("navigation", { name: "Tabs" });
   const needs = within(tabs).getByRole("link", { name: /Needs you/ });
   await vi.waitFor(() => expect(needs.textContent).toContain("2"));
-  expect(needs.getAttribute("href")).toBe("/dashboard");
+  expect(needs.getAttribute("href")).toBe("/dashboard?board=board#needs-you");
 });
 
 it("the header arrows walk the lane order and replace the history entry", async () => {
@@ -217,12 +217,12 @@ it("Command-K finds tasks from the lane and agents from presence, and navigates 
   await user.keyboard("{Meta>}k{/Meta}");
   await user.type(screen.getByRole("textbox", { name: "Filter tasks" }), "T71");
   await user.keyboard("{Enter}");
-  expect(here()).toBe("/tasks/T71");
+  expect(here()).toBe("/tasks/T71?board=board");
   await user.keyboard("{Meta>}k{/Meta}");
   await user.type(screen.getByRole("textbox", { name: "Filter tasks" }), "codex-a");
   expect(screen.getByRole("option", { name: /agent/ })).toBeTruthy();
   await user.keyboard("{Enter}");
-  expect(here()).toBe("/agents/codex-a");
+  expect(here()).toBe("/agents/codex-a?board=board");
 });
 
 it("the lane counts All tasks from the overview and its footer says who is working", async () => {
@@ -279,7 +279,7 @@ it("mounts Activity at /activity and All tasks at /all with the resolved board, 
   expect(seen.at(-1)).toEqual({ activity: "board" });
   const folded = await within(lane()).findByRole("navigation", { name: "Task groups" });
   expect(within(lane()).queryByRole("region", { name: "In motion" })).toBeNull();
-  expect(within(folded).getByRole("link", { name: /In motion/ }).getAttribute("href")).toBe("/all?group=in_motion");
+  expect(within(folded).getByRole("link", { name: /In motion/ }).getAttribute("href")).toBe("/all?board=board&group=in_motion");
   unmount();
   start("/all?board=board&group=stuck");
   mountViews({ ActivityView, AllTasksView });
@@ -388,11 +388,12 @@ it("a lane that cannot be read says what happened and what to do, with Retry, an
   expect(await within(content()).findByRole("heading", { level: 1, name: "You're caught up." }, { timeout: 4000 })).toBeTruthy();
 });
 
-it("a board that does not answer is named offline", async () => {
+it("a board that did not answer the first time is named unreachable, with the command that starts it", async () => {
   const base = createFixtureAdapter();
   mount({ ...base, lane: async () => Promise.reject(fail(0)) });
   expect(await within(content()).findByRole("heading", { level: 1, name: "Board unreachable" })).toBeTruthy();
-  expect(within(lane()).getByText("Board offline.")).toBeTruthy();
+  expect(within(content()).getByText("board up")).toBeTruthy();
+  expect(within(lane()).getByText("Could not load tasks.")).toBeTruthy();
 });
 
 it("a lane refresh that fails keeps the lane, says when it last updated, and retries only the lane", async () => {
@@ -433,7 +434,7 @@ it("a board with no tasks shows the command that opens the first one", async () 
   const base = createFixtureAdapter();
   const adapter: ReadAdapter = {
     ...base,
-    boards: async () => ({ items: [{ id: "new", label: "New board", lead: null }], next_cursor: null }),
+    boards: async () => ({ items: [{ id: "new", label: "New board", lead: null, needs_you: { count: 0, capped: false } }], next_cursor: null }),
     overview: async () => {
       const seed = await base.overview("web");
       const none = { items: [], next_cursor: null };
@@ -533,7 +534,7 @@ it("no visible boards: says so with a Refresh, and reads nothing for a board", a
   expect(within(lane()).queryByRole("status", { name: "Loading tasks" })).toBeNull();
   expect(within(lane()).getByText("No boards")).toBeTruthy();
   expect(scoped).not.toHaveBeenCalled();
-  boards = [{ id: "web", label: "Web v2", lead: null }];
+  boards = [{ id: "web", label: "Web v2", lead: null, needs_you: { count: 0, capped: false } }];
   await user.click(within(content()).getByRole("button", { name: "Refresh" }));
   expect(await within(lane()).findByRole("link", { name: /Build the task workspace/ }, { timeout: 4000 })).toBeTruthy();
 });
@@ -587,8 +588,8 @@ it("on a phone, More holds the board choices: switching boards pushes a new entr
   expect(here()).toBe("/activity?board=web");
   expect(window.history.length).toBe(before + 1);
   expect(screen.queryByRole("group", { name: "Boards" })).toBeNull();
-  back("/activity");
-  expect(here()).toBe("/activity");
+  back("/activity?board=board");
+  expect(here()).toBe("/activity?board=board");
 });
 
 it("on a phone, a first lane failure shows its Retry in the content, even on a task", async () => {
@@ -599,6 +600,29 @@ it("on a phone, a first lane failure shows its Retry in the content, even on a t
   await taskTitle(/Bind the window/);
   const note = await within(content()).findByText("Could not load tasks.");
   expect(within(note.closest("[role='status']") as HTMLElement).getByRole("button", { name: "Retry" })).toBeTruthy();
+});
+
+it("puts two board notices in one box, and leaves the wake note outside it", async () => {
+  narrow = true;
+  const base = withLane(ASKED, createFixtureAdapter(), ["codex-builder"]);
+  start("/all?group=needs_you");
+  mount({
+    ...base,
+    lane: async () => Promise.reject(fail(500)),
+    overview: async () => Promise.reject(fail(500)),
+  });
+  const tasks = await within(content()).findByText("Could not load tasks.");
+  const count = await within(content()).findByText("Could not load the board's task count.");
+  const box = tasks.closest(".ab-notices");
+  expect(box).not.toBeNull();
+  expect(count.closest(".ab-notices")).toBe(box);
+});
+
+it("the wake note on All tasks is not a board notice", async () => {
+  start("/all?group=needs_you");
+  mount(withLane(ASKED, createFixtureAdapter(), ["codex-builder"]));
+  const note = await within(content()).findByText(/1 thing also needs you/);
+  expect(note.closest(".ab-notices")).toBeNull();
 });
 
 it("a presence read that fails never says no one is working, and retries that read", async () => {
@@ -637,6 +661,8 @@ it("opening a task on the board already shown keeps the lane and repeats no boar
   const asked = withLane(ASKED, base);
   mount({
     ...base,
+    // With one project the address never names it.
+    boards: async () => ({ items: [{ id: "board", label: "Agent Board", lead: "observer", needs_you: { count: 0, capped: false } }], next_cursor: null }),
     lane: async (query, signal) => ((calls.lane += 1), asked.lane(query, signal)),
     overview: async (board, signal) => ((calls.overview += 1), base.overview(board, signal)),
     presence: async (query, signal) => ((calls.presence += 1), base.presence(query, signal)),
@@ -709,24 +735,29 @@ it("says what Activity lists beside its title, as the mock's header does", async
   expect(content().querySelector(".ab-ctx .ab-detail")?.textContent).toBe("All tasks, newest first");
 });
 
-it("centres the Activity and All tasks titles on phones, as the mock does; Workspace stays at the left", async () => {
+it("keeps every page title at the left, as on the desktop; a task keeps its back arrow in front", async () => {
   start("/activity?board=board");
   const { unmount } = mount();
   expect(await activityGroup()).toBeTruthy();
-  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
+  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(true);
   unmount();
   start("/all?board=web");
   const all = mount();
   await within(content()).findByRole("region", { name: "All tasks" });
-  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(true);
+  expect(content().querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
   expect(content().querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(true);
   all.unmount();
   start("/?board=web");
-  mount();
+  const home = mount();
   await within(lane()).findByRole("region", { name: "In motion" });
   expect(document.querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
   expect(document.querySelector(".ab-ctx")?.hasAttribute("data-feed-list")).toBe(false);
+  home.unmount();
+  start("/tasks/T71?board=board");
+  mount();
+  expect(await screen.findByRole("link", { name: "Back to Workspace" })).toBeTruthy();
+  expect(document.querySelector(".ab-ctx")?.hasAttribute("data-centred")).toBe(false);
 });
 
 it("draws the story glyph on Activity rows, a merged task's line complete as in All tasks", async () => {
@@ -794,9 +825,9 @@ const REQUEST_ONLY: LaneView["groups"] = [{ key: "needs_you", count: 1, preview:
 
 it("a wake request alone is never an all-clear or a blank page: Workspace says so and leads to the Dashboard", async () => {
   mount(withLane(REQUEST_ONLY, createFixtureAdapter(), ["codex-builder"]));
-  expect(await within(content()).findByRole("heading", { level: 1, name: "1 wake request needs you." })).toBeTruthy();
+  expect(await within(content()).findByRole("heading", { level: 1, name: "1 thing needs you." })).toBeTruthy();
   expect(within(content()).queryByText("You're caught up.")).toBeNull();
-  expect(within(content()).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard");
+  expect(within(content()).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard?board=board#needs-all");
   expect(within(group("Needs you")).getByRole("link", { name: /Wake request from codex-builder/ })).toBeTruthy();
 });
 
@@ -810,18 +841,18 @@ const unsure = (): ReadAdapter => {
 
 it("a zero that is a lower bound never reads as nothing waiting, on any page", async () => {
   mount(unsure());
-  expect(await within(content()).findByRole("heading", { level: 1, name: "Not every wake request could be checked." })).toBeTruthy();
-  expect(within(content()).getByRole("link", { name: "Open Agents" }).getAttribute("href")).toBe("/agents");
-  expect(within(group("Needs you")).getByText("Could not check every wake request")).toBeTruthy();
+  expect(await within(content()).findByRole("heading", { level: 1, name: "Not everything could be checked." })).toBeTruthy();
+  expect(within(content()).getByRole("link", { name: "Open Agents" }).getAttribute("href")).toBe("/agents?board=board");
+  expect(within(group("Needs you")).getByText("Could not check everything")).toBeTruthy();
   expect(within(screen.getByRole("navigation", { name: "Tabs" })).getByRole("link", { name: /Needs you/ }).textContent).toBe("Needs you?");
-  expect([...document.querySelectorAll("[aria-live='polite']")].map((node) => node.textContent)).toContain("The board could not check every wake request");
+  expect([...document.querySelectorAll("[aria-live='polite']")].map((node) => node.textContent)).toContain("The board could not check everything");
   for (const words of ["You're caught up.", "Nothing waiting", "Nothing needs you"]) expect(screen.queryByText(words)).toBeNull();
 });
 
 it("a phone says so on the Workspace page too", async () => {
   narrow = true;
   mount(unsure());
-  expect(await within(content()).findByText("Could not check every wake request")).toBeTruthy();
+  expect(await within(content()).findByText("Could not check everything")).toBeTruthy();
   expect(screen.queryByText("Nothing waiting")).toBeNull();
 });
 
@@ -844,8 +875,8 @@ it("the sidebar, the Dashboard and the phone tab show the same number, and it is
 it("All tasks, which lists tasks only, says that a wake request waits too", async () => {
   start("/all?group=needs_you");
   mount(withLane(ASKED, createFixtureAdapter(), ["codex-builder"]));
-  const note = await within(content()).findByText(/1 wake request also needs you/);
-  expect(within(note).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard");
+  const note = await within(content()).findByText(/1 thing also needs you/);
+  expect(within(note).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard?board=board#needs-all");
   act(() => {
     window.history.replaceState(null, "", "/all?group=stuck");
     window.dispatchEvent(new PopStateEvent("popstate"));

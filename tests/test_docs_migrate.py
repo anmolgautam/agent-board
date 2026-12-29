@@ -91,6 +91,10 @@ def _assert_history(source, dest):
         if table == "agents" and _version(source) < 9 <= _version(dest):
             columns = "name,kind,channels,joined_by,owner_hash"
             assert dest.execute("SELECT 1 FROM agents WHERE tool_name IS NOT NULL").fetchone() is None
+        elif table == "agents" and _version(source) < 19 <= _version(dest):
+            columns = "name,kind,channels,joined_by,owner_hash,tool_name"
+        if table == "agents" and _version(source) < 19 <= _version(dest):
+            assert dest.execute("SELECT 1 FROM agents WHERE opencode_chat IS NOT NULL").fetchone() is None
         if table == "events" and _version(source) < 14 <= _version(dest):
             columns = "id,thread_id,type,author,state,created_at,cause,data"
             assert dest.execute("SELECT 1 FROM events WHERE via != 'unknown' OR connection IS NOT NULL").fetchone() is None
@@ -183,7 +187,7 @@ def test_v7_fresh_and_upgrade_have_equal_structure_and_preserve_existing_objects
         assert old_objects.items() <= objects.items()
         for key, info in old_metadata.items():
             if key == ("agents", "table_info"):
-                info = [*info, (5, "tool_name", "TEXT", 0, None, 0)]
+                info = [*info, (5, "tool_name", "TEXT", 0, None, 0), (6, "opencode_chat", "TEXT", 0, None, 0)]
             if key == ("inbox", "table_info"):
                 info = [*info, (4, "directed_candidate", "INTEGER", 1, "0", 0)]
             if key == ("events", "table_info"):
@@ -343,7 +347,10 @@ def test_replace_cannot_move_a_room_with_history_to_another_board(tmp_path, upgr
         assert db.execute("SELECT board FROM event_boards WHERE event_id=?", (event,)).fetchone()[0] == "a"
 
 
-def test_rebuild_preserves_supplemental_thread_index_and_trigger(tmp_path):
+def test_rebuild_preserves_supplemental_thread_index_and_trigger(tmp_path, monkeypatch):
+    # The version 19 step refuses an unknown trigger, so the older steps are tested on their own.
+    monkeypatch.setattr(store_migrate, "SCHEMA_VERSION", 18)
+    monkeypatch.setattr(store_schema, "SCHEMA_VERSION", 18)
     path = tmp_path / "extended.sqlite"
     with closing(sqlite3.connect(path)) as db:
         _seed_v6(db)

@@ -93,6 +93,7 @@ function EventRow({ event, now, discussion }: EventRowProps): ReactElement {
         {agent === null ? null : <b>{agent}</b>}
         {agent === null || verb.startsWith("'") ? verb : ` ${verb}`}
         {line.sha === null ? null : <> <CommitId sha={line.sha} board={event.board} className="a-sha" /></>}
+        {line.after === undefined ? null : ` ${line.after}`}
       </span>
       {timestamp === null ? null : (
         <time className="a-age mono" dateTime={event.created_at} title={timestamp.title}>{timestamp.label}</time>

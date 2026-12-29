@@ -184,12 +184,29 @@ type LaneShellProps = {
  * tab bar's height plus 32 px clear at the bottom on a phone. The layout lives in `features/lane/lane.css`.
  */
 export function LaneShell({ lane, header, content, tabBar }: LaneShellProps): ReactElement {
+  const shell = useRef<HTMLDivElement>(null);
+  const main = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const root = shell.current;
+    const scroller = main.current;
+    if (root === null || scroller === null) return;
+    const measure = () => {
+      const box = scroller.querySelector<HTMLElement>(":scope > .ab-notices");
+      root.style.setProperty("--notice-h", `${box === null ? 0 : box.getBoundingClientRect().height}px`);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(scroller);
+    for (const node of scroller.children) watch.observe(node);
+    return () => watch.disconnect();
+  }, [content, header]);
   return (
-    <div className="ab-shell">
+    <div ref={shell} className="ab-shell">
       <aside className="ab-lane" aria-label="Navigation" data-column="lane">
         {lane}
       </aside>
-      <main className="ab-main" data-column="content">
+      <main ref={main} className="ab-main" data-column="content">
         {header}
         {content}
       </main>

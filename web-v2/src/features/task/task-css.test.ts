@@ -114,17 +114,30 @@ describe("the column beside the thread", () => {
   const rule = (selector: string) => new RegExp(`\\n${selector.replace(/[.>]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
   const column = rule(".task-rail, .task-rail-stack");
 
-  it("stops where it rests: under the top bar and the page's own space", () => {
+  it("stops where it rests: under the top bar, any notice, and the page's own space", () => {
     expect(rule(".task-page")).toMatch(/padding:\s*var\(--task-top\) 48px var\(--task-end\)/);
-    expect(column).toMatch(/top:\s*calc\(var\(--head-h, 0px\) \+ var\(--task-top\)\)/);
+    expect(column).toMatch(/top:\s*calc\(var\(--head-h, 0px\) \+ var\(--notice-h, 0px\) \+ var\(--task-top\)\)/);
     expect(css.match(/position:\s*sticky/g)).toHaveLength(1);
   });
 
   it("scrolls by itself when it is taller than the window, down to its last entry", () => {
-    expect(column).toMatch(/max-height:\s*calc\(100dvh - var\(--head-h, 0px\) - var\(--task-top\) - var\(--task-rail-gap\)\)/);
+    expect(column).toMatch(/max-height:\s*calc\(100dvh - var\(--head-h, 0px\) - var\(--notice-h, 0px\) - var\(--task-top\) - var\(--task-rail-gap\)\)/);
     expect(column).toMatch(/overflow:\s*hidden auto/);
     // The page's empty foot would push a tall column up at the very end.
     expect(column).toMatch(/margin-block-end:\s*calc\(var\(--task-rail-gap\) - var\(--task-end\) - 1px\)/);
     expect(rule(".task-rail-stack > .task-rail")).toMatch(/position:\s*static[^}]*max-height:\s*none[^}]*overflow:\s*visible/);
+  });
+});
+
+describe("a commit that is not on GitHub", () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("opens its hint upwards in the side panel, which cuts off what hangs below its last row", () => {
+    expect(rules(css).find(([selector]) => selector === ".task-prop .commit-copy > .name-tip")?.[1]).toMatch(/top:\s*auto;\s*bottom:\s*calc\(100% \+ 8px\)/);
+  });
+
+  it("says it in words in the side panel, and in the page itself only where no side panel shows", () => {
+    const panel = /@media \(min-width: 1280px\) \{\s*@container \(min-width: 960px\) \{\s*([^{}]+)\{\s*display:\s*none;\s*\}/.exec(plain.slice(plain.indexOf(".commit-where") - 200));
+    expect(panel?.[1].trim()).toBe(":is(.task-head, .task-chapters) .commit-where");
   });
 });

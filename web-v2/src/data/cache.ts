@@ -163,6 +163,8 @@ export function createDataCache(onUnauthorized?: () => void, isVisible = true) {
       }
       entry.retryDelay = initialRetryDelay;
       entry.due = 0;
+      // The server answers: what found none before does not wait out its own delay.
+      for (const other of entries.values()) if (other.value.error?.status === 0) other.due = 0;
       notify(entry, { status: "success", data, error: undefined, updatedAt: Date.now() });
     } catch (cause) {
       if (!current()) return;

@@ -3,7 +3,7 @@ import {
   type ReactNode,
 } from "react";
 import { createDataCache, type ReadSnapshot, type Resource } from "./cache";
-import { createCommitLinks } from "./commit-links";
+import { createCommitLinks, type CommitAnswer } from "./commit-links";
 import { createFixtureAdapter } from "./fixtures";
 import { browserLivePlatform, startLiveClient, type LivePlatform } from "./live";
 import { eventNumber, type StreamStatus } from "./stream-types";
@@ -210,7 +210,7 @@ export function usePending(query: ScopeQuery = {}) {
 }
 
 /** The GitHub address of a commit, null when there is no link, or undefined while the board is asked. */
-export function useCommitLink(board: string | undefined, sha: string): string | null | undefined {
+export function useCommitLink(board: string | undefined, sha: string): CommitAnswer | undefined {
   const { links } = useContext(DataContext);
   const subscribe = useCallback((listener: () => void) => links.subscribe(board, sha, listener), [links, board, sha]);
   return useSyncExternalStore(subscribe, () => links.read(board, sha), () => undefined);
@@ -220,7 +220,7 @@ export function useCommitLink(board: string | undefined, sha: string): string | 
 export function useBoards({ before, limit }: PageQuery = {}) {
   const { adapter } = useContext(DataContext);
   const resource = useMemo(() => ({
-    key: JSON.stringify(["boards", before, limit]), kind: "boards" as const,
+    key: JSON.stringify(["boards", before, limit]), kind: "boards" as const, polled: true,
     load: (signal: AbortSignal) => adapter.boards({ before, limit }, signal),
   }), [adapter, before, limit]);
   return useResource(resource);

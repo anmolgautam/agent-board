@@ -1,12 +1,14 @@
 import { TaskLink } from "../../components/ui/task-link";
 import { AgentName } from "../../components/ui/agent-name";
-import { useEffect, useId, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Avatar } from "../../components/ui/avatar";
 import { RefreshFailed } from "../../components/last-updated";
-import type { PresenceItem } from "../../data";
+import { useStoppedAt } from "../../components/stopped-at";
+import { useLane, type Fix, type PresenceItem, type UnreachableAgent } from "../../data";
 import { useTip } from "../../lib/use-tip";
+import { WaitsFor } from "../needs/rows";
 import { PresencePages, presencePageLimit } from "./presence-pages";
-import { doingOf, overdueOf, reachOf, type Doing as Work, type Overdue, type Reach } from "./reach";
+import { doingOf, reachOf, type Doing as Work, type Reach } from "./reach";
 import "./agents.css";
 
 type AgentsProps = {
@@ -16,10 +18,10 @@ type AgentsProps = {
   agentHref?: (name: string) => string;
 };
 
-/** The Status filter, in its sort order. The last one cuts across the others: the agents a red line names. */
+/** The Status filter, in its sort order. The last one cuts across the others: the agents that stand under "Needs you". */
 const statuses = [
-  ["listening", "Listening"], ["starts", "Starts when asked"], ["busy", "Busy"], ["helper", "Run by another agent"],
-  ["unreachable", "Not reachable"], ["stuck", "Has work not picked up"],
+  ["listening", "Listening"], ["starts", "Starts when asked"], ["held", "Wake limit reached"], ["busy", "Busy"], ["helper", "Run by another agent"],
+  ["unreachable", "Not reachable"], ["unknown", "Not known yet"], ["stuck", "Has work that waits"],
 ] as const;
 const statusOrder = new Map<string, number>(statuses.map(([status], index) => [status, index]));
 /** What setTimeout can hold, about 24 days. */
@@ -27,7 +29,8 @@ const LONGEST_TIMER = 2 ** 31 - 1;
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 type Agent = PresenceItem;
-type Row = { agent: Agent; reach: Reach; doing: Work; overdue: Overdue | null };
+/** `waiting`: what "Needs you" says of this agent. Null when that item is not among the ten the board sends. */
+type Row = { agent: Agent; reach: Reach; doing: Work; waiting: UnreachableAgent | null };
 
 function kindLabel(agent: Agent): string {
   if (agent.kind === "other") return agent.tool_name?.trim() ? agent.tool_name : "Other agent";
@@ -43,7 +46,7 @@ function TaskId({ id, taskHref }: { id: string; taskHref?: AgentsProps["taskHref
 }
 
 /** A muted label on the status line. The full reason shows on hover, keyboard focus and phone tap (focus). */
-function WakeHint({ short, full }: { short: string; full: string }): ReactElement {
+function WakeHint({ short, full }: { short: string; full: ReactNode }): ReactElement {
   const tipId = useId();
   const tip = useTip();
   return (
@@ -61,15 +64,23 @@ function WakeHint({ short, full }: { short: string; full: string }): ReactElemen
   );
 }
 
-function Doing({ doing: { text, task, more }, taskHref }: { doing: Work; taskHref?: AgentsProps["taskHref"] }): ReactElement {
-  return <p className="agent-doing">{text}{task && <> <TaskId id={task} taskHref={taskHref} /></>}{more && ` ${more}`}</p>;
+function Doing({ doing: { text, task, after, more }, taskHref }: { doing: Work; taskHref?: AgentsProps["taskHref"] }): ReactElement {
+  return <p className="agent-doing">{text}{task && <> <TaskId id={task} taskHref={taskHref} /></>}{after}{more && ` ${more}`}</p>;
 }
 
-function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }: {
+/** What makes an agent reachable again, as the board wrote it. The words to paste can be selected. */
+function Steps({ fix: { say, text, then } }: { fix: Fix }): ReactElement {
+  return <>{say}{text === null ? null : <> <code>{text}</code></>}{then === null ? null : ` ${then}`}</>;
+}
+
+function AgentRow({ row: { agent, reach, doing, waiting }, now, taskHref, agentHref }: {
   row: Row;
+  now: Date;
   taskHref?: AgentsProps["taskHref"];
   agentHref?: AgentsProps["agentHref"];
 }): ReactElement {
+  // Work that waits is said once, below: not again as what the agent does, and never beside "Idle".
+  const said = agent.needs_you && (doing.task === null || doing.task === waiting?.subject.id);
   const lastSeen = agent.last_seen_at ? new Date(agent.last_seen_at) : null;
   return (
     <li className="agent-row">
@@ -87,16 +98,17 @@ function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }
         </div>
       </div>
       <div className="agent-state">
-        <p className="agent-status" data-status={overdue ? "stuck" : reach.key}>
+        <p className="agent-status" data-status={agent.needs_you ? "stuck" : reach.key}>
           <span>{reach.label}{reach.reason && ": "}</span>
-          {reach.reason && reach.help && <WakeHint short={reach.reason} full={reach.help} />}
+          {reach.reason && (agent.fix ? <WakeHint short={reach.reason} full={<Steps fix={agent.fix} />} /> : reach.reason)}
         </p>
-        <Doing doing={doing} taskHref={taskHref} />
-        {overdue && (
+        {!said && <Doing doing={doing} taskHref={taskHref} />}
+        {agent.needs_you && (
           <p className="agent-meta agent-alert">
-            {overdue.before}{overdue.task && <TaskId id={overdue.task} taskHref={taskHref} />}{overdue.after}
+            {waiting === null ? "Has work that waits" : <WaitsFor item={waiting} taskHref={taskHref} now={now} />}
           </p>
         )}
+        {agent.needs_you && !reach.reason && agent.fix && <p className="agent-meta"><Steps fix={agent.fix} /></p>}
         <p className="agent-meta">
           Last seen {lastSeen && Number.isFinite(lastSeen.valueOf())
             ? <time dateTime={agent.last_seen_at ?? undefined}>{dateFormat.format(lastSeen)}</time>
@@ -113,9 +125,10 @@ function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }
   );
 }
 
-function AgentGroup({ name, rows, taskHref, agentHref }: {
+function AgentGroup({ name, rows, now, taskHref, agentHref }: {
   name: "Current" | "Inactive";
   rows: Row[];
+  now: Date;
   taskHref?: AgentsProps["taskHref"];
   agentHref?: AgentsProps["agentHref"];
 }): ReactElement | null {
@@ -127,7 +140,7 @@ function AgentGroup({ name, rows, taskHref, agentHref }: {
         <h2 id={id} className="text-base font-semibold">{name}</h2>
         <span className="agent-meta font-mono">{rows.length}</span>
       </header>
-      <ul>{rows.map((row) => <AgentRow key={row.agent.name} row={row} taskHref={taskHref} agentHref={agentHref} />)}</ul>
+      <ul>{rows.map((row) => <AgentRow key={row.agent.name} row={row} now={now} taskHref={taskHref} agentHref={agentHref} />)}</ul>
     </section>
   );
 }
@@ -166,11 +179,12 @@ function AgentsRoster({ board, taskHref, agentHref }: AgentsProps): ReactElement
   );
 }
 
-/** The clock now. Renders again when the next wake ends, so its row says so without a new read. */
+/** The clock now. Renders again when the next wake or wake limit ends, so its row says so without a new read. */
 function useWakeEnds(agents: Agent[]): Date {
   const [, tick] = useState(0);
   const now = Date.now();
-  const next = Math.min(...agents.map(({ wake }) => Date.parse(wake?.expires_at ?? "")).filter((end) => end > now));
+  const next = Math.min(...agents.flatMap(({ wake, wake_limit }) => [wake?.expires_at, wake_limit?.next_wake_at])
+    .map((end) => Date.parse(end ?? "")).filter((end) => end > now));
   useEffect(() => {
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(() => tick((count) => count + 1), Math.min(Math.max(next - Date.now(), 0) + 1, LONGEST_TIMER));
@@ -197,14 +211,14 @@ function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, set
 }): ReactElement {
   const controlsId = useId();
   const teams = Array.from(new Set(agents.flatMap((agent) => agent.team === null ? [] : [agent.team]))).sort();
-  const late = { now: useWakeEnds(agents), stale: refreshFailed };
+  const late = { now: useWakeEnds(agents), stale: useStoppedAt() !== null || refreshFailed };
   // Ages count from when the rows were read, so old rows never claim a newer "seen".
   const read = updatedAt === undefined ? late.now : new Date(updatedAt);
+  const lost = useLane(board).data?.needs_you.unreachable.items ?? [];
   const all = agents.map((agent): Row => ({
-    agent, reach: reachOf(agent, read, agents, late), doing: doingOf(agent, late.now),
-    overdue: agent.not_listening ? overdueOf(agent.not_listening, read, late) : null,
+    agent, reach: reachOf(agent, read, agents, late), doing: doingOf(agent, late.now), waiting: lost.find((item) => item.agent === agent.name) ?? null,
   }));
-  const has = ({ overdue, reach }: Row, key: string) => key === "stuck" ? overdue !== null : reach.key === key;
+  const has = ({ agent, reach }: Row, key: string) => key === "stuck" ? agent.needs_you === true : reach.key === key;
   const available = statuses.filter(([key]) => all.some((row) => has(row, key)));
   const selectedStatus = available.some(([key]) => key === status) ? status : "";
   const rows = all.filter((row) => (!selectedStatus || has(row, selectedStatus)) && (!team || team === row.agent.team));
@@ -259,8 +273,8 @@ function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, set
         </div>
       </div>}
 
-      <AgentGroup name="Current" rows={rows.filter(({ agent }) => !inactive(agent))} taskHref={taskHref} agentHref={agentHref} />
-      <AgentGroup name="Inactive" rows={rows.filter(({ agent }) => inactive(agent))} taskHref={taskHref} agentHref={agentHref} />
+      <AgentGroup name="Current" rows={rows.filter(({ agent }) => !inactive(agent))} now={late.now} taskHref={taskHref} agentHref={agentHref} />
+      <AgentGroup name="Inactive" rows={rows.filter(({ agent }) => inactive(agent))} now={late.now} taskHref={taskHref} agentHref={agentHref} />
       {(presenceStatus === "complete" || presenceStatus === "partial") && !rows.length && (
         <p role="status" className="agent-meta">{agents.length ? "No agents match these filters." : "No agents found."}</p>
       )}

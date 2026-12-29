@@ -6,15 +6,22 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { lost, paste } from "../needs/fixtures";
 import { AgentsTab } from "./index";
 
-const { longRoster, notListening, wakeRoster } = vi.hoisted(() => ({
+const { longRoster, notListening, wakeRoster, fix } = vi.hoisted(() => ({
+  fix: (say: string, text: string | null = null, then: string | null = null) => ({ say, text, kind: text && "paste", then }),
   longRoster: { value: false }, notListening: { value: false }, wakeRoster: { value: false },
 }));
 /** The refresh of a page fails: every page, only the one behind this cursor, or one page read at 14:03 today. */
-const failing = vi.hoisted(() => ({ value: null as null | "all" | "older" | "outage", refresh: vi.fn() }));
+const failing = vi.hoisted(() => ({ value: null as null | "all" | "older" | "outage" | "limit", refresh: vi.fn() }));
 
 vi.mock("../../data", () => ({
+  useLane: (board?: string) => ({ status: "success", data: { groups: [], needs_you: { unreachable: { count: 2, items: notListening.value && board !== "elsewhere" ? [
+    lost("ola", { subject: { kind: "task", id: "T7", title: "Mend the pier" }, more: 2, fix: paste("Codex") }),
+    lost("ida", { state: "no_answer", work: "assignment", subject: { kind: "task", id: "T9", title: "Paint the boat" }, fix: paste("Codex") }),
+    lost("kit"), lost("wen"),
+  ] : [] } } } }),
   usePresence: ({ before }: { before?: string }) => {
     if (longRoster.value) {
       const page = Number(before ?? 1);
@@ -31,11 +38,14 @@ vi.mock("../../data", () => ({
         status: "success",
         data: {
           items: [
-            { ...agent, name: "ola", status: "active", team: "claude",
-              not_listening: { idle_seconds: 720, oldest_event: "e-41", oldest_task: "T7", oldest_at: "2026-12-08T10:00:00Z", reason: "action" } },
+            { ...agent, name: "ola", status: "quiet", team: "claude", needs_you: true, reviews_owed: [{ task: "T7", request_event: "e-41", picked_up_at: null }], fix: paste("Codex"),
+              not_listening: { idle_seconds: 720, oldest_event: "e-41", oldest_task: "T6", oldest_at: "2026-12-08T10:00:00Z", reason: "action" } },
             { ...agent, name: "wen", status: "waiting", team: "claude", not_listening: null },
-            { ...agent, name: "uma", status: "active", team: "claude",
+            { ...agent, name: "uma", status: "quiet", team: "claude", needs_you: true, fix: fix("Open its Codex chat and paste:", "Turn wake on."),
               not_listening: { idle_seconds: 900, oldest_event: "e-3", oldest_task: null, oldest_at: "2026-12-08T10:00:00Z", reason: "inbox_backlog" } },
+            { ...agent, name: "ida", status: "quiet", needs_you: true, claims: [{ task: "T3", title: "x", state: "building" }], fix: paste("Codex"), wake: { state: "verified", expires_at: "2099-01-01T00:00:00Z" } },
+            { ...agent, name: "kit", status: "quiet", needs_you: null,
+              not_listening: { idle_seconds: 720, oldest_event: "e-4", oldest_task: "T8", oldest_at: "2026-12-08T10:00:00Z", reason: "action" } },
           ],
           next_cursor: null,
         },
@@ -46,13 +56,13 @@ vi.mock("../../data", () => ({
         status: "success",
         data: {
           items: [
-            { ...agent, name: "new-claude", status: "quiet", wake: { state: "unavailable", unavailable_reason: "terminal_channel_required" } },
+            { ...agent, name: "new-claude", status: "quiet", fix: fix("Open its Claude chat and paste:", "Check the board and keep listening.", "The board can only start Claude in a terminal."), wake: { state: "unavailable", unavailable_reason: "terminal_channel_required" } },
             { ...agent, name: "connected-claude", status: "waiting", wake: { state: "verified" } },
-            { ...agent, name: "disconnected-claude", status: "quiet", wake: { state: "unavailable", unavailable_reason: "channel_disconnected" } },
-            { ...agent, name: "unsupported", status: "quiet", wake: { state: "unavailable", unavailable_reason: "unsupported_tool" } },
-            { ...agent, name: "codex-offline", status: "quiet", wake: { state: "unavailable", unavailable_reason: "codex_unavailable" } },
-            { ...agent, name: "wake-off", status: "quiet", wake: { state: "off" } },
-            { ...agent, name: "old-codex", kind: "codex", status: "quiet", wake: { state: "expired" } },
+            { ...agent, name: "disconnected-claude", status: "quiet", fix: fix("In its Claude chat, open /mcp and reconnect agent-board."), wake: { state: "unavailable", unavailable_reason: "channel_disconnected" } },
+            { ...agent, name: "unsupported", status: "quiet", fix: fix("Open its Grok Build chat and paste:", "Check the board and keep listening."), wake: { state: "unavailable", unavailable_reason: "unsupported_tool" } },
+            { ...agent, name: "codex-offline", status: "quiet", fix: fix("Codex wake is off on this computer."), wake: { state: "unavailable", unavailable_reason: "codex_unavailable" } },
+            { ...agent, name: "wake-off", status: "quiet", fix: fix("Open its Codex chat and paste:", "Turn wake on."), wake: { state: "off" } },
+            { ...agent, name: "old-codex", kind: "codex", status: "quiet", fix: fix("Open its Codex chat and paste:", "Turn wake on again.", "If a wake request appears here, approve it."), wake: { state: "expired" } },
             { ...agent, name: "old-claude", kind: "claude", status: "quiet", wake: { state: "expired" } },
           ],
           next_cursor: null,
@@ -71,6 +81,19 @@ vi.mock("../../data", () => ({
         },
       };
     }
+    if (failing.value === "limit") {
+      const today = (hours: number, minutes: number) => new Date(new Date().setHours(hours, minutes, 0, 0)).toISOString();
+      return {
+        status: "success", updatedAt: Date.now(), refresh: failing.refresh,
+        data: {
+          items: [
+            { ...agent, name: "sleeper", status: "quiet", wake: { state: "verified", expires_at: today(20, 0) }, wake_limit: { limit: "day", next_wake_at: today(14, 10) }, fix: { say: "Open its Codex chat and paste:", text: "Check the board.", kind: "paste", then: null } },
+            { ...agent, name: "ready", status: "quiet", wake: { state: "verified", expires_at: today(20, 0) }, wake_limit: null },
+          ],
+          next_cursor: null,
+        },
+      };
+    }
     const failed = failing.value === "all" || (failing.value === "older" && before !== undefined);
     return {
       status: failed ? "error" : "success",
@@ -81,7 +104,7 @@ vi.mock("../../data", () => ({
         : {
           items: [
             { ...agent, name: "zane", kind: "cursor", status: "waiting", team: "claude" },
-            { ...agent, name: "bea", status: "active", team: "codex",
+            { ...agent, name: "bea", status: "active", team: "codex", fix: { say: "Open its Codex chat and paste:", text: "Turn wake on.", kind: "paste", then: null },
               claims: [{ task: "T9", title: "Release layout", state: "building" }],
               reviews_owed: [{ task: "T8", request_event: "e-7" }],
               unread: { count: 99, capped: true }, last_seen_at: "2026-12-06T08:30:00Z" },
@@ -95,7 +118,7 @@ vi.mock("../../data", () => ({
 
 const agent = {
   kind: "codex", roles: ["helper"], team: null, claims: [], claims_more: false,
-  reviews_owed: [], reviews_more: false, unread: { count: 0, capped: false }, last_seen_at: null,
+  reviews_owed: [], reviews_more: false, unread: { count: 0, capped: false }, last_seen_at: null, needs_you: false, fix: null,
 };
 
 afterEach(() => {
@@ -164,23 +187,48 @@ it("shows Grok Build and the supplied or fallback tool name", async () => {
   expect(screen.getByText(/Gemini CLI/).classList.contains("agent-meta")).toBe(true);
 });
 
-it("shows how long work has waited for an agent, and never flags one in a wait", async () => {
+it("shows what waits for an agent in the words of the Dashboard, and never flags one in a wait", async () => {
   notListening.value = true;
   const user = userEvent.setup();
   render(<AgentsTab />);
   const ola = screen.getByText("ola").closest("li");
-  expect(within(ola as HTMLElement).getByText(/^Has not picked up/).textContent).toBe("Has not picked up T7 for 12 min");
+  expect(ola?.querySelector(".agent-alert")?.textContent).toBe("has not picked up T7 Mend the pier and 2 more since 12:05.");
+  expect(ola?.textContent).not.toContain("T6");
+  expect(within(ola as HTMLElement).getByRole("tooltip", { hidden: true }).textContent).toBe("Open its Codex chat and paste: Check the board.");
   expect(ola?.textContent).not.toContain("e-41");
   expect(ola?.querySelector(".agent-status")?.getAttribute("data-status")).toBe("stuck");
   expect(within(ola as HTMLElement).getByText("T7")).toBeTruthy();
   const wen = screen.getByText("wen").closest("li") as HTMLElement;
   expect(within(wen).getByText("Listening")).toBeTruthy();
-  expect(within(wen).queryByText(/Has not picked up/)).toBeNull();
+  expect(wen.querySelector(".agent-alert")).toBeNull();
   const uma = screen.getByText("uma").closest("li") as HTMLElement;
-  expect(within(uma).getByText("Has not read its messages for 15 min")).toBeTruthy();
-  await user.selectOptions(screen.getByLabelText("Status"), "Has work not picked up");
-  expect(screen.queryByText("wen")).toBeNull();
-  expect(screen.getByText("ola")).toBeTruthy();
+  // Not among the items the board sent: no task is guessed, and the step is the agent's own.
+  expect(uma.querySelector(".agent-alert")?.textContent).toBe("Has work that waits");
+  expect(within(uma).getByRole("tooltip", { hidden: true }).textContent).toBe("Open its Codex chat and paste: Turn wake on.");
+  // The board can start it, so no reason stands beside its status: the step has its own line.
+  const ida = screen.getByText("ida").closest("li") as HTMLElement;
+  expect(ida.querySelector(".agent-alert")?.textContent).toBe("has not picked up T9 Paint the boat since 12:05, no answer yet.");
+  expect(within(ida).getByText(/^Open its Codex chat and paste:/).textContent).toBe("Open its Codex chat and paste: Check the board.");
+  // Not known now: no problem is claimed.
+  const kit = screen.getByText("kit").closest("li") as HTMLElement;
+  expect(kit.querySelector(".agent-alert")).toBeNull();
+  expect(kit.querySelector(".agent-status")?.textContent).toBe("Quiet");
+  await user.selectOptions(screen.getByLabelText("Status"), "Has work that waits");
+  for (const name of ["wen", "kit"]) expect(screen.queryByText(name)).toBeNull();
+  for (const name of ["ola", "uma", "ida"]) expect(screen.getByText(name)).toBeTruthy();
+});
+
+it("says once what waits for an agent, and never that it is idle or has no open task", () => {
+  notListening.value = true;
+  render(<AgentsTab />);
+  const doing = (name: string) => screen.getByText(name).closest("li")?.querySelector(".agent-doing")?.textContent;
+  // The same task: the sentence about the problem says it.
+  expect(doing("ola")).toBeUndefined();
+  // Nothing claimed, but work waits.
+  expect(doing("uma")).toBeUndefined();
+  // Another task: that is news.
+  expect(doing("ida")).toBe("Building T3");
+  expect(doing("wen")).toBe("Idle");
 });
 
 it("says in plain words how each agent can be reached, and never the old wake words", () => {
@@ -192,7 +240,7 @@ it("says in plain words how each agent can be reached, and never the old wake wo
   const reason = (name: string) => within(status(name) as HTMLElement).getByRole("button").textContent;
   for (const [name, why] of [
     ["unsupported", "this tool cannot be woken"], ["codex-offline", "Codex wake is off on this machine"],
-    ["wake-off", "wake is off"], ["old-codex", "wake ran out"], ["old-claude", "wake ran out"],
+    ["wake-off", "wake is off"], ["old-codex", "wake ran out"],
   ] as const) {
     expect(status(name)?.textContent).toMatch(/^Not reachable: /);
     expect(reason(name)).toBe(why);
@@ -200,13 +248,16 @@ it("says in plain words how each agent can be reached, and never the old wake wo
   expect(screen.getByText("wake-off").closest("li")?.querySelector(".agent-alert")).toBeNull();
 });
 
-it("says how to renew a wake that ran out; the step differs by tool", () => {
+it("says what to do in the board's own words, and nothing where the board says nothing", () => {
   wakeRoster.value = true;
   render(<AgentsTab />);
   const row = (name: string) => within(screen.getByText(name).closest("li") as HTMLElement);
-  expect(row("old-codex").getByRole("tooltip").textContent).toBe("Ask this agent to turn wake on again, and approve it if asked.");
-  expect(row("old-claude").getByRole("tooltip").textContent)
-    .toBe("Ask this agent to run board wake channel-setup. Start it again with the line it prints, have it turn wake on, then approve it.");
+  const tip = row("old-codex").getByRole("tooltip");
+  expect(tip.textContent).toBe("Open its Codex chat and paste: Turn wake on again. If a wake request appears here, approve it.");
+  expect(tip.querySelector("code")?.textContent).toBe("Turn wake on again.");
+  expect(row("disconnected-claude").getByRole("tooltip").textContent).toBe("In its Claude chat, open /mcp and reconnect agent-board.");
+  expect(row("old-claude").queryByRole("tooltip")).toBeNull();
+  expect(screen.getByText("old-claude").closest("li")?.querySelector(".agent-status")?.textContent).toBe("Not reachable: wake ran out");
 });
 
 const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "agents.css"), "utf8");
@@ -220,8 +271,8 @@ it("shows the short reason on the status line with the next step in a tooltip, n
   expect(row.querySelector(".agent-status")?.contains(hint)).toBe(true);
   const tip = document.getElementById(hint.getAttribute("aria-describedby") ?? "");
   expect(tip?.getAttribute("role")).toBe("tooltip");
-  expect(tip?.textContent).toBe("Start this agent in Claude Code in a terminal with the board channel to wake it.");
-  expect(hint.textContent).not.toContain("Start this agent");
+  expect(tip?.textContent).toBe("Open its Claude chat and paste: Check the board and keep listening. The board can only start Claude in a terminal.");
+  expect(hint.textContent).not.toContain("Open its");
   for (const name of ["disconnected-claude", "unsupported", "codex-offline"]) {
     const other = screen.getByText(name).closest("li") as HTMLElement;
     expect(other.querySelector(".agent-alert")).toBeNull();
@@ -296,7 +347,6 @@ it("keeps the task that waits inline and clickable", () => {
   render(<AgentsTab taskHref={(id) => `/tasks/${id}`} />);
   const ola = screen.getByText("ola").closest("li") as HTMLElement;
   expect(within(ola).getByRole("link", { name: "Open task T7" }).getAttribute("href")).toBe("/tasks/T7");
-  expect(within(ola).getByText(/^Has not picked up/).classList.contains("agent-alert")).toBe(true);
 });
 
 it("hides the page heading visually but keeps it as the focus target", () => {
@@ -361,11 +411,37 @@ it("speaks of the past while the rows are old, and drops a wake that ends meanwh
   vi.useRealTimers();
 });
 
+it("gives no step for a busy agent, though the board sends one: it can be reached", () => {
+  render(<AgentsTab />);
+  const row = screen.getByText("bea").closest("li");
+  expect(row?.querySelector(".agent-status")?.textContent).toMatch(/^Busy/);
+  expect(row?.textContent).not.toContain("Turn wake on.");
+});
+
+it("names a reached wake limit until its time, offers it as a status and says how to continue", () => {
+  vi.useFakeTimers({ now: new Date().setHours(14, 5, 0, 0) });
+  failing.value = "limit";
+  render(<AgentsTab />);
+  const line = () => screen.getByText("sleeper").closest("li")?.querySelector(".agent-status");
+  expect(line()?.textContent).toMatch(/^Daily wake limit reached: next wake possible at 14:10/);
+  expect(line()?.getAttribute("data-status")).toBe("held");
+  expect(screen.getAllByRole("tooltip", { hidden: true }).map((tip) => tip.textContent)).toEqual(["Open its Codex chat and paste: Check the board."]);
+  expect(within(screen.getByLabelText("Status")).getAllByRole("option").map((option) => option.textContent))
+    .toEqual(["All statuses", "Starts when asked", "Wake limit reached"]);
+  act(() => { vi.advanceTimersByTime(5 * 60_000 + 1000); });
+  expect(line()?.textContent).toMatch(/^Starts when asked, until 20:00 today/);
+  vi.useRealTimers();
+});
+
 it("keeps the rows of a later page whose refresh fails", () => {
   failing.value = "older";
   render(<AgentsTab />);
   expect(screen.getByText("next")).toBeTruthy();
   expect(screen.getByText(/Agents could not refresh\./)).toBeTruthy();
+});
+
+it("keeps a reason that needs two lines at the start edge", () => {
+  expect(/\.agent-wake-label\s*\{([^}]*)\}/.exec(css)?.[1]).toMatch(/text-align:\s*start/);
 });
 
 it("narrow rows anchor the wake tooltip to the full-width status line, at its start edge", () => {

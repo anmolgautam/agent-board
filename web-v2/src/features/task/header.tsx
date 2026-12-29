@@ -22,7 +22,7 @@ function NextStep({ detail, next, commit }: TaskHeaderProps & { next: string }):
   return (
     <>
       <BoardText text={next.slice(0, at)} names={names} />
-      <CommitId sha={commit} />
+      <CommitId sha={commit} words />
       <BoardText text={next.slice(at + written.length)} names={names} />
     </>
   );

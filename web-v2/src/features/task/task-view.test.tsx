@@ -209,11 +209,13 @@ it("shows board-generated events as one line and keeps agent-written text as a m
     { board: "web", task_id: "T71", id: "e-1", created_at: "2026-12-06T00:01:00Z", type: "task.create", author: "lead", cause_id: null, payload: { text: "Brief." } },
     { board: "web", task_id: "T71", id: "e-2", created_at: "2026-12-06T00:02:00Z", type: "claim", author: "builder", cause_id: null, payload: {} },
     { board: "web", task_id: "T71", id: "e-3", created_at: "2026-12-06T00:03:00Z", type: "review.request", author: "builder", cause_id: null, payload: { commit: "d73092f9" } },
+    { board: "web", task_id: "T71", id: "e-4", created_at: "2026-12-06T00:04:00Z", type: "review.withdraw", author: "builder", cause_id: "e-3", payload: { request: "e-3", commit: "d73092f9", reason: "One more fix first.", parked: false } },
   ] as PublicEvent[]);
-  await open({ events, detail: { ...snapshot.detail, state: "in_review" } });
+  await open({ events, detail: { ...snapshot.detail, state: "building" } });
   expect(document.querySelector("[data-event=e-2]")?.textContent).toBe("BUbuilder claimed it00:02");
   expect(document.querySelector("[data-event=e-3]")?.textContent).toBe("BUbuilder asked for review on d73092f00:03");
   expect(document.querySelector("[data-event=e-3]")?.classList.contains("task-sys")).toBe(true);
+  expect(document.querySelector("[data-event=e-4]")?.textContent).toBe("BUbuilder took the review of d73092f back: One more fix first.00:04");
   expect(document.querySelector("[data-event=e-1] .task-body")?.textContent).toBe("Brief.");
 });
 

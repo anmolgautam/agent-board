@@ -194,7 +194,7 @@ class _OpenGate:
         gate = self
 
         class FakeClient:
-            def __init__(self, _path: Path, session: object = None, *, connection: str | None = None) -> None:
+            def __init__(self, _path: Path, session: object = None, *, connection: str | None = None, **_options: object) -> None:
                 self.connection = connection
 
             def open_connection(self) -> str:
@@ -290,7 +290,7 @@ proof = "c-" + "1" * 12 + "." + "2" * 64
 pending = 0
 
 class FakeClient:
-    def __init__(self, path, session=None, *, connection=None):
+    def __init__(self, path, session=None, *, connection=None, **_options):
         self.connection = connection
 
     def open_connection(self):
@@ -515,7 +515,7 @@ class _RefusingBoard:
         board = self
 
         class FakeClient:
-            def __init__(self, _path: Path, session: object = None, *, connection: str | None = None) -> None:
+            def __init__(self, _path: Path, session: object = None, *, connection: str | None = None, **_options: object) -> None:
                 self.connection = connection
 
             def open_connection(self) -> str:

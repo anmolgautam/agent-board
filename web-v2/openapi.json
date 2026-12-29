@@ -59,7 +59,7 @@
       },
       "BoardItem": {
         "additionalProperties": false,
-        "description": "One visible board and its display information.",
+        "description": "One visible board, its display information, and how much waits for the owner there.",
         "properties": {
           "id": {
             "title": "Id",
@@ -79,12 +79,17 @@
               }
             ],
             "title": "Lead"
+          },
+          "needs_you": {
+            "$ref": "#/components/schemas/PresenceCount",
+            "description": "The same number as `needs_you` in this board's lane. Capped: at least this many."
           }
         },
         "required": [
           "id",
           "label",
-          "lead"
+          "lead",
+          "needs_you"
         ],
         "title": "BoardItem",
         "type": "object"
@@ -340,10 +345,19 @@
         "type": "object"
       },
       "CommitLink": {
-        "description": "The web address of a commit, or null when no remote branch is known to hold it.",
+        "description": "What this computer knows of a commit, and its web address when GitHub is known to hold it.\n\n`not_seen`: the commit is here, but no branch of `origin` is known to hold it. `no_link`: the board has no GitHub\naddress, or its repository does not have the commit.",
         "properties": {
           "commit": {
             "title": "Commit",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "github",
+              "not_seen",
+              "no_link"
+            ],
+            "title": "State",
             "type": "string"
           },
           "url": {
@@ -360,7 +374,8 @@
         },
         "required": [
           "commit",
-          "url"
+          "url",
+          "state"
         ],
         "title": "CommitLink",
         "type": "object"
@@ -1491,6 +1506,72 @@
         "title": "DocVersionPage",
         "type": "object"
       },
+      "EndingWake": {
+        "description": "A wake that is over, or that ends within a day.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "title": "Ends At",
+            "type": "string"
+          },
+          "fix": {
+            "$ref": "#/components/schemas/Fix"
+          },
+          "over": {
+            "title": "Over",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent",
+          "app",
+          "board",
+          "ends_at",
+          "over",
+          "fix"
+        ],
+        "title": "EndingWake",
+        "type": "object"
+      },
+      "EndingWakeList": {
+        "description": "The wakes that are over, then those that end soon. `over` tells how many of the count are over.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EndingWake"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "over": {
+            "title": "Over",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "over",
+          "items"
+        ],
+        "title": "EndingWakeList",
+        "type": "object"
+      },
       "ErrorMessage": {
         "additionalProperties": false,
         "description": "A static public explanation of a request failure.",
@@ -1606,6 +1687,7 @@
             "review.accept": "#/components/schemas/ReviewAcceptEvent",
             "review.pool": "#/components/schemas/ReviewPoolEvent",
             "review.request": "#/components/schemas/ReviewRequestEvent",
+            "review.withdraw": "#/components/schemas/ReviewWithdrawEvent",
             "state.stale": "#/components/schemas/ClaimEndEvent",
             "takeover": "#/components/schemas/SystemEvent",
             "task.assign": "#/components/schemas/TaskAssignEvent",
@@ -1665,6 +1747,9 @@
             "$ref": "#/components/schemas/ReviewAcceptEvent"
           },
           {
+            "$ref": "#/components/schemas/ReviewWithdrawEvent"
+          },
+          {
             "$ref": "#/components/schemas/TaskGrantEvent"
           },
           {
@@ -1714,6 +1799,67 @@
           "next_cursor"
         ],
         "title": "EventPage",
+        "type": "object"
+      },
+      "Fix": {
+        "description": "One step for the owner, in plain text. Without `text`, `say` is all there is.",
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "paste",
+                  "run"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null exactly when `text` is null.",
+            "title": "Kind"
+          },
+          "say": {
+            "description": "The words before the box, or the only words when `text` is null.",
+            "maxLength": 400,
+            "title": "Say",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to paste into a chat or to run in a terminal.",
+            "title": "Text"
+          },
+          "then": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The words after the box.",
+            "title": "Then"
+          }
+        },
+        "required": [
+          "say",
+          "text",
+          "kind",
+          "then"
+        ],
+        "title": "Fix",
         "type": "object"
       },
       "GrantPayload": {
@@ -2093,16 +2239,29 @@
           "merges": {
             "$ref": "#/components/schemas/MergeList"
           },
+          "problems": {
+            "$ref": "#/components/schemas/PresenceCount",
+            "description": "What does not work: the unreachable agents and the wakes that are over."
+          },
+          "unreachable": {
+            "$ref": "#/components/schemas/UnreachableList"
+          },
           "wake_requests": {
             "$ref": "#/components/schemas/WakeRequestList"
+          },
+          "wakes": {
+            "$ref": "#/components/schemas/EndingWakeList"
           }
         },
         "required": [
           "count",
           "capped",
+          "problems",
           "decisions",
           "merges",
-          "wake_requests"
+          "wake_requests",
+          "unreachable",
+          "wakes"
         ],
         "title": "NeedsYou",
         "type": "object"
@@ -2598,6 +2757,17 @@
             "title": "Claims More",
             "type": "boolean"
           },
+          "fix": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Fix"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What makes this agent reachable again. Null when it can receive work."
+          },
           "helper_of": {
             "anyOf": [
               {
@@ -2636,6 +2806,18 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "needs_you": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether this agent stands under `unreachable` in the lane of the asked board. Null: not known now.",
+            "title": "Needs You"
           },
           "not_listening": {
             "anyOf": [
@@ -2730,6 +2912,16 @@
                 "type": "null"
               }
             ]
+          },
+          "wake_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PresenceWakeLimit"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2745,7 +2937,9 @@
           "reviews_owed",
           "reviews_more",
           "unread",
-          "pickup"
+          "pickup",
+          "needs_you",
+          "fix"
         ],
         "title": "PresenceItem",
         "type": "object"
@@ -2781,8 +2975,20 @@
       },
       "PresenceReview": {
         "additionalProperties": false,
-        "description": "A visible review assignment with its event link.",
+        "description": "A visible review assignment, its event link, and when this reviewer picked it up.",
         "properties": {
+          "picked_up_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Picked Up At"
+          },
           "request_event": {
             "title": "Request Event",
             "type": "string"
@@ -2794,7 +3000,8 @@
         },
         "required": [
           "task",
-          "request_event"
+          "request_event",
+          "picked_up_at"
         ],
         "title": "PresenceReview",
         "type": "object"
@@ -2803,6 +3010,17 @@
         "additionalProperties": false,
         "description": "An agent's public direct wake state, optional recovery reason and the end of a wake that works.",
         "properties": {
+          "board": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board"
+          },
           "expires_at": {
             "anyOf": [
               {
@@ -2836,7 +3054,9 @@
                   "terminal_channel_required",
                   "channel_disconnected",
                   "unsupported_tool",
-                  "codex_unavailable"
+                  "codex_unavailable",
+                  "wake_on_hold",
+                  "other_project"
                 ],
                 "type": "string"
               },
@@ -2851,6 +3071,31 @@
           "state"
         ],
         "title": "PresenceWake",
+        "type": "object"
+      },
+      "PresenceWakeLimit": {
+        "additionalProperties": false,
+        "description": "The wake limit that keeps this agent's waiting work back, and when the next wake is possible.",
+        "properties": {
+          "limit": {
+            "enum": [
+              "hour",
+              "day"
+            ],
+            "title": "Limit",
+            "type": "string"
+          },
+          "next_wake_at": {
+            "format": "date-time",
+            "title": "Next Wake At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limit",
+          "next_wake_at"
+        ],
+        "title": "PresenceWakeLimit",
         "type": "object"
       },
       "Prose": {
@@ -4080,6 +4325,171 @@
         "title": "ReviewTrailRound",
         "type": "object"
       },
+      "ReviewWithdrawEvent": {
+        "description": "A review request taken back before its verdict.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ReviewWithdrawPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "type": {
+            "const": "review.withdraw",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "ReviewWithdrawEvent",
+        "type": "object"
+      },
+      "ReviewWithdrawPayload": {
+        "additionalProperties": false,
+        "description": "The review request that was taken back, its commit, and whether the task went to Backlog.",
+        "properties": {
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "parked": {
+            "title": "Parked",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "request": {
+            "title": "Request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "commit",
+          "request",
+          "reason",
+          "parked"
+        ],
+        "title": "ReviewWithdrawPayload",
+        "type": "object"
+      },
       "Run": {
         "anyOf": [
           {
@@ -4840,6 +5250,19 @@
             "title": "Owner Next",
             "type": "boolean"
           },
+          "review_picked_up_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the reviewer who is asked now picked the request up, or null while that has not happened. Left out unless the task is in review.",
+            "title": "Review Picked Up At"
+          },
           "review_request_id": {
             "anyOf": [
               {
@@ -5509,6 +5932,19 @@
             "title": "Owner Next",
             "type": "boolean"
           },
+          "review_picked_up_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the reviewer who is asked now picked the request up, or null while that has not happened. Left out unless the task is in review.",
+            "title": "Review Picked Up At"
+          },
           "reviewer": {
             "anyOf": [
               {
@@ -5942,6 +6378,139 @@
         "title": "TextRun",
         "type": "object"
       },
+      "UnreachableAgent": {
+        "description": "An agent that owes work and shows no sign of life. It stands here once for each project, with its oldest work.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "fix": {
+            "$ref": "#/components/schemas/Fix"
+          },
+          "helper_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent that runs this helper.",
+            "title": "Helper Of"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "more": {
+            "description": "Its other open work in this project.",
+            "title": "More",
+            "type": "integer"
+          },
+          "picked_up_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this agent picked it up. Null: not picked up.",
+            "title": "Picked Up At"
+          },
+          "since": {
+            "description": "When the work was sent.",
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "state": {
+            "description": "`not_listening`: this version cannot wake this app. `no_answer`: its wake works and nothing came back. `chat_ended`: its app says that the chat no longer exists. `not_reachable`: everything else.",
+            "enum": [
+              "not_reachable",
+              "no_answer",
+              "not_listening",
+              "chat_ended"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/WorkSubject"
+          },
+          "work": {
+            "enum": [
+              "review",
+              "doc_review",
+              "assignment",
+              "fix",
+              "claim",
+              "answer",
+              "question"
+            ],
+            "title": "Work",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "app",
+          "board",
+          "state",
+          "work",
+          "subject",
+          "since",
+          "picked_up_at",
+          "last_seen_at",
+          "helper_of",
+          "more",
+          "fix"
+        ],
+        "title": "UnreachableAgent",
+        "type": "object"
+      },
+      "UnreachableList": {
+        "description": "The agents nobody can reach, the longest wait first. The count goes beyond the items.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnreachableAgent"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "items"
+        ],
+        "title": "UnreachableList",
+        "type": "object"
+      },
       "VerdictEvent": {
         "description": "A verdict for a task review request.",
         "properties": {
@@ -6121,12 +6690,16 @@
           "command": {
             "title": "Command",
             "type": "string"
+          },
+          "fix": {
+            "$ref": "#/components/schemas/Fix"
           }
         },
         "required": [
           "agent",
           "command",
-          "asked_at"
+          "asked_at",
+          "fix"
         ],
         "title": "WakeRequest",
         "type": "object"
@@ -6151,6 +6724,35 @@
           "items"
         ],
         "title": "WakeRequestList",
+        "type": "object"
+      },
+      "WorkSubject": {
+        "description": "The task, document or room that the waiting work belongs to.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "task",
+              "doc",
+              "room"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "title"
+        ],
+        "title": "WorkSubject",
         "type": "object"
       }
     }
@@ -6655,7 +7257,7 @@
     },
     "/api/v1/commit-links": {
       "get": {
-        "description": "Look up many commits at once. Without a repository every commit reads as null.",
+        "description": "Look up many commits at once. Without a repository no commit has a link.",
         "operationId": "listCommitLinks",
         "parameters": [
           {

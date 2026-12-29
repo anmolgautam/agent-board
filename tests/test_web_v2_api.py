@@ -1,6 +1,8 @@
 """Public read API contract and integrated listener tests."""
 
-from helpers_server import http_board
+import pytest
+
+from helpers_server import CHANNEL, http_board
 
 
 def test_read_contract_complete():
@@ -270,18 +272,18 @@ def test_presence_reports_live_wake_without_binding_details(http_board, monkeypa
         return {item["name"]: item["wake"] for item in response.data["items"]}
 
     rows = read()
-    assert rows[COORDINATOR] == {"state": "verified", "unavailable_reason": None, "expires_at": None}
-    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required", "expires_at": None}
-    assert rows[OBSERVER] == {"state": "unavailable", "unavailable_reason": "unsupported_tool", "expires_at": None}
-    assert rows[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable", "expires_at": None}
-    assert rows[REPLACEMENT] == {"state": "off", "unavailable_reason": None, "expires_at": None}
-    assert checks == [(COORDINATOR, claude_handle, claude_binding)]
+    assert rows[COORDINATOR] == {"state": "verified", "unavailable_reason": None, "expires_at": None, "board": None}
+    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required", "expires_at": None, "board": None}
+    assert rows[OBSERVER] == {"state": "unavailable", "unavailable_reason": "unsupported_tool", "expires_at": None, "board": None}
+    assert rows[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable", "expires_at": None, "board": None}
+    assert rows[REPLACEMENT] == {"state": "off", "unavailable_reason": None, "expires_at": None, "board": None}
+    assert set(checks) == {(COORDINATOR, claude_handle, claude_binding)}
 
     connected = False
     codex_available = True
     rows = read()
-    assert rows[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None}
-    assert rows[BUILDER] == {"state": "verified", "unavailable_reason": None, "expires_at": None}
+    assert rows[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None, "board": None}
+    assert rows[BUILDER] == {"state": "verified", "unavailable_reason": None, "expires_at": None, "board": None}
 
     with closing(sqlite3.connect(http_board.database)) as db, db:
         db.execute(
@@ -293,9 +295,9 @@ def test_presence_reports_live_wake_without_binding_details(http_board, monkeypa
     connected = True
     checks.clear()
     rows = read()
-    assert rows[COORDINATOR] == {"state": "pending", "unavailable_reason": None, "expires_at": None}
-    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required", "expires_at": None}
-    assert checks == [(COORDINATOR, claude_handle, claude_binding)]
+    assert rows[COORDINATOR] == {"state": "pending", "unavailable_reason": None, "expires_at": None, "board": None}
+    assert rows[REVIEWER] == {"state": "unavailable", "unavailable_reason": "terminal_channel_required", "expires_at": None, "board": None}
+    assert set(checks) == {(COORDINATOR, claude_handle, claude_binding)}
 
     def lasts_until(expires_at):
         with closing(sqlite3.connect(http_board.database)) as db, db:
@@ -307,12 +309,12 @@ def test_presence_reports_live_wake_without_binding_details(http_board, monkeypa
             )
 
     lasts_until(4_000_000_000.0)
-    assert read()[BUILDER] == {"state": "verified", "unavailable_reason": None, "expires_at": "2096-10-02T07:06:40Z"}
+    assert read()[BUILDER] == {"state": "verified", "unavailable_reason": None, "expires_at": "2096-10-02T07:06:40Z", "board": CHANNEL}
     lasts_until(100.0)
     connected = codex_available = False  # A passed date outranks a runtime that is down: renewing comes first.
     rows = read()
-    assert rows[BUILDER] == {"state": "expired", "unavailable_reason": None, "expires_at": None}
-    assert rows[COORDINATOR] == {"state": "expired", "unavailable_reason": None, "expires_at": None}
+    assert rows[BUILDER] == {"state": "expired", "unavailable_reason": None, "expires_at": None, "board": CHANNEL}
+    assert rows[COORDINATOR] == {"state": "expired", "unavailable_reason": None, "expires_at": None, "board": CHANNEL}
 
     monkeypatch.setattr(ApiState, "_visibility", lambda _: Boards(frozenset()))
     checks.clear()
@@ -356,11 +358,58 @@ def test_presence_wake_falls_back_without_live_runtime(board):
         pool.close()
         pool.wait_closed()
     wakes = {item.name: item.wake.model_dump() if item.wake is not None else None for item in page.items}
-    assert wakes[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable", "expires_at": None}
-    assert wakes[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None}
-    assert wakes[REVIEWER] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None}
-    assert wakes[OBSERVER] == {"state": "stale", "unavailable_reason": None, "expires_at": None}
+    assert wakes[BUILDER] == {"state": "unavailable", "unavailable_reason": "codex_unavailable", "expires_at": None, "board": None}
+    assert wakes[COORDINATOR] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None, "board": None}
+    assert wakes[REVIEWER] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None, "board": None}
+    assert wakes[OBSERVER] == {"state": "stale", "unavailable_reason": None, "expires_at": None, "board": None}
     assert wakes[REPLACEMENT] is None
+
+
+@pytest.mark.parametrize(("state", "reason", "shown"), [
+    (None, None, ("off", None)),
+    ("pending", "opencode_stopped", ("pending", None)),
+    ("approved", None, ("approved", None)),
+    ("approved", "opencode_stopped", ("unavailable", "wake_on_hold")),
+    ("verified", None, ("verified", None)),
+    ("verified", "interrupted", ("unavailable", "wake_on_hold")),
+    ("verified", "opencode_archived", ("unavailable", "wake_on_hold")),
+    ("verified", "queued", ("verified", None)),  # The notice waits in the chat: the wake works.
+    ("stale", "opencode_gone", ("stale", None)),
+    ("off", None, ("off", None)),
+])
+def test_presence_tells_how_an_opencode_chat_can_be_reached(http_board, monkeypatch, state, reason, shown):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from agent_board.pickup_runtime import PickupRuntime
+    from conftest import BUILDER
+
+    asked = []
+
+    def hold_reason(runtime, agent, generation):
+        asked.append((agent, generation))
+        return reason
+
+    monkeypatch.setattr(PickupRuntime, "hold_reason", hold_reason)
+    monkeypatch.setattr(PickupRuntime, "wake_available", property(lambda self: False))  # Codex says nothing about OpenCode.
+    with closing(sqlite3.connect(http_board.database)) as db, db:
+        db.execute("UPDATE agents SET kind='opencode' WHERE name=?", (BUILDER,))
+        if state is not None:
+            db.execute(
+                """INSERT INTO wake_targets(agent, method, thread_uuid, state, session_handle, set_at, generation, generation_floor,
+                                            expires_at, channel, repo_id)
+                   VALUES (?, 'opencode_session', 'ses_syntheticchat01', ?, (SELECT handle FROM sessions WHERE name=?), 100, ?, 1, ?,
+                           (SELECT channel FROM team_members WHERE agent=?), '0123456789abcdef0123456789abcdef')""",
+                (BUILDER, state, BUILDER, int(state == "verified"), 4_000_000_000.0 if state == "verified" else None, BUILDER),
+            )
+    response = http_board.call("GET", "/api/v1/presence", headers=http_board.owner_headers())
+    assert response.status == 200
+    assert "ses_syntheticchat01" not in json.dumps(response.data)
+    wake = next(item["wake"] for item in response.data["items"] if item["name"] == BUILDER)
+    assert (wake["state"], wake["unavailable_reason"]) == shown
+    assert (wake["expires_at"] is not None) is (shown[0] == "verified")
+    assert asked in ([], [(BUILDER, int(state == "verified"))])
 
 
 def test_hidden_and_missing_resources_indistinguishable(http_board, monkeypatch):
@@ -475,7 +524,6 @@ def test_event_union_is_narrowable_and_tasks_have_latest_time(http_board):
 def test_rest_doc_comment_names_its_kind_without_invalid_payload_fallback(http_board, caplog):
     from agent_board.web_api.tasks import EventPage, SystemEvent
     from conftest import BUILDER
-    from helpers_server import CHANNEL
 
     sentinel = "doc-comment-payload-044"
     initial = http_board.ok(
@@ -502,7 +550,6 @@ def test_rest_doc_comment_names_its_kind_without_invalid_payload_fallback(http_b
 
 def test_rest_task_move_names_its_kind_and_the_new_builder(http_board, caplog):
     from conftest import COORDINATOR
-    from helpers_server import CHANNEL
     from agent_board.web_api.tasks import EventPage, TaskMoveEvent
 
     item = http_board.create()

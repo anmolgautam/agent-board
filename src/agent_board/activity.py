@@ -10,6 +10,7 @@ import json
 import sqlite3
 from typing import Literal
 
+from .health_read import PICKED_UP_AT
 from .store import LEASE_SECONDS
 
 Freshness = Literal["active", "waiting", "quiet"]
@@ -132,14 +133,13 @@ class _TaskFacts:
 
 def _task_facts(db: sqlite3.Connection, ids: str) -> Mapping[int, _TaskFacts]:
     """One indexed lookup per task: lease end, review commit, newest claim time, and when the reviewer picked up the open request."""
-    rows = db.execute("""
+    rows = db.execute(f"""
         SELECT t.id, c.lease_until, t.review_commit,
                (SELECT MAX(e.created_at) FROM events e WHERE e.thread_id = t.id AND e.type = 'claim') AS claimed_at,
-               (SELECT e.created_at FROM events e WHERE e.thread_id = t.id AND e.type = 'pickup'
-                  AND e.cause = t.review_request_id ORDER BY e.id DESC LIMIT 1) AS picked_at
+               {PICKED_UP_AT.format(request="t.review_request_id", agent="t.reviewer")} AS picked_at
         FROM tasks t LEFT JOIN claims c ON c.task_id = t.id AND c.superseded = 0
         WHERE t.id IN (SELECT value FROM json_each(?))
-    """, (ids,))
+    """, (ids,))  # noqa: S608 - Fixed column names in a fixed fragment.
     return {row[0]: _TaskFacts(row[1], row[2], row[3], row[4]) for row in rows}
 
 

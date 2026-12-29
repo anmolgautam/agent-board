@@ -273,7 +273,7 @@ def test_unavailable_runtime_preserves_approved_binding_and_history(http_board):
     assert result == {"agent": BUILDER, "state": "approved", "handshake": None}
     assert _show(http_board) == {
         "agent": BUILDER, "wake": "unavailable", "thread": "…89ab",
-        "handshake": "unavailable", "parent_route": None, **_UNVERIFIED,
+        "handshake": "unavailable", "parent_route": None, "unavailable_reason": "codex_not_set_up", **_UNVERIFIED,
     }
     _post(http_board, "disable")
     assert _show(http_board)["wake"] == "off"
@@ -292,7 +292,7 @@ def test_verified_binding_reports_runtime_availability_without_mutation(http_boa
     assert verified["wake"] == "verified"
     with monkeypatch.context() as unavailable:
         unavailable.setattr(PickupRuntime, "wake_available", property(lambda _: False))
-        assert _show(http_board) == {**verified, "wake": "unavailable"}
+        assert _show(http_board) == {**verified, "wake": "unavailable", "unavailable_reason": "codex_not_set_up"}
     assert _show(http_board) == verified
 
 
@@ -435,7 +435,7 @@ def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypat
             assert refused.data["error"] == "too_many_waiters"
             assert released.wait(MUST_HAPPEN)
             released.clear()
-            wait = board.call("GET", "/wait?timeout=0", as_agent=BUILDER)
+            wait = board.call("GET", "/wait?timeout=1", as_agent=BUILDER)
             assert wait.data["error"] == "too_many_waiters"
             assert released.wait(MUST_HAPPEN)
             released.clear()

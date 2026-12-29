@@ -3,14 +3,18 @@
 import argparse
 from collections.abc import Callable
 from datetime import UTC, datetime
+import os
 import re
 
-from . import cli_owner
+from . import cli_opencode, cli_owner
+from .cli_errors import ENABLE_AGAIN
 from .client import Client, InvalidResponse
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed
+from .next_steps import CODEX_OFF
 from .paths import Paths
 from .store_common import _id_number
 from .store_identity import canonical_name
+from .wake_methods import DEFAULT_METHOD, capabilities, is_wake_method
 
 CHANNEL_NOT_CONNECTED = (
     "This selector's terminal channel is not connected for that binding. "
@@ -30,6 +34,7 @@ _UNAVAILABLE_WAKE = {
     "channel_disconnected": "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
     "unsupported_tool": "This tool cannot be woken while idle yet.",
     "codex_unavailable": "Codex wake is off on this machine. See board wake show.",
+    **{reason: off.for_agent for reason, off in CODEX_OFF.items()},
 }
 
 
@@ -39,33 +44,33 @@ class _ChannelDisconnected(_ChannelNotConnected):
     hint = _UNAVAILABLE_WAKE["channel_disconnected"]
 
 
-_REQUEST_AGAIN = "request wake again with board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID)"
+_REQUEST_AGAIN = f"request wake again with {ENABLE_AGAIN}"
 
 
-class _OwnerApprovalStopped(BoardError):
-    """The owner's approval ended without a state change."""
+class OwnerStopped(BoardError):
+    """The owner's command ended without a state change."""
 
     hint = ""
 
 
-class _WakeNotPending(_OwnerApprovalStopped):
+class _WakeNotPending(OwnerStopped):
     """The named agent has no request that can be approved."""
 
     code = "wake_not_pending"
     hint = (
         "No wake request from that agent is waiting for approval. Check the name with board who, or ask the agent to run "
-        "board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID)."
+        f"{ENABLE_AGAIN}."
     )
 
 
-class _WakeNotConfirmed(_OwnerApprovalStopped):
+class _WakeNotConfirmed(OwnerStopped):
     """The owner did not type the agent's name."""
 
     code = "wake_not_confirmed"
     hint = "Nothing was approved. To approve, run the command again and type the agent's name exactly as shown."
 
 
-class _WakeRequestChanged(_OwnerApprovalStopped):
+class _WakeRequestChanged(OwnerStopped):
     """The binding on screen is no longer the pending one."""
 
     code = "wake_request_changed"
@@ -105,25 +110,46 @@ def _timestamp(value: object) -> str:
         raise InvalidResponse() from exc
 
 
+def _clock_time(value: object) -> str:
+    """Return the local time of day of a moment within the next day."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidResponse()
+    try:
+        return datetime.fromtimestamp(value).strftime("%H:%M")
+    except (OverflowError, OSError, ValueError) as exc:
+        raise InvalidResponse() from exc
+
+
 def _wake_value(reply: dict[str, object], key: str) -> str:
     value = _field(reply, key)
     if value is None:
         return "-"
-    if not isinstance(value, str) or (key == "thread" and re.fullmatch(r"…[0-9a-f]{4}", value) is None):
+    if not isinstance(value, str) or (key == "thread" and re.fullmatch(r"…[0-9A-Za-z]{4}", value) is None):
         raise InvalidResponse()
     return _line(value)
 
 
 def _wake_binding(result: dict[str, object]) -> str:
     thread = _wake_value(result, "thread")
-    if result.get("method") == "claude_channel":
+    method = result.get("method") or DEFAULT_METHOD
+    if not isinstance(method, str) or not is_wake_method(method):
+        raise InvalidResponse()
+    ability = capabilities(method)
+    if not ability.names_chat:
         if thread != "-":
             raise InvalidResponse()
-        return " (Claude terminal channel)"
-    return f" (codex thread {thread})" if thread != "-" else ""
+        return f" ({ability.label})"
+    return f" ({ability.label} {thread})" if thread != "-" else ""
+
+
+def _owner_approves(result: dict[str, object]) -> bool:
+    method = result.get("method") or DEFAULT_METHOD
+    return isinstance(method, str) and is_wake_method(method) and capabilities(method).owner_approves
 
 
 def _pending_approval(result: dict[str, object], agent: str) -> str:
+    if _owner_approves(result):
+        return f". {cli_opencode.owner_command(agent)}"
     channel = result.get("control_channel")
     if not isinstance(channel, str):
         return ""
@@ -135,12 +161,19 @@ def _pending_approval(result: dict[str, object], agent: str) -> str:
             f"With the owner's assent, they run board wake approve {agent}. {owner}")
 
 
+def wake_text(action: str, result: dict[str, object]) -> str:
+    """Return what the wake command prints for this answer of the board."""
+    return _wake_format(action, result)[0].strip()
+
+
 def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
     agent = _line(_text(result, "agent"))
     match action:
         case "enable":
             state = _text(result, "state")
             binding = _wake_binding(result)
+            if state == "pending" and _owner_approves(result):
+                return f"wake pending approval for {agent}{binding}{cli_opencode.show_owner(agent, _wake_value(result, 'thread'))}", 0
             if state == "pending":
                 return f"wake pending approval for {agent}{binding}{_pending_approval(result, agent)}", 0
             if state != "approved":
@@ -174,12 +207,19 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
             reason = result.get("unavailable_reason")
             explanation = _UNAVAILABLE_WAKE.get(reason) if isinstance(reason, str) else None
             suffix = f" | {explanation}" if explanation else ""
+            wake = _wake_value(result, "wake")
+            if isinstance(reason, str) and reason in cli_opencode.WAITS:
+                suffix = f" | {cli_opencode.WAITS[reason]}"
+                if wake in ("unavailable", "held"):
+                    wake += f" ({reason})"
             if result.get("wake") == "pending":
                 suffix = _pending_approval(result, agent)
             if "binding_state" in result:
                 suffix += f" | binding {_line(_text(result, 'binding_state'))}"
                 if result.get("delivery_state"):
                     suffix += f" | {_line(_text(result, 'delivery_state'))}"
+                    if result.get("next_wake_at") is not None:
+                        suffix += f", next wake possible at {_clock_time(result['next_wake_at'])}"
                 for key, label in (("sent_at", "sent"), ("received_at", "received"), ("expires_at", "expires")):
                     if result.get(key) is not None:
                         suffix += f" | {label} {_timestamp(result[key])}"
@@ -192,7 +232,7 @@ def _wake_format(action: str, result: dict[str, object]) -> tuple[str, int]:
                     f"\nPaused {_line(_text(pause, 'task'))}: {_line(_text(pause, 'first'))} / "
                     f"{_line(_text(pause, 'second'))} since {_timestamp(pause.get('since'))}"
                 )
-            return (f"{agent} wake {_wake_value(result, 'wake')}{binding} | "
+            return (f"{agent} wake {wake}{binding} | "
                     f"handshake {_wake_value(result, 'handshake')} | parent route {_wake_value(result, 'parent_route')}{suffix}"), 0
         case "parent-route":
             route = _text(result, "parent_route")
@@ -208,13 +248,22 @@ def wake(
 ) -> tuple[dict[str, object], str, int]:
     """Execute a wake action and format its committed outcome."""
     match args.action:
+        case "enable" if args.opencode:
+            chat = cli_opencode.required_chat_id(os.environ)
+            result = client.request("POST", "/wake/enable", opencode_session=chat, opencode_pids=cli_opencode.process_ids())
+            hide(chat)  # A refusal may name this chat: the owner needs its whole id to move the agent here.
         case "enable":
             field, binding = ("codex_thread", args.codex_thread) if args.claude_channel is None else ("claude_channel", args.claude_channel)
             hide(binding)
             result = _enable(client, field, binding)
         case "confirm":
             hide(args.nonce)
-            result = client.request("POST", "/wake/confirm", nonce=args.nonce)
+            # The board compares it for an OpenCode binding and ignores it for any other.
+            confirmation = {"nonce": args.nonce}
+            if (own_chat := cli_opencode.chat_id(os.environ)) is not None:
+                hide(own_chat)
+                confirmation["opencode_session"] = own_chat
+            result = client.request("POST", "/wake/confirm", **confirmation)
         case "show":
             result = client.request("GET", "/wake", agent=args.name)
         case _:
@@ -239,19 +288,24 @@ def _owner_question(shown: dict[str, object]) -> str:
     """Render the pending request the owner is about to approve."""
     agent, method = _line(_text(shown, "agent")), _text(shown, "method")
     channels = _field(shown, "channels")
-    if method not in ("codex_queue", "claude_channel") or not isinstance(channels, list):
+    if not is_wake_method(method) or not isinstance(channels, list):
         raise InvalidResponse()
-    codex = method == "codex_queue"
+    ability = capabilities(method)
+    codex = ability.names_chat
+    wakes = [f"  Wakes: {'Codex chat ' + _wake_value(shown, 'thread') if codex else 'Claude terminal'}"]
+    warning: list[str] = []
+    if ability.owner_approves:
+        wakes, warning = cli_opencode.question(_line(_text(shown, "title")), _wake_value(shown, "thread"), _line(_text(shown, "folder")))
+    elif codex:
+        warning = ["Wake messages can appear in that chat as if you typed them."]
     lines = [
         f"Wake request from {agent}",
         f"  Tool: {_line(_text(shown, 'tool'))}",
-        f"  Wakes: {'Codex chat ' + _wake_value(shown, 'thread') if codex else 'Claude terminal'}",
+        *wakes,
         f"  Channels: {', '.join(map(_line, channels))}",
         f"  Waiting: {_waiting(_field(shown, 'pending_seconds'))}",
     ]
-    if codex:
-        lines.append("Wake messages can appear in that chat as if you typed them.")
-    return "\n".join([*lines, f"Type {agent} to approve: "])
+    return "\n".join([*lines, *warning, f"Type {agent} to approve: "])
 
 
 def resume_as_owner(args: argparse.Namespace, paths: Paths, selected: str | None) -> tuple[dict[str, object], str]:
@@ -311,7 +365,7 @@ def _enable(client: Client, field: str, binding: str) -> dict[str, object]:
 
 def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
     """Explain how to recover from wake errors."""
-    if args.command != "wake":
+    if args.command != "wake" or str(error.details.get("reason")).startswith("opencode_"):
         return None
     if args.action == "approve" and error.code == "not_allowed" and isinstance(channel := error.details.get("control_channel"), str):
         try:
@@ -323,7 +377,7 @@ def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
                 f"The owner can run board wake approve {target} in their own terminal.")
     if error.code == "not_found":
         return "If the board predates W2, ask the lead to restart it on the current version."
-    if isinstance(error, (_ChannelNotConnected, _OwnerApprovalStopped)):
+    if isinstance(error, (_ChannelNotConnected, OwnerStopped)):
         return error.hint
     if error.code == "invalid_transition":
         if args.action == "enable":
@@ -335,4 +389,6 @@ def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
             return "Ask the agent or its channel lead to run board wake show before retrying."
         if args.action in {"enable", "confirm"}:
             return "Run board wake show before retrying."
+        if args.action == "move":
+            return "The agent may have moved. Run the command again to see which chat it belongs to now."
     return None

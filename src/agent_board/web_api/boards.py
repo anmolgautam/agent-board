@@ -11,22 +11,23 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..board_policy import BoardPolicyContext, resolve_board_policy
-from .. import store_archive
+from ..health import Health, helper_steps, next_step, read_health, together
+from ..health_read import DETACHED, PICKED_UP_AT, WAKE_COLUMNS, WAKE_JOINS, WakeRuntime, WakeView, wake_view
+from .. import next_steps, store_archive
 from ..states import STATES
-from ..store_wake_binding import binding_status
 from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOPE
 from ..store_pickup_read import _RESOLVE_TARGETS
 from ..store_presence import ISSUED_AT_SQL, NotListening, PresenceActivity, _status, flag_not_listening, idle_agents
-from ..store_threads import AllBoards, BoardScope, scoped_channels
-from .context import ApiContext, ChannelConnected, OwnerContext
+from ..store_threads import AllBoards, BoardScope, Boards, scoped_channels
+from .context import ApiContext, OwnerContext
 from .errors import ApiError
+from .health_items import Fix, fix_fields
 from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
 from .scope import board_scope_clause, require_board
 from .tasks import EventPage, TaskPage, TaskState, read_activity, read_tasks
 from .titles import shown_title
 
 router = APIRouter()
-type WakeRuntime = tuple[bool, ChannelConnected | None]
 
 Role = Literal["lead", "coordinator", "helper"]
 Status = Literal["active", "waiting", "quiet", "ended", "not seen"]
@@ -34,14 +35,6 @@ _ROLES: tuple[Role, ...] = ("lead", "coordinator", "helper")
 
 class _Projection(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-class BoardItem(_Projection):
-    """One visible board and its display information."""
-
-    id: str
-    label: str
-    lead: str | None
 
 
 class PendingItem(_Projection):
@@ -65,10 +58,11 @@ class PresenceClaim(_Projection):
 
 
 class PresenceReview(_Projection):
-    """A visible review assignment with its event link."""
+    """A visible review assignment, its event link, and when this reviewer picked it up."""
 
     task: str
     request_event: str
+    picked_up_at: datetime | None
 
 
 class PresenceCount(_Projection):
@@ -76,6 +70,15 @@ class PresenceCount(_Projection):
 
     count: int
     capped: bool
+
+
+class BoardItem(_Projection):
+    """One visible board, its display information, and how much waits for the owner there."""
+
+    id: str
+    label: str
+    lead: str | None
+    needs_you: PresenceCount = Field(description="The same number as `needs_you` in this board's lane. Capped: at least this many.")
 
 
 class NotListeningItem(_Projection):
@@ -93,9 +96,18 @@ class PresenceWake(_Projection):
 
     state: Literal["pending", "approved", "verified", "off", "stale", "expired", "failed", "unavailable"]
     unavailable_reason: Literal[
-        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable",
+        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable", "wake_on_hold", "other_project",
     ] | None = None
     expires_at: datetime | None = None
+    # The one project whose work this wake brings. Null: not bound yet, or a project that the reader may not see.
+    board: str | None = None
+
+
+class PresenceWakeLimit(_Projection):
+    """The wake limit that keeps this agent's waiting work back, and when the next wake is possible."""
+
+    limit: Literal["hour", "day"]
+    next_wake_at: datetime
 
 
 class PresenceItem(_Projection):
@@ -117,7 +129,12 @@ class PresenceItem(_Projection):
     pickup: PresenceCount
     not_listening: NotListeningItem | None = None
     wake: PresenceWake | None = None
+    wake_limit: PresenceWakeLimit | None = None
     helper_of: str | None = Field(default=None, description="The visible agent that started this helper.")
+    needs_you: bool | None = Field(description=(
+        "Whether this agent stands under `unreachable` in the lane of the asked board. Null: not known now."
+    ))
+    fix: Fix | None = Field(description="What makes this agent reachable again. Null when it can receive work.")
 
 
 class TaskCounts(_Projection):
@@ -173,7 +190,9 @@ class Overview(_Projection):
 async def list_boards(context: OwnerContext, query: Annotated[PageQuery, Query()]) -> BoardPage:
     """List visible boards in binary key order."""
     key, sign = context.cursors.page(scope=context.scope, endpoint="boards", filters={}, direction="asc", before=query.before, key_type=int)
-    items = await context.read(lambda db: read_boards(db, context.scope, before=key, limit=query.limit + 1))
+    items = await context.read(lambda db: read_boards(
+        db, context.scope, before=key, limit=query.limit + 1, now=context.now, activity=context.activity(), wake=context.wake_runtime(),
+    ))
     return _page(items, query.limit, sign, BoardPage.from_rows)
 
 
@@ -217,9 +236,10 @@ def _visible_boards(scope: BoardScope, board: str | None) -> tuple[str, dict[str
 
 
 def read_boards(
-    db: sqlite3.Connection, scope: BoardScope, *, before: int | None, limit: int,
+    db: sqlite3.Connection, scope: BoardScope, *, before: int | None, limit: int, now: float,
+    activity: PresenceActivity | None = None, wake: WakeRuntime = DETACHED,
 ) -> list[tuple[int, BoardItem]]:
-    """Read a bounded page in binary channel key order."""
+    """Read a bounded page in binary channel key order, and what waits for the owner on each of its boards."""
     query, params = _visible_boards(scope, None)
     cursor = (
         " WHERE channel > (SELECT channel FROM channels WHERE rowid=:before) COLLATE BINARY"
@@ -229,8 +249,15 @@ def read_boards(
         "SELECT rowid, channel, lead FROM (" + query + ")" + cursor  # noqa: S608
         + " ORDER BY channel COLLATE BINARY LIMIT :limit",
         {**params, "before": before, "limit": limit},
-    )
-    return [(row["rowid"], BoardItem(id=row["channel"], label=row["channel"], lead=row["lead"])) for row in rows]
+    ).fetchall()
+    needs = read_health(db, Boards(frozenset(row["channel"] for row in rows)), None, now, activity, wake)
+    return [(row["rowid"], BoardItem(
+        id=row["channel"], label=row["channel"], lead=row["lead"], needs_you=_needs_count(needs[row["channel"]]),
+    )) for row in rows]
+
+
+def _needs_count(needs: Health) -> PresenceCount:
+    return PresenceCount(count=needs.needs_you, capped=needs.capped)
 
 
 def read_counts(
@@ -319,15 +346,6 @@ def read_pending(
     return _pending_page(db, scope, board=board, before=before, limit=limit)
 
 
-# One agent's wake facts, for a statement that names the agent `a` and joins WAKE_JOINS.
-WAKE_COLUMNS = """
-    a.kind, s.handle, w.method AS wake_method, w.state AS wake_state, w.generation AS wake_generation,
-    w.expires_at AS wake_expires_at, w.session_handle IS NOT s.handle AS wake_replaced,
-    CASE WHEN a.kind='claude' AND w.method='claude_channel'
-              AND w.state IN ('pending','approved','verified') AND w.session_handle=s.handle
-         THEN w.thread_uuid END AS wake_binding
-"""
-WAKE_JOINS = "LEFT JOIN sessions s ON s.name=a.name AND s.ended_at IS NULL"
 _PRESENCE_WORK_CAP = 5
 _PRESENCE_COUNT_CAP = 50
 
@@ -409,19 +427,20 @@ def _presence_reviews(
         + """
         ranked AS (
             SELECT t.reviewer, t.id, t.review_request_id,
+                   """ + PICKED_UP_AT.format(request="t.review_request_id", agent="t.reviewer") + """ AS picked_at,
                    row_number() OVER (PARTITION BY t.reviewer ORDER BY t.id) AS position
             FROM visible CROSS JOIN tasks t INDEXED BY tasks_by_channel ON t.channel=visible.channel
             JOIN team_members m ON m.channel=t.channel AND m.agent=t.reviewer
             JOIN events e ON e.id=t.review_request_id AND e.thread_id=t.id AND e.type='review.request'
             WHERE t.state='in_review' AND t.reviewer IN (SELECT value FROM json_each(:names))
         )
-        SELECT reviewer, id, review_request_id FROM ranked WHERE position <= :work_limit
+        SELECT reviewer, id, review_request_id, picked_at FROM ranked WHERE position <= :work_limit
         ORDER BY reviewer, position
         """,
         params,
     ):
         result.setdefault(row["reviewer"], []).append(
-            PresenceReview(task=f"T{row['id']}", request_event=f"e-{row['review_request_id']}"),
+            PresenceReview(task=f"T{row['id']}", request_event=f"e-{row['review_request_id']}", picked_up_at=_utc(row["picked_at"])),
         )
     return result
 
@@ -482,37 +501,22 @@ def _utc(value: float | None) -> datetime | None:
     return datetime.fromtimestamp(value, UTC) if value is not None else None
 
 
-def presence_wake(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> PresenceWake | None:
-    """Read one agent's wake state from WAKE_COLUMNS and what this server can wake now."""
-    codex_available, channel_connected = runtime
-    method, state, kind = row["wake_method"], row["wake_state"], row["kind"]
-    if method == "parent":
+def _wake_fields(view: WakeView | None, project: str | None, scope: BoardScope) -> PresenceWake | None:
+    if view is None:
         return None
-    if state in ("off", "stale", "failed"):
-        return PresenceWake(state=state)
-    if kind not in ("claude", "codex"):
-        return PresenceWake(state="unavailable", unavailable_reason="unsupported_tool")
-    readiness = binding_status(state, row["wake_generation"], row["wake_expires_at"], now) if state == "verified" else None
-    if readiness == "expired":
-        return PresenceWake(state="expired")
-    if kind == "claude":
-        binding = row["wake_binding"]
-        if binding is None:
-            return PresenceWake(state="unavailable", unavailable_reason="terminal_channel_required")
-        if channel_connected is None or not channel_connected(row["agent"], row["handle"], binding):
-            return PresenceWake(state="unavailable", unavailable_reason="channel_disconnected")
-    elif state is not None and not codex_available:
-        return PresenceWake(state="unavailable", unavailable_reason="codex_unavailable")
-    elif state is not None and (method != "codex_queue" or row["wake_replaced"]):
-        # Another window holds the name now, so neither an approval nor a wake can reach the bound one.
-        return PresenceWake(state="stale")
-    return PresenceWake(state=state or "off", expires_at=_utc(row["wake_expires_at"]) if readiness == "ready" else None)
+    named = project if isinstance(scope, AllBoards) or project in scope.channels else None
+    return PresenceWake(state=view.state, unavailable_reason=view.reason, expires_at=_utc(view.expires_at), board=named)
+
+
+def _limit_fields(view: WakeView | None) -> PresenceWakeLimit | None:
+    held = None if view is None else view.limit
+    return None if held is None else PresenceWakeLimit(limit=held.limit, next_wake_at=datetime.fromtimestamp(held.opens_at, UTC))
 
 
 def read_presence(
     db: sqlite3.Connection, scope: BoardScope, *, board: str | None, before: str | None, limit: int,
     now: float, activity: PresenceActivity | None = None,
-    wake: WakeRuntime = (False, None),
+    wake: WakeRuntime = DETACHED,
 ) -> list[PresenceItem]:
     """Page authorized agent names and read their bounded visible work and status."""
     require_board(db, scope, board)
@@ -531,6 +535,9 @@ def read_presence(
     policy = resolve_board_policy(BoardPolicyContext())
     quiet = policy.quiet_after_seconds
     flagged = _flag_rows(db, scope, board, rows, now, policy.not_listening_after_seconds, activity)
+    needs = together(read_health(db, scope, board, now, activity, wake).values())
+    helped = helper_steps(db, scope, board, [row["agent"] for row in rows if row["helper_of"]], now, activity, wake)
+    asked = [board] if board is not None else None if isinstance(scope, AllBoards) else scope.channels
     result = []
     for row in rows:
         name = row["agent"]
@@ -538,6 +545,13 @@ def read_presence(
         current = claims.get(name, [])
         owed = reviews.get(name, [])
         alert = flagged.get(name)
+        shown = wake_view(row, wake, now, asked)
+        if (problem := needs.item(name)) is not None:
+            fix: next_steps.Fix | None = problem.fix
+        elif row["helper_of"] or status == "waiting":
+            fix = helped.get(name) if status != "waiting" else None
+        else:
+            fix = next_step(name, row["kind"], row["tool_name"], shown)
         result.append(PresenceItem(
             name=name, kind=row["kind"], tool_name=row["tool_name"], team=row["team"],
             roles=[role for role in _ROLES if row[role]],
@@ -549,7 +563,8 @@ def read_presence(
                 idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
                 oldest_at=cast(datetime, _utc(alert.oldest_at)), reason=alert.reason,
             ),
-            wake=presence_wake(row, wake, now), helper_of=row["helper_of"],
+            wake=_wake_fields(shown, row["wake_project"], scope), wake_limit=_limit_fields(shown), helper_of=row["helper_of"],
+            needs_you=needs.needs(name), fix=None if fix is None else fix_fields(fix),
         ))
     return result
 

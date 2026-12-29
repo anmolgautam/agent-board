@@ -220,15 +220,16 @@ def test_wait_marks_only_first_check_and_replacement_preserves_episode(presence_
     def replaced(_timeout):
         assert board._waits[session.name].blocked_since == 100
         clock.advance(1)
-        assert board.wait(session, 0) == {"timeout": True}
+        monkeypatch.setattr(board._changed, "wait", clock.advance)
+        assert board.wait(session, 1) == {"timeout": True}
         assert board._last_wait[session.name].since == 100
 
     monkeypatch.setattr(server, "monotonic", clock.now)
     monkeypatch.setattr(store, "inbox", inbox)
     monkeypatch.setattr(board._changed, "wait", replaced)
     assert _request(board, "GET", "/wait?timeout=2", session) == (200, {"replaced": True})
-    assert checks == [100, 101]
-    assert board._last_wait[session.name] == WaitEpisode(session.handle, 101, 100)
+    assert checks == [100, 101, 102]
+    assert board._last_wait[session.name] == WaitEpisode(session.handle, 102, 100)
     assert board._seen[session.name].observation.seen == 100
 
 
@@ -310,7 +311,7 @@ def test_wait_that_returns_at_once_records_its_end(presence_board):
     store.post("first", "R1", "@second please look")
     clock.advance(700)
     assert "second" in _flagged(board, channel)
-    reply = board.wait(second, 0)
+    reply = board.wait(second, 1)
     assert reply.get("entries") or reply.get("actions") or reply.get("timeout") is not None
     assert "second" in server_presence.snapshot_activity(board).listened
     assert "second" not in _flagged(board, channel)
@@ -337,7 +338,7 @@ def test_resume_after_an_accepted_wait_is_not_flagged_until_the_threshold_after_
     second = store.join("second", "codex", channels=[channel])
     store.post("first", "R1", "@second please look")
     clock.advance(700)
-    board.wait(second, 0)  # accepted, returns at once with the pending action
+    board.wait(second, 1)  # accepted, returns at once with the pending action
     assert "second" not in _flagged(board, channel)
     clock.advance(1)
     store.resume(second, "codex")  # the new window makes no request of its own yet

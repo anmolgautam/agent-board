@@ -165,7 +165,7 @@ function Verdict({ entry, ctx }: { entry: Extract<Entry, { type: "finding" | "ve
         {pass ? "Passed" : "Findings"}
       </span>
       {event.counts !== undefined && <CountsLine counts={event.counts} />}
-      {event.sha !== undefined && <CommitId sha={event.sha} className="task-sha" />}
+      {event.sha !== undefined && <CommitId sha={event.sha} words className="task-sha" />}
     </>
   );
   return (
@@ -176,13 +176,13 @@ function Verdict({ entry, ctx }: { entry: Extract<Entry, { type: "finding" | "ve
           <p className="task-links">
             {links.fix !== undefined && (
               <span>
-                <a href={milestoneHref(ctx.taskId, links.fix.anchor)}>Fix round {links.fix.round}</a> <CommitId sha={links.fix.sha} className="task-sha" />
+                <a href={milestoneHref(ctx.taskId, links.fix.anchor)}>Fix round {links.fix.round}</a> <CommitId sha={links.fix.sha} words className="task-sha" />
               </span>
             )}
             {links.verdict !== undefined && (
               <span>
                 <a href={milestoneHref(ctx.taskId, links.verdict.anchor)} aria-label={links.verdict.event.sha === undefined ? undefined : `${links.verdict.event.verdict === "findings" ? "Findings on" : "Passed on"} ${links.verdict.event.sha.slice(0, 7)}`}>{links.verdict.event.verdict === "findings" ? "Findings on" : "Passed on"}</a>
-                {links.verdict.event.sha === undefined ? null : <> <CommitId sha={links.verdict.event.sha} className="task-sha" /></>}
+                {links.verdict.event.sha === undefined ? null : <> <CommitId sha={links.verdict.event.sha} words className="task-sha" /></>}
               </span>
             )}
           </p>
@@ -262,7 +262,7 @@ const PULL = /\/pull\/(\d+)/;
 
 /**
  * True for an event whose text the board generated (a claim, an assignment, a review request, a PR,
- * a merge, a close or a cancellation). Those are one-line system rows; text an agent wrote keeps its
+ * a merge, a close, a cancellation or a review taken back). Those are one-line system rows; text an agent wrote keeps its
  * body block.
  */
 export function isSystemEvent(event: BoardEvent): boolean {
@@ -277,6 +277,8 @@ export function isSystemEvent(event: BoardEvent): boolean {
       return event.text === "Merged." || isCloseWithoutMerge(event);
     case "cancel":
       return event.text.startsWith("Cancelled");
+    case "withdraw":
+      return true;
     default:
       return false;
   }
@@ -292,7 +294,7 @@ function Reason({ text }: { text?: string }): ReactElement | null {
 }
 
 function SystemText({ event }: { event: BoardEvent }): ReactElement {
-  const sha = event.sha === undefined ? null : <CommitId sha={event.sha} className="task-sha" />;
+  const sha = event.sha === undefined ? null : <CommitId sha={event.sha} words className="task-sha" />;
   switch (event.type) {
     case "claim": {
       if (event.namedAgents === undefined) return <>claimed it</>;
@@ -321,6 +323,13 @@ function SystemText({ event }: { event: BoardEvent }): ReactElement {
         </>
       ) : (
         <>merged {sha}</>
+      );
+    case "withdraw":
+      return (
+        <>
+          took the review of {sha} back
+          <Reason text={event.reason} />
+        </>
       );
     default:
       return (

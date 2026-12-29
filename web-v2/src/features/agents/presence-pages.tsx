@@ -3,7 +3,7 @@ import { usePresence, type PresenceItem } from "../../data";
 
 export const presencePageLimit = 10;
 
-type PresenceResult = {
+export type PresenceResult = {
   agents: PresenceItem[];
   status: "loading" | "error" | "complete" | "partial";
   /** Reads the failed pages again; the page that is still missing when none failed behind its rows. */

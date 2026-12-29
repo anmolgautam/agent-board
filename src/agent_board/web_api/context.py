@@ -18,8 +18,9 @@ from fastapi import Depends, Request
 
 from ..attachment_files import BlobFiles
 from ..auth import Unauthorized
+from ..health_read import DETACHED, WakeRuntime
 from ..server_capacity import MAX_OWNER_ATTACHMENT_DOWNLOADS
-from ..server_presence import snapshot_activity
+from ..server_presence import snapshot_activity, wake_runtime
 from ..store_presence import PresenceActivity
 from ..store_threads import AllBoards, BoardScope
 from .commit_lookup import CommitLinks
@@ -30,8 +31,6 @@ from .reader import ReadPool
 
 if TYPE_CHECKING:
     from ..server import BoardService
-
-ChannelConnected = Callable[[str, str, str], bool]
 
 
 class BootstrapCache:
@@ -118,12 +117,9 @@ class ApiContext:
             return self.scope
         return self._current_scope()
 
-    def wake_runtime(self) -> tuple[bool, ChannelConnected | None]:
+    def wake_runtime(self) -> WakeRuntime:
         """Return the live wake capabilities, or their detached defaults."""
-        if self._service is None:
-            return False, None
-        runtime = self._service.pickup_runtime
-        return runtime.wake_available, getattr(runtime, "channel_connected", None)
+        return DETACHED if self._service is None else wake_runtime(self._service)
 
     async def compute[T](self, work: Callable[[], T]) -> T:
         """Run bounded computation outside the reader snapshot."""

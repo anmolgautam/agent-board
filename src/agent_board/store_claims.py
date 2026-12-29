@@ -278,10 +278,11 @@ class ClaimStore(IdentityStore):
 
     def task_reclaim(
         self, actor: str, task_id: str, worktree: str | Path, *,
-        from_claim: str, proof: Session, cause: str | None = None,
+        from_claim: str, proof: Session, cause: str | None = None, opencode_chat: str | None = None,
     ) -> tuple[Claim, Session]:
         """Atomically replace a stale builder claim and the builder's window."""
-        return store_reclaim.reclaim(self, actor, task_id, worktree, from_claim=from_claim, proof=proof, cause=cause)  # type: ignore[arg-type]
+        return store_reclaim.reclaim(self, actor, task_id, worktree, from_claim=from_claim, proof=proof, cause=cause,  # type: ignore[arg-type]
+                                     opencode_chat=opencode_chat)
 
     def takeover(
         self, actor: str, task_id: str, worktree: str | Path, *, cause: str | None = None, from_claim: str | None = None,

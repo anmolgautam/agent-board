@@ -34,6 +34,23 @@ it("treats a decision ask as the owner's and a system event as folded chatter", 
   expect(events.find((e) => e.id === "e-9")).toMatchObject({ type: "status", label: "pickup" });
 });
 
+it("reads a pickup reminder as the Activity sentence, naming the agent who was reminded", () => {
+  const named: PublicEvent = {
+    ...base, id: "e-21", type: "pickup.nudge", author: null, cause_id: null, created_at: at(8),
+    payload: { target: "codex-builder" },
+  };
+  const unnamed: PublicEvent = {
+    ...base, id: "e-22", type: "pickup.nudge", author: null, cause_id: null, created_at: at(8),
+    payload: { target: null },
+  };
+  expect(eventsFromApi([named])[0]).toMatchObject({
+    type: "status", author: "codex-builder", label: "was reminded to pick it up",
+  });
+  expect(eventsFromApi([unnamed])[0]).toMatchObject({
+    type: "status", label: "still waits for someone to pick it up",
+  });
+});
+
 it("shows a pull request milestone at the reviewed head", () => {
   const url = "https://github.com/example/project/pull/3";
   const pr = {
@@ -56,6 +73,18 @@ it("folds reviewer pools, accepts, grants and team moves into labelled status li
   expect(eventsFromApi(typed).map((e) => e.type === "status" && e.label)).toEqual([
     "reviewer pool", "review accepted", "path granted", "team change",
   ]);
+});
+
+it("keeps a review that was taken back as its own line in the review it belongs to", () => {
+  const withdrawn = {
+    ...base, id: "e-6", type: "review.withdraw", author: "codex-a", cause_id: "e-5", created_at: at(4),
+    payload: { request: "e-5", commit: "aaa1111", reason: "One more fix first.", parked: false },
+  } satisfies PublicEvent;
+  const events = eventsFromApi([...items.slice(0, 5), withdrawn]);
+  expect(events.at(-1)).toMatchObject({ type: "withdraw", sha: "aaa1111", reason: "One more fix first.", author: "codex-a" });
+  const last = buildStory(events).groups.at(-1);
+  expect(last?.stage).toBe("review");
+  expect(last?.entries.map((entry) => entry.type)).toEqual(["message", "message"]);
 });
 
 it("labels Backlog history without adding claim or review milestones", () => {

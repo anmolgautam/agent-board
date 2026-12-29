@@ -5,17 +5,18 @@ from datetime import UTC, datetime
 import json
 import sqlite3
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from ..store_threads import BoardScope
-from .boards import WAKE_COLUMNS, WAKE_JOINS, WakeRuntime, presence_wake
-from .scope import board_scope_clause
+from .. import health
+from ..health_read import read_briefs
+from .boards import PresenceCount
+from .health_items import EndingWake, EndingWakeList, Fix, UnreachableAgent, UnreachableList, WorkSubject, fix_fields
 from .tasks import TaskSummary
+from .titles import shown_title
 
 ITEM_LIMIT = 10
 QUESTION_LIMIT = 1_000
-WAKE_PAGE = 100
-WAKE_PAGES = 20
+TITLE_LIMIT = 240
 
 
 class OwnerDecision(BaseModel):
@@ -33,6 +34,7 @@ class WakeRequest(BaseModel):
     agent: str
     command: str
     asked_at: datetime
+    fix: Fix
 
 
 class DecisionList(BaseModel):
@@ -61,23 +63,59 @@ class NeedsYou(BaseModel):
 
     count: int
     capped: bool
+    problems: PresenceCount = Field(description="What does not work: the unreachable agents and the wakes that are over.")
     decisions: DecisionList
     merges: MergeList
     wake_requests: WakeRequestList
+    unreachable: UnreachableList
+    wakes: EndingWakeList
 
 
-def read_needs_you(
-    db: sqlite3.Connection, scope: BoardScope, board: str | None, now: float, wake: WakeRuntime,
-    decisions: tuple[int, Sequence[TaskSummary]], merges: tuple[int, Sequence[TaskSummary]],
+def build_needs_you(
+    db: sqlite3.Connection, needs: health.Health, decisions: Sequence[TaskSummary], merges: Sequence[TaskSummary],
 ) -> NeedsYou:
-    """Complete the lane's owner tasks with their questions and with the open wake requests."""
-    requests, capped = _wake_requests(db, scope, board, now, wake)
+    """Show what waits for the owner, with the latest tasks of the same snapshot that the counts come from."""
     return NeedsYou(
-        count=decisions[0] + merges[0] + len(requests), capped=capped,
-        decisions=DecisionList(count=decisions[0], items=_decisions(db, decisions[1])),
-        merges=MergeList(count=merges[0], items=list(merges[1])),
-        wake_requests=WakeRequestList(count=len(requests), items=requests[:ITEM_LIMIT]),
+        count=needs.needs_you, capped=needs.capped, problems=PresenceCount(count=needs.problems, capped=needs.capped),
+        decisions=DecisionList(count=needs.tasks.decisions, items=_decisions(db, decisions)),
+        merges=MergeList(count=needs.tasks.merges, items=list(merges)),
+        wake_requests=WakeRequestList(count=len(needs.requests), items=[
+            WakeRequest(
+                agent=item.agent, command=f"board wake approve {item.agent}", asked_at=_utc(item.asked_at), fix=fix_fields(item.fix),
+            ) for item in needs.requests[:ITEM_LIMIT]
+        ]),
+        unreachable=UnreachableList(count=len(needs.unreachable), items=_unreachable(db, needs.unreachable[:ITEM_LIMIT])),
+        wakes=EndingWakeList(count=len(needs.wakes), over=needs.over, items=[
+            EndingWake(
+                agent=item.agent, app=item.app, board=item.project, ends_at=_utc(item.ends_at), over=item.over, fix=fix_fields(item.fix),
+            ) for item in needs.wakes[:ITEM_LIMIT]
+        ]),
     )
+
+
+def _unreachable(db: sqlite3.Connection, shown: Sequence[health.Unreachable]) -> list[UnreachableAgent]:
+    if not shown:
+        return []
+    briefs = read_briefs(db, (item.thread_id for item in shown))
+    return [
+        UnreachableAgent(
+            agent=item.agent, app=item.app, board=item.project, state=item.state, work=item.work,
+            subject=WorkSubject(
+                kind=item.thread_kind, id=item.subject, title=_title(item.thread_kind, briefs.get(item.thread_id, ""))[:TITLE_LIMIT],
+            ),
+            since=_utc(item.since), picked_up_at=None if item.picked_up_at is None else _utc(item.picked_up_at),
+            last_seen_at=None if item.last_seen_at is None else _utc(item.last_seen_at), helper_of=item.helper_of, more=item.more,
+            fix=fix_fields(item.fix),
+        ) for item in shown
+    ]
+
+
+def _title(kind: str, text: str) -> str:
+    return shown_title(text) if kind == "task" else text
+
+
+def _utc(value: float) -> datetime:
+    return datetime.fromtimestamp(value, UTC)
 
 
 def _decisions(db: sqlite3.Connection, tasks: Sequence[TaskSummary]) -> list[OwnerDecision]:
@@ -95,7 +133,7 @@ def _decisions(db: sqlite3.Connection, tasks: Sequence[TaskSummary]) -> list[Own
     return [
         OwnerDecision(
             decision_id=f"D-{row['id']}", question=_clip(row["question"]),
-            asked_at=datetime.fromtimestamp(row["created_at"], UTC), task=task,
+            asked_at=_utc(row["created_at"]), task=task,
         )
         for task in tasks if (row := rows.get(task.id)) is not None
     ]
@@ -103,49 +141,3 @@ def _decisions(db: sqlite3.Connection, tasks: Sequence[TaskSummary]) -> list[Own
 
 def _clip(question: str) -> str:
     return question if len(question) <= QUESTION_LIMIT else question[:QUESTION_LIMIT] + "…"
-
-
-def _wake_requests(
-    db: sqlite3.Connection, scope: BoardScope, board: str | None, now: float, wake: WakeRuntime,
-) -> tuple[list[WakeRequest], bool]:
-    """List the requests an approval can still finish. True: the read stopped before the last candidate."""
-    requests: list[WakeRequest] = []
-    after: tuple[float, str] | None = None
-    for _ in range(WAKE_PAGES):
-        rows = _wake_page(db, scope, board, wake[0], after)
-        requests += [
-            WakeRequest(
-                agent=row["agent"], command=f"board wake approve {row['agent']}",
-                asked_at=datetime.fromtimestamp(row["set_at"], UTC),
-            )
-            for row in rows[:WAKE_PAGE]
-            if (state := presence_wake(row, wake, now)) is not None and state.state == "pending"
-        ]
-        if len(rows) <= WAKE_PAGE:
-            return requests, False
-        after = (rows[WAKE_PAGE - 1]["set_at"], rows[WAKE_PAGE - 1]["agent"])
-    return requests, True
-
-
-def _wake_page(
-    db: sqlite3.Connection, scope: BoardScope, board: str | None, codex_available: bool, after: tuple[float, str] | None,
-) -> list[sqlite3.Row]:
-    """Read pending bindings of this board's members, newest first, and one row more than a page.
-
-    The query leaves out what presence_wake never calls pending, except a disconnected channel:
-    only the running server knows that.
-    """
-    visible, params = board_scope_clause(scope, "m.channel", board)
-    earlier = "AND (w.set_at < ? OR (w.set_at = ? AND w.agent > ?))" if after else ""
-    position = (after[0], *after) if after else ()
-    return db.execute(
-        f"""
-        SELECT a.name AS agent, w.set_at, {WAKE_COLUMNS}
-        FROM wake_targets AS w JOIN agents AS a ON a.name=w.agent {WAKE_JOINS}
-        WHERE w.state='pending' AND w.session_handle IS s.handle
-          AND ((a.kind='claude' AND w.method='claude_channel') OR (? AND a.kind='codex' AND w.method='codex_queue'))
-          AND EXISTS (SELECT 1 FROM team_members AS m WHERE m.agent=w.agent AND {visible}) {earlier}
-        ORDER BY w.set_at DESC, w.agent LIMIT ?
-        """,  # noqa: S608 - Trusted columns and a bound board filter.
-        (codex_available, *params, *position, WAKE_PAGE + 1),
-    ).fetchall()

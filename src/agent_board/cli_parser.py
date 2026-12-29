@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from importlib.metadata import PackageNotFoundError, version
 from collections.abc import Iterable
 import math
 from pathlib import Path
@@ -11,9 +10,10 @@ import re
 import sys
 from typing import Any, NoReturn, cast
 
+from . import cli_status
 from .install import execute_cli
 from .install_mcp import CHOICES as MCP_APPS
-from .release import TOOLS
+from .release import TOOLS, installed_version
 from .store_common import MAX_PAGE_SIZE
 from .web_startup import DEFAULT_PORT
 
@@ -25,6 +25,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("join", "join a board, resume your window, or create a helper"),
         ("whoami", "your identity, saved claims and pending actions"),
         ("who", "who is present and what each member holds"),
+        ("status", "is everything working, and what to do next"),
         ("wait", "wait for what needs you (--timeout up to 60m, --follow)"),
         ("listen", "wait in the background, reconnecting (--timeout up to 60m)"),
         ("pending", "read a page of pending work after a wake"),
@@ -65,6 +66,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("task promote", "move a Backlog task to Ready"),
         ("task grant", "give a task one more file"),
         ("review accept", "accept a delta a pool member reviewed"),
+        ("review withdraw", "take an open review back (--cause, --reason, --park)"),
         ("task pr", "record the pull request for the passing review"),
         ("task merged", "close after a verified merge (--merge-sha)"),
         ("task done", "close with the passing review or owner answer (--merged, --cause)"),
@@ -81,9 +83,13 @@ _HELP_TRAILER = """Codex window (owner opt-in):
 Claude Code terminal (owner opt-in):
   wake channel-setup | enable | confirm | show | disable
 
+OpenCode chat on macOS (owner opt-in, enable with --opencode):
+  wake enable | confirm | show | disable
+
 Owner only (agents never run these):
   init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
-  attachments prune  wake resume  wake approve (without --as)
+  attachments prune  wake resume  wake move  wake approve (without --as)
+  status (without --as, for every project)
 
 Files:
   attachment get
@@ -145,11 +151,8 @@ class _Parser(argparse.ArgumentParser):
 class _RootParser(_Parser):
     @property
     def version(self) -> str:
-        """Read installed distribution metadata only for the version action."""
-        try:
-            return version("agent-board-cli")
-        except PackageNotFoundError:
-            return version("agent-board")
+        """Look the running version up only for the version action."""
+        return installed_version() or "unknown"
 
     def format_help(self) -> str:
         return _grouped_help()
@@ -212,6 +215,8 @@ def _task_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     assign.add_argument("--reviewer", metavar="NAME or A,B,...",
                         help="a comma list sets a pool: any eligible member may give the verdict; the first is assigned")
     assign.add_argument("--restart", action="store_true", help="stale task: the same builder starts a new checkout")
+    assign.add_argument("--release-coordinator", action="store_true",
+                        help="let a builder from another team leave the coordinator seat it holds there")
     assign.add_argument("--cause", help="event on this task that prompted a stale or team change")
     move = _command(task, "move", _HIDDEN)
     move.add_argument("task")
@@ -290,6 +295,11 @@ def _discussion_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     accept.add_argument("task")
     accept.add_argument("--commit", required=True, help="the current review request's commit")
     accept.add_argument("--reason", required=True)
+    withdraw = _command(review, "withdraw", "take back your open review request, or any as lead")
+    withdraw.add_argument("task")
+    withdraw.add_argument("--cause", required=True, help="the review request to take back; board handoff T shows the open one")
+    withdraw.add_argument("--reason", required=True)
+    withdraw.add_argument("--park", action="store_true", help="as lead, also end the claim and move the task to Backlog")
 
     decision = _group(commands, "decision", "ask the owner and record the answer")
     ask = _command(decision, "ask", "ask the owner to choose an option")
@@ -349,6 +359,7 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     method = enable.add_mutually_exclusive_group(required=True)
     method.add_argument("--codex-thread", metavar="UUID")
     method.add_argument("--claude-channel", metavar="UUID")
+    method.add_argument("--opencode", action="store_true", help="wake the OpenCode chat that runs this command")
     _command(wake, "channel-setup", "print the Claude terminal launch and MCP config")
     _command(wake, "channel", "serve the Claude terminal channel over stdio").add_argument("--binding", required=True, metavar="UUID")
     hook = _command(wake, "permission", _HIDDEN)  # Run only by the printed Claude hooks.
@@ -358,6 +369,9 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     _command(wake, "confirm", "confirm this window's wake handshake").add_argument("nonce")
     _command(wake, "disable", "turn off wake").add_argument("name", nargs="?")
     _command(wake, "show", "show wake state").add_argument("name", nargs="?")
+    move = _command(wake, "move", "move an OpenCode agent to another chat (owner only)")
+    move.add_argument("name")
+    move.add_argument("--to", required=True, metavar="CHAT", help="the new chat's id, as the refused chat printed it")
     resume = _command(wake, "resume", "resume wake delivery for a paused pair on one task (owner only)")
     resume.add_argument("task", metavar="TASK")
     resume.add_argument("first", metavar="NAME")
@@ -375,7 +389,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument("--as", dest="selector", metavar="NAME@HANDLE")
     commands = parser.add_subparsers(required=True, dest="command", metavar="COMMAND", parser_class=_Parser)
     mcp = _command(commands, "mcp", "serve board tools over stdio")
-    mcp.add_argument("--host", choices=("codex",), help="select the Codex stdio path for an owner-configured launcher")
+    mcp.add_argument("--host", choices=("codex", "opencode"), help="name the app that starts this command, so that each chat acts only as its own agents")
     _doc_commands(commands)
 
     init = _command(commands, "init", "set up a Git repository and install the agent-board skill")
@@ -439,6 +453,9 @@ def parser() -> argparse.ArgumentParser:
     who.add_argument("--channel")
     who.add_argument("--before", metavar="NAME")
     who.add_argument("--all", action="store_true", help="include archived (long idle) helpers")
+
+    status = _command(commands, "status", "say whether everything works, and the next step for what does not")
+    status.set_defaults(execute_local=cli_status.execute)
 
     slots = _group(commands, "slot", "take turns running shared jobs")
     take = _command(slots, "take", _HIDDEN)
@@ -567,6 +584,8 @@ def validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.command == "task" and args.action == "assign":
         if args.builder is None and args.team is None and args.reviewer is None and not args.restart:
             refuse("Name --builder, --team or --reviewer.")
+        if args.release_coordinator and args.builder is None:
+            refuse("--release-coordinator needs --builder.")
         if args.reviewer is not None and "," in args.reviewer and (
             args.builder is not None or args.team is not None or args.restart
         ):

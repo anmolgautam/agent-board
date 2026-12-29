@@ -54,6 +54,14 @@ describe("buildReplay", () => {
     expect(steps[11].line).toEqual([{ text: "claude-lead merged it as " }, { text: "9d1e6a0", sha: "9d1e6a0dddd" }]);
   });
 
+  it("ends the review when its request is taken back", () => {
+    const events = story().slice(0, 4);
+    events.push({ id: "e-5", type: "withdraw", at: at(30), author: "codex-a", sha: "3f9a0c1aaaa", cause: "e-4", reason: "One more fix.", text: "" });
+    const last = buildReplay(events, null).steps.at(-1);
+    expect(last).toMatchObject({ word: "Review taken back", round: 1, head: "3f9a0c1aaaa", tone: "n" });
+    expect(last?.line).toEqual([{ text: "codex-a took the review of " }, { text: "3f9a0c1", sha: "3f9a0c1aaaa" }, { text: " back" }]);
+  });
+
   it("adds the reviewer and the findings excerpt from the review trail", () => {
     const trail: ReviewTrail = {
       truncated: false,

@@ -194,6 +194,12 @@ describe("eventLine", () => {
     expect(line("pr.opened", { head: "77aa00bb11", url: "https://example.test/pr/1" })).toMatchObject({ verb: "opened a PR on", sha: "77aa00bb11" });
   });
 
+  it("says whose review was taken back, and why", () => {
+    const payload = { request: "e-5", commit: "9b1e44c2aa", reason: "One more fix first.", parked: false };
+    expect(line("review.withdraw", payload)).toEqual({ verb: "took the review of", sha: "9b1e44c2aa", after: "back", text: "One more fix first." });
+    expect(line("review.withdraw", { ...payload, commit: "" })).toEqual({ verb: "took the review back", sha: null, text: "One more fix first." });
+  });
+
   it("carries message text for the snippet", () => {
     expect(line("post", { text: "hello" })).toEqual({ verb: "posted", sha: null, text: "hello" });
     expect(line("decision.ask", { question: "Ship it?" })).toEqual({ verb: "asked you", sha: null, text: "Ship it?" });

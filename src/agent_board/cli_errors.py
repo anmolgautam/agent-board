@@ -1,14 +1,18 @@
 """Actionable CLI text for the supported J1 error reasons."""
 
 from argparse import Namespace
+import os
 import re
 
-from .errors import BoardError, error_reason, why_line
+from . import cli_opencode, wrong_folder
+from .errors import BoardError, error_reason, open_request, why_line
 from .web_startup import PortInUse, WebRuntimeStartFailed
 
 _TASK = re.compile(r"T[1-9][0-9]{0,18}")
 _CLAIM = re.compile(r"c-[1-9][0-9]{0,18}")
 
+# How a chat asks for wake again, for each tool.
+ENABLE_AGAIN = "board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID; OpenCode: --opencode)"
 _FRESH_CLAIM = "board task claim T --new-worktree --cause e-N"
 _RESET_RECOVERY = "Post once on T and stop. The lead runs board task assign T --builder YOU --cause e-N to reset it."
 _FIX_LINES = {
@@ -29,6 +33,7 @@ _NOT_ALLOWED_LINES = {
 _OWNER_COMMANDS = {
     "repo": "board --as LEAD@HANDLE repo attach (add --branch BRANCH the first time)", "down": "board down",
     "wake approve": "board wake approve NAME (the control-channel lead adds their own --as LEAD@HANDLE instead)",
+    "wake move": "board wake move NAME --to CHAT",
 }
 _CONNECTION_LIMITS = {"BOARD_MAX_WAITERS": 1024, "BOARD_MAX_REQUESTS": 256}
 _MAX_FD_EVIDENCE = 2**64 - 1
@@ -101,7 +106,7 @@ def _lost_selector_line(error: BoardError, args: Namespace) -> str | None:
         if error.code == "session_replaced":
             return ("session_replaced: This selector's session has ended, and its wake request with it. Fix: with the newest "
                     "selector printed in this chat, request wake again with board --as NAME@HANDLE wake enable --codex-thread UUID "
-                    "(Claude Code: --claude-channel UUID).")
+                    "(Claude Code: --claude-channel UUID; OpenCode: --opencode).")
     if args.command == "join" and args.resume is not None and error.code == "session_replaced":
         return ("session_replaced: A newer session replaced this one. Fix: use the newest selector printed in this chat, "
                 "or ask the person who launched you for it.")
@@ -113,6 +118,15 @@ def _at_owner_terminal() -> bool:
     from . import cli_lifecycle
 
     return cli_lifecycle.owner_terminal()
+
+
+def _join_again(args: Namespace | None) -> str | None:
+    """Return the refused new join as it was typed. Any other command has no join to repeat."""
+    if args is None or args.command != "join" or args.resume is not None:
+        return None
+    return wrong_folder.join_command(
+        name=args.name, parent=args.selector, helper=args.helper, kind=args.kind, tool=args.tool, role=args.role,
+        focus=args.focus, team=args.team, channels=args.channel)
 
 
 def fix_line(error: BoardError, args: Namespace | None) -> str | None:
@@ -128,6 +142,12 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):
             return f"invalid_input (vague_name). Try {suggestion} with matching role and focus. Reserved tool prefixes and slugs over 27 characters use other."
+    if error.code == "wrong_repo":
+        return wrong_folder.line(error.details, _join_again(args))
+    if error.code == "not_git_root" and args is not None:
+        checked = getattr(args, "worktree", None) or (os.getcwd() if args.command in {"join", "repo", "up"} else None)
+        if checked is not None:
+            return wrong_folder.not_root(checked)
     if error.code == "owner_terminal_only" and args is not None:
         command = f"wake {args.action}" if args.command == "wake" else args.command
         if command in _OWNER_COMMANDS:
@@ -135,7 +155,11 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     if args is not None and (line := _lost_selector_line(error, args)) is not None:
         return line
     reason = error_reason(error.code, error.details.get("reason"))
-    if reason == "invalid_cursor":
+    if reason == "other_chat":
+        return cli_opencode.not_its_chat(error.details.get("name"), cli_opencode.chat_id(os.environ)) or why_line(error.code, reason)
+    if reason == "opencode_family_chat" and (line := cli_opencode.family_chat(error.details)) is not None:
+        return line
+    if reason in ("invalid_cursor", "no_chat", "parent_chat") or (reason is not None and reason.startswith("opencode_")):
         return why_line(error.code, reason)
     if reason == "not_bound_here":
         return "Join this connection or select one of its bound agent names."
@@ -144,7 +168,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     if reason in _RECOVERY_REASONS:
         return f"{error.code}: {_RECOVERY_REASONS[reason]} Fix: Ask the person who launched you for your selector."
     if (line := why_line(error.code, error.details.get("why"))) is not None:
-        return line
+        current = open_request(error.details)
+        return f"{line} The open review request is {current['open_request']}." if current else line
     if error.code == "files_overlap" and args is not None and args.command == "task" and args.action in {"own", "grant"}:
         task = _validated_id(error.details.get("task_id"), _TASK, "")
         if task:

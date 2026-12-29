@@ -121,8 +121,8 @@ async function states(page: Page, board: OwnerBoard, viewport: Viewport, theme: 
     try {
       await board.update();
       const notice = page.locator(".ab-stale");
-      await expect(notice).toContainText(state === "offline" ? "Board offline." : "Could not refresh.");
-      await expect(notice).toContainText("Updated");
+      await expect(notice).toContainText(state === "offline" ? "The board does not answer." : "Could not refresh.");
+      await expect(notice).toContainText(state === "offline" ? "This page is from" : "Updated");
       await expect(contentLabel(page, taskTitle)).toBeVisible();
       await capture(page, state, viewport, theme);
     } finally {

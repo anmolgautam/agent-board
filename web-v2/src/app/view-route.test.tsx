@@ -182,7 +182,7 @@ describe("view-owned params are opaque to the shell", () => {
     start("/docs/DOC-5?diff=3..4#versions");
     back("/docs/DOC-5?diff=3..4#versions");
     await user.click(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: "Dashboard" }));
-    expect(here()).toBe("/dashboard");
+    expect(here()).toBe("/dashboard?board=board");
   });
 });
 

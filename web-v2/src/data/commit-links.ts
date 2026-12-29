@@ -3,6 +3,11 @@ import type { CommitLinkList } from "./types";
 
 export type { CommitLinkList };
 
+/** The commit is in the project's repository, but this computer has not seen it on GitHub. */
+export const NOT_SEEN = Symbol("not seen on GitHub");
+/** An address, or why there is none: not seen on GitHub, or null for everything else. */
+export type CommitAnswer = string | typeof NOT_SEEN | null;
+
 const FULL = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const ADDRESS = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9_-]{0,38}\/([A-Za-z0-9._-]{1,100})\/commit\/([0-9a-f]+)$/;
 /** The server takes this many ids in one question, and this many signs in the whole query. */
@@ -28,7 +33,7 @@ interface Entry {
   board: string;
   sha: string;
   /** Undefined until the first answer. */
-  url?: string | null;
+  answer?: CommitAnswer;
   /** When to ask again, on this tab's clock. */
   next: number;
   asking: boolean;
@@ -47,7 +52,7 @@ export function createCommitLinks(
 
   const waiting = (entry: Entry): boolean => entry.listeners.size > 0 && !entry.asking;
   /** In the background only an id that has no answer at all is asked. */
-  const allowed = (entry: Entry): boolean => waiting(entry) && (entry.url === undefined || document.visibilityState !== "hidden");
+  const allowed = (entry: Entry): boolean => waiting(entry) && (entry.answer === undefined || document.visibilityState !== "hidden");
 
   function wake(delay: number): void {
     const at = Date.now() + delay;
@@ -97,15 +102,15 @@ export function createCommitLinks(
           return;
         }
       }
-      const found = new Map(items.map((item) => [item.commit, item.url]));
+      const found = new Map<string, CommitAnswer>(items.map((item) => [item.commit, item.url === null && item.state === "not_seen" ? NOT_SEEN : githubCommit(item.url, item.commit)]));
       for (const entry of part) {
         // A failed read and an id that the server left out are no answer: what was known stays.
-        const answered = found.has(entry.sha);
-        const url = answered ? githubCommit(found.get(entry.sha), entry.sha) : entry.url ?? null;
-        const changed = entry.url !== url;
+        const now = found.get(entry.sha);
+        const answer = now === undefined ? entry.answer ?? null : now;
+        const changed = entry.answer !== answer;
         entry.asking = false;
-        entry.next = Date.now() + (answered && url !== null ? CHECK_MS : AGAIN_MS);
-        entry.url = url;
+        entry.next = Date.now() + (typeof now === "string" ? CHECK_MS : AGAIN_MS);
+        entry.answer = answer;
         if (changed) for (const listener of entry.listeners) listener();
       }
     }
@@ -135,10 +140,10 @@ export function createCommitLinks(
         if (entry.listeners.size === 0) plan();
       };
     },
-    /** The address, null for no link, or undefined while the first answer is on its way. */
-    read(board: string | undefined, sha: string): string | null | undefined {
+    /** The address or why there is none, or undefined while the first answer is on its way. */
+    read(board: string | undefined, sha: string): CommitAnswer | undefined {
       if (board === undefined || !FULL.test(sha)) return null;
-      return entries.get(`${sha} ${board}`)?.url;
+      return entries.get(`${sha} ${board}`)?.answer;
     },
     size: () => entries.size,
   };

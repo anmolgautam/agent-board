@@ -1,6 +1,6 @@
 """Connection-local identity and transport contract for board tools."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -14,6 +14,7 @@ from typing import Protocol
 from . import cli_identity
 from .client import Client, InvalidResponse, Unreachable, whole_deadline
 from .paths import Paths
+from .release import installed_version
 from .errors import BoardError, Busy, IdentityConflict, InvalidInput
 from .store_identity import Session, window
 
@@ -99,9 +100,12 @@ def _within(deadline: float | None, why: str = "deadline_exceeded") -> Iterator[
 class StdioClient:
     """One lazily opened board connection shared by the stdio worker threads."""
 
-    def __init__(self, paths: Paths) -> None:
+    def __init__(self, paths: Paths, window_env: Mapping[str, str] | None = None) -> None:
         self._paths = paths
+        self._window_env = window_env
         self._proof: str | None = None
+        # Read once: a later upgrade replaces the package, not the tools this chat already started.
+        self._version = installed_version()
         self._closed = False
         self._lock = RLock()
 
@@ -120,7 +124,7 @@ class StdioClient:
                 raise InvalidInput(reason="connection_unknown")
             if self._proof is None:
                 with _within(deadline, why):
-                    opened = Client(self._paths.socket).open_connection()
+                    opened = Client(self._paths.socket, tools_version=self._version).open_connection()
                 if self._closed:
                     # Close began during the open and could not wait for it: release this one here.
                     self._release(opened)
@@ -158,7 +162,7 @@ class StdioClient:
             fields = {**fields, "op_key": op_key}
         why = _deadline_why(path, fields)
         proof = self._connection(why=why)
-        client = Client(self._paths.socket, session, connection=proof)
+        client = Client(self._paths.socket, session, connection=proof, tools_version=self._version)
         try:
             with _within(call_end, why):
                 return client.request(method, path, deadline=deadline, **fields)
@@ -183,15 +187,16 @@ class StdioClient:
         """Move the host window's saved entry to a resumed session; a skip is logged with its code.
 
         ``codex_thread`` is the thread the Codex host reported for this call, since the server
-        process has no such marker of its own. Other hosts put theirs in the environment.
+        process has no such marker of its own. OpenCode's chat is known from the start. Other hosts
+        put theirs in the environment.
         """
-        env = os.environ if codex_thread is None else {"CODEX_THREAD_ID": codex_thread}
+        env = {"CODEX_THREAD_ID": codex_thread} if codex_thread is not None else self._window_env or os.environ
         cli_identity.rebind_window(env, self._paths, old, new)
 
     def _release(self, proof: str) -> None:
         # The call is refused either way; a row this misses is deleted by the board after an hour idle.
         with suppress(BoardError, OSError):
-            Client(self._paths.socket, connection=proof).request(
+            Client(self._paths.socket, connection=proof, tools_version=self._version).request(
                 "POST", "/connections/close", deadline=monotonic() + _MCP_CLOSE_SECONDS)
 
     def close(self) -> None:
@@ -211,7 +216,7 @@ class StdioClient:
         finally:
             self._lock.release()
         if proof is not None:
-            Client(self._paths.socket, connection=proof).request("POST", "/connections/close", deadline=end)
+            Client(self._paths.socket, connection=proof, tools_version=self._version).request("POST", "/connections/close", deadline=end)
 
 
 @dataclass(frozen=True)
@@ -245,6 +250,9 @@ class ToolContext:
     host_kind: str | None
     connection_id: str | Callable[[], str] = field(default_factory=lambda: "c-" + secrets.token_hex(6))
     trusted_codex_transport: bool = field(default=False, kw_only=True)
+    # The OpenCode chat this context belongs to, as the host named it, and the one the process inherited.
+    opencode_chat: str | None = field(default=None, kw_only=True, repr=False)
+    inherited_chat: str | None = field(default=None, kw_only=True, repr=False)
     bindings: dict[str, Binding] = field(default_factory=dict, init=False)
     enrollment: RLock = field(default_factory=RLock, init=False)
 

@@ -11,6 +11,7 @@ from . import cli_lifecycle
 from .auth import Unauthorized
 from .client import Client, InvalidResponse
 from .errors import BoardError, NotFound
+from .next_steps import codex_wake_off
 from .paths import Paths
 
 _ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?")
@@ -66,6 +67,10 @@ def owner_operation(
 def run(args: argparse.Namespace, paths: Paths, selected: str | None) -> tuple[dict[str, object], str] | None:
     """Run a command sent with the owner's credential and return its reply and text; None for any other command."""
     match args.command:
+        case "wake" if args.action == "move":
+            from . import cli_chat_move
+
+            return cli_chat_move.move_as_owner(args, paths, selected)
         case "wake" if args.action == "resume" or (args.action == "approve" and selected is None):
             from . import cli_pickup  # It imports this module for the terminal check and the question.
 
@@ -122,8 +127,8 @@ def format_attachment_quota(quota: int) -> str:
     return f"Attachment quota: {quota} B"
 
 
-def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> int | None:
-    """Open one local sign-in and return the effective attachment quota when available."""
+def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> dict[str, object]:
+    """Open one local sign-in and return the facts that the board told about itself."""
     try:
         result = owner_operation(
             paths, selected, lambda client: client.request("POST", "/owner/open", rotate=True if rotate else None),
@@ -150,5 +155,20 @@ def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> i
     except (OSError, subprocess.SubprocessError):
         raise BrowserOpenFailed() from None
 
+    facts: dict[str, object] = {}
     quota = result.get("attachment_quota_bytes")
-    return quota if type(quota) is int and 0 < quota < 2**63 else None
+    if type(quota) is int and 0 < quota < 2**63:
+        facts["attachment_quota_bytes"] = quota
+    if codex_wake_off(result.get("codex_wake")) is not None:
+        facts["codex_wake"] = result["codex_wake"]
+    return facts
+
+
+def format_opened(facts: dict[str, object]) -> str:
+    """Say that the board is open, then one line for each fact the owner should know."""
+    lines = ["Opened the board."]
+    if isinstance(quota := facts.get("attachment_quota_bytes"), int):
+        lines.append(format_attachment_quota(quota))
+    if (off := codex_wake_off(facts.get("codex_wake"))) is not None:
+        lines.append(off)
+    return "\n".join(lines)

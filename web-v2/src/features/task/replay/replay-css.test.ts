@@ -26,3 +26,12 @@ it("colours status only: find, pass, owner and the merge", () => {
   const colours = new Set([...css.matchAll(/var\(--(find|pass|owner|risk|stuck)\)/g)].map((match) => match[1]));
   expect([...colours].sort()).toEqual(["find", "owner", "pass"]);
 });
+
+it("lets the step player scroll away when the window is low", () => {
+  const low = css.slice(css.indexOf("@media (max-height: 500px)"));
+  expect(low).toMatch(/\.task-replay\s*\{[^}]*position:\s*static/);
+});
+
+it("hides a beat label that has no room", () => {
+  expect(css).toMatch(/\.task-replay-beats span\[data-fit="false"\]\s*\{[^}]*visibility:\s*hidden/);
+});

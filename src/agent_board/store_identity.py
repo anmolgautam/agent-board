@@ -18,9 +18,9 @@ from .clock import Clock
 from .errors import (
     AlreadyExists, Busy, IdentityConflict, InvalidInput, NameTaken, NoSession, NotAllowed, NotFound, SessionReplaced,
 )
-from . import store_roles, store_wake
+from . import store_chat_owner, store_roles, store_wake, wrong_folder
 from .store_repo import Repository
-from .errors import WrongRepo
+from .store_wake_binding import owner_chat
 from .store_common import _check_sequence, _translate_busy
 
 if TYPE_CHECKING:
@@ -236,20 +236,22 @@ class IdentityStore(ABC):
 
     def join(self, name: str | None, kind: str, *, channels: Sequence[str] | None = None,
              parent: Session | None = None, team: str | None = None, repository: Repository | None = None,
-             tool: str | None = None) -> Session:
+             tool: str | None = None, opencode_chat: str | None = None) -> Session:
         """Join one channel, enroll in its team and issue a window atomically."""
         with self._write():
-            return self._join_locked(name, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool)
+            return self._join_locked(name, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool,
+                                     opencode_chat=opencode_chat)
 
     def join_named(self, naming: JoinName, name: str | None, kind: str, *, channels: Sequence[str] | None = None,
                    parent: Session | None = None, team: str | None = None, repository: Repository | None = None,
-                   tool: str | None = None, codex_thread: str | None = None) -> Session:
+                   tool: str | None = None, codex_thread: str | None = None, opencode_chat: str | None = None) -> Session:
         """Allocate a public agent name and register it in one transaction."""
         kind = canonical_kind(kind)
         with self._write() as now:
             self._match_wake_pin(kind, codex_thread, now)
             chosen = self._allocate_name_locked(naming, name, kind, tool)
-            return self._join_locked(chosen, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool)
+            return self._join_locked(chosen, kind, channels=channels, parent=parent, team=team, repository=repository, tool=tool,
+                                     opencode_chat=opencode_chat)
 
     def _allocate_name_locked(self, naming: JoinName, name: str | None, kind: str, tool: str | None) -> str:
         def taken(value: str) -> bool:
@@ -271,7 +273,7 @@ class IdentityStore(ABC):
 
     def _join_locked(self, name: str | None, kind: str, *, channels: Sequence[str] | None = None,
              parent: Session | None = None, team: str | None = None, repository: Repository | None = None,
-             tool: str | None = None) -> Session:
+             tool: str | None = None, opencode_chat: str | None = None) -> Session:
         if name is not None:
             name = canonical_name(name)
             if name in {"lead", "leads", "team", "system"} or name.startswith("owner"):
@@ -295,7 +297,8 @@ class IdentityStore(ABC):
             channel, team = memberships[0]
         existing = self._db.execute("SELECT git_dir FROM channels WHERE channel=?", (channel,)).fetchone()
         if repository is not None and existing is not None and existing[0] != repository.git_dir:
-            raise WrongRepo()
+            raise wrong_folder.refusal(self._db, channel, repository.root, caller=joined_by)
+        store_chat_owner.check_new_agent(self._db, kind, opencode_chat, joined_by)
         ensure_channel(self._db, channel)
         if repository is not None and existing is None:
             self._db.execute("UPDATE channels SET git_dir=?,repo=? WHERE channel=?",
@@ -317,6 +320,8 @@ class IdentityStore(ABC):
         identity = (name, kind, json.dumps([channel]), joined_by)
         if kind == "other":
             self._db.execute("INSERT INTO agents(name,kind,channels,joined_by,tool_name) VALUES (?,?,?,?,?)", (*identity, tool))
+        elif kind == "opencode":
+            self._db.execute("INSERT INTO agents(name,kind,channels,joined_by,opencode_chat) VALUES (?,?,?,?,?)", (*identity, opencode_chat))
         else:
             self._db.execute("INSERT INTO agents(name,kind,channels,joined_by) VALUES (?,?,?,?)", identity)
         self._db.execute("INSERT INTO team_members(channel,agent,team) VALUES(?,?,?)", (channel, name, team))
@@ -379,25 +384,32 @@ class IdentityStore(ABC):
         if agent.kind == "claude" and self._channel_pin is not None and self._channel_pin(session.name, session.handle):
             raise IdentityConflict(reason="pinned")
 
-    def resume(self, session: Session, kind: str, *, cwd: str | Path | None = None) -> Session:
+    def resume(self, session: Session, kind: str, *, cwd: str | Path | None = None, opencode_chat: str | None = None) -> Session:
         """Replace a live window without changing its agent or claims."""
         window(f"{session.name}@{session.handle}")
         with self._write() as now:
-            return self._replace_session(session, kind, now, cwd)
+            return self._replace_session(session, kind, now, cwd, opencode_chat)
 
     def resume_join(
         self, session: Session, kind: str, *, cwd: str | Path, codex_thread: str | None,
-        recover: bool = False, observed: float | None = None,
+        opencode_chat: str | None = None, recover: bool = False, observed: float | None = None,
     ) -> Session:
-        """Reattach a pinned wake window or resume an ordinary authenticated join."""
+        """Return the live session to the chat that its wake names, or resume an ordinary authenticated join."""
+        store_chat_owner.check_form(kind, opencode_chat)
         with self._write() as now:
             agent = self.authenticate(session)
+            if agent.kind == kind:
+                store_chat_owner.require(self._db, agent.name, kind, opencode_chat)
             if agent.kind == kind and self._match_wake_pin(kind, codex_thread, now, session):
                 self._verify_resume_worktree(agent.name, cwd, now)
                 return session
             if agent.kind == kind:
                 # Before activity, a live connector is the clearer refusal; a mismatched kind never learns of it.
                 self._refuse_live_channel(agent, session)
+                if opencode_chat is not None and owner_chat(self._db, agent.name, session.handle, now) == opencode_chat:
+                    # A new session would end the wake of the very chat that comes back.
+                    self._verify_resume_worktree(agent.name, cwd, now)
+                    return session
             if recover:
                 self._require_quiet_window(agent, session, now, observed)
             if agent.kind != kind:
@@ -425,6 +437,7 @@ class IdentityStore(ABC):
 
     def recover(
         self, session: Session, kind: str, *, cwd: str | Path | None = None, observed: float | None = None,
+        opencode_chat: str | None = None,
     ) -> Session:
         """Replace a window found by its host key rather than a handle the agent named.
 
@@ -436,7 +449,7 @@ class IdentityStore(ABC):
         with self._write() as now:
             agent = self.authenticate(session)
             self._require_quiet_window(agent, session, now, observed)
-            return self._replace_session(session, kind, now, cwd)
+            return self._replace_session(session, kind, now, cwd, opencode_chat)
 
     def _require_quiet_window(self, agent: Agent, session: Session, now: float, observed: float | None) -> None:
         if agent.joined_by is not None:
@@ -451,10 +464,13 @@ class IdentityStore(ABC):
         if seen is None or not now - seen >= RECOVER_QUIET_SECONDS:  # NaN and future times refuse too.
             raise IdentityConflict(reason="active_elsewhere")
 
-    def _replace_session(self, session: Session, kind: str, now: float, cwd: str | Path | None) -> Session:
+    def _replace_session(
+        self, session: Session, kind: str, now: float, cwd: str | Path | None, opencode_chat: str | None,
+    ) -> Session:
         agent = self.authenticate(session)
         if agent.kind != kind:
             raise InvalidInput()
+        store_chat_owner.require(self._db, agent.name, kind, opencode_chat)
         return self._rotate_session(session, kind, now, cwd)
 
     def _rotate_session(self, session: Session, kind: str, now: float, cwd: str | Path | None) -> Session:

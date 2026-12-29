@@ -13,6 +13,7 @@ from test_cli import cli  # noqa: F401
 
 LOOP = "/loop 30m "
 KINDS = ("claude", "codex", "cursor", "opencode", "other")
+CHAT = {"opencode": {"OPENCODE_SESSION_ID": "ses_firstchat00000Aab12"}}  # An OpenCode agent joins and resumes from its own chat.
 
 
 def _name(kind, suffix):
@@ -20,7 +21,7 @@ def _name(kind, suffix):
 
 
 def _join(cli, name, kind, *extra, **options):
-    return cli.call(None, *extra, "join", name, "--kind", kind, "--channel", "#one", **options)
+    return cli.call(None, *extra, "join", name, "--kind", kind, "--channel", "#one", extra=CHAT.get(kind), **options)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -32,7 +33,7 @@ def test_join_and_resume_end_with_how_to_stay_reachable(cli, kind):  # noqa: F81
     assert joined.stdout == f"board --as {selector}\n"  # Scripts capture standard output as the selector.
     assert joined.stderr == reachability.note(kind, name) + "\n"
 
-    resumed = cli.call(None, "join", name, "--resume", selector.split("@")[1], "--kind", kind)
+    resumed = cli.call(None, "join", name, "--resume", selector.split("@")[1], "--kind", kind, extra=CHAT.get(kind))
 
     assert resumed.returncode == 0, resumed.stderr
     assert resumed.stderr.endswith(reachability.note(kind, name) + "\n")
@@ -79,6 +80,7 @@ def test_only_the_grok_kind_gets_the_loop_line_with_its_name():
 def test_wakeable_tools_are_told_how_to_enable_wake():
     assert "board wake enable --codex-thread UUID" in reachability.note("codex", "n")
     assert "board wake channel-setup" in reachability.note("claude", "n")
+    assert "board wake enable --opencode" in reachability.note("opencode", "n")
 
 
 @pytest.mark.parametrize("kind", ["grok", "cursor"])
