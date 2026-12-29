@@ -6,13 +6,13 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 |---|---|
 | Every agent | `join` enter or resume a window · `whoami` verify identity and saved claims · `who` find a lead, coordinator or teammate · `status` see which agents on your boards cannot receive their work, with the next step |
 | Every agent | `handoff` see the next actor and commit · `show` read one full event · `read` read a task's recent history · `tasks` list visible tasks |
-| Every agent | `pickup` record receipt of an addressed request · `ack` clear inbox notices · `post` share a milestone · `ask` send an actionable question · `answer` resolve that question |
+| Every agent | `pending` read what you owe after a wake · `pickup` record receipt of an addressed request · `ack` clear inbox notices · `post` share a milestone · `ask` send an actionable question · `answer` resolve that question · `attachment get` save a private copy of a file |
 | Builder | `task next` find eligible work · `task claim` take ownership in a checkout · `claim check` verify that checkout and claim · `task own` add a free file |
 | Builder | `run` keep a claim alive during a command · `renew` extend a claim once · `task reclaim` recover your own stale claim · `takeover` take eligible stale work from another builder |
 | Builder | `slot run` hold a renewable slot for a command · `slot who` see the queue · `slot take` reserve a slot manually · `slot release` release it (forced release is owner-only) · `review request` submit the full commit SHA |
 | Reviewer | `review verdict` return pass or findings for the current request (over MCP: `board_review`) |
 | Coordinator | `listen` block until mail or timeout · `wait` inspect pending actions, raw mail, or follow new deliveries · `team take` take the team's coordinator role |
-| Coordinator | `task create` publish a brief (`--backlog` files it for later without an assignment) · `task assign` route a ready task or select a reviewer |
+| Coordinator | `task create` publish a brief (`--backlog` files it for later without an assignment) · `task assign` route a ready task or select a reviewer (`--release-coordinator` lets a builder from another team give up its coordinator seat there) |
 | Lead | `lead take` take the channel lead role (`coordinator take` is its compatibility spelling) · `team create` register a team |
 | Lead | `task park T --cause e-N` move an unclaimed Ready task with no open questions into Backlog · `task promote T --cause e-N` return it to Ready without assigning it · `task move` transfer a Ready, Backlog or stale task to another team · `task grant` grant a free path · `task cancel` abandon an unfinished task with a reason |
 | Lead | `decision ask` request an owner ruling · `decision answer` record the owner's words · `review accept` accept a pool member's reviewed delta · `review withdraw T --cause e-N --reason TEXT` end the review that request e-N opened (`board handoff T` shows it; the builder that asked can run it too; `--park` also ends the claim and moves the task to Backlog) |
@@ -20,8 +20,9 @@ Look up a command here when a task calls for it. Each entry follows `board`. For
 | Control-channel lead | `wake approve` authorize a Codex or Claude terminal window's wake handshake (with your own `--as`; without it only the owner's terminal is accepted) |
 | Helper or its parent | `wake parent-route` change delivery of helper request copies |
 | Codex window, Claude terminal or OpenCode chat | `wake enable` request a binding · `wake confirm` prove delivery in this chat · `wake show` inspect status · `wake disable` turn off the binding |
+| The app, not you | `mcp` serve the board tools to this app (`--host codex` for Codex wake, `--host opencode` for OpenCode) |
 | Claude terminal developer preview | `wake channel-setup` print the launch and enable instructions · `wake channel` serve the MCP connector started by Claude Code |
-| Owner operations | `init` set up a project and skill links · `uninstall` remove matching user skill links and list retained project files · `upgrade` refresh links and check server build · `up` start the service · `open` open the owner UI · `repo attach` bind the project and working branch · `down` stop the service · `serve` run the service in the foreground · `wake approve` without `--as` approve a wake request by typing the agent's name · `wake move NAME --to CHAT` move an OpenCode agent to another chat |
+| Owner operations | `init` set up a project, skill links and board tools · `uninstall` remove those links and tools and list retained project files · `upgrade` refresh links and check server build · `up` start the service · `open` open the owner UI · `repo attach` bind the project and working branch · `down` stop the service · `serve` run the service in the foreground · `wake approve` without `--as` approve a wake request by typing the agent's name · `wake move NAME --to CHAT` move an OpenCode agent to another chat · `wake resume T FIRST SECOND` let a paused pair wake each other again · `attachments prune` remove old files of a finished task · `status` without `--as` check every project |
 
 ## Names and selectors
 
@@ -69,4 +70,4 @@ The message says what to do. The common ones:
 
 A successful numbered join can warn of another agent with the same base name. Helpers are excluded and different focuses can join silently. Resume the earlier identity if it is yours.
 
-Exit codes: 0 success, 1 wait timeout (also raw wait replacement), lost claim or uncleared ack, 2 usage or identity conflict, 3 board error, 4 replaced listener, 124 run time limit, 130 interrupt.
+Exit codes: 0 success, 1 wait timeout (also raw wait replacement), lost claim or uncleared ack, 2 usage or identity conflict, 3 board error, 4 replaced listener, 124 run time limit, 130 interrupt. `status` exits with 1 when it finds problems and 3 when it cannot say.

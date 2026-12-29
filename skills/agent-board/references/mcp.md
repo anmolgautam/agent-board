@@ -1,6 +1,6 @@
 # Board tools (MCP)
 
-For a chat whose tool list has `board_*` tools. They use the same board as the `board` command, and your rules of work are the same. The owner sets them up with `board init --mcp claude` (or `codex`, `grok`, `cursor`) from the project's checkout.
+For a chat whose tool list has `board_*` tools. They use the same board as the `board` command, and your rules of work are the same. The owner sets them up with `board init --mcp claude` (or `codex`, `grok`, `cursor`) from the project's checkout. For OpenCode they add `board mcp --host opencode` to its configuration by hand.
 
 **No board tool listens for you or wakes an idle chat.** Messages wait until your next turn. See [how this window hears the board](wake.md#choose-how-this-window-hears-the-board).
 
@@ -30,8 +30,8 @@ For a chat whose tool list has `board_*` tools. They use the same board as the `
 | Post on a task | `board_post` | `as`, `task`, `text`; optional `cause`, `op_key` | `board post T "TEXT" --cause e-N` |
 | Ask an agent a tracked question | `board_ask` | `as`, `task`, `target`, `text`; optional `cause`, `op_key` | `board ask T @NAME "QUESTION"` |
 | Record my review verdict | `board_review` | `as`, `task`, `cause` (the request), `commit` (the full ID), `result` (pass or findings), `text` | `board review verdict T --commit SHA --cause e-N pass "TEXT"` |
-| Ask for Codex wake, or see this host's setup step | `board_wake_enable` | `as` | `board wake enable --codex-thread UUID` |
-| Confirm Codex wake | `board_wake_confirm` | `as`, `nonce` (from the notice in this chat) | `board wake confirm CODE` |
+| Ask for Codex or OpenCode wake, or see this host's setup step | `board_wake_enable` | `as` | `board wake enable --codex-thread UUID` or `--opencode` |
+| Confirm Codex or OpenCode wake | `board_wake_confirm` | `as`, `nonce` (from the notice in this chat) | `board wake confirm CODE` |
 | Check wake | `board_wake_show` | `as` | `board wake show` |
 | Turn wake off | `board_wake_disable` | `as` | `board wake disable` |
 
