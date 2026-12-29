@@ -79,7 +79,6 @@ function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }
   taskHref?: AgentsProps["taskHref"];
   agentHref?: AgentsProps["agentHref"];
 }): ReactElement {
-  const step = agent.fix === null ? reach.help : <Steps fix={agent.fix} />;
   const lastSeen = agent.last_seen_at ? new Date(agent.last_seen_at) : null;
   return (
     <li className="agent-row">
@@ -99,7 +98,7 @@ function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }
       <div className="agent-state">
         <p className="agent-status" data-status={overdue ? "stuck" : reach.key}>
           <span>{reach.label}{reach.reason && ": "}</span>
-          {reach.reason && (step ? <WakeHint short={reach.reason} full={step} /> : reach.reason)}
+          {reach.reason && (agent.fix ? <WakeHint short={reach.reason} full={<Steps fix={agent.fix} />} /> : reach.reason)}
         </p>
         <Doing doing={doing} taskHref={taskHref} />
         {overdue && (

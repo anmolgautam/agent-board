@@ -78,11 +78,11 @@ describe("reach: the first match wins", () => {
     expect(reachOf(agent({ wake: { state: "verified", expires_at: at(90 * MINUTE) } }), NOW).label).toBe("Starts when asked, until 13:30 today");
   });
 
-  it("a wake that a limit holds back says which limit, when the next wake is possible, and what to do now", () => {
+  it("a wake that a limit holds back says which limit, when the next wake is possible", () => {
     const held = (limit: "day" | "hour", next = 90 * MINUTE, extra: Partial<PresenceItem> = {}) =>
       agent({ wake: verified, wake_limit: { limit, next_wake_at: at(next) }, ...extra });
     expect(reachOf(held("day"), NOW)).toEqual({
-      key: "held", label: "Daily wake limit reached", reason: "next wake possible at 13:30", help: "To continue now, write in this agent's chat.",
+      key: "held", label: "Daily wake limit reached", reason: "next wake possible at 13:30",
     });
     expect(reachOf(held("hour"), NOW).label).toBe("Hourly wake limit reached");
     expect(reachOf(held("day", 90 * MINUTE, { status: "active" }), NOW).key).toBe("held");

@@ -16,7 +16,7 @@ import { Lane, LaneGroups, type GlyphSlot } from "../features/lane/lane";
 import { countLabel, filterFrom, laneSections, type LaneGroup } from "../features/lane/model";
 import { TabBar } from "../features/lane/tab-bar";
 import { BoardChoices, BoardSwitcher, needsElsewhere } from "../features/nav/board-switcher";
-import { isNeeds, NEEDS, NEEDS_ALL, needsLink } from "../features/needs/anchors";
+import { isNeeds, NEEDS_ALL, needsLink } from "../features/needs/anchors";
 import type { OtherBoard } from "../features/needs/health";
 import { besidesTasks } from "../features/needs/items";
 import { useRowKeys } from "../features/nav/use-row-keys";
@@ -232,7 +232,7 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
   if (route.view === "dashboard") {
     const tasksHref = routeUrl({ view: "all", viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group: "needs_you" }), space: route.space, board: route.board });
     const others: OtherBoard[] = shell.boards.filter(({ id }) => id !== board.id)
-      .map((other) => ({ ...other, href: routeUrl({ view: "dashboard", space: route.space, board: other.id, hash: NEEDS }) }));
+      .map((other) => ({ ...other, href: routeUrl({ view: "dashboard", space: route.space, board: other.id, hash: NEEDS_ALL }) }));
     return (
       <Dashboard title={titleOf(route.view, route.hash, narrow)} board={board.id} name={others.length === 0 ? undefined : board.label} others={others}
         taskHref={taskHref} tasksHref={tasksHref} agentsHref={routeUrl({ view: "agents", space: route.space, board: route.board })} route={viewRoute} />

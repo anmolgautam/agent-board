@@ -5,8 +5,8 @@ import type { NotListening, PresenceItem, PresenceWake } from "../../data";
 
 export type ReachKey = "listening" | "starts" | "held" | "busy" | "unreachable" | "helper" | "unknown";
 
-/** `reason` comes with "Not reachable" and with a wake that a limit holds back: why. `help` is the next step for that limit. */
-export type Reach = { key: ReachKey; label: string; reason?: string; help?: string };
+/** `reason` comes with "Not reachable" and with a wake that a limit holds back: why. The next step is the board's own text, `fix`. */
+export type Reach = { key: ReachKey; label: string; reason?: string };
 
 /** The task sits after the words: "Building T6". `after` follows it: "Reviewing T28 since 14:14". `more` counts the rest of the agent's open work. */
 export type Doing = { text: string; task: string | null; after?: string; more: string };
@@ -113,7 +113,7 @@ export function reachOf(
   const end = startable(agent, now);
   const held = end && limitOf(agent, now);
   if (held) return {
-    key: "held", help: "To continue now, write in this agent's chat.",
+    key: "held",
     ...(stale ? { label: `Could not start${then}`, reason: `${held.limit.toLowerCase()}, ${held.next}` } : { label: held.limit, reason: held.next }),
   };
   if (end) return { key: "starts", label: stale ? `Could start when asked${then}` : `Starts when asked, until ${untilLabel(end, now)}` };

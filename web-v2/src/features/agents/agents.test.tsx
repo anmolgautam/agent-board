@@ -81,7 +81,7 @@ vi.mock("../../data", () => ({
         status: "success", updatedAt: Date.now(), refresh: failing.refresh,
         data: {
           items: [
-            { ...agent, name: "sleeper", status: "quiet", wake: { state: "verified", expires_at: today(20, 0) }, wake_limit: { limit: "day", next_wake_at: today(14, 10) } },
+            { ...agent, name: "sleeper", status: "quiet", wake: { state: "verified", expires_at: today(20, 0) }, wake_limit: { limit: "day", next_wake_at: today(14, 10) }, fix: { say: "Open its Codex chat and paste:", text: "Check the board.", kind: "paste", then: null } },
             { ...agent, name: "ready", status: "quiet", wake: { state: "verified", expires_at: today(20, 0) }, wake_limit: null },
           ],
           next_cursor: null,
@@ -395,7 +395,7 @@ it("names a reached wake limit until its time, offers it as a status and says ho
   const line = () => screen.getByText("sleeper").closest("li")?.querySelector(".agent-status");
   expect(line()?.textContent).toMatch(/^Daily wake limit reached: next wake possible at 14:10/);
   expect(line()?.getAttribute("data-status")).toBe("held");
-  expect(screen.getAllByRole("tooltip", { hidden: true }).map((tip) => tip.textContent)).toEqual(["To continue now, write in this agent's chat."]);
+  expect(screen.getAllByRole("tooltip", { hidden: true }).map((tip) => tip.textContent)).toEqual(["Open its Codex chat and paste: Check the board."]);
   expect(within(screen.getByLabelText("Status")).getAllByRole("option").map((option) => option.textContent))
     .toEqual(["All statuses", "Starts when asked", "Wake limit reached"]);
   act(() => { vi.advanceTimersByTime(5 * 60_000 + 1000); });

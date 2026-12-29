@@ -98,12 +98,18 @@ it("with one project the line needs no name", async () => {
 it("says what waits in another project, with its link, a dot beside the name and its number in the menu", async () => {
   open({ url: "/dashboard?board=harbor", tasks: 1, unreachable: [lost("claude-juno")], more: { pier: { count: 4, capped: true }, quay: { count: 0, capped: true } } });
   await waitFor(() => expect(health()).toBe("All is well in harbor2 need you in lanternat least 4 need you in pier"));
-  expect(content().getByRole("link", { name: "2 need you in lantern" }).getAttribute("href")).toBe("/dashboard?board=lantern#needs-you");
+  expect(content().getByRole("link", { name: "2 need you in lantern" }).getAttribute("href")).toBe("/dashboard?board=lantern#needs-all");
   const button = lane().getByRole("button", { name: "Board: harbor, another board needs you" });
   expect(button.querySelector(".ln-elsewhere")).toBeTruthy();
   await userEvent.click(button);
   expect(lane().getAllByRole("menuitemradio").map((item) => item.querySelector(".ln-waits")?.firstChild?.textContent ?? "")).toEqual(["", "2", "4+", ""]);
   expect(lane().getByRole("menuitemradio", { name: "pier codex-otto at least 4 for you" })).toBeTruthy();
+});
+
+it("the link to another project moves the reader to its list, not to the top of the page", async () => {
+  open({ url: "/dashboard?board=harbor", tasks: 1, unreachable: [lost("claude-juno")] });
+  await userEvent.click(await content().findByRole("link", { name: "2 need you in lantern" }));
+  await waitFor(() => expect(document.activeElement).toBe(content().getByRole("region", { name: /^Needs you/ })));
 });
 
 it("a project whose number is not known gives no dot and is not named", async () => {
