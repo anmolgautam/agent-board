@@ -1,14 +1,19 @@
 import t71 from "../fixtures/t71.json";
 import { ApiError } from "./adapters";
 import type {
-  BoardItem, LaneKey, Overview, PageQuery, PendingItem, PresenceItem, PublicEvent,
+  BoardItem, CommitLinkList, LaneKey, NeedsYou, Overview, PageQuery, PendingItem, PresenceCount, PresenceItem, PublicEvent,
   ReadAdapter, TaskCounts, TaskDetail, TaskState, TaskSummary, VerdictEvent,
 } from "./types";
 
 const generation = "fixture";
+const none: PresenceCount = { count: 0, capped: false };
+/** A lane in which everything works. */
+export const ALL_WORKS = { problems: none, unreachable: { count: 0, items: [] }, wakes: { count: 0, over: 0, items: [] } } satisfies Partial<NeedsYou>;
+/** One answer about a commit: with its address, or with none. */
+export const commitLink = (commit: string, url: string | null): CommitLinkList["items"][number] => ({ commit, url, state: url === null ? "no_link" : "github" });
 const boards: BoardItem[] = [
-  { id: "board", label: "Agent Board", lead: "observer" },
-  { id: "web", label: "Web v2", lead: "observer" },
+  { id: "board", label: "Agent Board", lead: "observer", needs_you: none },
+  { id: "web", label: "Web v2", lead: "observer", needs_you: none },
 ];
 const tasks: TaskSummary[] = [
   { id: "T91", board: "web", title: "Build the task workspace", state: "building", builder: "builder-sonnet-s3b", reviewer: null, latest_event_id: "e-15", latest_event_at: "2026-08-01T00:00:15Z" },
@@ -43,18 +48,18 @@ const agents: { boards: string[]; item: PresenceItem }[] = [
   { boards: ["board", "web"], item: {
     name: "observer", kind: "claude", team: null, roles: ["lead"], status: "waiting",
     status_since: null, last_seen_at: null, claims: [], claims_more: false, reviews_owed: [],
-    reviews_more: false, unread: { count: 0, capped: false }, pickup: { count: 0, capped: false },
+    reviews_more: false, unread: { count: 0, capped: false }, pickup: { count: 0, capped: false }, needs_you: false, fix: null,
   } },
   { boards: ["board"], item: {
     name: "codex-a", kind: "codex", team: "codex", roles: ["coordinator"], status: "active",
     status_since: null, last_seen_at: null, claims: [], claims_more: false,
-    reviews_owed: [], reviews_more: false, unread: { count: 1, capped: false }, pickup: { count: 0, capped: false },
+    reviews_owed: [], reviews_more: false, unread: { count: 1, capped: false }, pickup: { count: 0, capped: false }, needs_you: false, fix: null,
   } },
   { boards: ["web"], item: {
     name: "builder-sonnet-s3b", kind: "claude", team: null, roles: [], status: "active",
     status_since: null, last_seen_at: null,
     claims: [{ task: "T91", title: "Build the task workspace", state: "building" }], claims_more: false,
-    reviews_owed: [], reviews_more: false, unread: { count: 0, capped: false }, pickup: { count: 0, capped: false },
+    reviews_owed: [], reviews_more: false, unread: { count: 0, capped: false }, pickup: { count: 0, capped: false }, needs_you: false, fix: null,
   } },
 ];
 
@@ -179,7 +184,7 @@ export function createFixtureAdapter(): ReadAdapter {
       return {
         needs_you: {
           count: decisions.length + merges.length, capped: false, decisions: { count: decisions.length, items: decisions },
-          merges: { count: merges.length, items: merges }, wake_requests: { count: 0, items: [] },
+          merges: { count: merges.length, items: merges }, wake_requests: { count: 0, items: [] }, ...ALL_WORKS,
         },
         groups: Object.entries(laneLimits).map(([key, limit]) => {
           const rows = visible.filter((item) => laneKey(item) === key);
@@ -211,7 +216,7 @@ export function createFixtureAdapter(): ReadAdapter {
       const visible = agents.filter((agent) => query?.board === undefined || agent.boards.includes(query.board));
       return page(visible.map((agent) => agent.item), JSON.stringify(["presence", query?.board]), query);
     },
-    commitLinks: async (_, commits) => ({ items: commits.map((commit) => ({ commit, url: null })) }),
+    commitLinks: async (_, commits) => ({ items: commits.map((commit) => commitLink(commit, null)) }),
     session: async () => ({ authenticated: true, generation }),
     bootstrap: async () => overview(undefined, true),
   };

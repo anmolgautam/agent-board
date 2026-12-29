@@ -62,21 +62,24 @@ describe("TabBar", () => {
     const links = within(nav).getAllByRole("link");
     expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
       ["Workspace", "/"],
-      ["Needs you2", "/dashboard"],
+      ["Needs you2", "/dashboard#needs-you"],
       ["Activity", "/activity"],
       ["Tasks", "/all"],
     ]);
     expect(within(nav).getByRole("button", { name: "More" })).toBeTruthy();
   });
 
-  it("marks the current tab: a task is Workspace, the Dashboard is Needs you, every filter is Tasks", () => {
+  it("marks the current tab: a task is Workspace, the Dashboard's list is Needs you, every filter is Tasks", () => {
     const current = () => screen.getAllByRole("link").filter((link) => link.getAttribute("aria-current") === "page").map((link) => link.textContent);
     const { unmount } = bar("/tasks/T251");
     expect(current()).toEqual(["Workspace"]);
     unmount();
-    const second = bar("/dashboard");
+    const second = render(<TabBar route={parseRoute("/dashboard", "", "#needs-you")} needsCount={2} theme={null} />);
     expect(current()).toEqual(["Needs you2"]);
     expect(screen.getByRole("button", { name: "More" }).getAttribute("aria-current")).toBeNull();
+    second.rerender(<TabBar route={parseRoute("/dashboard", "")} needsCount={2} theme={null} />);
+    expect(current()).toEqual([]);
+    expect(screen.getByRole("button", { name: "More" }).getAttribute("aria-current")).toBe("page");
     second.unmount();
     const third = bar("/all", "?group=needs_you");
     expect(current()).toEqual(["Tasks"]);

@@ -53,7 +53,8 @@
 .ln-talk { color: var(--t2); }
 .ln-title { font-weight: 500; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
 .ln-sub { grid-column: 2; display: flex; align-items: baseline; gap: 8px; margin-top: 2px; min-width: 0; color: var(--t3); font-size: var(--fs-12); white-space: nowrap; }
-.ln-meta { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* Who a row waits for has to be readable: it takes a second line when it must. */
+.ln-meta { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .ln-age { margin-left: auto; padding-left: 8px; }
 /* A merged row's commit stands on the row's second line, as a target of its own. */
 .ln-rows > li { position: relative; }
@@ -104,6 +105,10 @@
 .ln-menu > button { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: var(--radius-row); color: var(--t2); text-align: left; }
 .ln-menu > button:hover, .ln-menu > button:focus-visible { background: var(--s3); color: var(--t1); }
 .ln-menu > button[aria-checked="true"] { color: var(--t1); font-weight: 500; }
+.ln-waits { min-width: 14px; color: var(--owner); font: 500 var(--fs-12)/1 var(--font-mono); text-align: right; }
+/* Something waits for the owner on a board that is not on the screen. */
+.ln-elsewhere { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--owner); }
+.ab-tab > .ln-elsewhere { position: absolute; top: 12px; left: calc(50% + 12px); }
 .ln-menu .ln-lead-name { margin-left: auto; color: var(--t3); font-size: var(--fs-12); }
 .ln-iconbtn { height: 32px; min-width: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px; border-radius: var(--radius-ctl); color: var(--t2); }
 /* The search slot holds the command menu; its trigger is drawn as the lane's icon button with the ⌘K key. */
@@ -146,6 +151,15 @@
 .ab-stale { display: flex; align-items: center; gap: 12px; padding: 8px 48px; border-bottom: 1px solid var(--hair); color: var(--t2); font-size: var(--fs-12); background: var(--s1); }
 .ab-main > .ab-notices { position: sticky; top: var(--head-h); z-index: 4; background: var(--canvas); }
 .ab-notices > .ab-stale, .ab-notices > .ab-note { background: var(--canvas); }
+/* The board has stopped: what to do first, how old the page is at the end. */
+.ab-stale[data-stopped] { flex-wrap: wrap; gap: 6px 10px; padding-block: 10px; color: var(--t1); font-size: var(--fs-13); background: var(--s1); }
+.ab-stopped { font-weight: 500; }
+.ab-start { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ab-start > code { padding: 4px 8px; border-radius: var(--radius-row); background: var(--s2); box-shadow: inset 0 0 0 1px var(--hair-2); font: 400 var(--fs-12)/1.4 var(--font-mono); }
+.ab-stale[data-stopped] .ab-retry { height: 26px; margin-left: 0; }
+.ab-asof { margin-left: auto; color: var(--t3); font-size: var(--fs-12); }
+.ab-page-start { margin-top: 16px; }
+.ab-page .ab-start .ab-retry { margin-top: 0; }
 .ab-stale .ln-mono { color: var(--t3); }
 .ab-stale .ab-retry { height: 24px; margin-left: auto; font-size: var(--fs-12); }
 .ln .ab-stale { margin: 8px 0 0; padding: 8px; border: 0; border-radius: var(--radius-ctl); background: var(--s3); }
@@ -205,6 +219,8 @@
   .ab-page .ab-cmd .ab-retry { margin-left: 0; }
   .ab-skeleton { padding: 40px 20px; }
   .ab-stale, .ab-note[data-compact] { padding: 8px 20px; }
+  .ab-stale[data-stopped] { padding-inline: 16px; }
+  .ab-stale[data-stopped] .ab-retry { min-height: 44px; }
   .ab-note { padding: 20px; }
   .ab-notelink { padding-block: 14px; }
   .ab-day-tick { display: none; }

@@ -223,3 +223,22 @@ it("a presence poll also reads what changes without an event, and nothing else",
   expect([lane, tasks, presence].map((load) => load.mock.calls.length)).toEqual([2, 1, 2]);
   cache.dispose();
 });
+
+it("asks every read that found no server again as soon as one is answered, not after its own long wait", async () => {
+  const cache = createDataCache();
+  let up = false;
+  const read = () => vi.fn(async () => { if (!up) throw new ApiError(0, "connection_error", "Offline."); return 1; });
+  const first = read(), second = read();
+  cache.subscribe(resource("a", first), () => {});
+  cache.subscribe(resource("b", second), () => {});
+  // Long enough for both to wait 30 seconds between two tries.
+  await vi.advanceTimersByTimeAsync(120_000);
+  up = true;
+  const waits = [first, second].map((load) => load.mock.calls.length);
+  while (cache.snapshot(resource("a", first)).status !== "success" && cache.snapshot(resource("b", second)).status !== "success") await vi.advanceTimersByTimeAsync(500);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(cache.snapshot(resource("a", first)).status).toBe("success");
+  expect(cache.snapshot(resource("b", second)).status).toBe("success");
+  expect([first, second].map((load) => load.mock.calls.length)).toEqual(waits.map((count) => count + 1));
+  cache.dispose();
+});

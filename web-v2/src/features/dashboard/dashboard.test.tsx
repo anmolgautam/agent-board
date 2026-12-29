@@ -16,7 +16,9 @@ const { presenceDepth, cappedCounts, failing, lane } = vi.hoisted(() => ({
   cappedCounts: { value: false },
 }));
 
-vi.mock("../../data", () => ({
+vi.mock("../../data", async (original) => {
+  const { ALL_WORKS } = await original<typeof import("../../data")>();
+  return {
   useOverview: () => ({
     status: failing.value ? "error" : "success",
     updatedAt: new Date().setHours(14, 5),
@@ -46,7 +48,8 @@ vi.mock("../../data", () => ({
       count: 1 + lane.merges + lane.requests.length, capped: lane.capped,
       decisions: { count: 1, items: [{ decision_id: "D-3", question: "<b>Release **now**?</b>", asked_at: "2026-12-06T08:00:00Z", task: { id: "T8", title: "Ship the board" } }] },
       merges: { count: lane.merges, items: [{ id: "T9", title: "Approve package" }] },
-      wake_requests: { count: lane.requests.length, items: lane.requests },
+      wake_requests: { count: lane.requests.length, items: lane.requests.map((request) => ({ ...request, fix: { say: "Run this in your own terminal:", text: request.command, kind: "run", then: null } })) },
+      ...ALL_WORKS,
     } },
   }),
   usePresence: ({ before }: { before?: string }) => {
@@ -54,12 +57,13 @@ vi.mock("../../data", () => ({
     return {
       status: "success",
       data: {
-        items: [{ name: `agent-${page}`, status: "active" }],
+        items: [{ name: `agent-${page}`, status: "active", roles: [], claims: [], reviews_owed: [], needs_you: false }],
         next_cursor: page < presenceDepth.value ? `page-${page + 1}` : null,
       },
     };
   },
-}));
+  };
+});
 
 afterEach(() => {
   cleanup();
@@ -72,14 +76,12 @@ afterEach(() => {
   lane.capped = false;
 });
 
-it("says when the board could not check every wake request", () => {
+it("says when the board could not check everything", () => {
   const { rerender } = render(<DashboardTab />);
-  expect(screen.queryByText(/could not check every wake request/)).toBeNull();
+  expect(screen.queryByText(/could not check everything/)).toBeNull();
   lane.capped = true;
   rerender(<DashboardTab />);
-  const needs = screen.getByRole("region", NEEDS);
-  expect(within(needs).getByRole("heading", { name: "Wake requests" })).toBeTruthy();
-  expect(within(needs).getByText(/The board could not check every wake request\./)).toBeTruthy();
+  expect(within(screen.getByRole("region", NEEDS)).getByText(/The board could not check everything\./)).toBeTruthy();
 });
 
 const NEEDS = { name: /^Needs you/ };
@@ -92,12 +94,10 @@ it("shows merge work and renders the owner question as text", () => {
   expect(needs.querySelector("b")).toBeNull();
 });
 
-it("uses board counts independently of the task preview and labels incomplete presence", () => {
+it("uses board counts independently of the task preview", () => {
   render(<DashboardTab />);
   expect(screen.getByRole("progressbar").getAttribute("value")).toBe("40");
   expect(screen.getByRole("progressbar").getAttribute("max")).toBe("53");
-  expect(screen.getByText("Showing first 10 agents")).toBeTruthy();
-  expect(screen.getByText("10+")).toBeTruthy();
 });
 
 it("shows milestones and excludes ordinary posts", () => {
@@ -108,14 +108,13 @@ it("shows milestones and excludes ordinary posts", () => {
   expect(within(milestones).getByText("Closed without merge")).toBeTruthy();
 });
 
-it("shows the exact online count once the presence cursor ends", () => {
+it("says who can receive work, under what needs the owner", () => {
   presenceDepth.value = 3;
   render(<DashboardTab />);
-  const metric = screen.getByText("Agents online").closest("dl")!;
-  expect(within(metric).getByText("3")).toBeTruthy();
-  expect(within(metric).queryByText(/showing first/i)).toBeNull();
+  const column = document.querySelector(".dashboard-needs")!;
+  expect([...column.querySelectorAll("h2")].map((node) => node.textContent)).toEqual(["Needs you 2", "Can receive work"]);
+  expect(within(screen.getByRole("region", { name: "Can receive work" })).getAllByRole("listitem")).toHaveLength(3);
 });
-
 
 it("labels capped task counts and omits a determinate ratio when either input is capped", () => {
   cappedCounts.value = true;
@@ -152,10 +151,10 @@ it("uses a neutral needs-you badge and forbids side accent stripes in either fea
 });
 
 it("hides the page heading visually but keeps it in the document", () => {
-  render(<DashboardTab board="agent-board" />);
+  render(<DashboardTab board="agent-board" name="agent-board" />);
   const h1 = screen.getByRole("heading", { name: "Dashboard", level: 1 });
   expect(h1.classList.contains("sr-only")).toBe(true);
-  expect(screen.getByText("agent-board")).toBeTruthy();
+  expect(screen.getByText("All is well in agent-board")).toBeTruthy();
 });
 
 it("shares the header's left edge: 48 px on desktop, 16 px on a phone, moved only by the shared page edge", () => {
@@ -179,7 +178,7 @@ it("lists only decisions for the owner under Owner questions, never a question b
 
 it("has no wake list while nobody waits for approval", () => {
   render(<DashboardTab />);
-  expect(screen.queryByRole("heading", { name: "Wake requests" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Wake" })).toBeNull();
   expect(screen.getByRole("heading", { level: 2, name: "Needs you 2" })).toBeTruthy();
 });
 
@@ -189,7 +188,7 @@ it("gives each wake request the command to copy, says it was copied and keeps th
   const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   render(<DashboardTab />);
   const needs = within(screen.getByRole("region", NEEDS));
-  expect(needs.getByRole("heading", { name: "Wake requests" })).toBeTruthy();
+  expect(needs.getByRole("heading", { name: "Wake" })).toBeTruthy();
   expect(needs.getByText("board wake approve codex-builder").tagName).toBe("CODE");
   const copy = needs.getByRole("button", { name: "Copy the command for codex-builder" });
   await user.click(copy);
@@ -198,7 +197,7 @@ it("gives each wake request the command to copy, says it was copied and keeps th
   expect(document.activeElement).toBe(copy);
   write.mockRejectedValue(new Error("denied"));
   await user.click(copy);
-  expect(needs.getByRole("status").textContent).toBe("Could not copy. Select the command.");
+  expect(needs.getByRole("status").textContent).toBe("Could not copy. Select the text.");
 });
 
 it("says how many it leaves out and where they are", () => {
@@ -208,12 +207,12 @@ it("says how many it leaves out and where they are", () => {
   expect(within(more).getByRole("link", { name: "All tasks" }).getAttribute("href")).toBe("/all?group=needs_you");
 });
 
-it("has three numbers and no empty box for tokens", () => {
+it("has two numbers and no empty box for tokens", () => {
   render(<DashboardTab />);
   expect(screen.queryByText(/Tokens/)).toBeNull();
-  expect([...document.querySelectorAll(".dashboard-metrics dt")].map((node) => node.textContent)).toEqual(["Tasks in flight", "Reviews waiting", "Agents online"]);
+  expect([...document.querySelectorAll(".dashboard-metrics dt")].map((node) => node.textContent)).toEqual(["Tasks in flight", "Reviews waiting"]);
   const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "dashboard.css"), "utf8");
-  expect(css.match(/\.dashboard-metrics\s*\{[^}]*repeat\((\d)/g)?.every((rule) => rule.endsWith("3"))).toBe(true);
+  expect(css.match(/\.dashboard-metrics\s*\{[^}]*repeat\((\d)/g)?.every((rule) => rule.endsWith("2"))).toBe(true);
 });
 
 it("keeps its numbers and lists when a refresh fails, and says how old they are", async () => {

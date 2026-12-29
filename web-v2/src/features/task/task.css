@@ -540,3 +540,13 @@ a.task-beat-hit:hover .task-beat-label { color: var(--t1); }
 .task-chapters[data-replaying="true"] [data-replay-latest]::before { content: ""; position: absolute; z-index: -1; inset: -8px -12px; border-radius: var(--radius-card); background: var(--s3); }
 .task-chapters [data-replay-latest="enter"] { animation: task-replay-rise 420ms var(--task-ease) both; }
 @keyframes task-replay-rise { from { opacity: 0; transform: translateY(8px); } }
+
+/* Where the side panel shows, it says in words that a commit is not on GitHub. Elsewhere the page itself does. */
+@media (min-width: 1280px) {
+  @container (min-width: 960px) {
+    :is(.task-head, .task-chapters) .commit-where { display: none; }
+  }
+}
+
+/* The side panel scrolls by itself, so it cuts off what hangs below its last row: the hint of a commit opens upwards. */
+.task-prop .commit-copy > .name-tip { top: auto; bottom: calc(100% + 8px); max-width: 14rem; }

@@ -42,7 +42,7 @@ function BlockView({ block, ctx }: { block: Block; ctx: EntryContext }): ReactEl
       {block.mark === "heading" && (
         <h4 id={group.anchor} tabIndex={-1} className="task-sub" data-target={ctx.target === group.anchor}>
           <span>{group.title}</span>
-          {group.sha !== undefined && <CommitId sha={group.sha} className="task-sha" />}
+          {group.sha !== undefined && <CommitId sha={group.sha} words className="task-sha" />}
           <Permalink taskId={ctx.taskId} anchor={group.anchor} label={group.title} />
         </h4>
       )}

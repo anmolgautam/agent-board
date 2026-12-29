@@ -165,12 +165,15 @@ html { background: var(--canvas); }
 /* The mark's room is always there, so that nothing moves when the board answers. */
 .commit-ref { position: relative; display: inline-flex; align-items: baseline; gap: 2px; padding: 0; border: 0; border-radius: var(--radius-row); background: none; color: inherit; font: 400 var(--fs-12)/1 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .commit-ref > code { font: inherit; }
-button.commit-ref { cursor: pointer; }
+button.commit-ref { cursor: copy; }
+.commit-where { color: var(--t3); font: 400 var(--fs-12)/1 var(--font-sans); }
 /* The touch area is larger than the text: 24 px high, and 44 px on a phone. */
 :is(a, button).commit-ref::after { position: absolute; inset: -6px -4px; content: ""; }
-:is(a, button).commit-ref:is(:hover, :focus-visible) > code { text-decoration: underline; text-underline-offset: 3px; }
-.commit-mark { flex: none; align-self: center; width: 11px; height: 11px; color: var(--t3); text-align: center; }
-.commit-copy > .name-tip { top: calc(100% + 8px); left: 0; font-family: var(--font-sans); }
+/* Only what opens a page is underlined. */
+a.commit-ref:is(:hover, :focus-visible) > code { text-decoration: underline; text-underline-offset: 3px; }
+button.commit-ref:is(:hover, :focus-visible) > .commit-mark { color: var(--t1); }
+.commit-mark { flex: none; align-self: center; width: 13px; height: 13px; color: var(--t3); text-align: center; }
+.commit-copy > .name-tip { top: calc(100% + 8px); left: 0; max-width: min(15rem, 80vw); font-family: var(--font-sans); }
 .commit-copy > .name-tip[data-end] { right: 0; left: auto; }
 .commit-copy:is(:hover, :focus-within) > .name-tip, .commit-copy > .name-tip[data-said] { display: block; }
 @media (max-width: 1023px) {

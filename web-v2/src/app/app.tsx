@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, 
 import { useTaskDetail, type TaskSummary } from "../data";
 import { LaneShell } from "../components/app-shell";
 import { CommandMenu, type CommandItem } from "../components/command-menu";
+import { StoppedLine } from "../components/stopped";
+import { Stopped } from "../components/stopped-at";
 import { ThemeToggle } from "../components/theme-toggle";
 import { ActivityView, type ActivityTask } from "../features/activity";
 import { AgentsTab } from "../features/agents";
@@ -10,12 +12,16 @@ import { allTasksSearch, DEFAULT_QUERY, type GroupFilter } from "../features/all
 import { DashboardTab } from "../features/dashboard";
 import { AllClear, type Merge } from "../features/lane/all-clear";
 import { ContextHeader } from "../features/lane/context-header";
-import { Lane, LaneGroups, viewLink, type GlyphSlot } from "../features/lane/lane";
+import { Lane, LaneGroups, type GlyphSlot } from "../features/lane/lane";
 import { countLabel, filterFrom, laneSections, type LaneGroup } from "../features/lane/model";
 import { TabBar } from "../features/lane/tab-bar";
-import { BoardChoices, BoardSwitcher } from "../features/nav/board-switcher";
+import { BoardChoices, BoardSwitcher, needsElsewhere } from "../features/nav/board-switcher";
+import { isNeeds, NEEDS_ALL, needsLink } from "../features/needs/anchors";
+import type { OtherBoard } from "../features/needs/health";
+import { besidesTasks } from "../features/needs/items";
 import { useRowKeys } from "../features/nav/use-row-keys";
 import { StoryGlyph, TaskView } from "../features/task";
+import { useHomeBoard, useLastBoard } from "./home-board";
 import { Link, navigate, routeUrl, useRoute, viewRouteOf, type Route } from "./router";
 import { ContentSkeleton, EmptyBoard, ErrorPage, NoBoards, Notice, RequestsPage, StaleNotice, TaskPane, UnsurePage } from "./states";
 import { DocsStub } from "./stubs/stubs";
@@ -35,7 +41,7 @@ type Mounted = { route: ViewRoute };
 type TabProps = { board?: string; taskHref?: (taskId: string) => string; tasksHref?: string };
 export type Views = {
   TaskView: ComponentType<{ taskId: string } & Mounted>;
-  DashboardTab: ComponentType<TabProps & Mounted>;
+  DashboardTab: ComponentType<TabProps & { title?: string; agentsHref?: string; name?: string; others?: readonly OtherBoard[] } & Mounted>;
   AgentsTab: ComponentType<TabProps & { selectedAgent?: string | null; agentHref?: (name: string) => string } & Mounted>;
   DocsTab: ComponentType<Mounted>;
   /** Owner page v2: the board timeline at `/activity` and the task list at `/all`. */
@@ -74,7 +80,7 @@ function mergesOf(groups: readonly LaneGroup[] | null): { merges: Merge[]; total
 /** The board-level failure: what happened and what to do. */
 function BoardError({ shell }: { shell: ShellRead }): ReactElement {
   const text = shell.lane.offline || shell.offline
-    ? { title: "Board unreachable", detail: "The board did not answer. Check that it is running, then retry." }
+    ? { title: "Board unreachable", detail: "The board does not answer. Start it in your terminal, then retry.", start: true }
     : { title: "Could not load the board", detail: "The board answered with an error. Retry; if it keeps failing, check the board's log." };
   return <ErrorPage {...text} onRetry={shell.retry} retrying={shell.retrying} />;
 }
@@ -98,7 +104,7 @@ function WorkspaceHome({ shell, route, narrow, now, glyph }: HomeProps): ReactEl
   // An empty board and a caught-up one look alike in an all-zero lane: only then wait for the count.
   const silent = groups !== null && groups.every((group) => group.count === 0);
   if (home.show === "all_clear" && silent && shell.overview.status === "loading") return <ContentSkeleton slow />;
-  if (home.show === "requests") return <RequestsPage count={shell.lane.needs?.wake_requests.count ?? 0} />;
+  if (home.show === "requests") return <RequestsPage count={needs?.count ?? 0} capped={shell.lane.needs?.capped ?? false} />;
   if (home.show === "unsure") return <UnsurePage />;
   if (home.show === "all_clear") return <AllClear {...mergesOf(groups)} now={now} />;
   return (
@@ -108,7 +114,12 @@ function WorkspaceHome({ shell, route, narrow, now, glyph }: HomeProps): ReactEl
   );
 }
 
-function header(route: Route, shell: ShellRead, now: Date, actions: ReactNode): ReactElement {
+/** The page's name. A phone opens "Needs you" as a page of its own, which on a desktop is a part of the Dashboard. */
+function titleOf(view: keyof typeof TITLES, hash: string, narrow: boolean): string {
+  return narrow && view === "dashboard" && isNeeds(hash) ? "Needs you" : TITLES[view];
+}
+
+function header(route: Route, shell: ShellRead, now: Date, narrow: boolean, actions: ReactNode): ReactElement {
   const taskId = route.view === "workspace" ? route.taskId : null;
   if (taskId !== null) {
     const order = laneOrder(shell.lane.groups);
@@ -123,14 +134,15 @@ function header(route: Route, shell: ShellRead, now: Date, actions: ReactNode): 
   }
   const count = route.view === "all" && shell.allCount !== null ? <span className="ln-mono">{shell.allCount}</span> : undefined;
   const feedList = route.view === "activity" || route.view === "all";
-  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} feedList={feedList} />;
+  return <ContextHeader title={titleOf(route.view, route.hash, narrow)} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} feedList={feedList} />;
 }
 
 /** Where the shell is, for its frame: the route, the screen and the clock. */
 type Place = { route: Route; views: Views; narrow: boolean; now: Date };
 
 /**
- * The board the shell shows: the URL's; else, on a task, the task's own board; else the first visible one.
+ * The board the shell shows: the URL's; else, on a task, the task's own board; else the one
+ * that `useHomeBoard` chooses.
  * `waiting`: a cold task link with no board, whose task has not answered yet (read nothing for a guessed board).
  * Opening a task while a board is already shown keeps that board until the task answers, so the lane and its
  * reads stay put; a task on another board then moves the shell there.
@@ -139,17 +151,18 @@ function useBoardTarget(route: Route, list: BoardList): { board: string | undefi
   const taskId = route.view === "workspace" ? route.taskId : null;
   const implicit = useTaskDetail(taskId !== null && route.board === null ? taskId : undefined);
   const own = implicit.data?.board;
-  const first = list.boards[0]?.id;
+  const home = useHomeBoard(route, list.boards);
   const unknown = taskId !== null && route.board === null && own === undefined && implicit.status !== "error";
   const shown = useRef<string | undefined>(undefined);
   const waiting = unknown && shown.current === undefined;
   useEffect(() => {
     // Carry a task's own board into the URL, so the lane, its links and every tab stay on it. Only when it is
     // not the default, so a plain task link keeps its URL. A replace: Back skips the bare link.
-    if (taskId === null || route.board !== null || own === undefined || list.status === "loading" || own === first) return;
+    if (taskId === null || route.board !== null || own === undefined || list.status === "loading" || own === home) return;
     navigate({ view: "workspace", taskId, board: own, viewQuery: route.viewQuery, hash: route.hash }, { replace: true });
-  }, [taskId, route.board, route.viewQuery, route.hash, own, first, list.status]);
-  const board = route.board ?? (unknown ? shown.current : (own ?? first));
+  }, [taskId, route.board, route.viewQuery, route.hash, own, home, list.status]);
+  const board = route.board ?? (unknown ? shown.current : (own ?? home));
+  useLastBoard(waiting ? undefined : board, list.boards);
   shown.current = board;
   return { board, waiting };
 }
@@ -203,13 +216,13 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
   }
   if (route.view === "activity") return <Activity board={board.id} route={viewRoute} glyph={glyphs.activity} />;
   if (route.view === "all") {
-    const requests = filterFrom(route.viewQuery) === "needs_you" ? shell.lane.needs?.wake_requests.count ?? 0 : 0;
+    const more = filterFrom(route.viewQuery) === "needs_you" && shell.lane.needs ? besidesTasks(shell.lane.needs) : 0;
     return (
       <>
-        {requests > 0 ? (
+        {more > 0 ? (
           <p className="ab-note" data-compact="">
-            {requests} wake {requests === 1 ? "request also needs" : "requests also need"} you.{" "}
-            <Link to={viewLink("dashboard")} className="ab-notelink">Open the Dashboard</Link>
+            {more} {more === 1 ? "thing also needs" : "things also need"} you.{" "}
+            <Link to={needsLink(NEEDS_ALL)} className="ab-notelink">Open the Dashboard</Link>
           </p>
         ) : null}
         <AllTasks board={board.id} route={viewRoute} glyph={glyphs.list} />
@@ -218,7 +231,12 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
   }
   if (route.view === "dashboard") {
     const tasksHref = routeUrl({ view: "all", viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group: "needs_you" }), space: route.space, board: route.board });
-    return <Dashboard board={board.id} taskHref={taskHref} tasksHref={tasksHref} route={viewRoute} />;
+    const others: OtherBoard[] = shell.boards.filter(({ id }) => id !== board.id)
+      .map((other) => ({ ...other, href: routeUrl({ view: "dashboard", space: route.space, board: other.id, hash: NEEDS_ALL }) }));
+    return (
+      <Dashboard title={titleOf(route.view, route.hash, narrow)} board={board.id} name={others.length === 0 ? undefined : board.label} others={others}
+        taskHref={taskHref} tasksHref={tasksHref} agentsHref={routeUrl({ view: "agents", space: route.space, board: route.board })} route={viewRoute} />
+    );
   }
   const agentHref = (name: string) => routeUrl({
     view: "all", viewQuery: new URLSearchParams({ q: name }).toString(), space: route.space, board: route.board,
@@ -230,14 +248,14 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
 function notices(shell: ShellRead, view: Route["view"]): { lane: ReactNode; count: ReactNode } {
   const { lane } = shell;
   let laneNote: ReactNode = null;
-  if (lane.stale && !lane.failed) laneNote = <StaleNotice offline={false} catchingUp updatedAt={lane.updatedAt} onRetry={lane.refresh} retrying={false} />;
-  else if (lane.failed) laneNote = <StaleNotice offline={lane.offline} updatedAt={lane.updatedAt} onRetry={lane.retry} retrying={lane.retrying} />;
+  if (lane.stale && !lane.failed) laneNote = <StaleNotice catchingUp updatedAt={lane.updatedAt} onRetry={lane.refresh} retrying={false} />;
+  else if (lane.failed) laneNote = <StaleNotice updatedAt={lane.updatedAt} onRetry={lane.retry} retrying={lane.retrying} />;
   else if (shell.status === "none") laneNote = <p className="ab-note" data-compact="">No boards</p>;
   let count: ReactNode = null;
   // A failed Refresh on No boards keeps the empty answer it had: say the refresh failed, with Retry.
   if (shell.status === "none" && shell.boardsFailed) {
     count = <Notice kind="status" compact text="Could not refresh the board list." onRetry={shell.retry} retrying={shell.retrying} />;
-  } else if (shell.overview.status === "error" && view !== "dashboard" && !(lane.failed && shell.allCount !== null)) {
+  } else if (shell.overview.status === "error" && view !== "dashboard" && !lane.offline && !(lane.failed && shell.allCount !== null)) {
     // One line is enough while the count is still shown and the lane already says how old everything is.
     // The Dashboard shows this read itself: it says what is old there, and since when.
     count = <Notice kind="status" compact text="Could not load the board's task count." onRetry={shell.overview.retry} retrying={shell.overview.retrying} />;
@@ -247,7 +265,7 @@ function notices(shell: ShellRead, view: Route["view"]): { lane: ReactNode; coun
 
 /** What a screen reader hears when the number of waiting items changes. */
 function needsSpoken(count: number, capped: boolean | undefined): string {
-  if (count === 0) return capped ? "The board could not check every wake request" : "Nothing needs you";
+  if (count === 0) return capped ? "The board could not check everything" : "Nothing needs you";
   return `${countLabel(count, capped)} ${count === 1 ? "item needs" : "items need"} you`;
 }
 
@@ -297,10 +315,15 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
   const note = notices(shell, route.view);
   const homeError = route.view === "workspace" && taskId === null && shell.status === "error";
   const inLane = !narrow && groups === null;
+  // A stopped board concerns the whole page: one line above the content says it, on a desktop too.
+  const stopped = shell.lane.offline && !homeError;
+  const above = homeError ? null
+    : stopped ? <StoppedLine readAt={shell.lane.updatedAt} onRetry={shell.lane.retry} retrying={shell.lane.retrying} />
+      : inLane ? null : note.lane;
   const needs = shell.lane.needs;
   const needsCount = groups === null ? null : (groups.find((group) => group.key === "needs_you")?.count ?? 0);
   return (
-    <LaneShell
+    <Stopped value={shell.lane.offline ? shell.lane.updatedAt : null}><LaneShell
       lane={
         <Lane
           groups={groups}
@@ -313,21 +336,21 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
           allCount={shell.allCount}
           switcher={board === null ? null : <BoardSwitcher boards={shell.boards} current={board} onBoard={onBoard} />}
           search={narrow ? null : search}
-          working={shell.working}
+          working={shell.lane.offline ? null : shell.working}
           workingMore={shell.workingMore}
-          workingRetry={shell.presence.status === "error" ? shell.presence.retry : undefined}
+          workingRetry={shell.presence.status === "error" && !shell.lane.offline ? shell.presence.retry : undefined}
           theme={narrow ? null : theme}
           notice={inLane ? note.lane : null}
           glyph={views.glyph}
         />
       }
-      header={header(route, shell, now, narrow ? search : null)}
+      header={header(route, shell, now, narrow, narrow ? search : null)}
       content={
         <>
           <span className="sr-only" aria-live="polite">{needsCount === null ? "" : needsSpoken(needsCount, needs?.capped)}</span>
-          {(!inLane && !homeError && note.lane) || note.count ? (
+          {above || note.count ? (
             <div className="ab-notices">
-              {!inLane && !homeError ? note.lane : null}
+              {above}
               {note.count}
             </div>
           ) : null}
@@ -341,8 +364,9 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
           needsMore={needs?.capped}
           theme={narrow ? theme : null}
           boards={narrow && board !== null ? <BoardChoices boards={shell.boards} current={board.id} onBoard={onBoard} /> : undefined}
+          elsewhere={narrow && board !== null && needsElsewhere(shell.boards, board.id)}
         />
       }
-    />
+    /></Stopped>
   );
 }

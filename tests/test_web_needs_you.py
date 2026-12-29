@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from agent_board import health_read
 from agent_board.store_identity import ensure_channel
 from agent_board.store_threads import AllBoards, Boards
 from agent_board.web_api import needs_you, task_catalog
@@ -65,7 +66,10 @@ def test_one_list_holds_decisions_merges_and_wake_requests(board):
     assert needs.decisions.items[0].asked_at.timestamp() == 90
     assert [item.id for item in needs.merges.items] == [ready]
     assert [item.model_dump(mode="json") for item in needs.wake_requests.items] == [
-        {"agent": BUILDER, "command": f"board wake approve {BUILDER}", "asked_at": "1970-01-01T00:00:50Z"},
+        {"agent": BUILDER, "command": f"board wake approve {BUILDER}", "asked_at": "1970-01-01T00:00:50Z", "fix": {
+            "say": "Approve its wake request. Run this in your own terminal:", "text": f"board wake approve {BUILDER}",
+            "kind": "run", "then": None,
+        }},
     ]
     assert (needs.decisions.count, needs.merges.count, needs.wake_requests.count) == (1, 1, 1)
     group = _group(lane, "needs_you")
@@ -175,8 +179,7 @@ def test_the_lists_are_bounded_while_the_counts_stay_exact(board):
     assert len(lane.model_dump_json()) < 64 * 1024
 
 
-def test_newer_requests_that_no_approval_can_finish_never_hide_an_older_one(board, monkeypatch):
-    monkeypatch.setattr(needs_you, "WAKE_PAGE", 1)
+def test_newer_requests_that_no_approval_can_finish_never_hide_an_older_one(board):
     _wake(board, BUILDER, "codex_queue", at=50)
     _wake(board, REVIEWER, "claude_channel", at=60)  # Its channel is disconnected.
     _wake(board, COORDINATOR, "codex_queue", at=70)  # The method does not match the tool.
@@ -210,7 +213,7 @@ def test_a_hundred_newer_disconnected_windows_leave_the_older_request_in_reach(b
     assert (needs.count, needs.capped) == (1, False)
 
 
-def test_the_count_stays_exact_past_one_page_of_wake_requests(board):
+def test_the_count_stays_exact_far_past_the_items_of_the_list(board):
     _crowd(board, 130)
     needs = _lane(board).needs_you
     assert (needs.wake_requests.count, needs.capped) == (130, False)
@@ -219,8 +222,7 @@ def test_the_count_stays_exact_past_one_page_of_wake_requests(board):
 
 
 def test_the_read_stops_at_its_limit_and_then_the_count_is_a_lower_bound(board, monkeypatch):
-    monkeypatch.setattr(needs_you, "WAKE_PAGE", 1)
-    monkeypatch.setattr(needs_you, "WAKE_PAGES", 1)
+    monkeypatch.setattr(health_read, "WAKE_LIMIT", 1)
     _wake(board, BUILDER, "codex_queue", at=50)
     _wake(board, REPLACEMENT, "codex_queue", at=60)
     needs = _lane(board).needs_you

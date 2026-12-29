@@ -104,7 +104,7 @@ function Review({ detail, requestedCommit }: Pick<PropertiesProps, "detail" | "r
       <ul>
         <li className="task-prop-row">
           <CommitIcon className="task-icon task-prop-icon" />
-          <CommitId sha={commit} />
+          <CommitId sha={commit} words />
           <span className="task-prop-note" data-tone={note === "passed" ? "pass" : undefined}>
             {note}
           </span>

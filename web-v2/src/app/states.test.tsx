@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { cleanup, render, screen } from "@testing-library/react";
+import { StoppedLine } from "../components/stopped";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
@@ -21,7 +22,7 @@ it("loading content is skeleton rows in a status, never a spinner or a sentence"
 
 it("a stale feed names the last good update and retries", async () => {
   const onRetry = vi.fn();
-  render(<StaleNotice offline={false} updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={onRetry} retrying={false} />);
+  render(<StaleNotice updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={onRetry} retrying={false} />);
   const note = screen.getByRole("status");
   expect(note.textContent).toContain("Could not refresh");
   expect(note.textContent).toContain("Updated 12:31");
@@ -29,12 +30,11 @@ it("a stale feed names the last good update and retries", async () => {
   expect(onRetry).toHaveBeenCalledTimes(1);
 });
 
-it("offline says so; with no good update yet it names none; a retry in flight ignores presses", async () => {
+it("a stopped board says so; with no good update yet it names none; a retry in flight ignores presses", async () => {
   const onRetry = vi.fn();
-  render(<StaleNotice offline updatedAt={null} onRetry={onRetry} retrying />);
-  const note = screen.getByRole("status");
-  expect(note.textContent).toContain("Board offline");
-  expect(note.textContent).not.toContain("Updated");
+  render(<StoppedLine readAt={null} onRetry={onRetry} retrying />);
+  expect(screen.getAllByRole("status")[0]?.textContent).toBe("The board does not answer. Start it in your terminal:");
+  expect(document.body.textContent).not.toContain("This page is from");
   const button = screen.getByRole("button", { name: "Retrying…" });
   expect(button.getAttribute("aria-disabled")).toBe("true");
   await userEvent.click(button);
@@ -128,7 +128,7 @@ it("says when the copy did not work", async () => {
 
 it("data the board marked as stale says it is catching up, with the last good time and Refresh", async () => {
   const onRetry = vi.fn();
-  render(<StaleNotice offline={false} catchingUp updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={onRetry} retrying={false} />);
+  render(<StaleNotice catchingUp updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={onRetry} retrying={false} />);
   const note = screen.getByRole("status");
   expect(note.textContent).toContain("Catching up with the board.");
   expect(note.textContent).toContain("Updated 12:31");

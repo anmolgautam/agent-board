@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { createFixtureAdapter, DataProvider, type LaneView, type PublicEvent, type ReadAdapter, type TaskDetail, type TaskSummary } from "../data";
+import { commitLink, createFixtureAdapter, DataProvider, type LaneView, type PublicEvent, type ReadAdapter, type TaskDetail, type TaskSummary } from "../data";
 import { needsOf } from "../features/lane/fixtures";
 import { App } from "./app";
 
@@ -48,7 +48,7 @@ function board(done: boolean): ReadAdapter {
     },
     thread: async (id, query) => { const page = await base.thread(id, query); return { ...page, items: id === "T71" ? events(page.items, false) : page.items }; },
     activity: async (query) => { const page = await base.activity(query); return { ...page, items: events(page.items, true) }; },
-    commitLinks: async (_, commits) => ({ items: commits.map((commit) => ({ commit, url: commit === MERGED ? link(commit) : null })) }),
+    commitLinks: async (_, commits) => ({ items: commits.map((commit) => commitLink(commit, commit === MERGED ? link(commit) : null)) }),
   };
 }
 
@@ -102,4 +102,14 @@ it("keeps the row of All tasks as one link to the task, followed by the commit",
   expect(row.compareDocumentPosition(commit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(row.getAttribute("href")).toContain("/tasks/T71");
   expect(row.contains(commit)).toBe(false);
+});
+
+it("says beside every commit in a task's story that it is not on GitHub: the request, the findings and the fix round", async () => {
+  const base = board(false);
+  const adapter: ReadAdapter = { ...base, commitLinks: async (_, commits) => ({ items: commits.map((commit) => ({ commit, url: null, state: "not_seen" })) }) };
+  window.history.replaceState(null, "", "/tasks/T71");
+  render(<DataProvider adapter={adapter}><App /></DataProvider>);
+  await waitFor(() => expect(document.querySelectorAll(".task-chapters .commit-copy").length).toBeGreaterThan(3), { timeout: 4000 });
+  const ids = [...document.querySelectorAll(".task-head .commit-id, .task-chapters .commit-id, .task-prop .commit-id")];
+  expect(ids.filter((id) => id.querySelector(".commit-where") === null)).toEqual([]);
 });

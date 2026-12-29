@@ -11,6 +11,7 @@
 // of any size leaves no gap and repeats nothing. The cursor and the event cap bound the reads: each page read adds
 // at least one new event, or the chain ends there.
 import { memo, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useStoppedAt } from "../../components/stopped-at";
 import { useActivity, type EventPage, type PublicEvent, type ReadResult } from "../../data";
 import { ActivityTimeline, FEED_CAP } from "./activity-view";
 import { mergePages, type ActivityTask } from "./timeline";
@@ -160,7 +161,8 @@ function Feed({ board, glyph }: { board: string; glyph?: Glyph }): ReactElement 
   // No complete list and a failed read (the newest page, or an older page the first window needs): say so.
   const failed = head.status === "error" && head.data === undefined ? head : blocker?.read;
   // The newest page failed behind a list that is still valid: keep it, say how old it is, and offer Retry.
-  const stale = shown !== null && head.status === "error" && updatedAt !== null ? (
+  const stopped = useStoppedAt() !== null;
+  const stale = !stopped && shown !== null && head.status === "error" && updatedAt !== null ? (
     <p className="a-stale" aria-live="polite">
       Activity could not refresh. Last updated {clock.format(new Date(updatedAt))}.{" "}
       <button type="button" className="a-link" onClick={head.refresh}>Retry</button>

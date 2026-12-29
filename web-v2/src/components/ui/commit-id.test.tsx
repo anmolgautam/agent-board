@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createFixtureAdapter, DataProvider } from "../../data";
+import { commitLink, createFixtureAdapter, DataProvider } from "../../data";
 import { CommitBoard, CommitId } from "./commit-id";
 
 const sha = "5984b0b3c1d2e4f5a6b7c8d9e0f1a2b3c4d5e6f7";
@@ -17,7 +17,7 @@ afterEach(cleanup);
 function show(url: string | null | Error, props: Partial<Parameters<typeof CommitId>[0]> = {}) {
   const adapter = { ...createFixtureAdapter(), commitLinks: vi.fn(async (_: string, commits: readonly string[]) => {
     if (url instanceof Error) throw url;
-    return { items: commits.map((commit) => ({ commit, url })) };
+    return { items: commits.map((commit) => commitLink(commit, url)) };
   }) };
   render(<DataProvider adapter={adapter}><CommitBoard value="one"><CommitId sha={sha} {...props} /></CommitBoard></DataProvider>);
   return adapter;
@@ -72,7 +72,7 @@ it("keeps the copy button under the reader's focus when a link comes in", async 
   vi.useFakeTimers();
   try {
     let url: string | null = null;
-    const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => ({ commit, url })) }) };
+    const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => commitLink(commit, url)) }) };
     render(<DataProvider adapter={adapter}><CommitId sha={sha} board="one" /></DataProvider>);
     await act(() => vi.advanceTimersByTimeAsync(100));
     const button = screen.getByRole("button");
@@ -91,7 +91,7 @@ it("keeps the reader's place when the link under the focus becomes a copy button
   vi.useFakeTimers();
   try {
     let url: string | null = address;
-    const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => ({ commit, url })) }) };
+    const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => commitLink(commit, url)) }) };
     render(<DataProvider adapter={adapter}><CommitId sha={sha} board="one" /><CommitId sha={sha} board="one" /></DataProvider>);
     await act(() => vi.advanceTimersByTimeAsync(100));
     act(() => screen.getAllByRole("link")[1].focus());
@@ -125,4 +125,35 @@ it("offers a short old id as it is, and never asks for its link", async () => {
 it.each([["under_review", "Under review"], ["reviewed", "Reviewed"], ["merged", "Merged"]] as const)("says that a commit is %s", async (kind, word) => {
   show(address, { kind });
   expect((await screen.findByRole("link")).parentElement?.textContent).toBe(`5984b0b↗${word}`);
+});
+
+function unseen(props: Partial<Parameters<typeof CommitId>[0]> = {}) {
+  const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => ({ commit, url: null, state: "not_seen" as const })) }) };
+  return render(<DataProvider adapter={adapter}><CommitId sha={sha} board="one" {...props} /></DataProvider>);
+}
+
+it("marks a commit that this computer has not seen on GitHub, by eye and by name", async () => {
+  unseen();
+  const button = await screen.findByRole("button", { name: "Copy full commit id 5984b0b, not on GitHub" });
+  expect(button.querySelector("[data-icon=laptop]")).not.toBeNull();
+  expect(button.getAttribute("aria-description")).toBe("This computer has not seen it on GitHub");
+  fireEvent.focus(button);
+  expect(screen.getByText("This computer has not seen it on GitHub. Click to copy.")).toBeTruthy();
+  fireEvent.click(button);
+  expect(writeText).toHaveBeenCalledWith(sha);
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Copied. This computer has not seen it on GitHub."));
+});
+
+it("says it in words where there is room, once for a screen reader", async () => {
+  unseen({ words: true });
+  await screen.findByRole("button");
+  const words = screen.getByText("not on GitHub");
+  expect(words.getAttribute("aria-hidden")).toBe("true");
+});
+
+it.each([["on GitHub", address], ["without an address", null]])("has no such words or mark for a commit %s", async (_, url) => {
+  show(url, { words: true });
+  await waitFor(() => expect(document.querySelector("a.commit-ref, button.commit-ref")).not.toBeNull());
+  expect(screen.queryByText("not on GitHub")).toBeNull();
+  expect(document.querySelector("[data-icon=laptop]")).toBeNull();
 });

@@ -143,13 +143,21 @@ def processes(monkeypatch):
     return started
 
 
-def _link(commit):
-    return f"{HTTPS}/commit/{commit}"
+def _link(commit, repository=HTTPS):
+    return "github", f"{repository}/commit/{commit}"
 
 
-def _none(*commits):
-    """The answer "not on GitHub". A commit that is left out has no answer."""
-    return dict.fromkeys(commits)
+UNSEEN, NO_LINK = ("not_seen", None), ("no_link", None)
+
+
+def _unseen(*commits):
+    """In this repository, and on no branch of `origin`. A commit that is left out has no answer."""
+    return dict.fromkeys(commits, UNSEEN)
+
+
+def _nowhere(*commits):
+    """No GitHub address, or a commit that this repository does not have."""
+    return dict.fromkeys(commits, NO_LINK)
 
 
 def test_a_commit_in_a_remote_branch_or_its_history_has_a_link(repository):
@@ -168,7 +176,9 @@ def test_squashed_local_unknown_and_other_objects_have_no_link(repository):
     tree = repository.git("rev-parse", "HEAD^{tree}")
     unknown = "0123456789" * 4
     asked = [squashed, local, unknown, tree, merged]
-    assert CommitLinks().find(repository.git_dir, asked) == _none(*asked) | {merged: _link(merged)}
+    assert CommitLinks().find(repository.git_dir, asked) == {
+        squashed: UNSEEN, local: UNSEEN, unknown: NO_LINK, tree: NO_LINK, merged: _link(merged),
+    }
 
 
 def test_a_branch_of_another_remote_is_not_origin(repository):
@@ -176,14 +186,14 @@ def test_a_branch_of_another_remote_is_not_origin(repository):
     repository.push(repository.commit("origin"))
     other = repository.commit("fork")
     repository.git("update-ref", "refs/remotes/fork/main", other)
-    assert CommitLinks().find(repository.git_dir, [other]) == _none(other)
+    assert CommitLinks().find(repository.git_dir, [other]) == _unseen(other)
 
 
 def test_a_replaced_or_grafted_history_does_not_make_a_link(repository):
     base = repository.push(repository.commit("base"))
     local = repository.commit("local")
     repository.git("replace", base, repository.commit("other base", local))
-    assert CommitLinks().find(repository.git_dir, [local]) == _none(local)
+    assert CommitLinks().find(repository.git_dir, [local]) == _unseen(local)
 
 
 def test_a_pruned_commit_loses_its_link(repository):
@@ -193,7 +203,7 @@ def test_a_pruned_commit_loses_its_link(repository):
     assert links.find(repository.git_dir, [gone]) == {gone: _link(gone)}
     repository.git("update-ref", "-d", "refs/remotes/origin/topic")
     os.unlink(repository.path / ".git" / "objects" / gone[:2] / gone[2:])
-    assert links.find(repository.git_dir, [gone, base]) == {gone: None, base: _link(base)}
+    assert links.find(repository.git_dir, [gone, base]) == {gone: NO_LINK, base: _link(base)}
 
 
 @pytest.mark.parametrize("address", [
@@ -202,29 +212,29 @@ def test_a_pruned_commit_loses_its_link(repository):
 def test_no_origin_or_an_address_off_github_gives_no_link(tmp_path, address):
     repository = _Repository(tmp_path / "clone", address)
     commit = repository.push(repository.commit("pushed"))
-    assert CommitLinks().find(repository.git_dir, [commit]) == _none(commit)
+    assert CommitLinks().find(repository.git_dir, [commit]) == _nowhere(commit)
 
 
 def test_no_repository_a_missing_one_and_no_remote_branch_give_no_link(repository, tmp_path, processes):
     commit = repository.commit("local")
     links = CommitLinks()
-    assert links.find(None, [commit]) == _none(commit)
-    assert links.find(str(tmp_path / "missing"), [commit]) == _none(commit)
+    assert links.find(None, [commit]) == _nowhere(commit)
+    assert links.find(str(tmp_path / "missing"), [commit]) == _nowhere(commit)
     assert processes == []
-    assert links.find(repository.git_dir, [commit]) == _none(commit)
+    assert links.find(repository.git_dir, [commit]) == _unseen(commit)
 
 
 def test_many_ids_take_one_bounded_lookup_and_the_next_one_no_process(repository, processes):
     base = repository.push(repository.commit("base"))
     local = [repository.commit(f"local {number}", base) for number in range(40)]
     links = CommitLinks()
-    assert links.find(repository.git_dir, [base, *local]) == _none(*local) | {base: _link(base)}
+    assert links.find(repository.git_dir, [base, *local]) == _unseen(*local) | {base: _link(base)}
     assert len(processes) == 3
     # Found and not found are both kept.
-    assert links.find(repository.git_dir, [*local, base]) == _none(*local) | {base: _link(base)}
+    assert links.find(repository.git_dir, [*local, base]) == _unseen(*local) | {base: _link(base)}
     assert len(processes) == 3
     new = repository.commit("asked later", base)
-    assert links.find(repository.git_dir, [new, base]) == {new: None, base: _link(base)}
+    assert links.find(repository.git_dir, [new, base]) == {new: UNSEEN, base: _link(base)}
     # The address is known, and only the new id is looked up.
     assert len(processes) == 5
     assert not any(base in args for args in processes[3:])
@@ -235,10 +245,10 @@ def test_a_changed_remote_branch_or_address_is_seen_at_once(repository, change):
     base = repository.push(repository.commit("base"))
     commit = repository.commit("work", base)
     links = CommitLinks()
-    assert links.find(repository.git_dir, [commit]) == _none(commit)
+    assert links.find(repository.git_dir, [commit]) == _unseen(commit)
     if change == "address":
         repository.git("remote", "set-url", "origin", "git@github.com:other/place.git")
-        assert links.find(repository.git_dir, [base]) == {base: f"https://github.com/other/place/commit/{base}"}
+        assert links.find(repository.git_dir, [base]) == {base: _link(base, "https://github.com/other/place")}
         return
     repository.push(commit, "team/person/topic" if change == "deep" else "main")
     if change == "packed":
@@ -258,7 +268,7 @@ def test_the_reftable_layout_is_seen_too(tmp_path):
     repository.git("remote", "add", "origin", HTTPS)
     commit = repository.commit("work")
     links = CommitLinks()
-    assert links.find(repository.git_dir, [commit]) == _none(commit)
+    assert links.find(repository.git_dir, [commit]) == _unseen(commit)
     repository.push(commit)
     assert links.find(repository.git_dir, [commit]) == {commit: _link(commit)}
 
@@ -283,12 +293,37 @@ def test_a_slow_git_gives_no_link_in_time_and_rests_before_the_next_try(reposito
     assert links.find(repository.git_dir, [commit]) == {commit: _link(commit)}
 
 
+def test_a_commit_that_arrives_later_is_asked_for_again(repository, processes, monkeypatch, tmp_path):
+    """Nothing tells the board that a missing commit has arrived, so that answer is kept only for a while."""
+    known = repository.push(repository.commit("known"))
+    other = _Repository(tmp_path / "other")
+    late = other.commit("made elsewhere")
+    now = [100.0]
+    links = CommitLinks(clock=lambda: now[0])
+    assert links.find(repository.git_dir, [known, late]) == {known: _link(known), late: NO_LINK}
+    before = len(processes)
+    name = Path("objects", late[:2], late[2:])
+    (repository.path / ".git" / name).parent.mkdir(exist_ok=True)
+    shutil.copy(other.path / ".git" / name, repository.path / ".git" / name)
+    assert links.find(repository.git_dir, [known, late]) == {known: _link(known), late: NO_LINK}
+    assert len(processes) == before
+    now[0] += commit_lookup.REST_SECONDS
+    path = os.environ["PATH"]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    # A lookup that fails does not take the earlier answer away.
+    assert links.find(repository.git_dir, [known, late]) == {known: _link(known), late: NO_LINK}
+    monkeypatch.setenv("PATH", path)
+    now[0] += commit_lookup.REST_SECONDS
+    assert links.find(repository.git_dir, [known, late]) == {known: _link(known), late: UNSEEN}
+    assert not any(known in args for args in processes[before:])
+
+
 def test_a_removed_origin_is_an_answer(repository):
     commit = repository.push(repository.commit("pushed"))
     links = CommitLinks()
     assert links.find(repository.git_dir, [commit]) == {commit: _link(commit)}
     repository.git("config", "--remove-section", "remote.origin")
-    assert links.find(repository.git_dir, [commit]) == _none(commit)
+    assert links.find(repository.git_dir, [commit]) == _nowhere(commit)
 
 
 def test_a_failed_lookup_leaves_out_only_the_ids_that_it_could_not_check(repository, monkeypatch, tmp_path):
@@ -300,7 +335,7 @@ def test_a_failed_lookup_leaves_out_only_the_ids_that_it_could_not_check(reposit
     path = os.environ["PATH"]
     monkeypatch.setenv("PATH", str(tmp_path))
     for _ in range(2):  # The failure itself, and the rest after it.
-        assert links.find(repository.git_dir, [known, local, new]) == {known: _link(known), local: None}
+        assert links.find(repository.git_dir, [known, local, new]) == {known: _link(known), local: UNSEEN}
     # After a change nothing old is an answer any more.
     monkeypatch.setenv("PATH", path)
     repository.git("remote", "set-url", "origin", "https://github.com/other/place")
@@ -309,7 +344,7 @@ def test_a_failed_lookup_leaves_out_only_the_ids_that_it_could_not_check(reposit
     monkeypatch.setenv("PATH", path)
     now[0] += commit_lookup.REST_SECONDS
     assert links.find(repository.git_dir, [known, local]) == {
-        known: f"https://github.com/other/place/commit/{known}", local: None,
+        known: _link(known, "https://github.com/other/place"), local: UNSEEN,
     }
 
 
@@ -333,7 +368,7 @@ def test_the_kept_ids_and_repositories_are_limited(tmp_path, monkeypatch, proces
         base = repository.push(repository.commit("base"))
         ids = [base, *(repository.commit(f"local {number}", base) for number in range(5))]
         # More than are kept still get an answer.
-        assert links.find(repository.git_dir, ids) == _none(*ids) | {base: _link(base)}
+        assert links.find(repository.git_dir, ids) == _unseen(*ids) | {base: _link(base)}
     assert len(links._repositories) == 2
     assert all(len(kept.known) == 3 for kept in links._repositories.values())
 
@@ -367,7 +402,8 @@ def test_the_page_reads_links_for_the_commits_of_one_board(http_board):  # noqa:
     _git(http_board, "update-ref", "refs/remotes/origin/main", pushed)
     reply = _ask(http_board, [local, pushed])
     assert (reply.status, reply.data) == (200, {"items": [
-        {"commit": local, "url": None}, {"commit": pushed, "url": f"{HTTPS}/commit/{pushed}"},
+        {"commit": local, "url": None, "state": "not_seen"},
+        {"commit": pushed, "url": f"{HTTPS}/commit/{pushed}", "state": "github"},
     ]})
 
 
@@ -375,14 +411,14 @@ def test_a_board_without_a_repository_answers_without_links(http_board):  # noqa
     commit = http_board.make_commit("local")
     with closing(sqlite3.connect(http_board.database)) as db, db:
         db.execute("UPDATE channels SET git_dir=NULL")
-    assert _ask(http_board, [commit]).data == {"items": [{"commit": commit, "url": None}]}
+    assert _ask(http_board, [commit]).data == {"items": [{"commit": commit, "url": None, "state": "no_link"}]}
 
 
 def test_a_commit_that_could_not_be_checked_is_left_out(http_board, monkeypatch):  # noqa: F811
     checked, other = http_board.make_commit("checked"), http_board.make_commit("other")
-    monkeypatch.setattr(CommitLinks, "find", lambda *_: {checked: None})
+    monkeypatch.setattr(CommitLinks, "find", lambda *_: {checked: commit_lookup.NO_LINK})
     reply = _ask(http_board, [other, checked])
-    assert (reply.status, reply.data) == (200, {"items": [{"commit": checked, "url": None}]})
+    assert (reply.status, reply.data) == (200, {"items": [{"commit": checked, "url": None, "state": "no_link"}]})
 
 
 def test_a_lookup_that_takes_too_long_is_busy_and_not_an_answer(http_board, monkeypatch):  # noqa: F811
@@ -396,7 +432,7 @@ def test_a_token_in_the_address_reaches_no_answer_and_no_log(http_board, caplog)
     commit = http_board.make_commit("pushed")
     _git(http_board, "update-ref", "refs/remotes/origin/main", commit)
     reply = _ask(http_board, [commit])
-    assert reply.data == {"items": [{"commit": commit, "url": None}]}
+    assert reply.data == {"items": [{"commit": commit, "url": None, "state": "no_link"}]}
     assert "hunter2" not in json.dumps(reply.data) + caplog.text
 
 
