@@ -14,7 +14,7 @@ import re
 import sys
 from typing import TYPE_CHECKING
 
-from . import cli_identity, cli_review, cli_worktrees
+from . import cli_identity, cli_opencode, cli_review, cli_worktrees
 from .client import Client, InvalidResponse, Unreachable
 from .errors import AlreadyClaimed, BoardError, CauseReused, InvalidInput, InvalidTransition, NotAllowed, WorktreeMismatch
 from .paths import LocalFiles, Paths
@@ -177,7 +177,7 @@ def _reclaim(args: argparse.Namespace, session: _Session, output: _Output, hando
     paths.prepare_sessions()
     try:
         result = session.task_request("POST", args.task, "reclaim", worktree=root, from_claim=previous,
-                                      cause=args.cause)
+                                      cause=args.cause, opencode_chat=cli_opencode.chat_for(identity.get("kind"), os.environ))
     except (InvalidResponse, Unreachable) as error:
         error.details["reclaim_lost"] = True
         raise

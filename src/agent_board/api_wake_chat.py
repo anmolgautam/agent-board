@@ -11,7 +11,7 @@ from hashlib import sha256
 import json
 from typing import Protocol
 
-from . import store_wake
+from . import store_chat_owner, store_wake
 from .api import _Fields
 from .errors import InvalidInput, InvalidTransition, NotAllowed
 from .store import Store
@@ -70,9 +70,10 @@ def enable(store: Store, actor: str, handle: str, values: dict[str, object]) -> 
     chat = _Fields({key: value for key, value in values.items() if key != "opencode_pids"}, required=("opencode_session",)).text("opencode_session")
     if not is_chat_id(chat):
         raise InvalidInput()
-    db = store._db
+    db, kind = store._db, capabilities(METHOD).kind
     with store._read():
         project = store_wake.chat_project(db, actor, handle, METHOD)
+        store_chat_owner.require(db, actor, kind, chat)
         before = store_wake.request_reference(db, actor)
 
     def run(chats: Chats) -> Reply:
@@ -84,6 +85,7 @@ def enable(store: Store, actor: str, handle: str, values: dict[str, object]) -> 
         if not in_project(look.folder, project[2]):
             raise InvalidTransition(reason="opencode_other_project")
         with store._write() as now:
+            store_chat_owner.require(db, actor, kind, chat)
             if store_wake.chat_project(db, actor, handle, METHOD) != project or store_wake.request_reference(db, actor) != before:
                 raise InvalidTransition(reason="opencode_changed")
             state = store_wake.enable(db, actor, handle, chat, now, method=METHOD)

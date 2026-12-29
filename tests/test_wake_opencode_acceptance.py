@@ -54,8 +54,8 @@ class Room:
         path_file.write_text(f"{self.program}\n")
         path_file.chmod(0o600)
         _sql(board, "INSERT OR REPLACE INTO board_control(singleton,channel) VALUES (1,?)", CHANNEL)
-        for name in (NAME, SECOND):
-            Paths().save_session(_join(board, name))
+        for name, chat in ((NAME, CHAT), (SECOND, OTHER_CHAT)):
+            Paths().save_session(_join(board, name, opencode_chat=chat))
         self.task = board.create()["task_id"]
         self._over = Event()
         self.failed: list[str] = []
@@ -453,7 +453,7 @@ def test_nothing_private_stays_in_the_database_or_the_logs(room, caplog):
     with sqlite3.connect(room.board.database) as db:
         for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '%fts%'").fetchall():
             kept[table] = json.dumps(db.execute(f"SELECT * FROM {table}").fetchall(), default=repr)
-    # The chat id is stored where the binding is, the notice id with its attempt, and the title nowhere.
-    assert [table for table, rows in kept.items() if CHAT in rows] == ["wake_targets"]
+    # The chat id is stored with the agent and with its binding, the notice id with its attempt, and the title nowhere.
+    assert [table for table, rows in kept.items() if CHAT in rows] == ["agents", "wake_targets"]
     assert [table for table, rows in kept.items() if any(notice in rows for notice in notices)] == ["wake_dispatch_attempts"]
     assert not any(TITLE in rows or "w-" + "confirm" in rows for rows in kept.values())

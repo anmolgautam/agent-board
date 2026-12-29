@@ -236,8 +236,8 @@ def wake(
     match args.action:
         case "enable" if args.opencode:
             chat = cli_opencode.required_chat_id(os.environ)
-            hide(chat)
             result = client.request("POST", "/wake/enable", opencode_session=chat, opencode_pids=cli_opencode.process_ids())
+            hide(chat)  # A refusal may name this chat: the owner needs its whole id to move the agent here.
         case "enable":
             field, binding = ("codex_thread", args.codex_thread) if args.claude_channel is None else ("claude_channel", args.claude_channel)
             hide(binding)

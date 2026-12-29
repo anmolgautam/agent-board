@@ -87,7 +87,7 @@ OTHER_LOCKS = {
     ("auth.py", "RequestAuth.open", "lock"): 1,
     ("auth.py", "RequestAuth.owner_for_proof", "lock"): 1,
     ("mcp_chats.py", "ChatContexts.__init__", "lock"): 1,
-    ("mcp_chats.py", "ChatContexts._belongs_elsewhere", "lock"): 1,
+    ("mcp_chats.py", "ChatContexts._drop_from_others", "lock"): 1,
     ("mcp_chats.py", "ChatContexts._keep", "lock"): 1,
     ("mcp_chats.py", "ChatContexts.call", "lock"): 1,
     ("mcp_chats.py", "ChatContexts.close", "lock"): 1,

@@ -69,13 +69,20 @@ class ChatContexts:
             _end(known)
 
     def _join(self, chat: str, args: dict[str, object], budget: int) -> dict[str, object]:
-        if args.get("mode") == "resume" and self._belongs_elsewhere(chat, args.get("name")):
-            return refuse(IdentityConflict(reason="not_bound_here", chat="other"), "opencode")
         try:
             context = self._keep(chat)
         except Busy as error:
             return refuse(error, "opencode")
-        return call_tool(context, "board_join", args, budget=budget)
+        if args.get("mode") == "resume":
+            _drop_ended(context, args.get("name"), args.get("handle"))
+        with context.map_lock:
+            before = dict(context.bindings)
+        # The board alone decides whether the agent belongs to this chat. What was remembered here never does.
+        reply = call_tool(context, "board_join", args, budget=budget)
+        with context.map_lock:
+            joined = [name for name, binding in context.bindings.items() if before.get(name) is not binding]
+        self._drop_from_others(chat, joined)
+        return reply
 
     def _keep(self, chat: str) -> ToolContext:
         """Return the chat's context. It stays after a failed join, so that a repeat finds its operation key."""
@@ -94,25 +101,31 @@ class ChatContexts:
             _end(silent)
         return known.context
 
-    def _belongs_elsewhere(self, chat: str, name: object) -> bool:
-        """Tell whether another chat holds this agent. One whose session the board has replaced is let go."""
+    def _drop_from_others(self, chat: str, names: list[str]) -> None:
+        """Forget these agents in every other chat. The board has just given them to this one."""
         with self._lock:
             others = [known.context for other, known in self._chats.items() if other != chat]
         for context in others:
             with context.map_lock:
-                binding = context.bindings.get(name) if isinstance(name, str) else None
-            if binding is None:
-                continue
-            try:
-                context.client.request(binding.session, "GET", "/whoami", {})
-            except BoardError as error:
-                if error.code not in _ENDED:
-                    return True
-                with context.map_lock:
-                    context.bindings.pop(binding.session.name, None)
-            else:
-                return True
-        return False
+                for name in names:
+                    context.bindings.pop(name, None)
+
+
+def _drop_ended(context: ToolContext, name: object, handle: object) -> None:
+    """Forget this chat's older session of the agent once the board has replaced it, so that a newer one can be bound."""
+    with context.map_lock:
+        binding = context.bindings.get(name) if isinstance(name, str) else None
+    if binding is None or binding.session.handle == handle:
+        return
+    try:
+        context.client.request(binding.session, "GET", "/whoami", {})
+    except BoardError as error:
+        if error.code in _ENDED:
+            with context.map_lock:
+                if context.bindings.get(binding.session.name) is binding:
+                    del context.bindings[binding.session.name]
+    except OSError:
+        return  # The join itself says what is wrong.
 
 
 def _end(known: _Chat) -> None:

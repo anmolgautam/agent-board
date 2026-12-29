@@ -40,12 +40,25 @@ def chat_id(env: Mapping[str, str]) -> str | None:
     return value if OPENCODE_CHAT.fullmatch(value) else None
 
 
+def chat_for(kind: object, env: Mapping[str, str]) -> str | None:
+    """Return the chat to name for an agent of this kind. An agent of another tool never names one."""
+    return chat_id(env) if kind == "opencode" else None
+
+
 def required_chat_id(env: Mapping[str, str]) -> str:
     """Return this shell's chat id, or refuse."""
     chat = chat_id(env)
     if chat is None:
         raise InvalidTransition(reason="opencode_no_chat")
     return chat
+
+
+def not_its_chat(agent: object, chat: str | None) -> str | None:
+    """Say how an agent of another chat gets here. ``chat`` is the caller's own, whole, because the owner must type it."""
+    if not isinstance(agent, str) or chat is None:
+        return None
+    return (f"identity_conflict: {agent} does not belong to this OpenCode chat, so nothing changed. "
+            f"Fix: To move it here, show your owner this line: board wake move {agent} --to {chat}")
 
 
 def process_ids() -> list[int]:

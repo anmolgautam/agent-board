@@ -22,7 +22,7 @@ from agent_board.store import Store
 from agent_board.wake_opencode import OpenCode
 from chat_board import AGENT, CHAT, ChatBoard, StillThread, chat_board, wire, work
 import opencode_standin as standin
-from test_wake_opencode_binding import NAME, OTHER_CHAT, _approved, _confirm, _enable, _join, _sql, desk  # noqa: F401
+from test_wake_opencode_binding import CHAT, NAME, _approved, _confirm, _enable, _join, _sql, desk  # noqa: F401
 from helpers_server import http_board  # noqa: F401
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="the guard exists on macOS only")
@@ -158,9 +158,9 @@ def test_of_twenty_confirmations_at_once_one_succeeds(desk):  # noqa: F811
 def test_of_two_agents_that_name_one_chat_one_holds_it(desk):  # noqa: F811
     _join(desk.board, "second")
     with ThreadPoolExecutor(2) as pool:
-        replies = list(pool.map(lambda name: _enable(desk, OTHER_CHAT, name), (NAME, "second")))
+        replies = list(pool.map(lambda name: _enable(desk, name=name), (NAME, "second")))
     assert sorted(status for status, _ in replies) == [200, 403]
-    assert len(_sql(desk.board, "SELECT agent FROM wake_targets WHERE thread_uuid=?", OTHER_CHAT)) == 1
+    assert len(_sql(desk.board, "SELECT agent FROM wake_targets WHERE thread_uuid=?", CHAT)) == 1
 
 
 class _Watch:

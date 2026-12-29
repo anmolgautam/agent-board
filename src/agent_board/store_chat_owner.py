@@ -39,6 +39,17 @@ def check_new_agent(db: sqlite3.Connection, kind: str, chat: str | None, parent:
         raise IdentityConflict(reason="parent_chat")
 
 
+def require(db: sqlite3.Connection, agent: str, kind: str, chat: str | None) -> None:
+    """Refuse a chat that the agent does not belong to, before it gets a session or asks for wake."""
+    check_form(kind, chat)
+    if kind != _KIND:
+        return
+    if chat is None:
+        raise IdentityConflict(reason="no_chat")
+    if stored_chat(db, agent) != chat:
+        raise IdentityConflict(reason="other_chat", name=agent)
+
+
 def movable(db: sqlite3.Connection, agent: str) -> str | None:
     """Return the chat of an agent that the owner may move, or None when it has none yet."""
     row = db.execute("SELECT kind,opencode_chat FROM agents WHERE name=?", (agent,)).fetchone()

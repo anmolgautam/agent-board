@@ -263,6 +263,8 @@ class OpKey:
     digest: str
     proof: Session | None = None
     render: Callable[[Event], dict[str, object]] | None = None
+    # Asked again before a replay names the session that a resume made: what allowed it may have changed.
+    allowed: Callable[[sqlite3.Connection], None] | None = None
     checked: bool = False
     result: dict[str, object] | None = None
     event_id: int | None = None
@@ -331,6 +333,8 @@ def op_key_begin(db: sqlite3.Connection, now: float, authenticate: Callable[[Ses
             (proof.name, proof.handle, hashlib.sha256(bytes.fromhex(proof.secret)).hexdigest()),
         ).fetchone():
             raise NoSession()
+        if op.allowed is not None:
+            op.allowed(db)
         raise SessionReplaced(reason="rotated", name=result["name"], handle=result["handle"])
     raise IdentityConflict(reason="join_reply_lost", name=result["name"])
 

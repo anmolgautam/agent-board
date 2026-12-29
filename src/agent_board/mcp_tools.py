@@ -102,7 +102,6 @@ _CHAT_HINTS = {
                "Update OpenCode, or run board join in the chat's own shell.",
     "inherited": "This tool process carries another chat's id. Restart OpenCode from an ordinary terminal, "
                  "or run board wake enable --opencode in this chat's own shell.",
-    "other": "This agent joined from another chat, and that chat still holds it. Work there, or join here as a new agent.",
 }
 
 
@@ -368,8 +367,6 @@ def _join(ctx: ToolContext, args: _Row, codex_call: CodexToolCall | None) -> tup
         except BoardError as exc:
             if unsafe_resume and exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
                 raise UnsafeHostMode() from None
-            if ctx.opencode_chat is not None and exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
-                raise IdentityConflict(reason="not_bound_here", chat="other") from None
             if mode != "resume" or exc.code != "session_replaced" or exc.details.get("reason") != "rotated":
                 raise
             rotated = recovery_fields(exc.code, exc.details).get("handle")
@@ -737,6 +734,9 @@ def _hint(exc: BoardError, kind: object = None) -> str | None:
                 "that ends that terminal's wake, and getting it back needs a new channel-setup line, a relaunch and the lead's approval.")
     if exc.code == "identity_conflict" and exc.details.get("reason") == "pinned":
         return "Wake is pinned. Resume from the original Codex chat or ask the channel lead to run board wake disable NAME."
+    if exc.code == "identity_conflict" and exc.details.get("reason") == "other_chat":
+        own = exc.details.get("own_chat")
+        return cli_opencode.not_its_chat(exc.details.get("name"), own if isinstance(own, str) else None) or fix_line(exc, None)
     if exc.code == "identity_conflict" and exc.details.get("chat") in _CHAT_HINTS:
         return _CHAT_HINTS[exc.details["chat"]]
     if exc.code == "identity_conflict" and exc.details.get("reason") is None:
@@ -763,6 +763,7 @@ def call_tool(
             result["next"] = hint
         return _bounded(result, budget, wake_page=name == "board_pending")
     except BoardError as exc:
+        exc.details["own_chat"] = ctx.opencode_chat
         return refuse(exc, ctx.host_kind or args.get("kind"))
     except (KeyError, ValueError, OSError, TypeError, RuntimeError, AttributeError, IndexError):
         return _encode({"ok": False, "error": "internal", "reason": None, "fix": None})

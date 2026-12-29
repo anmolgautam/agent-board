@@ -23,6 +23,7 @@ from conftest import BUILDER, COORDINATOR, OWNER
 from helpers_server import CHANNEL, http_board  # noqa: F401
 from mcp_harness import McpProcess, child_env
 from test_mcp_tools import Fake
+from test_opencode_chat_move import _move
 from test_wake_opencode_binding import CHAT, NAME, OTHER_CHAT, _all, _owner, _row, _session, _sql, desk  # noqa: F401
 from test_wake_opencode_cli import shell  # noqa: F401
 
@@ -113,8 +114,7 @@ def test_a_sub_agent_gets_nothing_of_its_parent(tools, desk):  # noqa: F811
     for tool in ("inbox", "pending", "wake_show", "wake_enable", "wake_disable"):
         _refused(tools.call(SUB_AGENT, tool, **{"as": name}), "not_bound_here")
     # The parent may have told it the handle. The agent still belongs to the chat that joined.
-    fix = _refused(tools.call(SUB_AGENT, "join", mode="resume", kind="opencode", name=name, handle=handle), "not_bound_here")
-    assert "another chat" in fix
+    _of_another_chat(_resume(tools, SUB_AGENT, name, handle), name, SUB_AGENT)
     assert tools.call(CHAT, "status", **{"as": name})["ok"]
     desk.host.sub_agent = True
     own = tools.join(SUB_AGENT)["as"]
@@ -123,15 +123,60 @@ def test_a_sub_agent_gets_nothing_of_its_parent(tools, desk):  # noqa: F811
         "opencode_sub_agent", "invalid_transition: This is a sub-agent's chat. Fix: Enable wake from the main chat.")
 
 
-def test_an_agent_that_moved_on_the_board_can_be_resumed_in_its_new_chat(tools, desk):  # noqa: F811
+def test_the_owner_moves_an_agent_between_two_open_chats(tools, desk):  # noqa: F811
+    """The new chat goes on at once, without a restart. No other agent of the connection is touched."""
+    name, handle = _enrolled(tools, desk)
+    other = tools.join(OTHER_CHAT)["as"]
+    apart = _sql(desk.board, "SELECT * FROM sessions WHERE name<>? ORDER BY rowid", name)
+    _of_another_chat(_resume(tools, OTHER_CHAT, name, handle), name, OTHER_CHAT)
+    _owner_moves(desk, name, OTHER_CHAT)
+    _of_another_chat(_resume(tools, CHAT, name, handle), name, CHAT)
+    reply = _resume(tools, OTHER_CHAT, name, handle)
+    assert reply["ok"] and reply["data"]["resume"]["handle"] != handle, reply
+    assert tools.call(OTHER_CHAT, "status", **{"as": name})["data"]["identity"]["name"] == name
+    assert {bound["as"] for bound in tools.call(OTHER_CHAT, "status")["data"]["bound"]} == {name, other}
+    assert tools.call(CHAT, "status")["data"] == {"bound": []}
+    _refused(tools.call(CHAT, "status", **{"as": name}), "not_bound_here")
+    _of_another_chat(_resume(tools, CHAT, name, reply["data"]["resume"]["handle"]), name, CHAT)
+    assert _sql(desk.board, "SELECT * FROM sessions WHERE name<>? ORDER BY rowid", name) == apart
+    assert tools.call(OTHER_CHAT, "wake_enable", **{"as": name})["data"]["state"] == "pending"
+
+
+def test_an_agent_can_come_back_to_its_first_chat(tools, desk):  # noqa: F811
+    joined = tools.join(CHAT)
+    name, first = joined["as"], joined["resume"]["handle"]
+    _owner_moves(desk, name, OTHER_CHAT)
+    second = _shell_resume(desk, name, first, OTHER_CHAT)  # This process does not see it.
+    _owner_moves(desk, name, CHAT)
+    reply = _resume(tools, CHAT, name, second)
+    assert reply["ok"], reply
+    assert tools.call(CHAT, "status", **{"as": name})["ok"]
+
+
+def test_a_live_agent_is_still_resumed_with_its_own_handle_only(tools, desk):  # noqa: F811
+    name = tools.join(CHAT)["as"]
+    fix = _refused(_resume(tools, CHAT, name, "123456789abc"), "already_bound")
+    assert fix == f"It is already bound here; use as {name}."
+
+
+def test_a_repeated_resume_follows_the_owners_move(tools, desk, monkeypatch):  # noqa: F811
+    """The first answer is lost. A repeat names the new session only to the chat the agent belongs to now."""
     joined = tools.join(CHAT)
     name, handle = joined["as"], joined["resume"]["handle"]
-    moved = Client(Paths().socket, Paths().read_session(f"{name}@{handle}")).request(
-        "POST", "/join", name=name, kind="opencode", resume=handle, cwd=str(desk.board.repo))
-    Paths().save_session(Session(moved["name"], moved["handle"], moved["secret"]))
-    reply = tools.call(OTHER_CHAT, "join", mode="resume", kind="opencode", name=name, handle=moved["handle"])
-    assert reply["ok"] and tools.call(OTHER_CHAT, "status", **{"as": name})["ok"]
-    _refused(tools.call(CHAT, "status", **{"as": name}), "not_bound_here")
+    process = Tools(desk.board.repo, monkeypatch)
+    try:
+        first = _resume(process, CHAT, name, handle, op_key="same-key-1")
+        assert first["ok"] and _resume(process, CHAT, name, handle, op_key="same-key-1")["reason"] == "already_bound"
+        process.contexts._chats[CHAT].context.bindings.clear()
+        again = _resume(process, CHAT, name, handle, op_key="same-key-1")
+        assert again["ok"] and again["data"]["resume"] == first["data"]["resume"]
+        _owner_moves(desk, name, OTHER_CHAT)
+        process.contexts._chats[CHAT].context.bindings.clear()
+        before = _states(desk, name)
+        _of_another_chat(_resume(process, CHAT, name, handle, op_key="same-key-1"), name, CHAT)
+        assert _states(desk, name) == before and process.call(CHAT, "status")["data"] == {"bound": []}
+    finally:
+        process.contexts.close()
 
 
 def test_an_id_in_the_arguments_is_ignored(tools, desk):  # noqa: F811
@@ -360,10 +405,22 @@ def _resume(tools, chat, name, handle, **more):
     return tools.call(chat, "join", mode="resume", kind="opencode", name=name, handle=handle, **more)
 
 
-def _shell_resume(desk, name, handle):  # noqa: F811
-    """Resume as the board command does, and return the new handle."""
+def _of_another_chat(reply, name, chat):
+    """The refusal gives the owner's whole command, with the id of the chat that asked."""
+    assert _refused(reply, "other_chat") == (
+        f"identity_conflict: {name} does not belong to this OpenCode chat, so nothing changed. "
+        f"Fix: To move it here, show your owner this line: board wake move {name} --to {chat}")
+
+
+def _owner_moves(desk, name, chat):  # noqa: F811
+    shown = _move(desk, agent=name, to=chat)[1]
+    assert _move(desk, agent=name, to=chat, request=shown["request"])[0] == 200
+
+
+def _shell_resume(desk, name, handle, chat=CHAT):  # noqa: F811
+    """Resume as the board command does in the chat's shell, and return the handle."""
     moved = Client(Paths().socket, Paths().read_session(f"{name}@{handle}")).request(
-        "POST", "/join", name=name, kind="opencode", resume=handle, cwd=str(desk.board.repo))
+        "POST", "/join", name=name, kind="opencode", resume=handle, cwd=str(desk.board.repo), opencode_chat=chat)
     Paths().save_session(Session(moved["name"], moved["handle"], moved["secret"]))
     return moved["handle"]
 
@@ -378,8 +435,7 @@ def test_another_chat_cannot_resume_an_enrolled_agent_the_process_forgot(tools, 
     before = _states(desk, name)
     process = forget()
     for chat in (OTHER_CHAT, SUB_AGENT):
-        fix = _refused(_resume(process, chat, name, handle), "not_bound_here")
-        assert "another chat" in fix and CHAT not in fix
+        _of_another_chat(_resume(process, chat, name, handle), name, chat)
         assert process.call(chat, "status")["data"] == {"bound": []}
     assert _states(desk, name) == before
 
@@ -390,7 +446,7 @@ def test_its_own_chat_keeps_its_session_and_its_wake_through_two_restarts(tools,
     before = _states(desk, name)
     for _ in range(2):
         process = forget()
-        _refused(_resume(process, OTHER_CHAT, name, handle), "not_bound_here")
+        _of_another_chat(_resume(process, OTHER_CHAT, name, handle), name, OTHER_CHAT)
         reply = _resume(process, CHAT, name, handle)
         assert reply["ok"], reply
         assert (reply["data"]["as"], reply["data"]["resume"]["handle"]) == (name, handle)
@@ -414,8 +470,8 @@ def test_two_chats_come_back_each_to_their_own_agent(tools, desk, forget):  # no
     assert tools.call(OTHER_CHAT, "wake_enable", **{"as": second})["data"]["state"] == "pending"
     before = _states(desk, first), _states(desk, second)
     process = forget()
-    _refused(_resume(process, CHAT, second, other), "not_bound_here")
-    _refused(_resume(process, OTHER_CHAT, first, handle), "not_bound_here")
+    _of_another_chat(_resume(process, CHAT, second, other), second, CHAT)
+    _of_another_chat(_resume(process, OTHER_CHAT, first, handle), first, OTHER_CHAT)
     assert _resume(process, CHAT, first, handle)["ok"] and _resume(process, OTHER_CHAT, second, other)["ok"]
     assert (_states(desk, first), _states(desk, second)) == before
 
@@ -448,32 +504,31 @@ def test_its_own_chat_must_still_come_from_the_checkout_it_claimed(tools, desk, 
     assert _states(desk, name) == before
 
 
-def test_a_shell_resume_names_no_chat_and_ends_the_wake(tools, desk):  # noqa: F811
+def test_its_own_shell_keeps_the_session_and_the_wake(tools, desk):  # noqa: F811
     name, handle = _enrolled(tools, desk)
-    moved = _shell_resume(desk, name, handle)
-    assert moved != handle and _sql(desk.board, "SELECT state FROM wake_targets WHERE agent=?", name) == [("stale",)]
+    before = _states(desk, name)
+    assert _shell_resume(desk, name, handle) == handle and _states(desk, name) == before
 
 
-@pytest.mark.parametrize("end", ["rotated", "rotated while pending", "disabled", "expired"])
-def test_an_agent_whose_binding_ended_can_move_to_another_chat(tools, desk, forget, end):  # noqa: F811
-    name, handle = _enrolled(tools, desk, "pending" if end.endswith("pending") else "verified")
-    if end.startswith("rotated"):
-        handle = _shell_resume(desk, name, handle)
-    elif end == "disabled":
+@pytest.mark.parametrize("end", ["never enabled", "disabled", "revoked", "expired", "rotated"])
+def test_the_end_of_the_wake_gives_the_agent_to_no_other_chat(tools, desk, forget, end):  # noqa: F811
+    name, handle = _enrolled(tools, desk, "none" if end == "never enabled" else "verified")
+    if end == "disabled":
         assert tools.call(CHAT, "wake_disable", **{"as": name})["ok"]
-    else:
+    elif end == "revoked":
+        assert desk.board.call("POST", "/wake/disable", as_agent=COORDINATOR, body={"agent": name}).status == 200
+    elif end == "expired":
         _sql(desk.board, "UPDATE wake_targets SET expires_at=? WHERE agent=?", desk.board.clock.now(), name)
-    process = forget()
-    reply = _resume(process, OTHER_CHAT, name, handle)
-    assert reply["ok"], reply
-    assert process.call(OTHER_CHAT, "status", **{"as": name})["ok"]
-
-
-def test_an_agent_without_a_binding_resumes_with_its_saved_session(tools, desk, forget):  # noqa: F811
-    name, handle = _enrolled(tools, desk, "none")
-    assert _row(desk.board, name) == []
-    process = forget()
-    assert _resume(process, OTHER_CHAT, name, handle)["ok"]
+    elif end == "rotated":
+        with closing(Store(desk.board.database, clock=desk.board.clock)) as store:
+            session = store.resume(Paths().read_session(f"{name}@{handle}"), "opencode", opencode_chat=CHAT)
+        Paths().save_session(session)
+        handle = session.handle
+    before, process = _states(desk, name), forget()
+    _of_another_chat(_resume(process, OTHER_CHAT, name, handle), name, OTHER_CHAT)
+    assert _states(desk, name) == before
+    reply = _resume(process, CHAT, name, handle)
+    assert reply["ok"] and process.call(CHAT, "status", **{"as": name})["ok"], reply
 
 
 @pytest.mark.parametrize("change", [

@@ -39,7 +39,7 @@ _ERROR_REASONS: dict[str, tuple[str, ...]] = {
                       "workspace_required", "op_key_expired", "cursor_invalid", "setting_too_loose"),
     "busy": ("limit_reached", "deadline_exceeded"),
     "identity_conflict": ("other_window", "active_elsewhere", "many_bindings", "not_bound_here", "already_bound", "join_reply_lost", "pinned",
-                          "as_mismatch", "no_chat", "parent_chat"),
+                          "as_mismatch", "no_chat", "parent_chat", "other_chat"),
     "invalid_transition": ("approval_void", *_OPENCODE_WHY),
     "session_replaced": ("rotated",),
     "no_window": ("no_binding",),
@@ -123,6 +123,10 @@ _ERROR_WHY: dict[str, dict[str, tuple[str, str]]] = {
         "no_chat": (
             "An OpenCode agent belongs to one chat, and this call names none.",
             "Run it from inside the OpenCode chat. Start the board's tools for OpenCode with board mcp --host opencode.",
+        ),
+        "other_chat": (
+            "The agent does not belong to this OpenCode chat, so nothing changed.",
+            "Work in its own chat, or ask the owner to move it with board wake move NAME --to CHAT.",
         ),
         "parent_chat": (
             "A helper needs an OpenCode chat of its own. This one is its parent's, or the board does not know the parent's.",
@@ -749,9 +753,9 @@ def open_request(details: Mapping[str, object]) -> dict[str, str]:
 
 
 def recovery_fields(code: str, details: dict[str, object]) -> dict[str, str]:
-    """Select validated fields for a recognized join refusal."""
+    """Select validated fields for a recognized refusal of a join or a chat."""
     reason = error_reason(code, details.get("reason"))
-    if reason not in {"join_reply_lost", "rotated"}:
+    if reason not in {"join_reply_lost", "rotated", "other_chat"}:
         return {}
 
     fields: dict[str, str] = {}

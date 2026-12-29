@@ -9,7 +9,7 @@ from time import monotonic
 from typing import cast
 
 from .errors import InvalidInput, NotFound, WrongRepo
-from . import store_attachments, store_grants, store_repo, store_review, store_review_withdraw, store_roles
+from . import store_attachments, store_chat_owner, store_grants, store_repo, store_review, store_review_withdraw, store_roles
 from .store_repo import Repository
 from .store import Agent, Store
 from .store_presence import PresenceActivity
@@ -212,6 +212,8 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
                 or values.keys() - {"codex_thread", "opencode_chat"} != {"name", "kind", "resume", "cwd"}
                 or fields.optional("cwd") is None):
             raise InvalidInput()
+        if op_key is not None and opencode_chat is not None:
+            op_key.allowed = lambda db: store_chat_owner.require(db, proof.name, kind, opencode_chat)
         with arm_op_key(op_key):
             session = store.resume_join(proof, kind, cwd=fields.text("cwd"), codex_thread=codex_thread,
                                         opencode_chat=opencode_chat, recover=recover, observed=observed)
@@ -422,12 +424,12 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             fields = _Fields(values, required=("text",), optional=("cause",))
             return asdict(store.answer(actor, question, fields.text("text"), cause=fields.optional("cause"), attachments=attachments))
         case ("POST", "tasks", task, "reclaim"):
-            fields = _Fields(values, required=("worktree", "from_claim"), optional=("cause",))
+            fields = _Fields(values, required=("worktree", "from_claim"), optional=("cause", "opencode_chat"))
             if proof is None:
                 raise InvalidInput()
             recovered, replacement = store.task_reclaim(
                 actor, task, fields.text("worktree"), from_claim=fields.text("from_claim"),
-                proof=proof, cause=fields.optional("cause"),
+                proof=proof, cause=fields.optional("cause"), opencode_chat=fields.optional("opencode_chat"),
             )
             return {"claim": asdict(recovered), "session": asdict(replacement)}
         case ("POST", "tasks", task, "takeover"):

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from contextlib import closing
+import hashlib
 import multiprocessing
 from multiprocessing.synchronize import Barrier
 import os
@@ -13,9 +14,10 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_board import store_layout, store_migrate, store_schema
-from agent_board.errors import MigrationFailed, SchemaNew
+from agent_board import store_chat_owner, store_layout, store_migrate, store_schema
+from agent_board.errors import IdentityConflict, MigrationFailed, SchemaNew
 from agent_board.store import Store
+from agent_board.store_identity import Session
 from test_docs_migrate import _seed_v6
 from test_store_migrate import legacy as legacy
 from test_store_migrate_v5 import v4_board as v4_board
@@ -274,6 +276,40 @@ def test_the_new_method_is_accepted_and_no_other(board: Path) -> None:
         db.execute(insert, ("opencode_session", "ses_sample"))
 
 
+def test_the_upgrade_gives_no_agent_a_chat_and_only_an_opencode_agent_can_get_one(board: Path) -> None:
+    with closing(sqlite3.connect(board)) as db, db:
+        db.execute("INSERT INTO agents(name,kind,channels) VALUES ('sample-open','opencode','[]')")
+    upgrade(board)
+    with closing(sqlite3.connect(board)) as db:
+        assert db.execute("SELECT count(*) FROM agents WHERE opencode_chat IS NOT NULL").fetchone() == (0,)
+        other, = db.execute("SELECT name FROM agents WHERE kind<>'opencode' LIMIT 1").fetchone()
+        for name, chat in ((other, "ses_sample"), ("sample-open", b"ses_sample")):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute("UPDATE agents SET opencode_chat=? WHERE name=?", (chat, name))
+        db.execute("UPDATE agents SET opencode_chat='ses_sample' WHERE name='sample-open'")
+
+
+def test_an_opencode_agent_from_before_the_upgrade_waits_for_the_owners_move(tmp_path: Path) -> None:
+    """Its session lives on, but no chat gets a new one until the owner has named the agent's chat."""
+    path, chat = tmp_path / "board.sqlite", "ses_firstchat00000Aab12"
+    session = Session("sample-open", "0123456789ab", "ab" * 32)
+    board_v18(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO agents(name,kind,channels) VALUES (?,'opencode','[]')", (session.name,))
+        db.execute("INSERT INTO sessions(name,handle,secret_hash) VALUES (?,?,?)",
+                   (session.name, session.handle, hashlib.sha256(bytes.fromhex(session.secret)).hexdigest()))
+    upgrade(path)
+    with closing(Store(path)) as store:
+        assert store.authenticate(session).name == session.name
+        for _ in range(2):
+            with pytest.raises(IdentityConflict) as refused:
+                store.resume(session, "opencode", opencode_chat=chat)
+            assert refused.value.details == {"reason": "other_chat", "name": session.name}
+        with store._write():
+            store_chat_owner.move(store._db, session.name, None, chat)
+        assert store.resume(session, "opencode", opencode_chat=chat).handle != session.handle
+
+
 def test_the_three_triggers_still_guard_a_binding(board: Path) -> None:
     upgrade(board)
     with closing(sqlite3.connect(board)) as db:
@@ -445,6 +481,7 @@ _POINTS = {
     "first trigger": r"CREATE TRIGGER wake_target_generation_floor",
     "last trigger": r"CREATE TRIGGER wake_target_rebind",
     "clean up": r"DROP TABLE temp.saved_wake_targets",
+    "chat column": r"ALTER TABLE agents ADD COLUMN opencode_chat",
     "stamp": r"PRAGMA user_version=19",
 }
 
@@ -700,7 +737,8 @@ def test_a_file_of_another_build_with_the_same_number_is_refused(tmp_path: Path,
     _edit("wake_targets", "'opencode_session'", "'another_method'"),
     _run("DROP TRIGGER wake_target_generation_floor"),
     _run("ALTER TABLE wake_dispatch ADD COLUMN extra TEXT"),
-], ids=["old methods", "other methods", "missing trigger", "extra column"])
+    _run("ALTER TABLE agents DROP COLUMN opencode_chat"),
+], ids=["old methods", "other methods", "missing trigger", "extra column", "no chat column"])
 def test_a_changed_version_19_file_is_refused(tmp_path: Path, caplog: pytest.LogCaptureFixture, change: Callable[[sqlite3.Connection], None]) -> None:
     path = tmp_path / "board.sqlite"
     upgrade(path)

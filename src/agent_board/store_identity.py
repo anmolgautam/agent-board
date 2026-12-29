@@ -21,7 +21,6 @@ from .errors import (
 from . import store_chat_owner, store_roles, store_wake, wrong_folder
 from .store_repo import Repository
 from .store_wake_binding import owner_chat
-from .wake_methods import OPENCODE_CHAT
 from .store_common import _check_sequence, _translate_busy
 
 if TYPE_CHECKING:
@@ -372,35 +371,32 @@ class IdentityStore(ABC):
         if agent.kind == "claude" and self._channel_pin is not None and self._channel_pin(session.name, session.handle):
             raise IdentityConflict(reason="pinned")
 
-    def resume(self, session: Session, kind: str, *, cwd: str | Path | None = None) -> Session:
+    def resume(self, session: Session, kind: str, *, cwd: str | Path | None = None, opencode_chat: str | None = None) -> Session:
         """Replace a live window without changing its agent or claims."""
         window(f"{session.name}@{session.handle}")
         with self._write() as now:
-            return self._replace_session(session, kind, now, cwd)
+            return self._replace_session(session, kind, now, cwd, opencode_chat)
 
     def resume_join(
         self, session: Session, kind: str, *, cwd: str | Path, codex_thread: str | None,
         opencode_chat: str | None = None, recover: bool = False, observed: float | None = None,
     ) -> Session:
         """Return the live session to the chat that its wake names, or resume an ordinary authenticated join."""
-        if opencode_chat is not None and (kind != "opencode" or not OPENCODE_CHAT.fullmatch(opencode_chat)):
-            raise InvalidInput()
+        store_chat_owner.check_form(kind, opencode_chat)
         with self._write() as now:
             agent = self.authenticate(session)
+            if agent.kind == kind:
+                store_chat_owner.require(self._db, agent.name, kind, opencode_chat)
             if agent.kind == kind and self._match_wake_pin(kind, codex_thread, now, session):
                 self._verify_resume_worktree(agent.name, cwd, now)
                 return session
             if agent.kind == kind:
                 # Before activity, a live connector is the clearer refusal; a mismatched kind never learns of it.
                 self._refuse_live_channel(agent, session)
-                if opencode_chat is not None:
-                    owner = owner_chat(self._db, agent.name, session.handle, now)
-                    if owner == opencode_chat:
-                        # A new session would end the wake of the very chat that comes back.
-                        self._verify_resume_worktree(agent.name, cwd, now)
-                        return session
-                    if owner is not None:
-                        raise IdentityConflict(reason="pinned")
+                if opencode_chat is not None and owner_chat(self._db, agent.name, session.handle, now) == opencode_chat:
+                    # A new session would end the wake of the very chat that comes back.
+                    self._verify_resume_worktree(agent.name, cwd, now)
+                    return session
             if recover:
                 self._require_quiet_window(agent, session, now, observed)
             if agent.kind != kind:
@@ -428,6 +424,7 @@ class IdentityStore(ABC):
 
     def recover(
         self, session: Session, kind: str, *, cwd: str | Path | None = None, observed: float | None = None,
+        opencode_chat: str | None = None,
     ) -> Session:
         """Replace a window found by its host key rather than a handle the agent named.
 
@@ -439,7 +436,7 @@ class IdentityStore(ABC):
         with self._write() as now:
             agent = self.authenticate(session)
             self._require_quiet_window(agent, session, now, observed)
-            return self._replace_session(session, kind, now, cwd)
+            return self._replace_session(session, kind, now, cwd, opencode_chat)
 
     def _require_quiet_window(self, agent: Agent, session: Session, now: float, observed: float | None) -> None:
         if agent.joined_by is not None:
@@ -454,10 +451,13 @@ class IdentityStore(ABC):
         if seen is None or not now - seen >= RECOVER_QUIET_SECONDS:  # NaN and future times refuse too.
             raise IdentityConflict(reason="active_elsewhere")
 
-    def _replace_session(self, session: Session, kind: str, now: float, cwd: str | Path | None) -> Session:
+    def _replace_session(
+        self, session: Session, kind: str, now: float, cwd: str | Path | None, opencode_chat: str | None,
+    ) -> Session:
         agent = self.authenticate(session)
         if agent.kind != kind:
             raise InvalidInput()
+        store_chat_owner.require(self._db, agent.name, kind, opencode_chat)
         return self._rotate_session(session, kind, now, cwd)
 
     def _rotate_session(self, session: Session, kind: str, now: float, cwd: str | Path | None) -> Session:

@@ -572,8 +572,7 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
         repo = Repository.inspect(Path.cwd())
         fields.update(repo=repo.root, git_dir=repo.git_dir)
 
-    if fields["kind"] == "opencode":
-        fields["opencode_chat"] = cli_opencode.chat_id(os.environ)
+    fields["opencode_chat"] = cli_opencode.chat_for(fields["kind"], os.environ)
     proof = paths.read_session(selected) if selected is not None else None
     client = Client(paths.socket, proof)
     paths.prepare_sessions()

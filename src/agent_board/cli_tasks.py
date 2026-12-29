@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import re
 import sys
 from typing import TYPE_CHECKING
 
+from . import cli_opencode
 from .cli_claim import warn_unrecorded, warn_wake_ended
 from .client import Client, InvalidResponse, Unreachable
 from .errors import BoardError, ClaimChanged, ClaimLost
@@ -105,7 +107,8 @@ def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> Non
     """Recover the observed stale claim once and install its replacement window."""
     from .cli import _Session, _claim_line, _record, _text
 
-    actor = _text(session.identity(), "name")
+    identity = session.identity()
+    actor = _text(identity, "name")
     handoff = session.task_request("GET", args.task, "handoff")
     previous = handoff.get("claim_id")
     if handoff.get("state") != "stale" or not isinstance(previous, str):
@@ -115,7 +118,7 @@ def reclaim(session: _Session, args: argparse.Namespace, output: _Output) -> Non
     paths.prepare_sessions()
     try:
         result = session.task_request("POST", args.task, "reclaim", worktree=root, from_claim=previous,
-                                      cause=args.cause)
+                                      cause=args.cause, opencode_chat=cli_opencode.chat_for(identity.get("kind"), os.environ))
     except (InvalidResponse, Unreachable) as error:
         error.details["reclaim_lost"] = True
         raise

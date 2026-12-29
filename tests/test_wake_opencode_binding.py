@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_board import api_wake, store_wake, wake_methods
+from agent_board import api_wake, store_chat_owner, store_wake, wake_methods
 from agent_board.errors import BoardError
 from agent_board.pickup_runtime import PickupRuntime
 from agent_board.store import Store
@@ -92,6 +92,13 @@ def _enable(desk, chat=CHAT, name=NAME, pids=(11, PID)):
     return reply.status, reply.data
 
 
+def _enable_other_chat(desk):
+    """The owner moves the agent to another chat, and that chat asks for wake."""
+    with closing(Store(desk.board.database, clock=desk.board.clock)) as store, store._write():
+        store_chat_owner.move(store._db, NAME, CHAT, OTHER_CHAT)
+    return _enable(desk, OTHER_CHAT)
+
+
 def _owner(desk, **body):
     reply = desk.board.call("POST", "/owner/wake/approve", headers={"Authorization": f"Owner {desk.board.tokens[OWNER]}"}, unix=True, body=body)
     return reply.status, reply.data
@@ -125,7 +132,7 @@ def _session(board, name):
 
 def _resume(desk, name=NAME):
     with closing(Store(desk.board.database, clock=desk.board.clock)) as store:
-        session = store.resume(_session(desk.board, name), "opencode")
+        session = store.resume(_session(desk.board, name), "opencode", opencode_chat=CHAT)
     desk.board.tokens[name] = f"{session.name}@{session.handle}.{session.secret}"
 
 
@@ -227,7 +234,7 @@ def test_a_change_during_a_slow_enable_refuses_it(desk, change):
         elif change == "other holder":
             assert _enable(desk, name="other-opener")[0] == 200
         else:
-            assert _enable(desk, OTHER_CHAT)[0] == 200
+            assert _enable_other_chat(desk)[0] == 200
         during.state = _all(desk.board)
 
     desk.host.during = during
@@ -240,7 +247,7 @@ def test_a_change_during_a_slow_enable_refuses_it(desk, change):
 def test_a_new_request_ends_the_old_generation(desk):
     _ready(desk)
     assert _sql(desk.board, "SELECT generation FROM wake_targets WHERE agent=?", NAME) == [(1,)]
-    assert _enable(desk, OTHER_CHAT)[1]["state"] == "pending"
+    assert _enable_other_chat(desk)[1]["state"] == "pending"
     assert _sql(desk.board, "SELECT state,generation,approved_by FROM wake_targets WHERE agent=?", NAME) == [("pending", 0, None)]
 
 
@@ -317,7 +324,7 @@ def test_an_approval_of_what_the_owner_no_longer_sees_changes_nothing(desk, chan
             desk.board.ok("POST", "/wake/disable", as_agent=NAME, body={})
         else:
             # Not even a repeated request from the same chat lets the older approval through.
-            assert _enable(desk, CHAT if change == "same chat again" else OTHER_CHAT)[0] == 200
+            assert (_enable(desk) if change == "same chat again" else _enable_other_chat(desk))[0] == 200
         apply.state = _all(desk.board)
 
     if when == "before the look":
@@ -370,7 +377,7 @@ def test_a_slow_approval_loses_to_a_newer_request_in_another_process(desk, newer
     try:
         assert looking.wait(20)
         if newer is not None:
-            assert _enable(desk, CHAT if newer == "same chat" else OTHER_CHAT)[0] == 200
+            assert (_enable(desk) if newer == "same chat" else _enable_other_chat(desk))[0] == 200
         before = _all(desk.board)
         go_on.set()
         answer = result.get(timeout=20)
@@ -431,7 +438,7 @@ def test_a_confirmation_of_a_changed_binding_never_verifies(desk, change, when):
     token = desk.board.tokens[NAME]
 
     def apply():
-        {"project": lambda: _detach(desk), "handle": lambda: _resume(desk), "new request": lambda: _enable(desk, OTHER_CHAT),
+        {"project": lambda: _detach(desk), "handle": lambda: _resume(desk), "new request": lambda: _enable_other_chat(desk),
          "disabled": lambda: desk.board.ok("POST", "/wake/disable", as_agent=NAME, body={})}[change]()
 
     if when == "before the look":
