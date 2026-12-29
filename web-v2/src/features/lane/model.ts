@@ -1,6 +1,6 @@
 // The lane's display model: which groups show, in what order, how many rows, and what each row says.
 // Pure: no React, no reads. The lane read (`useLane`) supplies the groups.
-import type { LaneKey, LaneView, NeedsYou, TaskGroup, TaskSummary, WakeRequest } from "../../data";
+import type { LaneKey, LaneView, TaskGroup, TaskSummary } from "../../data";
 
 export type LaneGroupKey = LaneKey;
 
@@ -109,12 +109,12 @@ export function age(at: string | null, now: Date): string {
   return `${Math.floor(gone / DAY)}d`;
 }
 
-const NO_REQUESTS: readonly WakeRequest[] = [];
-
-/** The wake requests that fit under the Needs you tasks, within the group's bound. */
-export function requestRows(section: LaneSection, needs: NeedsYou | null | undefined): readonly WakeRequest[] {
-  if (section.key !== "needs_you" || needs == null) return NO_REQUESTS;
-  return needs.wake_requests.items.slice(0, Math.max(0, SPEC.needs_you.bound - section.rows.length));
+/** The rows of Needs you: every problem, so that their number can be counted here; then tasks, then the rest, within the group's bound. */
+export function needsRows<Row extends { problem: boolean }>(tasks: readonly TaskSummary[], others: readonly Row[]): { problems: Row[]; tasks: TaskSummary[]; asks: Row[] } {
+  const problems = others.filter(({ problem }) => problem);
+  const room = Math.max(0, SPEC.needs_you.bound - problems.length);
+  const shown = tasks.slice(0, room);
+  return { problems, tasks: shown, asks: others.filter(({ problem }) => !problem).slice(0, room - shown.length) };
 }
 
 /** An exact count, or `100+` when the board stopped counting. It found none before it stopped: `?`, not zero. */

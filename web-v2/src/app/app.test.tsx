@@ -621,7 +621,7 @@ it("puts two board notices in one box, and leaves the wake note outside it", asy
 it("the wake note on All tasks is not a board notice", async () => {
   start("/all?group=needs_you");
   mount(withLane(ASKED, createFixtureAdapter(), ["codex-builder"]));
-  const note = await within(content()).findByText(/1 wake request also needs you/);
+  const note = await within(content()).findByText(/1 thing also needs you/);
   expect(note.closest(".ab-notices")).toBeNull();
 });
 
@@ -825,9 +825,9 @@ const REQUEST_ONLY: LaneView["groups"] = [{ key: "needs_you", count: 1, preview:
 
 it("a wake request alone is never an all-clear or a blank page: Workspace says so and leads to the Dashboard", async () => {
   mount(withLane(REQUEST_ONLY, createFixtureAdapter(), ["codex-builder"]));
-  expect(await within(content()).findByRole("heading", { level: 1, name: "1 wake request needs you." })).toBeTruthy();
+  expect(await within(content()).findByRole("heading", { level: 1, name: "1 thing needs you." })).toBeTruthy();
   expect(within(content()).queryByText("You're caught up.")).toBeNull();
-  expect(within(content()).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard?board=board");
+  expect(within(content()).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard?board=board#needs-all");
   expect(within(group("Needs you")).getByRole("link", { name: /Wake request from codex-builder/ })).toBeTruthy();
 });
 
@@ -841,18 +841,18 @@ const unsure = (): ReadAdapter => {
 
 it("a zero that is a lower bound never reads as nothing waiting, on any page", async () => {
   mount(unsure());
-  expect(await within(content()).findByRole("heading", { level: 1, name: "Not every wake request could be checked." })).toBeTruthy();
+  expect(await within(content()).findByRole("heading", { level: 1, name: "Not everything could be checked." })).toBeTruthy();
   expect(within(content()).getByRole("link", { name: "Open Agents" }).getAttribute("href")).toBe("/agents?board=board");
-  expect(within(group("Needs you")).getByText("Could not check every wake request")).toBeTruthy();
+  expect(within(group("Needs you")).getByText("Could not check everything")).toBeTruthy();
   expect(within(screen.getByRole("navigation", { name: "Tabs" })).getByRole("link", { name: /Needs you/ }).textContent).toBe("Needs you?");
-  expect([...document.querySelectorAll("[aria-live='polite']")].map((node) => node.textContent)).toContain("The board could not check every wake request");
+  expect([...document.querySelectorAll("[aria-live='polite']")].map((node) => node.textContent)).toContain("The board could not check everything");
   for (const words of ["You're caught up.", "Nothing waiting", "Nothing needs you"]) expect(screen.queryByText(words)).toBeNull();
 });
 
 it("a phone says so on the Workspace page too", async () => {
   narrow = true;
   mount(unsure());
-  expect(await within(content()).findByText("Could not check every wake request")).toBeTruthy();
+  expect(await within(content()).findByText("Could not check everything")).toBeTruthy();
   expect(screen.queryByText("Nothing waiting")).toBeNull();
 });
 
@@ -875,8 +875,8 @@ it("the sidebar, the Dashboard and the phone tab show the same number, and it is
 it("All tasks, which lists tasks only, says that a wake request waits too", async () => {
   start("/all?group=needs_you");
   mount(withLane(ASKED, createFixtureAdapter(), ["codex-builder"]));
-  const note = await within(content()).findByText(/1 wake request also needs you/);
-  expect(within(note).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard?board=board");
+  const note = await within(content()).findByText(/1 thing also needs you/);
+  expect(within(note).getByRole("link", { name: "Open the Dashboard" }).getAttribute("href")).toBe("/dashboard?board=board#needs-all");
   act(() => {
     window.history.replaceState(null, "", "/all?group=stuck");
     window.dispatchEvent(new PopStateEvent("popstate"));

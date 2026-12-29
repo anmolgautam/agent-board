@@ -1,19 +1,19 @@
 import { useId, useState, type ReactElement, type ReactNode } from "react";
 import { Link, type View } from "../../app/router";
 import { useTip } from "../../lib/use-tip";
-import { readTime } from "../../components/last-updated";
 import { useStoppedAt } from "../../components/stopped-at";
 import { LivePill } from "../../components/live-pill";
 import { Avatar } from "../../components/ui/avatar";
 import { CommitId } from "../../components/ui/commit-id";
-import type { NeedsYou, TaskSummary, WakeRequest } from "../../data";
+import type { NeedsYou, TaskSummary } from "../../data";
 import { readStored, storeChoice } from "../../shell-size";
 import { allTasksSearch, DEFAULT_QUERY } from "../all-tasks/query";
-import { NEEDS_ALL, needsAnchor, needsLink } from "../needs/anchors";
+import { NEEDS_ALL, needsLink } from "../needs/anchors";
+import { notices, nothingWaiting, type Notice } from "../needs/items";
 import { showAnchor } from "../needs/mark";
 import { Glyph, type GlyphName } from "./glyphs";
 import { rowActivity } from "./live";
-import { age, countLabel, laneSections, requestRows, rowFacts, type LaneGroup, type LaneSection, type TaskFilter } from "./model";
+import { countLabel, laneSections, needsRows, rowFacts, type LaneGroup, type LaneSection, type TaskFilter } from "./model";
 import "./lane.css";
 
 /** Draws the five-beat story glyph for a row (U4). `done` asks for the complete line of a merged task. */
@@ -23,7 +23,7 @@ type RowContext = {
   selectedTaskId: string | null;
   now: Date;
   glyph?: GlyphSlot;
-  /** The one list of what waits for the owner: the wake requests, which are no tasks, come from here. */
+  /** The one list of what waits for the owner: its things that are no tasks come from here. */
   needs?: NeedsYou | null;
 };
 
@@ -98,16 +98,16 @@ function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSumma
   );
 }
 
-function RequestRow({ request, now }: { request: WakeRequest; now: Date }): ReactElement {
-  const anchor = needsAnchor("request", request.agent);
+/** What needs the owner and is no task. Its item on the Dashboard says what to do. */
+function NoticeRow({ notice: { anchor, title, meta, age, problem } }: { notice: Notice }): ReactElement {
   return (
     <li>
       <Link to={needsLink(anchor)} onClick={() => showAnchor(anchor)} className="ln-row" data-nav-row="" data-group="needs_you">
-        <Glyph name="agents" className="ln-ico ln-lead" />
-        <span className="ln-title">Wake request from {request.agent}</span>
+        <Glyph name={problem ? "stuck" : "agents"} className={`ln-ico ln-lead${problem ? " ln-stuck" : ""}`} />
+        <span className="ln-title">{title}</span>
         <span className="ln-sub">
-          <span className="ln-meta">Needs your approval</span>
-          <span className="ln-mono ln-age">{age(request.asked_at, now)}</span>
+          <span className="ln-meta">{meta}</span>
+          <span className="ln-mono ln-age">{age}</span>
         </span>
       </Link>
     </li>
@@ -117,12 +117,11 @@ function RequestRow({ request, now }: { request: WakeRequest; now: Date }): Reac
 function Empty({ section, unsure }: { section: LaneSection; unsure?: boolean }): ReactElement | null {
   const readAt = useStoppedAt();
   if (section.key === "needs_you") {
-    if (unsure) return <p className="ln-empty">Could not check every wake request</p>;
-    if (readAt !== null) return <p className="ln-empty">Nothing was waiting at {readTime(readAt, new Date())}</p>;
+    if (unsure) return <p className="ln-empty">Could not check everything</p>;
     return (
       <p className="ln-empty">
-        <Glyph name="clear" />
-        Nothing waiting
+        {readAt === null ? <Glyph name="clear" /> : null}
+        {nothingWaiting(readAt)}
       </p>
     );
   }
@@ -144,7 +143,7 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
   // mock); every other group keeps both. A folded group with nothing in it has nothing to unfold.
   const clear = section.key === "needs_you" && section.count === 0 && !ctx.needs?.capped;
   const count = clear ? null : <span className="ln-n">{countLabel(section.count, section.key === "needs_you" && ctx.needs?.capped)}</span>;
-  const requests = requestRows(section, ctx.needs);
+  const rows = section.key === "needs_you" && ctx.needs ? needsRows(section.rows, notices(ctx.needs, ctx.now)) : { problems: [], tasks: section.rows, asks: [] };
   const toggles = section.folded && section.count > 0;
   const shown = open && (!section.folded || toggles);
   return (
@@ -171,12 +170,13 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
       <div id={bodyId} hidden={!shown}>
         {!shown ? null : section.count === 0 ? (
           <Empty section={section} unsure={ctx.needs?.capped} />
-        ) : section.rows.length + requests.length === 0 ? null : (
+        ) : rows.problems.length + rows.tasks.length + rows.asks.length === 0 ? null : (
           <ul className="ln-rows">
-            {section.rows.map((task) => (
+            {rows.problems.map((notice) => <NoticeRow key={notice.anchor} notice={notice} />)}
+            {rows.tasks.map((task) => (
               <LaneRow key={task.id} section={section} task={task} ctx={ctx} />
             ))}
-            {requests.map((request) => <RequestRow key={request.agent} request={request} now={ctx.now} />)}
+            {rows.asks.map((notice) => <NoticeRow key={notice.anchor} notice={notice} />)}
           </ul>
         )}
       </div>

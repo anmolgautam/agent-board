@@ -105,6 +105,10 @@
 .ln-menu > button { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: var(--radius-row); color: var(--t2); text-align: left; }
 .ln-menu > button:hover, .ln-menu > button:focus-visible { background: var(--s3); color: var(--t1); }
 .ln-menu > button[aria-checked="true"] { color: var(--t1); font-weight: 500; }
+.ln-waits { min-width: 14px; color: var(--owner); font: 500 var(--fs-12)/1 var(--font-mono); text-align: right; }
+/* Something waits for the owner on a board that is not on the screen. */
+.ln-elsewhere { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--owner); }
+.ab-tab > .ln-elsewhere { position: absolute; top: 12px; left: calc(50% + 12px); }
 .ln-menu .ln-lead-name { margin-left: auto; color: var(--t3); font-size: var(--fs-12); }
 .ln-iconbtn { height: 32px; min-width: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px; border-radius: var(--radius-ctl); color: var(--t2); }
 /* The search slot holds the command menu; its trigger is drawn as the lane's icon button with the ⌘K key. */

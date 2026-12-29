@@ -17,6 +17,8 @@ type Props = {
   theme: ReactNode;
   /** The board choices, inside More: the phone's only board picker. */
   boards?: ReactNode;
+  /** Another board needs the owner: a dot on More, where the boards are. */
+  elsewhere?: boolean;
 };
 
 /**
@@ -24,7 +26,7 @@ type Props = {
  * It closes when focus leaves it, on a press outside, on Escape (focus returns to the button) and when the
  * layout turns desktop, so a hidden panel never lingers.
  */
-function More({ current, theme, boards }: { current: boolean; theme: ReactNode; boards?: ReactNode }): ReactElement {
+function More({ current, theme, boards, elsewhere }: { current: boolean; theme: ReactNode; boards?: ReactNode; elsewhere?: boolean }): ReactElement {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -71,10 +73,12 @@ function More({ current, theme, boards }: { current: boolean; theme: ReactNode; 
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-current={current ? "page" : undefined}
+        aria-label={elsewhere ? "More, another board needs you" : undefined}
         onClick={() => setOpen(!open)}
       >
         <Glyph name="agents" />
         More
+        {elsewhere ? <span className="ln-elsewhere" /> : null}
       </button>
       {open ? (
         <div id={panelId} role="group" aria-label="More" className="ab-more">
@@ -106,7 +110,7 @@ const showNeeds = () => {
 };
 
 /** The phone's only navigation: Workspace, Needs you, Activity, Tasks, More. Every tab is a URL. */
-export function TabBar({ route, needsCount, needsMore, theme, boards }: Props): ReactElement {
+export function TabBar({ route, needsCount, needsMore, theme, boards, elsewhere }: Props): ReactElement {
   // The Dashboard is two pages here: its list, as a tab, and the whole of it, under More.
   const needs = route.view === "dashboard" && isNeeds(route.hash);
   const tab = (on: boolean) => (on ? "page" : undefined);
@@ -129,7 +133,7 @@ export function TabBar({ route, needsCount, needsMore, theme, boards }: Props): 
         <Glyph name="list" />
         Tasks
       </Link>
-      <More current={route.view === "agents" || (route.view === "dashboard" && !needs)} theme={theme} boards={boards} />
+      <More current={route.view === "agents" || (route.view === "dashboard" && !needs)} theme={theme} boards={boards} elsewhere={elsewhere} />
     </nav>
   );
 }

@@ -12,11 +12,13 @@ import { allTasksSearch, DEFAULT_QUERY, type GroupFilter } from "../features/all
 import { DashboardTab } from "../features/dashboard";
 import { AllClear, type Merge } from "../features/lane/all-clear";
 import { ContextHeader } from "../features/lane/context-header";
-import { Lane, LaneGroups, viewLink, type GlyphSlot } from "../features/lane/lane";
+import { Lane, LaneGroups, type GlyphSlot } from "../features/lane/lane";
 import { countLabel, filterFrom, laneSections, type LaneGroup } from "../features/lane/model";
 import { TabBar } from "../features/lane/tab-bar";
-import { BoardChoices, BoardSwitcher } from "../features/nav/board-switcher";
-import { isNeeds } from "../features/needs/anchors";
+import { BoardChoices, BoardSwitcher, needsElsewhere } from "../features/nav/board-switcher";
+import { isNeeds, NEEDS, NEEDS_ALL, needsLink } from "../features/needs/anchors";
+import type { OtherBoard } from "../features/needs/health";
+import { besidesTasks } from "../features/needs/items";
 import { useRowKeys } from "../features/nav/use-row-keys";
 import { StoryGlyph, TaskView } from "../features/task";
 import { useHomeBoard, useLastBoard } from "./home-board";
@@ -39,7 +41,7 @@ type Mounted = { route: ViewRoute };
 type TabProps = { board?: string; taskHref?: (taskId: string) => string; tasksHref?: string };
 export type Views = {
   TaskView: ComponentType<{ taskId: string } & Mounted>;
-  DashboardTab: ComponentType<TabProps & { title?: string } & Mounted>;
+  DashboardTab: ComponentType<TabProps & { title?: string; agentsHref?: string; name?: string; others?: readonly OtherBoard[] } & Mounted>;
   AgentsTab: ComponentType<TabProps & { selectedAgent?: string | null; agentHref?: (name: string) => string } & Mounted>;
   DocsTab: ComponentType<Mounted>;
   /** Owner page v2: the board timeline at `/activity` and the task list at `/all`. */
@@ -102,7 +104,7 @@ function WorkspaceHome({ shell, route, narrow, now, glyph }: HomeProps): ReactEl
   // An empty board and a caught-up one look alike in an all-zero lane: only then wait for the count.
   const silent = groups !== null && groups.every((group) => group.count === 0);
   if (home.show === "all_clear" && silent && shell.overview.status === "loading") return <ContentSkeleton slow />;
-  if (home.show === "requests") return <RequestsPage count={shell.lane.needs?.wake_requests.count ?? 0} />;
+  if (home.show === "requests") return <RequestsPage count={needs?.count ?? 0} capped={shell.lane.needs?.capped ?? false} />;
   if (home.show === "unsure") return <UnsurePage />;
   if (home.show === "all_clear") return <AllClear {...mergesOf(groups)} now={now} />;
   return (
@@ -214,13 +216,13 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
   }
   if (route.view === "activity") return <Activity board={board.id} route={viewRoute} glyph={glyphs.activity} />;
   if (route.view === "all") {
-    const requests = filterFrom(route.viewQuery) === "needs_you" ? shell.lane.needs?.wake_requests.count ?? 0 : 0;
+    const more = filterFrom(route.viewQuery) === "needs_you" && shell.lane.needs ? besidesTasks(shell.lane.needs) : 0;
     return (
       <>
-        {requests > 0 ? (
+        {more > 0 ? (
           <p className="ab-note" data-compact="">
-            {requests} wake {requests === 1 ? "request also needs" : "requests also need"} you.{" "}
-            <Link to={viewLink("dashboard")} className="ab-notelink">Open the Dashboard</Link>
+            {more} {more === 1 ? "thing also needs" : "things also need"} you.{" "}
+            <Link to={needsLink(NEEDS_ALL)} className="ab-notelink">Open the Dashboard</Link>
           </p>
         ) : null}
         <AllTasks board={board.id} route={viewRoute} glyph={glyphs.list} />
@@ -229,7 +231,12 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
   }
   if (route.view === "dashboard") {
     const tasksHref = routeUrl({ view: "all", viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group: "needs_you" }), space: route.space, board: route.board });
-    return <Dashboard title={titleOf(route.view, route.hash, narrow)} board={board.id} taskHref={taskHref} tasksHref={tasksHref} route={viewRoute} />;
+    const others: OtherBoard[] = shell.boards.filter(({ id }) => id !== board.id)
+      .map((other) => ({ ...other, href: routeUrl({ view: "dashboard", space: route.space, board: other.id, hash: NEEDS }) }));
+    return (
+      <Dashboard title={titleOf(route.view, route.hash, narrow)} board={board.id} name={others.length === 0 ? undefined : board.label} others={others}
+        taskHref={taskHref} tasksHref={tasksHref} agentsHref={routeUrl({ view: "agents", space: route.space, board: route.board })} route={viewRoute} />
+    );
   }
   const agentHref = (name: string) => routeUrl({
     view: "all", viewQuery: new URLSearchParams({ q: name }).toString(), space: route.space, board: route.board,
@@ -258,7 +265,7 @@ function notices(shell: ShellRead, view: Route["view"]): { lane: ReactNode; coun
 
 /** What a screen reader hears when the number of waiting items changes. */
 function needsSpoken(count: number, capped: boolean | undefined): string {
-  if (count === 0) return capped ? "The board could not check every wake request" : "Nothing needs you";
+  if (count === 0) return capped ? "The board could not check everything" : "Nothing needs you";
   return `${countLabel(count, capped)} ${count === 1 ? "item needs" : "items need"} you`;
 }
 
@@ -357,6 +364,7 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
           needsMore={needs?.capped}
           theme={narrow ? theme : null}
           boards={narrow && board !== null ? <BoardChoices boards={shell.boards} current={board.id} onBoard={onBoard} /> : undefined}
+          elsewhere={narrow && board !== null && needsElsewhere(shell.boards, board.id)}
         />
       }
     /></Stopped>

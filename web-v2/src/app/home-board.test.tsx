@@ -77,7 +77,7 @@ it("never moves to another project by itself when the numbers change", async () 
   act(() => { Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" }); document.dispatchEvent(new Event("visibilitychange")); });
   act(() => { Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" }); document.dispatchEvent(new Event("visibilitychange")); });
   await waitFor(() => expect(adapter.boards.mock.calls.length).toBeGreaterThan(asked), { timeout: 4000 });
-  await shown("board");
+  await shown("board, another board needs you");
   expect(here()).toBe("/activity?board=board");
 });
 
