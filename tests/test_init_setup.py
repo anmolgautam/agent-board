@@ -2,11 +2,16 @@
 
 from pathlib import Path
 import os
+import pty
+import select
 import stat
+import subprocess
+import sys
+import time
 
 import pytest
 
-from agent_board import cli_lifecycle, cli_parser, install, release
+from agent_board import cli_lifecycle, cli_parser, install, install_mcp, release
 from agent_board.paths import Paths
 
 
@@ -414,3 +419,165 @@ def test_no_found_app_does_not_invite_claude_by_default(world, monkeypatch):
     nxt = _next_line(paths, binding, (), home, dry_run=False, everything=False)
     assert "Claude Code" not in nxt
     assert "shop" in nxt
+
+
+def _pty_init(repo, home, *extra, answers=(), interrupt=False, timeout=12):
+    env = os.environ.copy()
+    for marker in ("BOARD_AS", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT"):
+        env.pop(marker, None)
+    env["HOME"] = str(home)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    argv = [sys.executable, "-c", "from agent_board.cli import main; raise SystemExit(main())", "init", "--dev", *extra]
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(repo)
+        os.execve(sys.executable, argv, env)
+        os._exit(127)
+    out = b""
+    sent = 0
+    deadline = time.time() + timeout
+    status = None
+    replies = [answer.encode() + b"\n" for answer in answers]
+    while time.time() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if fd in ready:
+            try:
+                chunk = os.read(fd, 8192)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+            text = out.decode("utf-8", "replace")
+            prompts = text.count("[y/N]")
+            if interrupt and prompts and sent == 0:
+                os.write(fd, b"\x03")
+                sent = 1
+            while not interrupt and sent < prompts and sent < len(replies):
+                os.write(fd, replies[sent])
+                sent += 1
+        waited_pid, waited_status = os.waitpid(pid, os.WNOHANG)
+        if waited_pid == pid:
+            status = waited_status
+            break
+    if status is None:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+        raise AssertionError(f"init did not finish:\n{out.decode('utf-8', 'replace')}")
+    return os.waitstatus_to_exitcode(status), out.decode("utf-8", "replace")
+
+
+def _commit_gate(repo):
+    subprocess.run(["git", "-C", str(repo), "add", "-f", ".board/gate.conf", "skills/agent-board/scripts/gate.sh",
+                    ".github/workflows/agent-board-gate.yml"], check=True, timeout=5)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Board Test", "-c", "user.email=board@test",
+                    "commit", "-qm", "Add the Agent Board gate"], check=True, timeout=5)
+
+
+def test_terminal_dry_run_prints_the_whole_preview(world, monkeypatch):
+    home, repo = world
+    _detect(home, "claude")
+    code, text = _pty_init(repo, home, "--dry-run", "--no-attach")
+    assert code == 0
+    assert "Would create" in text
+    assert "Would ask: Add the board tools to Claude Code? [y/N]" in text
+    assert "Nothing was asked or changed." in text
+    assert text.rstrip().endswith("Next: board init")
+    assert not (repo / ".board/gate.conf").exists()
+
+
+def test_a_terminal_question_is_printed_once(world, monkeypatch):
+    home, repo = world
+    _detect(home, "claude")
+    code, text = _pty_init(repo, home, "--no-attach", answers=("n",))
+    assert code == 0
+    assert text.count("Add the board tools to Claude Code? [y/N]") == 1
+    assert "Board tools for Claude Code stay off." in text
+    assert text.rstrip().splitlines()[-1].startswith("Next:")
+
+
+def test_next_after_the_commit_is_a_real_attach_command(world, monkeypatch):
+    home, repo = world
+    _detect(home, "claude")
+    _init(terminal=False, monkeypatch=monkeypatch)
+    _commit_gate(repo)
+    code, out = _init(terminal=False, monkeypatch=monkeypatch)
+    assert code == 0
+    nxt = _next_lines(out.text)
+    assert len(nxt) == 1
+    assert "<channel>" not in nxt[0]
+    assert "<branch>" not in nxt[0]
+    assert f"--channel {repo.name}" in nxt[0]
+    assert "--create-branch" in nxt[0]
+
+
+def test_a_failed_write_keeps_an_older_backup(world, monkeypatch):
+    home, _ = world
+    _detect(home, "claude")
+    real = home / "dotfiles"
+    real.mkdir()
+    (real / ".claude.json").write_text("{}\n")
+    older = real / ".claude.json.agent-board-backup"
+    older.write_text("older-backup\n")
+    os.chmod(older, 0o600)
+    (home / ".claude.json").symlink_to(real / ".claude.json")
+
+    def fail_write(_before, _data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(install_mcp, "_write_checked", fail_write)
+    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
+    assert code == 0
+    assert older.read_text() == "older-backup\n"
+    assert (home / ".claude.json").is_symlink()
+    assert (real / ".claude.json").read_text() == "{}\n"
+
+
+def test_a_short_backup_write_does_not_change_the_settings(world, monkeypatch):
+    home, _ = world
+    _detect(home, "claude")
+    original = '{"keep": true, "pad": "' + ("x" * 200) + '"}\n'
+    (home / ".claude.json").write_text(original)
+    real_write = os.write
+
+    def short_write(fd, data):
+        if len(data) > 8:
+            return real_write(fd, data[:8])
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", short_write)
+    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
+    assert code == 0
+    assert (home / ".claude.json").read_text() == original
+    backup = home / ".claude.json.agent-board-backup"
+    if backup.exists():
+        assert backup.read_bytes() == original.encode()
+
+
+def test_codex_wake_saves_the_path_on_PATH(world, monkeypatch):
+    home, board_home = world[0], Path(os.environ["BOARD_HOME"])
+    _detect(home, "codex")
+    real = home / "lib" / "codex.js"
+    real.parent.mkdir()
+    real.write_text("#!/bin/sh\n")
+    real.chmod(0o755)
+    link = home / "bin" / "codex"
+    link.parent.mkdir()
+    link.symlink_to(real)
+    monkeypatch.setattr(release, "which", lambda name: str(link) if name == "codex" else None)
+    monkeypatch.setattr("agent_board.install_setup.which", lambda name: str(link) if name == "codex" else None)
+    code, out = _init(answers=("n", "y"), terminal=True, monkeypatch=monkeypatch)
+    assert code == 0
+    assert f"Codex found at {link}" in out.text
+    assert str(real) not in out.text
+    assert (board_home / "codex-path").read_text() == f"{link}\n"
+
+
+def test_ctrl_c_stops_and_ends_with_next(world, monkeypatch):
+    home, repo = world
+    _detect(home, "claude")
+    code, text = _pty_init(repo, home, "--no-attach", interrupt=True)
+    assert "Add the board tools to Claude Code? [y/N]" in text
+    assert text.rstrip().endswith("Next: board init")
+    assert "Board tools for Claude Code stay off." not in text
+
