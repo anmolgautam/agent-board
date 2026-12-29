@@ -1,6 +1,7 @@
 """Phase-one MCP tool calls, independent of JSON-RPC and local filesystem access."""
 
 from copy import deepcopy
+from contextlib import suppress
 from dataclasses import dataclass
 import json
 import re
@@ -409,7 +410,11 @@ def _join(ctx: ToolContext, args: _Row, codex_call: CodexToolCall | None) -> tup
                       "resume": {"name": session.name, "handle": session.handle, "kind": kind}}
         # A helper is run by its parent. A resume needs the board's answer to know it is not one.
         if mode == "new" or (mode == "resume" and info and info.get("joined_by") is None):
-            data[_REACH] = reachability.note(kind, session.name)
+            wake = None
+            if mode == "resume":
+                with suppress(BoardError, OSError, RuntimeError):
+                    wake = ctx.client.request(session, "GET", "/wake", {})
+            data[_REACH] = reachability.note(kind, session.name, tools=True, wake=wake)
         return binding, data
 
 

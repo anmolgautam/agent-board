@@ -347,6 +347,22 @@ def test_a_plain_tool_process_names_the_way_to_wake_an_opencode_chat() -> None:
     assert reply["data"]["state"] == "setup_required" and "board wake enable --opencode" in reply["data"]["setup"]
 
 
+@pytest.mark.parametrize("state", ["none", "approved", "verified"])
+def test_a_resume_says_whether_wake_is_on(tools, shell, desk, monkeypatch, state):  # noqa: F811
+    name, handle = _enrolled(tools, desk, state)
+    reply = _resume(tools, CHAT, name, handle)
+    monkeypatch.setenv("OPENCODE_SESSION_ID", CHAT)
+    handle = reply["data"]["resume"]["handle"]
+    status, _, text = shell("join", name, "--resume", handle, "--kind", "opencode", selected=False)
+    assert reply["ok"] and status == 0, (reply, text)
+    if state == "verified":
+        assert reply["next"].startswith("Wake is on") and reply["next"] in text
+        assert "cannot be reached" not in reply["next"] + text
+    else:
+        assert "board_wake_enable" in reply["next"] and "board wake enable" not in reply["next"]
+        assert "board wake enable --opencode" in text
+
+
 def test_a_resume_also_moves_the_selection_of_the_chats_shell(tools, desk):  # noqa: F811
     paths, key = Paths(), detect_window({"OPENCODE_SESSION_ID": CHAT}).key
     selector = desk.board.tokens[NAME].split(".", 1)[0]

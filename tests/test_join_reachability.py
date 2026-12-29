@@ -83,6 +83,48 @@ def test_wakeable_tools_are_told_how_to_enable_wake():
     assert "board wake enable --opencode" in reachability.note("opencode", "n")
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_over_the_board_tools_the_note_names_a_tool_and_not_a_wake_command(kind):
+    note = reachability.note(kind, "n", tools=True)
+    assert "board wake" not in note and note.startswith("You cannot be reached once your turn ends")
+    assert ("board_wake_enable" in note) == (kind in ("claude", "codex", "opencode"))
+    assert 1 <= len(note.splitlines()) <= 3
+
+
+IN_FORCE = {"agent": "n", "wake": "verified", "thread": "…ab12", "handshake": "sent", "parent_route": None,
+            "binding_state": "ready", "delivery_state": None}
+
+
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("kind", ["claude", "codex", "opencode"])
+def test_a_verified_wake_replaces_the_setup_steps(kind, tools):
+    note = reachability.note(kind, "n", tools=tools, wake=IN_FORCE)
+    assert note.startswith("Wake is on") and "enable" in note
+    for wrong in ("cannot be reached", "board wake", "board_wake", "board listen", "approve"):
+        assert wrong not in note
+
+
+@pytest.mark.parametrize(("change", "words"), [
+    ({"wake": "held", "unavailable_reason": "interrupted"}, "Write in it to let wakes through."),
+    ({"wake": "unavailable", "unavailable_reason": "opencode_stopped"}, "OpenCode is not running."),
+    ({"wake": "unavailable"}, "n wake unavailable"),
+])
+def test_a_wake_that_waits_says_why(change, words):
+    note = reachability.note("opencode", "n", tools=True, wake={**IN_FORCE, **change, "pauses": [
+        {"task": "T1", "first": "n", "second": "m", "since": 1000.0}] * 50})
+    assert note.startswith("Wake is set up for this chat, but the board cannot wake you now.") and words in note
+    assert len(note.splitlines()) == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"wake": "expired", "binding_state": "expired"}, {"wake": "pending", "binding_state": "awaiting_approval"},
+    {"wake": "approved", "binding_state": "awaiting_verification"}, {"binding_state": None}, {"binding_state": ["ready"]},
+    {"wake": 7}, {"agent": None, "wake": "held"},
+])
+def test_without_a_verified_wake_the_steps_stay(change):
+    assert reachability.note("codex", "n", wake={**IN_FORCE, **change}) == reachability.note("codex", "n")
+
+
 @pytest.mark.parametrize("kind", ["grok", "cursor"])
 def test_an_unknown_kind_falls_back_and_grok_means_cursor(kind):
     assert LOOP in reachability.note(kind, "n")
