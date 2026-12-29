@@ -211,3 +211,76 @@ def test_codex_wake_asks_with_the_found_path(world, monkeypatch):
     assert path_file.read_text() == f"{binary}\n"
     assert stat.S_IMODE(path_file.stat().st_mode) & 0o022 == 0
     assert "Restart the board when no agent is in the middle of work: board down, then board up." in out.text
+
+
+def test_mcp_flag_keeps_a_private_backup_of_an_undetected_app(world, monkeypatch):
+    home, _ = world
+    (home / ".claude.json").write_text("{}\n")
+    code, out = _init("--mcp", "claude", terminal=False, monkeypatch=monkeypatch)
+    assert code == 0
+    backup = home / ".claude.json.agent-board-backup"
+    assert backup.is_file()
+    assert backup.read_text() == "{}\n"
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert "Kept a copy of the old file at" in out.text
+
+
+def test_backup_is_private_when_it_is_created(world, monkeypatch):
+    home, _ = world
+    _detect(home, "claude")
+    (home / ".claude.json").write_text("{}\n")
+    seen: list[int] = []
+    real_open = os.open
+
+    def watch(path, flags, mode=0o777, **kwargs):
+        descriptor = real_open(path, flags, mode, **kwargs)
+        if str(path).endswith(".agent-board-backup") and flags & os.O_CREAT:
+            seen.append(stat.S_IMODE(os.fstat(descriptor).st_mode))
+        return descriptor
+
+    monkeypatch.setattr(os, "open", watch)
+    old = os.umask(0)
+    try:
+        _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
+    finally:
+        os.umask(old)
+    assert seen == [0o600]
+
+
+def test_no_ci_next_names_only_the_gate_files_that_were_written(world, monkeypatch):
+    home, _ = world
+    _detect(home, "claude")
+    _, out = _init("--no-ci", terminal=False, monkeypatch=monkeypatch)
+    nxt = _next_lines(out.text)[0]
+    assert ".board/gate.conf" in nxt
+    assert "skills/agent-board/scripts/gate.sh" in nxt
+    assert "agent-board-gate.yml" not in nxt
+
+
+def test_a_second_run_does_not_ask_to_commit_unchanged_gate_files(world, monkeypatch):
+    home, repo = world
+    _detect(home, "claude")
+    _init(terminal=False, monkeypatch=monkeypatch)
+    code, out = _init(terminal=False, monkeypatch=monkeypatch)
+    assert code == 0
+    nxt = _next_lines(out.text)[0]
+    assert "git commit" not in nxt
+    assert (repo / ".board/gate.conf").is_file()
+
+
+def test_grok_disclosure_is_printed_before_the_question(world, monkeypatch, capsys):
+    home, _ = world
+    _detect(home, "grok")
+    seen: list[str] = []
+
+    def ask(prompt=""):
+        seen.append(capsys.readouterr().out + prompt)
+        return "n"
+
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", ask)
+    args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev"])
+    out = _Output()
+    install.execute_cli(args, Paths(), out)
+    assert seen
+    assert "Cursor will see the tools too." in seen[0]

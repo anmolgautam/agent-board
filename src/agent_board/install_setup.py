@@ -20,11 +20,11 @@ _MAX_CONFIG_BYTES = 4096
 _LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Grok Build", "opencode": "OpenCode"}
 _MCP_APP = {"claude": "claude", "codex": "codex", "cursor": "grok"}
 _ORDER = ("claude", "codex", "cursor", "opencode")
-_COMMIT = (
-    'git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml'
-    ' && git commit --only -m "Add the Agent Board gate" --'
-    " .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml"
-)
+_GATE_FILES = {
+    "gate.conf": ".board/gate.conf",
+    "gate.sh": "skills/agent-board/scripts/gate.sh",
+    "agent-board-gate.yml": ".github/workflows/agent-board-gate.yml",
+}
 _CONFIGURED = "Board tools configured. Reopen this app's chat to load them."
 _RESTART = "Restart the board when no agent is in the middle of work: board down, then board up."
 _OPENCODE = "OpenCode: It uses the board in its shell. Nothing to add."
@@ -57,11 +57,21 @@ def finish_setup(
         ) if direct else ()
         lines = [text] if text else []
         lines.extend(change.text() for change in stub_mcp)
-        lines.append("Next: board init" if dry_run else f"Next: {_COMMIT}")
+        lines.append("Next: board init" if dry_run else "Next: board up")
         return "\n".join(line for line in lines if line), tuple(stub_mcp)
     found = _found(result, home)
     lines = _gate_lines(result)
     lines.extend(change.note for change in result.changes if change.note and change.note not in lines)
+    shown = 0
+
+    def flush() -> None:
+        nonlocal shown
+        if not terminal or dry_run:
+            return
+        while shown < len(lines):
+            if lines[shown]:
+                print(lines[shown], flush=True)
+            shown += 1
     mcp: list[install_mcp.McpChange] = []
     asked = False
     states: list[tuple[str, bool, bool]] = []
@@ -120,6 +130,7 @@ def finish_setup(
         accept = want
         if not want and terminal:
             asked = True
+            flush()
             accept = _accepted(question, ask)
             lines.append(question)
         elif not want:
@@ -130,14 +141,13 @@ def finish_setup(
                 (home / ".cursor").mkdir(parents=True, exist_ok=True)
                 _link_cursor_skill(args, home)
                 skill_on = True
-            backup = _backup(config)
-            if backup is not None:
-                lines.append(f"Kept a copy of the old file at {backup}")
             added = install_mcp.configure(
                 (app,), home=home, record=install_mcp.record_path(paths.home),
                 project=_project(), dry_run=False, env=env,
             )
             mcp.extend(added)
+            if added and added[0].backup:
+                lines.append(f"Kept a copy of the old file at {added[0].backup}")
             if added and added[0].action == "added":
                 tools_on = True
                 lines.append(f"{label}: skill {'on' if skill_on else 'off'}, board tools on.")
@@ -151,10 +161,14 @@ def finish_setup(
     handled = {_MCP_APP[tool] for tool in found if tool in _MCP_APP}
     leftover = tuple(app for app in direct if app not in handled)
     if leftover:
-        mcp.extend(install_mcp.configure(
+        more = install_mcp.configure(
             leftover, home=home, record=install_mcp.record_path(paths.home),
             project=_project(), dry_run=dry_run, env=env,
-        ))
+        )
+        mcp.extend(more)
+        for change in more:
+            if change.backup:
+                lines.append(f"Kept a copy of the old file at {change.backup}")
 
     wake_ready = _codex_wake(args, paths, home, lines, dry_run=dry_run, terminal=terminal, ask=ask)
 
@@ -176,11 +190,9 @@ def finish_setup(
         if extra:
             lines.extend(extra)
 
-    created = any(
-        change.action in {"created", "would create"} and change.path.name in {"gate.conf", "gate.sh", "agent-board-gate.yml"}
-        for change in result.changes
-    )
-    lines.append(_next_line(paths, binding, found, home, dry_run=dry_run, everything=everything and not created))
+    lines.append(_next_line(
+        paths, binding, found, home, dry_run=dry_run, everything=everything, pending=_pending_gate(result),
+    ))
     return "\n".join(line for line in lines if line is not None), tuple(mcp)
 
 
@@ -246,17 +258,13 @@ def _accepted(question: str, ask: _Ask | None) -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
-def _backup(path: Path) -> str | None:
-    if not path.is_file():
-        return None
-    candidate = path.with_name(path.name + ".agent-board-backup")
-    index = 2
-    while candidate.exists() or candidate.is_symlink():
-        candidate = path.with_name(f"{path.name}.agent-board-backup.{index}")
-        index += 1
-    candidate.write_bytes(path.read_bytes())
-    candidate.chmod(0o600)
-    return install_mcp._tilde(candidate, Path.home())
+def _pending_gate(result: InitResult) -> tuple[str, ...]:
+    found: list[str] = []
+    for change in result.changes:
+        relative = _GATE_FILES.get(change.path.name)
+        if relative and change.action in {"created", "updated", "would create", "would update"}:
+            found.append(relative)
+    return tuple(found)
 
 
 def _link_cursor_skill(args: Namespace, home: Path) -> None:
@@ -292,6 +300,7 @@ def _codex_wake(
     if not terminal:
         lines.append("To allow Codex wake: run board init in your own terminal.")
         return "ask"
+    print(f"Codex found at {found}", flush=True)
     lines.append(question)
     if _accepted(question, ask):
         _write_codex_path(paths, found)
@@ -373,9 +382,15 @@ def _next_line(
     *,
     dry_run: bool,
     everything: bool,
+    pending: tuple[str, ...] = (),
 ) -> str:
     if dry_run:
         return "Next: board init"
+    if pending:
+        joined = " ".join(pending)
+        return (
+            f'Next: git add -f {joined} && git commit --only -m "Add the Agent Board gate" -- {joined}'
+        )
     if binding is not None and str(binding.get("action")) in {"created", "kept", "create"}:
         if binding.get("lead"):
             return "Next: board open" if paths.socket.exists() else "Next: board up"
@@ -386,4 +401,4 @@ def _next_line(
         return f"Next: open {first} in {folder} and paste: {paste}"
     if everything:
         return "Next: board open" if paths.socket.exists() else "Next: board up"
-    return f"Next: {_COMMIT}"
+    return "Next: board open" if paths.socket.exists() else "Next: board up"

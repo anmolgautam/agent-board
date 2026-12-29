@@ -80,6 +80,7 @@ class McpChange:
     hint: str = ""
     home: Path | None = None
     code: str = ""
+    backup: str = ""
 
     @property
     def shown(self) -> str:
@@ -100,7 +101,7 @@ class McpChange:
         """Render the same facts for ``--json``."""
         return {
             "app": self.app, "path": self.shown, "action": self.action, "note": self.note, "hint": self.hint,
-            "code": self.code,
+            "code": self.code, "backup": self.backup,
         }
 
 
@@ -213,6 +214,26 @@ def _delete_checked(before: _Snapshot) -> None:
     if _read_regular(before.resolved) != before.raw:
         raise _Unsafe("The file changed while the board was working, so it was left untouched.")
     Path(before.resolved).unlink()
+
+
+def _keep_backup(path: Path, raw: bytes) -> str:
+    """Write one private exclusive copy of the current settings file. Never overwrite an earlier copy."""
+    candidate = path.with_name(path.name + ".agent-board-backup")
+    index = 2
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+    while True:
+        try:
+            descriptor = os.open(candidate, flags, 0o600)
+            break
+        except FileExistsError:
+            candidate = path.with_name(f"{path.name}.agent-board-backup.{index}")
+            index += 1
+    try:
+        os.fchmod(descriptor, 0o600)
+        os.write(descriptor, raw)
+    finally:
+        os.close(descriptor)
+    return _tilde(candidate, Path.home())
 
 
 @contextmanager
@@ -577,6 +598,13 @@ def _add(
             ledger.commit(app, path, item)
         except (_Unsafe, OSError) as error:
             return change("skipped", _record_failure(error, "nothing was changed"))
+        backup = ""
+        if snap.raw is not None:
+            try:
+                backup = _keep_backup(path, snap.raw)
+            except OSError as error:
+                _settle(ledger, app, path, None)
+                return change("skipped", f"Could not keep a private copy of the old file ({error.strerror or 'I/O error'}); nothing was changed.")
         try:
             _write_checked(snap, payload)
         except (_Unsafe, OSError) as error:
@@ -590,7 +618,8 @@ def _add(
         return change("skipped", str(error), code=error.code)
     except OSError as error:
         return change("skipped", f"Could not access the file ({error.strerror or 'I/O error'}); nothing was changed.")
-    return change("added", " ".join(notes), preview)
+    added = change("added", " ".join(notes), preview)
+    return McpChange(added.app, added.path, added.action, added.note, added.preview, added.hint, added.home, added.code, backup)
 
 
 def _settle(ledger: _Ledger, app: str, path: Path, item: dict[str, object] | None) -> None:
