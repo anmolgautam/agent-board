@@ -42,8 +42,10 @@ _JSON_ENTRY = {
     "claude": {"type": "stdio", "command": _COMMAND, "args": _ARGS},
     "grok": {"command": _COMMAND, "args": _ARGS},
 }
-_TOML_ENTRY = {"command": _COMMAND, "args": _ARGS}
-_TOML_BLOCK = f'[mcp_servers.{SERVER_NAME}]\ncommand = "{_COMMAND}"\nargs = ["mcp"]\n'
+# The words after "board" in Codex's entry. The entry, its text and the help for an inline table all come from here.
+_CODEX_ARGS = ["mcp"]
+_TOML_ENTRY = {"command": _COMMAND, "args": _CODEX_ARGS}
+_TOML_BLOCK = f'[mcp_servers.{SERVER_NAME}]\ncommand = "{_COMMAND}"\nargs = {json.dumps(_CODEX_ARGS)}\n'
 _INLINE_SERVERS = re.compile(r"(?m)^[ \t]*mcp_servers[ \t]*=")
 _USER_CONFIG = {"claude": ".claude.json", "codex": ".codex/config.toml", "grok": ".cursor/mcp.json"}
 # The variable that moves a tool's config folder, and the file's name inside it. Cursor documents none.
@@ -55,8 +57,21 @@ _HINTS = {
     "grok": "Approve the agent-board server in Grok Build or Cursor (Settings, MCP) and allow its tool calls.",
 }
 _Action = Literal["added", "would add", "kept", "skipped", "removed", "would remove"]
+# Whether the app has the board tools. "foreign" is an entry with our name that starts something else.
+_State = Literal["on", "off", "foreign", "unknown"]
 _WHITESPACE = " \t\r\n"
 _LOCK_SECONDS = 10.0
+_MAX_BACKUPS = 100
+
+
+def canonical(app: str) -> str:
+    """Return the app's own name for a name that is accepted for it."""
+    return _ALIASES.get(app, app)
+
+
+def printable(name: str) -> str:
+    """Show a name from a settings file without what could steer the terminal."""
+    return "".join(character if character.isprintable() else "?" for character in name)[:80]
 
 
 def _tilde(path: Path, home: Path | None) -> str:
@@ -81,6 +96,8 @@ class McpChange:
     home: Path | None = None
     code: str = ""
     backup: str = ""
+    state: _State = "unknown"
+    entry: str = SERVER_NAME
 
     @property
     def shown(self) -> str:
@@ -101,7 +118,7 @@ class McpChange:
         """Render the same facts for ``--json``."""
         return {
             "app": self.app, "path": self.shown, "action": self.action, "note": self.note, "hint": self.hint,
-            "code": self.code, "backup": self.backup,
+            "code": self.code, "backup": self.backup, "state": self.state,
         }
 
 
@@ -216,27 +233,34 @@ def _delete_checked(before: _Snapshot) -> None:
     Path(before.resolved).unlink()
 
 
-def _keep_backup(path: Path, raw: bytes) -> str:
-    """Write one private exclusive copy of the current settings file. Never overwrite an earlier copy."""
-    candidate = path.with_name(path.name + ".agent-board-backup")
-    index = 2
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
-    while True:
+def _keep_backup(path: Path, raw: bytes) -> Path:
+    """Copy the old settings into a new private file beside ``path`` and return that file.
+
+    An earlier copy is never touched. The copy is complete and on the disk when this returns; a failure leaves none.
+    """
+    for number in range(1, _MAX_BACKUPS + 1):
+        copy = path.with_name(f"{path.name}.agent-board-backup{'' if number == 1 else f'.{number}'}")
         try:
-            descriptor = os.open(candidate, flags, 0o600)
-            break
+            descriptor = os.open(copy, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         except FileExistsError:
-            candidate = path.with_name(f"{path.name}.agent-board-backup.{index}")
-            index += 1
-    try:
-        os.fchmod(descriptor, 0o600)
-        os.write(descriptor, raw)
-    except OSError:
-        Path(candidate).unlink(missing_ok=True)
-        raise
-    finally:
-        os.close(descriptor)
-    return _tilde(candidate, Path.home())
+            continue
+        try:
+            with os.fdopen(descriptor, "wb", buffering=0) as stream:
+                os.fchmod(descriptor, 0o600)
+                rest = memoryview(raw)
+                while rest:
+                    written = stream.write(rest)
+                    if not written:
+                        raise OSError(errno.EIO, "the copy could not be written")
+                    rest = rest[written:]
+                os.fsync(descriptor)
+                if os.fstat(descriptor).st_size != len(raw):
+                    raise OSError(errno.EIO, "the copy is not complete")
+        except BaseException:
+            copy.unlink(missing_ok=True)
+            raise
+        return copy
+    raise OSError(errno.EEXIST, f"there are already {_MAX_BACKUPS} copies")
 
 
 @contextmanager
@@ -449,6 +473,21 @@ def _shadows(app: str, data: dict[str, object], project: Path | None) -> list[st
     return notes
 
 
+def _runs_board_tools(entry: object) -> bool:
+    """Whether an entry starts ``board mcp``, by name or by its full path, and is not switched off."""
+    if not isinstance(entry, dict) or entry.get("enabled") is False or entry.get("disabled") is True:
+        return False
+    command, args = entry.get("command"), entry.get("args")
+    return isinstance(command, str) and os.path.basename(command) == _COMMAND and isinstance(args, list) and args[:1] == ["mcp"]
+
+
+def _present(servers: Mapping[str, object]) -> tuple[_State, str]:
+    """Say whether the board tools are there already, and the name of the entry that decides it."""
+    if SERVER_NAME in servers:
+        return ("on" if _runs_board_tools(servers[SERVER_NAME]) else "foreign"), SERVER_NAME
+    return next((("on", name) for name, entry in servers.items() if _runs_board_tools(entry)), ("off", SERVER_NAME))
+
+
 def _existing_note(app: str, existing: object, owned: dict[str, object] | None, target: str) -> str:
     expected = _TOML_ENTRY if app == "codex" else _JSON_ENTRY[app]
     if owned is not None and owned.get("target") == target and existing == expected:
@@ -471,7 +510,7 @@ def _manual_entry(app: str) -> str:
 
 _INLINE_HELP = (
     "mcp_servers is an inline table here, so the board did not edit it. Add "
-    f'{SERVER_NAME} = {{ command = "{_COMMAND}", args = ["mcp"] }} inside it by hand.'
+    f'{SERVER_NAME} = {{ command = "{_COMMAND}", args = {json.dumps(_CODEX_ARGS)} }} inside it by hand.'
 )
 
 
@@ -569,11 +608,14 @@ def _add(
 ) -> McpChange:
     path, refusal = target
 
-    def change(action: _Action, note: str = "", preview: str = "", code: str = "") -> McpChange:
-        return McpChange(app, path, action, note, preview or (_manual_entry(app) if action == "skipped" else ""), _HINTS[app], home, code)
+    def change(
+        action: _Action, note: str = "", preview: str = "", code: str = "", *, state: _State = "unknown", entry: str = SERVER_NAME, backup: str = "",
+    ) -> McpChange:
+        preview = preview or (_manual_entry(app) if action == "skipped" else "")
+        return McpChange(app, path, action, note, preview, _HINTS[app], home, code, backup, state, entry)
 
     if refusal:
-        return change("skipped", refusal)
+        return change("skipped", refusal, state="off")
     try:
         if path.parent != home and not path.parent.is_dir():
             found = "is not a folder" if os.path.lexists(path.parent) else "is missing"
@@ -581,17 +623,20 @@ def _add(
                 "skipped",
                 f"{app} does not look installed ({_tilde(path.parent, home)} {found}), so no config was created. "
                 "Run the app once, then run init again.",
+                state="off",
             )
         snap = _snapshot(path)
         data = _parse(app, snap.text)
         notes = _shadows(app, data, project)
         servers = _servers(app, data)
-        if SERVER_NAME in servers:
-            notes.insert(0, _existing_note(app, servers[SERVER_NAME], ledger.row(app, path), snap.resolved))
-            return change("kept", " ".join(notes))
+        state, name = _present(servers)
+        if state != "off":
+            notes.insert(0, _existing_note(app, servers[name], ledger.row(app, path), snap.resolved) if name == SERVER_NAME
+                         else "The board tools are there already, under another name.")
+            return change("kept", " ".join(notes), state=state, entry=name)
         new, fields, preview = _propose_add(app, snap, data)
         if dry_run:
-            return change("would add", " ".join(notes), preview)
+            return change("would add", " ".join(notes), preview, state="off")
         payload = new.encode()
         item: dict[str, object] = {
             "app": app, "path": str(path), "target": snap.resolved, "state": "pending",
@@ -601,7 +646,7 @@ def _add(
             ledger.commit(app, path, item)
         except (_Unsafe, OSError) as error:
             return change("skipped", _record_failure(error, "nothing was changed"))
-        backup = ""
+        backup: Path | None = None
         if snap.raw is not None:
             try:
                 backup = _keep_backup(path, snap.raw)
@@ -610,11 +655,13 @@ def _add(
                 return change("skipped", f"Could not keep a private copy of the old file ({error.strerror or 'I/O error'}); nothing was changed.")
         try:
             _write_checked(snap, payload)
-        except (_Unsafe, OSError) as error:
-            if backup:
-                Path(snap.resolved).parent.joinpath(Path(backup).name).unlink(missing_ok=True)
-            _settle(ledger, app, path, None)
-            raise error
+        except BaseException as error:
+            # After an interruption the new settings can be in place already. Then the copy stays. The next run settles the row.
+            if backup is not None and not _holds(snap.resolved, payload):
+                backup.unlink(missing_ok=True)
+            if isinstance(error, (_Unsafe, OSError)):
+                _settle(ledger, app, path, None)
+            raise
         try:
             ledger.commit(app, path, {**item, "state": "installed"})
         except (_Unsafe, OSError):
@@ -623,8 +670,13 @@ def _add(
         return change("skipped", str(error), code=error.code)
     except OSError as error:
         return change("skipped", f"Could not access the file ({error.strerror or 'I/O error'}); nothing was changed.")
-    added = change("added", " ".join(notes), preview)
-    return McpChange(added.app, added.path, added.action, added.note, added.preview, added.hint, added.home, added.code, backup)
+    return change("added", " ".join(notes), preview, state="on", backup="" if backup is None else _tilde(backup, home))
+
+
+def _holds(path: str, data: bytes) -> bool:
+    with suppress(_Unsafe, OSError):
+        return _read_regular(path) == data
+    return False
 
 
 def _settle(ledger: _Ledger, app: str, path: Path, item: dict[str, object] | None) -> None:
@@ -649,7 +701,7 @@ def configure(
     for app in apps:
         if app not in CHOICES:
             raise InvalidInput(f"unknown app {app!r}")
-    unique = tuple(dict.fromkeys(_ALIASES.get(app, app) for app in apps))
+    unique = tuple(dict.fromkeys(canonical(app) for app in apps))
     targets = {app: _user_config(app, home, env or {}) for app in unique}
     try:
         with _guard(record, dry_run):
@@ -680,6 +732,13 @@ def _toml_without(text: str, block: str, expected: dict[str, object]) -> str:
     raise _Unsafe("Removing the entry would change other settings, so the file was left untouched.")
 
 
+def _written(block: str) -> object:
+    try:
+        return _servers("codex", tomllib.loads(block)).get(SERVER_NAME)
+    except ValueError:
+        return None
+
+
 def _drop(app: str, text: str, item: dict[str, object]) -> tuple[str | None, str]:
     """Return the text without the recorded entry, or ``None`` and the reason it is not ours to remove."""
     data = _parse(app, text)
@@ -690,7 +749,8 @@ def _drop(app: str, text: str, item: dict[str, object]) -> tuple[str | None, str
     changed = "The entry was changed since the board wrote it, so it was left alone."
     expected = _canon(app, data, drop=True)
     if app == "codex":
-        if servers[SERVER_NAME] != _TOML_ENTRY or not isinstance(block, str) or text.count(block) != 1:
+        # What was written then counts, also when the board writes other words today.
+        if not isinstance(block, str) or text.count(block) != 1 or servers[SERVER_NAME] != _written(block):
             return None, changed
         return _toml_without(text, block, expected), ""
     if servers[SERVER_NAME] != item.get("entry"):
