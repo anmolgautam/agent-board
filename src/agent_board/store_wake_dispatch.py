@@ -28,6 +28,7 @@ _PAIR_SEND_LIMIT = 10
 PERMISSION_HOLD_SECONDS = 1800.0
 _NOTICE_WHILE_OPEN = matching(lambda method: method.notice_while_open)
 _SUBMITS_ONCE = matching(lambda method: not method.repeats_submitted)
+_USES_PROGRAM = matching(lambda method: not method.needs_connector and not method.own_lane)
 Outcome = Literal["sent", "failed", "uncertain", "deferred", "needs_permission", "cancelled"]
 
 
@@ -575,6 +576,19 @@ def reconnect(db: sqlite3.Connection, agent: str, handle: str, now: float) -> bo
            WHERE agent=? AND generation=? AND state='deferred'""",
         (now, key.agent, key.generation),
     ).rowcount == 1
+
+
+def offer_held(db: sqlite3.Connection, now: float) -> int:
+    """Queue the work that was put off while the board could not use its own wake program.
+
+    A method with a connector or its own lane puts work off for a reason of its own and is not touched.
+    """
+    return db.execute(
+        f"""UPDATE wake_dispatch SET state='queued',retry_at=? WHERE state='deferred' AND EXISTS (
+               SELECT 1 FROM wake_targets w WHERE w.agent=wake_dispatch.agent AND w.generation=wake_dispatch.generation
+                   AND w.method{_USES_PROGRAM} AND w.state='verified' AND w.expires_at>?)""",
+        (now, now),
+    ).rowcount
 
 
 def recover(db: sqlite3.Connection, now: float, *, startup: bool = True) -> None:

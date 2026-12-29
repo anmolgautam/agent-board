@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
 import errno
+from functools import partial
 import math
 import os
 from pathlib import Path
@@ -27,6 +28,7 @@ _DOORBELL = "[Agent Board] {count} items waiting."
 _MAX_SQLITE_INTEGER = (1 << 63) - 1
 _VERSION_BYTES = 96
 _VERSION_TIMEOUT = 2.0
+_STOP_LOOK = 0.1
 _MIN_VERSION = (0, 171, 0)
 _VERSION = re.compile(rb"codex-cli (\d{1,5})\.(\d{1,5})\.(\d{1,5})(-[\w.-]{1,40})?(?:\+[\w.-]{1,20})?")
 _AGENT_WINDOW = 5 * 60
@@ -157,14 +159,21 @@ def _kill_unreaped_group(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=1.0)
 
 
-def _read_version_output(fd: int, argv: list[str], deadline: float, timeout: float, limit: int = _VERSION_BYTES) -> bytes:
+def _read_version_output(
+    fd: int, argv: list[str], deadline: float, timeout: float, limit: int = _VERSION_BYTES,
+    stopped: Callable[[], bool] | None = None,
+) -> bytes:
     output = bytearray()
     with selectors.DefaultSelector() as ready:
         ready.register(fd, selectors.EVENT_READ)
         while len(output) <= limit:
             remaining = deadline - monotonic()
-            if remaining <= 0 or not ready.select(remaining):
+            if remaining <= 0 or (stopped is not None and stopped()):
                 raise subprocess.TimeoutExpired(argv, timeout)
+            if not ready.select(remaining if stopped is None else min(remaining, _STOP_LOOK)):
+                if stopped is None:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                continue
             chunk = os.read(fd, limit + 1 - len(output))
             if not chunk:
                 return bytes(output)
@@ -174,7 +183,7 @@ def _read_version_output(fd: int, argv: list[str], deadline: float, timeout: flo
 
 def _run_version(
     argv: list[str], *, timeout: float, cwd: Path, env: dict[str, str], stdin: int, stdout: int,
-    stderr: int, shell: bool, check: bool,
+    stderr: int, shell: bool, check: bool, stopped: Callable[[], bool] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     deadline = monotonic() + timeout
     process = subprocess.Popen(  # noqa: S603 - absolute executable and fixed --version argument
@@ -185,23 +194,33 @@ def _run_version(
         if process.stdout is None:
             raise subprocess.SubprocessError("Version output pipe was unavailable")
         with process.stdout as pipe:
-            output = _read_version_output(pipe.fileno(), argv, deadline, timeout)
+            output = _read_version_output(pipe.fileno(), argv, deadline, timeout, stopped=stopped)
     except (OSError, ValueError, subprocess.SubprocessError):
         # Closing the pipe precedes signaling, and neither operation reaps the child.
         _kill_unreaped_group(process)
         raise
-    try:
-        returncode = process.wait(timeout=max(0.0, deadline - monotonic()))
-    except subprocess.TimeoutExpired:
-        _kill_unreaped_group(process)
-        raise
-    return subprocess.CompletedProcess(argv, returncode, stdout=output)
+    while True:
+        remaining = max(0.0, deadline - monotonic())
+        try:
+            returncode = process.wait(timeout=remaining if stopped is None else min(remaining, _STOP_LOOK))
+        except subprocess.TimeoutExpired:
+            if stopped is not None and remaining > _STOP_LOOK and not stopped():
+                continue
+            _kill_unreaped_group(process)
+            raise
+        return subprocess.CompletedProcess(argv, returncode, stdout=output)
 
 
 def probe_codex_version(
     path_file: Path, cwd: Path, *, runner: Callable[..., subprocess.CompletedProcess[bytes]] = _run_version,
+    stopped: Callable[[], bool] | None = None,
 ) -> VersionStatus:
-    """Check the configured CLI against the wake version floor without starting a session."""
+    """Check the configured CLI against the wake version floor without starting a session.
+
+    ``stopped`` is asked while the program runs. When it says yes, the program is ended at once.
+    """
+    if stopped is not None:
+        runner = partial(runner, stopped=stopped)
     configured = _configured_path(path_file)
     executable = _trusted_executable(configured) if configured is not None else None
     if executable is None or configured is None:
