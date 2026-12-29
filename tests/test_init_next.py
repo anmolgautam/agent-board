@@ -102,6 +102,18 @@ def test_a_gate_file_that_was_changed_afterwards_comes_first(computer):
         assert "Everything is set up.\n" in computer.paste(text)
 
 
+def test_settings_of_the_project_that_hide_the_tools_are_not_all_set_up(computer):
+    computer.app("claude", tools="on")
+    computer.commit_gate()
+    with computer.board() as store:
+        computer.paste(f"Next: {ATTACH}")
+        lead(store, "claude-lead", "shop")
+        assert "Everything is set up." in computer.run()[1]
+        (computer.project / ".mcp.json").write_text('{"mcpServers": {"agent-board": {"command": "other"}}}')
+        text = computer.run()[1]
+    assert "Everything is set up." not in text and "would shadow the user entry.\n" in text and next_step(text) == "board open"
+
+
 def test_the_options_of_the_project_stay(computer):
     """A project without the check keeps it so, and a refusal alone never leaves the check out."""
     computer.app("claude", tools="on")
