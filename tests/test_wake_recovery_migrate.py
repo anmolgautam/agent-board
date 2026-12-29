@@ -47,7 +47,7 @@ def test_upgrade_keeps_history_budget_and_matches_fresh_schema(tmp_path: Path) -
         assert store_migrate._counts(db, 16)["wake_read_drains"] == 0
         after = _rows(db)
         for table, rows in before.items():
-            extra = {"wake_dispatch_attempts": (None, None), "wake_dispatch": (None,)}.get(table, ())
+            extra = {"wake_dispatch_attempts": (None, None), "wake_dispatch": (None,), "agents": (None,)}.get(table, ())
             expected = [(*row, *extra) for row in rows]
             assert after[table] == expected
         # Handshake, confirmed, uncertain and in-flight emissions survive the upgrade.

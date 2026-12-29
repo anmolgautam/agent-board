@@ -64,8 +64,10 @@ def test_the_card_tells_a_woken_chat_not_to_poll():
 
 def test_no_text_still_says_that_opencode_has_no_wake():
     assert "No wake" not in _row(GUIDE, "| OpenCode | [") and "#wake-an-opencode-chat" in _row(GUIDE, "| OpenCode | [")
-    for path in (GUIDE, CARD, "CHANGELOG.md"):
-        for line in _text(path).splitlines():
+    # Older releases had no OpenCode wake, so only the newest notes count.
+    newest = _text("CHANGELOG.md").split("\n## ")[1]
+    for path, text in ((GUIDE, _text(GUIDE)), (CARD, _text(CARD)), ("CHANGELOG.md", newest)):
+        for line in text.splitlines():
             if "active listener" in line or "active-session listener" in line or line.startswith("| Other hosts"):
                 assert "OpenCode" not in line, (path, line)
     assert "Other tools are not woken" not in _text(GUIDE)

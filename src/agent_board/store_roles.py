@@ -117,7 +117,9 @@ def _why_the_lead_stays(store: "Store", holder: str, now: float) -> str:
     if store.wake_pinned(holder, now):
         return "lead_wake"
     kind = store._db.execute("SELECT kind FROM agents WHERE name=?", (holder,)).fetchone()[0]
-    return "lead_chat" if kind == "opencode" else "lead_active"
+    if kind == "opencode":
+        return "lead_chat"
+    return "lead_active"
 
 
 def take(
