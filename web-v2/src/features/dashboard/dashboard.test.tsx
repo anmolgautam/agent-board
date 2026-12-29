@@ -239,9 +239,18 @@ it("never cuts the list of what needs the owner: the page scrolls, not the box",
   expect(screen.getByRole("region", { name: "Recent milestones" }).tabIndex).toBe(0);
   const css = readFileSync("src/features/dashboard/dashboard.css", "utf8");
   const wide = css.slice(css.indexOf("@container dashboard"));
-  // With a smallest height of 0, the row takes the window's height and the boxes in it shrink.
+  // With a smallest height of 0, the boxes in the column shrink.
   const needs = /\n {2}\.dashboard-needs \{\s*grid([^}]*)\}/.exec(wide)?.[1];
   expect(needs).toBeTruthy();
   expect(needs).not.toMatch(/block-size/);
-  expect(/\n {2}\.dashboard-main \{\s*grid([^}]*)\}/.exec(wide)?.[1]).toMatch(/min-block-size:\s*0/);
+  // The other column adds no height of its own: a long list of milestones scrolls in its box.
+  expect(/\n {2}\.dashboard-main \{\s*grid([^}]*)\}/.exec(wide)?.[1]).toMatch(/\sblock-size:\s*0;\s*min-block-size:\s*100%/);
+});
+
+it("fills the room under the top bar and grows with its content, so that a short page never scrolls and a long one can be read to its end", () => {
+  const css = readFileSync("src/features/dashboard/dashboard.css", "utf8");
+  const tab = /\.dashboard-tab\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(tab).toMatch(/min-block-size:\s*calc\(100% - var\(--head-h, 0px\) - var\(--notice-h, 0px\)\)/);
+  // A fixed height lets the content run out of the page, over the space that is kept for the phone's tab bar.
+  expect(tab).not.toMatch(/(?:^|\s)(?:block-size|height):/);
 });

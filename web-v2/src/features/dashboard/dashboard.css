@@ -4,7 +4,7 @@
   container: dashboard / inline-size;
   gap: 1rem;
   min-inline-size: 0;
-  block-size: 100%;
+  min-block-size: calc(100% - var(--head-h, 0px) - var(--notice-h, 0px));
   padding-block: 1.5rem;
   padding-inline: 48px;
   overflow-wrap: anywhere;
@@ -264,21 +264,15 @@
 @container dashboard (min-width: 49rem) {
   .dashboard-layout {
     flex: 1;
-    min-block-size: 0;
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-    /* The columns carry the space under the page: one that is taller than the window would run past the page's own. */
-    margin-block-end: -1.5rem;
   }
 
-  .dashboard-main,
-  .dashboard-needs {
-    padding-block-end: 1.5rem;
-  }
-
+  /* As tall as the row and never the reason for its height: a long list of milestones scrolls in its box. */
   .dashboard-main {
     grid-column: 1;
     grid-row: 1;
-    min-block-size: 0;
+    block-size: 0;
+    min-block-size: 100%;
     grid-template-rows: auto auto minmax(0, auto);
   }
 
