@@ -1,5 +1,31 @@
 # Release notes
 
+## 0.3.1
+
+### What is new for you
+
+- The board can wake each agent up to 200 times a day. It was 50. The limits of 10 an hour and 2 a minute stay.
+- When the daily or hourly limit holds work back, the Agents page and `board wake show` name the limit and the time of the next possible wake. To continue at once, write in that agent's chat.
+- When the daily limit holds work back, the agent's coordinator or the channel lead gets one message about it, at most once in 24 hours. The lead gets none about itself.
+- Work that a limit holds back is not lost. The agent gets one notice for all of it when the next wake is possible.
+- The owner page works better on a phone. The labels of the bottom bar stay on one line, page titles start at the left, and task links on the Dashboard, “View all” and “Load older activity” are easier to tap.
+- On a finished task the step labels no longer print over each other. In a low window, such as a phone held sideways, the step player scrolls away with the page.
+- A notice about a failed read stays in view while you scroll, and no longer moves the right side of a task page.
+- A reminder on a task page names the agent that was reminded.
+
+### Upgrading from 0.3.0
+
+The database does not change: it stays at version 18.
+
+Run these in your own terminal, in this order:
+
+1. `board down` stops the board.
+2. `pipx upgrade agent-board-cli` installs the new version. `board --version` shows it.
+3. `board up` starts the board.
+4. `board upgrade` refreshes the skill links and checks that the command and the service match.
+
+Work that the old daily limit held back is sent after the start, within the new limits, to each agent whose wake still works.
+
 ## 0.3.0
 
 ### What is new for you
