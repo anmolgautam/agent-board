@@ -33,8 +33,9 @@ def test_other_identities_cannot_have_owner_kind(store):
 @pytest.mark.parametrize("kind", ["cursor", "opencode"])
 def test_new_kinds_can_build_but_cannot_review_the_same_kind(store, kind):
     store.bootstrap_owner("claude")
-    session = store.join("builder", kind, channels=["#work"])
-    store.join("same-kind", kind, channels=["#work"])
+    chat = {"opencode_chat": "ses_firstchat00000Aab12"} if kind == "opencode" else {}
+    session = store.join("builder", kind, channels=["#work"], **chat)
+    store.join("same-kind", kind, channels=["#work"], **chat)
     store.join("reviewer", "claude", channels=["#work"])
     store.coordinator_take("reviewer", "#work")
     assert store.authenticate(session).kind == kind

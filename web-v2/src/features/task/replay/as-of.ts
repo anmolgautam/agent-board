@@ -30,7 +30,8 @@ function peopleAsOf(shown: readonly BoardEvent[], request: BoardEvent | undefine
  * latest shown request, so a fresh request reads as requested.
  */
 export function detailAsOf(detail: TaskDetail, shown: readonly BoardEvent[], trail: ReviewTrail | null = null): TaskDetail {
-  const request = [...shown].reverse().find((event) => event.type === "review_request" || event.type === "fix_ready");
+  const latest = [...shown].reverse().find((event) => event.type === "review_request" || event.type === "fix_ready");
+  const request = shown.some((event) => event.type === "withdraw" && event.cause === latest?.id) ? undefined : latest;
   const verdict = [...shown].reverse().find((event) => event.type === "review_verdict" && request !== undefined && event.cause === request.id);
   const current = detail.current_verdict;
   const keep = verdict !== undefined && current !== null && current.id === verdict.id;

@@ -343,7 +343,10 @@ def test_replace_cannot_move_a_room_with_history_to_another_board(tmp_path, upgr
         assert db.execute("SELECT board FROM event_boards WHERE event_id=?", (event,)).fetchone()[0] == "a"
 
 
-def test_rebuild_preserves_supplemental_thread_index_and_trigger(tmp_path):
+def test_rebuild_preserves_supplemental_thread_index_and_trigger(tmp_path, monkeypatch):
+    # The version 19 step refuses an unknown trigger, so the older steps are tested on their own.
+    monkeypatch.setattr(store_migrate, "SCHEMA_VERSION", 18)
+    monkeypatch.setattr(store_schema, "SCHEMA_VERSION", 18)
     path = tmp_path / "extended.sqlite"
     with closing(sqlite3.connect(path)) as db:
         _seed_v6(db)

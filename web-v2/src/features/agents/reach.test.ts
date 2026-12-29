@@ -118,10 +118,19 @@ describe("reach: the first match wins", () => {
     [{ state: "unavailable", unavailable_reason: "channel_disconnected" }, "disconnected", "/mcp"],
     [{ state: "unavailable", unavailable_reason: "unsupported_tool" }, "this tool cannot be woken", "listen"],
     [{ state: "unavailable", unavailable_reason: "codex_unavailable" }, "Codex wake is off on this machine", "Ask this agent to run board wake show"],
+    [{ state: "unavailable", unavailable_reason: "wake_on_hold" }, "wake is on hold", "write in this chat"],
   ] as const)("says why an agent cannot be reached: %j", (wake, reason, help) => {
     const reach = reachOf(agent({ wake }), NOW);
     expect(reach).toMatchObject({ key: "unreachable", label: "Not reachable", reason });
     expect(reach.help).toContain(help);
+  });
+
+  it("treats an OpenCode chat like any chat the board can wake", () => {
+    const chat = (wake: PresenceItem["wake"]) => reachOf(agent({ name: "opencode-builder", kind: "opencode", wake }), NOW);
+    expect(chat({ state: "off" })).toMatchObject({ reason: "wake is off", help: "Ask this agent to turn wake on, then approve it." });
+    expect(chat({ state: "pending" }).help).toContain("board wake approve opencode-builder");
+    expect(chat(verified)).toEqual({ key: "starts", label: "Starts when asked, until 4 Jan" });
+    expect(chat({ state: "expired" }).help).not.toContain("channel-setup");
   });
 
   it("an ended or never seen chat is not reachable, even with a wake that worked", () => {

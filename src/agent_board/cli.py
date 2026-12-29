@@ -29,8 +29,8 @@ from .store import MAX_BRIEF_BYTES, MAX_PAGE_SIZE
 from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
-    cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
-    cli_wait, cli_worktrees, reachability,
+    cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_opencode, cli_owner, cli_pickup, cli_review, cli_run, cli_show,
+    cli_tasks, cli_wait, cli_worktrees, post_notice, reachability,
 )
 from .store_identity import Session, canonical_name, window
 from .store_signoff import blocking_reviewer
@@ -360,6 +360,8 @@ def _handoff(result: dict[str, object]) -> str:
         lines.append(f"Claim {_line(result['claim_id'])}")
     if result.get("close_basis") == "owner_signoff" and isinstance(recorder := result.get("signoff_recorded_by"), str):
         lines.append(f"Owner sign-off recorded by {_line(recorder)}")
+    if (request := cli_tasks.open_review_line(result)) is not None:
+        lines.append(request)
     if merged := _field(result, "merged_commit"):
         lines.append(f"Merged {_line(merged)}")
     lines.extend(_event(finding) for finding in _records(_field(result, "open_findings")))
@@ -566,6 +568,7 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
         repo = Repository.inspect(Path.cwd())
         fields.update(repo=repo.root, git_dir=repo.git_dir)
 
+    fields["opencode_chat"] = cli_opencode.chat_for(fields["kind"], os.environ)
     proof = paths.read_session(selected) if selected is not None else None
     client = Client(paths.socket, proof)
     paths.prepare_sessions()
@@ -892,7 +895,7 @@ def _undelivered(reply: dict[str, object]) -> str:
     unmatched = reply.get("unmatched_mentions", [])
     if not isinstance(unmatched, list):
         raise InvalidResponse()
-    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched)
+    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched) + post_notice.line(reply)
 
 
 def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
@@ -923,8 +926,10 @@ def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
 
 def _serve_mcp(paths: Paths, *, host: str | None = None) -> int:
     from .mcp_context import StdioClient, ToolContext
-    from .mcp_stdio import serve_stdio
+    from .mcp_stdio import serve_opencode, serve_stdio
 
+    if host == "opencode":
+        return serve_opencode(paths)
     cwd = str(Path.cwd())
     trusted_codex = host == "codex"
     kind = "codex" if trusted_codex else detect_window(os.environ).kind

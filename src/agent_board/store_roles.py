@@ -18,7 +18,7 @@ from .errors import (
     TeamTaken,
 )
 from .states import closed_states_json
-from .store_common import TASK_ROOM_SCOPE, _check_text
+from .store_common import TASK_ROOM_SCOPE, _check_text, _id_number
 
 if TYPE_CHECKING:
     from .store import Store
@@ -266,11 +266,14 @@ def _remember_channel(db: sqlite3.Connection, agent: str, channel: str) -> None:
         db.execute("UPDATE agents SET channels=? WHERE name=?", (json.dumps(channels), agent))
 
 
-def enroll(db: sqlite3.Connection, channel: str, agent: str, team: str, role: str, *, task: int) -> dict[str, str]:
-    """Move or add an agent's membership onto a team, releasing a slot they leave behind.
+def enroll(
+    db: sqlite3.Connection, channel: str, agent: str, team: str, role: str, *, task: int, release: bool = False,
+) -> dict[str, str]:
+    """Move or add an agent's membership onto a team.
 
-    A move is refused while the agent still builds another open task on its current team,
-    because that task would be left bound to a builder its team can no longer reach.
+    A coordinator of another team stays in its seat unless ``release`` says to empty it. A move is
+    refused while the agent still builds another open task on its current team, because that task
+    would be left bound to a builder its team can no longer reach.
     """
     current = membership(db, channel, agent)
     if current is not None and db.execute(
@@ -281,6 +284,12 @@ def enroll(db: sqlite3.Connection, channel: str, agent: str, team: str, role: st
         (channel, current, task, closed_states_json(), agent, agent),
     ).fetchone():
         raise NotAllowed("The agent still builds an open task on its current team", why="builds_elsewhere")
+    held = db.execute(
+        "SELECT name FROM teams WHERE channel=? AND coordinator=? AND name!=? ORDER BY name",
+        (channel, agent, team),
+    ).fetchall()
+    if held and not release:
+        raise NotAllowed("The agent coordinates its team", why="holds_coordinator_seat")
     if current is None:
         db.execute("INSERT INTO team_members(channel,agent,team) VALUES(?,?,?)", (channel, agent, team))
         _remember_channel(db, agent, channel)
@@ -290,10 +299,6 @@ def enroll(db: sqlite3.Connection, channel: str, agent: str, team: str, role: st
             "UPDATE team_members SET team=? WHERE channel=? AND agent=?", (team, channel, agent),
         )
         change = {"agent": agent, "action": "moved", "from_team": current, "team": team, "role": role}
-    held = db.execute(
-        "SELECT name FROM teams WHERE channel=? AND coordinator=? AND name!=? ORDER BY name",
-        (channel, agent, team),
-    ).fetchall()
     for row in held:
         db.execute(
             "UPDATE teams SET coordinator=NULL,generation=generation+1 WHERE channel=? AND name=? AND coordinator=?",
@@ -304,6 +309,21 @@ def enroll(db: sqlite3.Connection, channel: str, agent: str, team: str, role: st
     elif held:
         change["released"] = ",".join(row[0] for row in held)
     return change
+
+
+def membership_changes(store: "Store", assignment: str) -> list[dict[str, object]]:
+    """Return the team changes written together with an assignment, right behind it in the event log."""
+    number = _id_number(assignment, "e-")
+    changes: list[dict[str, object]] = []
+    with store._read():
+        for row in store._db.execute(
+            """SELECT e.type,e.data FROM events a JOIN events e ON e.id>a.id AND e.id<=a.id+2 AND e.thread_id=a.thread_id
+               WHERE a.id=? ORDER BY e.id""", (number,),
+        ):
+            if row["type"] != "team.member":
+                break
+            changes.append(json.loads(row["data"]))
+    return changes
 
 
 def task_targets(db: sqlite3.Connection, task: sqlite3.Row) -> list[str]:

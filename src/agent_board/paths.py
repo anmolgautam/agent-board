@@ -136,12 +136,17 @@ class Paths:
         self.home = Path(os.environ.get("BOARD_HOME", home / ".agent-board"))
         self.db = self.home / "board.db"
         self.codex_path_file = self.home / "codex-path"
+        self.opencode_path_file = self.home / "opencode-path"
         self.state = Path(os.environ.get("BOARD_STATE", home / ".local/state/agent-board"))
         self.claims = self.state / "claims"
         self.sessions = self.state / "sessions"
         self.socket = self.state / "board.sock"
         self.pidfile = self.state / "board.pid"
         self.logfile = self.state / "board.log"
+
+    def served_before(self) -> bool:
+        """Say whether a board service ever owned this state folder. Its lock file stays after it stops."""
+        return (self.state / ".socket.lock").exists()
 
     @contextmanager
     def server_lock(self, db: Path) -> Iterator[None]:

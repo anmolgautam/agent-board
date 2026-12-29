@@ -1606,6 +1606,7 @@
             "review.accept": "#/components/schemas/ReviewAcceptEvent",
             "review.pool": "#/components/schemas/ReviewPoolEvent",
             "review.request": "#/components/schemas/ReviewRequestEvent",
+            "review.withdraw": "#/components/schemas/ReviewWithdrawEvent",
             "state.stale": "#/components/schemas/ClaimEndEvent",
             "takeover": "#/components/schemas/SystemEvent",
             "task.assign": "#/components/schemas/TaskAssignEvent",
@@ -1663,6 +1664,9 @@
           },
           {
             "$ref": "#/components/schemas/ReviewAcceptEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ReviewWithdrawEvent"
           },
           {
             "$ref": "#/components/schemas/TaskGrantEvent"
@@ -2846,7 +2850,8 @@
                   "terminal_channel_required",
                   "channel_disconnected",
                   "unsupported_tool",
-                  "codex_unavailable"
+                  "codex_unavailable",
+                  "wake_on_hold"
                 ],
                 "type": "string"
               },
@@ -4113,6 +4118,171 @@
           "fix_commit"
         ],
         "title": "ReviewTrailRound",
+        "type": "object"
+      },
+      "ReviewWithdrawEvent": {
+        "description": "A review request taken back before its verdict.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttachment"
+            },
+            "maxItems": 5,
+            "title": "Attachments",
+            "type": "array"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "board": {
+            "title": "Board",
+            "type": "string"
+          },
+          "cause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_next": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Next"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ReviewWithdrawPayload"
+          },
+          "task_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Group"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "backlog",
+                  "building",
+                  "blocked_owner",
+                  "in_review",
+                  "fixing",
+                  "stale",
+                  "passed_review",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task State"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "type": {
+            "const": "review.withdraw",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "author",
+          "board",
+          "task_id",
+          "cause_id",
+          "type",
+          "payload"
+        ],
+        "title": "ReviewWithdrawEvent",
+        "type": "object"
+      },
+      "ReviewWithdrawPayload": {
+        "additionalProperties": false,
+        "description": "The review request that was taken back, its commit, and whether the task went to Backlog.",
+        "properties": {
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "parked": {
+            "title": "Parked",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "request": {
+            "title": "Request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "commit",
+          "request",
+          "reason",
+          "parked"
+        ],
+        "title": "ReviewWithdrawPayload",
         "type": "object"
       },
       "Run": {

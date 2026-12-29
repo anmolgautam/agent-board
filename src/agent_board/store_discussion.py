@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from . import store_attachments
 from .errors import InvalidInput, InvalidTransition, NotAllowed, NotFound, TooManyQuestions
-from .states import transition
+from .states import is_closed, transition
 from .store_common import (
     MAX_PAGE_SIZE, MAX_QUESTION_BYTES, _check_message, _check_sequence,
     _id_number, _limit, _new_id,
@@ -142,7 +142,10 @@ def decision_ask(
         if saved is not None:
             return saved
         previous = task["state"]
-        state = transition(previous, "decision_ask")
+        commit = signoff_commit(question)
+        # A stale task takes only a sign-off question, which closes work that is already merged.
+        closing = previous == "stale" and commit is not None
+        state = "stale" if closing else transition(previous, "decision_ask")
         if previous != "ready" and store._current_claim(task) is None:
             raise InvalidTransition("A decision needs a ready task or a live claim", state=previous, action="decision_ask")
         if claim_id is not None:
@@ -151,13 +154,14 @@ def decision_ask(
         _check_message(question, recommendation, *options)
         if len(set(options)) < 2:
             raise InvalidInput("A decision needs a question, a recommendation, and at least two options")
-        task = store._set_state(task, state, resume_state=previous)
-        store._set_lease(task, now)
+        if not closing:
+            task = store._set_state(task, state, resume_state=previous)
+            store._set_lease(task, now)
         decision = _new_id(store._db.execute(
             "INSERT INTO decisions(task_id, question, recommendation, options) VALUES (?, ?, ?, ?)",
             (task["id"], question, recommendation, json.dumps(list(options))),
         ))
-        if commit := signoff_commit(question):
+        if commit:
             payload["signoff_commit"] = commit
         event = store._append(
             task, "decision.ask", actor, now,
@@ -180,10 +184,11 @@ def decision_answer(store: "Store", actor: str, decision_id: str, answer: str) -
             if decision["answer"] != answer:
                 raise InvalidTransition("Decision is already answered")
             return store._event(decision["answer_event_id"])
-        state = transition(task["state"], "decision_answer", resume_state=task["resume_state"])
-        task = store._set_state(task, state)
-        store._set_lease(task, now)
         cause_number = decision["ask_event_id"]
+        if is_closed(task["state"]) or store._event(cause_number).state != "stale":
+            state = transition(task["state"], "decision_answer", resume_state=task["resume_state"])
+            task = store._set_state(task, state)
+            store._set_lease(task, now)
         event = store._append(
             task, "decision.answer", actor, now, {"decision_id": decision_id, "answer": answer, "source": _OWNER},
             cause=cause_number, text=(answer,),

@@ -51,6 +51,7 @@ export type PublicEvent =
   | components["schemas"]["PullRequestOpenedEvent"]
   | components["schemas"]["ReviewPoolEvent"]
   | components["schemas"]["ReviewAcceptEvent"]
+  | components["schemas"]["ReviewWithdrawEvent"]
   | components["schemas"]["TaskGrantEvent"]
   | components["schemas"]["TeamMemberEvent"]
   | components["schemas"]["NudgeEvent"]

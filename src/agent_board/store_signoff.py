@@ -11,6 +11,7 @@ from .errors import InvalidInput, InvalidTransition, NotAllowed
 from .store_common import _id_number
 from .store_identity import canonical_name
 from .store_records import Event
+from .store_stale_close import signoff_needs_no_reviewer
 
 if TYPE_CHECKING:
     from .store import Store
@@ -99,7 +100,7 @@ def check_answer(
         raise InvalidTransition("signoff_not_yes", why="signoff_not_yes")
     if decision["signed"] != commit:
         raise InvalidInput("signoff_commit_mismatch", why="signoff_commit_mismatch")
-    if task["state"] not in {"ready", "building", "in_review", "fixing"}:
+    if task["state"] not in {"ready", "building", "in_review", "fixing", "stale"}:
         raise InvalidTransition(state=task["state"], action="owner_signoff")
     if db.execute(
         """SELECT 1 FROM events WHERE thread_id=? AND id>? AND
@@ -111,6 +112,9 @@ def check_answer(
         raise InvalidTransition("signoff_needs_builder", why="signoff_needs_builder")
     if not db.execute("SELECT 1 FROM claims WHERE task_id=? LIMIT 1", (task["id"],)).fetchone():
         raise InvalidTransition("signoff_never_claimed", why="signoff_never_claimed")
-    if reviewer := _independent_reviewer(db, task, store._clock.now(), activity):
+    now = store._clock.now()
+    if signoff_needs_no_reviewer(store, task, now):
+        return "owner_signoff"
+    if reviewer := _independent_reviewer(db, task, now, activity):
         raise NotAllowed(f"Independent reviewer available: {reviewer}", why="independent_reviewer_available", reviewer=reviewer)
     return "owner_signoff"

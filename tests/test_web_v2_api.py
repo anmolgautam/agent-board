@@ -1,5 +1,7 @@
 """Public read API contract and integrated listener tests."""
 
+import pytest
+
 from helpers_server import http_board
 
 
@@ -361,6 +363,53 @@ def test_presence_wake_falls_back_without_live_runtime(board):
     assert wakes[REVIEWER] == {"state": "unavailable", "unavailable_reason": "channel_disconnected", "expires_at": None}
     assert wakes[OBSERVER] == {"state": "stale", "unavailable_reason": None, "expires_at": None}
     assert wakes[REPLACEMENT] is None
+
+
+@pytest.mark.parametrize(("state", "reason", "shown"), [
+    (None, None, ("off", None)),
+    ("pending", "opencode_stopped", ("pending", None)),
+    ("approved", None, ("approved", None)),
+    ("approved", "opencode_stopped", ("unavailable", "wake_on_hold")),
+    ("verified", None, ("verified", None)),
+    ("verified", "interrupted", ("unavailable", "wake_on_hold")),
+    ("verified", "opencode_archived", ("unavailable", "wake_on_hold")),
+    ("verified", "queued", ("verified", None)),  # The notice waits in the chat: the wake works.
+    ("stale", "opencode_gone", ("stale", None)),
+    ("off", None, ("off", None)),
+])
+def test_presence_tells_how_an_opencode_chat_can_be_reached(http_board, monkeypatch, state, reason, shown):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from agent_board.pickup_runtime import PickupRuntime
+    from conftest import BUILDER
+
+    asked = []
+
+    def hold_reason(runtime, agent, generation):
+        asked.append((agent, generation))
+        return reason
+
+    monkeypatch.setattr(PickupRuntime, "hold_reason", hold_reason)
+    monkeypatch.setattr(PickupRuntime, "wake_available", property(lambda self: False))  # Codex says nothing about OpenCode.
+    with closing(sqlite3.connect(http_board.database)) as db, db:
+        db.execute("UPDATE agents SET kind='opencode' WHERE name=?", (BUILDER,))
+        if state is not None:
+            db.execute(
+                """INSERT INTO wake_targets(agent, method, thread_uuid, state, session_handle, set_at, generation, generation_floor,
+                                            expires_at, channel, repo_id)
+                   VALUES (?, 'opencode_session', 'ses_syntheticchat01', ?, (SELECT handle FROM sessions WHERE name=?), 100, ?, 1, ?,
+                           (SELECT channel FROM team_members WHERE agent=?), '0123456789abcdef0123456789abcdef')""",
+                (BUILDER, state, BUILDER, int(state == "verified"), 4_000_000_000.0 if state == "verified" else None, BUILDER),
+            )
+    response = http_board.call("GET", "/api/v1/presence", headers=http_board.owner_headers())
+    assert response.status == 200
+    assert "ses_syntheticchat01" not in json.dumps(response.data)
+    wake = next(item["wake"] for item in response.data["items"] if item["name"] == BUILDER)
+    assert (wake["state"], wake["unavailable_reason"]) == shown
+    assert (wake["expires_at"] is not None) is (shown[0] == "verified")
+    assert asked in ([], [(BUILDER, int(state == "verified"))])
 
 
 def test_hidden_and_missing_resources_indistinguishable(http_board, monkeypatch):

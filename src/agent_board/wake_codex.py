@@ -9,13 +9,13 @@ from pathlib import Path
 import re
 import selectors
 import signal
-import stat
 import subprocess
 from time import monotonic
 from typing import Literal
 
 from .errors import BoardError, InvalidInput
 from .store_identity import window
+from .trusted_program import configured_path as _configured_path, trusted_executable as _trusted_executable
 
 _THREAD_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _QUEUE_RECEIPT = re.compile(rf"Queued message ({_THREAD_ID.pattern}) for thread ({_THREAD_ID.pattern})\.?\n?")
@@ -24,7 +24,6 @@ _HANDSHAKE = "Agent Board: to confirm wake for this window run: board --as {sele
 _MESSAGE = "Agent Board: pick up e-{number}. Run: board pickup e-{number}"
 _DOORBELL = "[Agent Board] {count} items waiting."
 _MAX_SQLITE_INTEGER = (1 << 63) - 1
-_MAX_CONFIG_BYTES = 4096
 _VERSION_BYTES = 96
 _VERSION_TIMEOUT = 2.0
 _MIN_VERSION = (0, 171, 0)
@@ -99,42 +98,6 @@ class _SpawnError(Exception):
     def __init__(self, *, unavailable: bool = False) -> None:
         super().__init__()
         self.unavailable = unavailable
-
-
-def _configured_path(path_file: Path) -> Path | None:
-    try:
-        fd = os.open(path_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-                return None
-            with os.fdopen(fd, "rb", closefd=False) as config:
-                raw = config.read(_MAX_CONFIG_BYTES + 1)
-        finally:
-            os.close(fd)
-        if len(raw) > _MAX_CONFIG_BYTES:
-            return None
-        path = raw.decode("utf-8").removesuffix("\n")
-    except (OSError, ValueError):
-        return None
-    if not Path(path).is_absolute() or any(character in path for character in "\0\r\n"):
-        return None
-    return Path(path)
-
-
-def _trusted_executable(path: Path) -> Path | None:
-    try:
-        resolved = path.resolve(strict=True)
-        info = resolved.stat()
-        directory = resolved.parent.stat()
-    except (OSError, RuntimeError, ValueError):
-        return None
-    trusted_owners = {0, os.getuid()}
-    if not stat.S_ISREG(info.st_mode) or not os.access(resolved, os.X_OK):
-        return None
-    if any(item.st_uid not in trusted_owners or item.st_mode & 0o022 for item in (info, directory)):
-        return None
-    return resolved
 
 
 def _launch_env(configured: Path, executable: Path) -> dict[str, str] | None:

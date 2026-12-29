@@ -50,12 +50,14 @@ A Ready creation with a named builder already assigns the work. Pick up that eve
 - Grant one extra path, after that approval, with `board task grant T PATH --cause e-N`.
   The grant is an event. The ownership gate reads it. Overlap checks still apply.
 - Use `board tasks --unrouted --channel CHANNEL` to find tasks that need a team, and route one
-  with `board task assign T --team TEAM --cause e-N` (a team change needs a cause). Reassign a reviewer with `board task assign T --reviewer Y`.
-  `board task assign T --builder X` changes a task that has not started. For a stale task, see
+  with `board task assign T --team TEAM --cause e-N` (a team change needs a cause). Reassign a reviewer with `board task assign T --reviewer Y`:
+  any member of the channel may review, and naming one never changes its team or coordinator seat.
+  `board task assign T --builder X` changes a task that has not started. A builder from another team moves to the task's team, and the reply says so. If that builder coordinates its team, the board refuses until you name someone else or add `--release-coordinator`, which leaves that seat empty. For a stale task, see
   **Claims, away and return**. Move a Ready, Backlog or stale task with
   `board task move T --team TEAM --cause e-N`. To let several reviewers answer, use
   `board task assign T --reviewer A,B` (a comma list sets a pool; only the first can `board pickup`).
 - Close a task that will not be built with `board task cancel T --reason "why"`.
+- Work in review that goes on hold: `board review withdraw T --cause e-N --reason "why" --park`, with the open review request from `board handoff T`. A repeat returns the first result and leaves a newer review alone. The reviewer is told, the claim ends and the task waits in Backlog. Without `--park` it goes back to building.
 
 ## Owner decisions
 
@@ -91,6 +93,9 @@ requirement and request verification against it before presenting the change for
   - `board task done T --merged FULLSHA --cause <pass event>`: use it when the board cannot check
     the merge (a working branch other than `main`, or a repository it cannot read). It records the
     SHA you name and does not check the branch.
+  - After a squash merge, or when the claim went stale after the merge, `task merged` refuses and names
+    `task done`. A stale task needs the owner's yes to the sign-off question above, or a passing review
+    that covers exactly what was merged.
 - If a pool member reviewed a delta in a post instead of a verdict, accept it as the lead:
   `board review accept T --commit FULLSHA --reason "why"`. It judges each reviewer's newest post after
   the request. A post sent on a connection a builder also used on the task is refused, and a later

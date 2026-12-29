@@ -182,7 +182,7 @@ def test_same_wait_ticket_across_modes_and_invalid_body_preserves_it(http_board,
         assert observed.wait(MUST_HAPPEN)
         assert http_board.call("POST", "/wait", as_agent=REVIEWER, body={"mode": "unknown"}).status == 400
         assert not pending.done()
-        assert poll(not first_raw, 0) == {"timeout": True}
+        assert poll(not first_raw, 0.05) == {"timeout": True}
         assert pending.result(timeout=2) == {"replaced": True}
 
 

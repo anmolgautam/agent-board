@@ -66,6 +66,10 @@ def owner_operation(
 def run(args: argparse.Namespace, paths: Paths, selected: str | None) -> tuple[dict[str, object], str] | None:
     """Run a command sent with the owner's credential and return its reply and text; None for any other command."""
     match args.command:
+        case "wake" if args.action == "move":
+            from . import cli_chat_move
+
+            return cli_chat_move.move_as_owner(args, paths, selected)
         case "wake" if args.action == "resume" or (args.action == "approve" and selected is None):
             from . import cli_pickup  # It imports this module for the terminal check and the question.
 

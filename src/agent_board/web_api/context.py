@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from ..server import BoardService
 
 ChannelConnected = Callable[[str, str, str], bool]
+HoldReason = Callable[[str, int], str | None]
 FindLimit = Callable[[str, int], LimitHold | None]
 
 
@@ -41,6 +42,7 @@ class WakeRuntime(NamedTuple):
 
     codex_available: bool = False
     channel_connected: ChannelConnected | None = None
+    hold_reason: HoldReason = lambda _agent, _generation: None
     limit_hold: FindLimit = lambda _agent, _generation: None
 
 
@@ -136,7 +138,8 @@ class ApiContext:
         if self._service is None:
             return DETACHED
         runtime = self._service.pickup_runtime
-        return WakeRuntime(runtime.wake_available, getattr(runtime, "channel_connected", None), runtime.limit_hold)
+        return WakeRuntime(runtime.wake_available, getattr(runtime, "channel_connected", None), runtime.hold_reason,
+                           runtime.limit_hold)
 
     async def compute[T](self, work: Callable[[], T]) -> T:
         """Run bounded computation outside the reader snapshot."""

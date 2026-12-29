@@ -107,7 +107,7 @@ def _question(board, helper, parent):
 
 
 def _assignment(board, helper, parent):
-    reviewer = board.store.join("other-reviewer", "opencode", channels=[CHANNEL], team="claude")
+    reviewer = board.store.join("other-reviewer", "opencode", channels=[CHANNEL], team="claude", opencode_chat="ses_firstchat00000Aab12")
     return board.store.create_task(COORDINATOR, CHANNEL, "Helper build", builder=helper.name, reviewer=reviewer.name)
 
 

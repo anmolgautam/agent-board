@@ -14,6 +14,8 @@ from ..board_policy import BoardPolicyContext, resolve_board_policy
 from .. import store_archive
 from ..states import STATES
 from ..store_wake_binding import binding_status
+from ..store_wake_hold import QUEUED
+from ..wake_methods import KINDS as WAKE_KINDS, bound_kind, is_wake_method
 from ..store_common import MAX_MESSAGE_BYTES, MAX_QUESTION_BYTES, TASK_ROOM_SCOPE
 from ..store_pickup_read import _RESOLVE_TARGETS
 from ..store_presence import ISSUED_AT_SQL, NotListening, PresenceActivity, _status, flag_not_listening, idle_agents
@@ -92,7 +94,7 @@ class PresenceWake(_Projection):
 
     state: Literal["pending", "approved", "verified", "off", "stale", "expired", "failed", "unavailable"]
     unavailable_reason: Literal[
-        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable",
+        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable", "wake_on_hold",
     ] | None = None
     expires_at: datetime | None = None
 
@@ -496,7 +498,7 @@ def presence_wake(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> Presenc
         return None
     if state in ("off", "stale", "failed"):
         return PresenceWake(state=state)
-    if kind not in ("claude", "codex"):
+    if kind not in WAKE_KINDS:
         return PresenceWake(state="unavailable", unavailable_reason="unsupported_tool")
     readiness = binding_status(state, row["wake_generation"], row["wake_expires_at"], now) if state == "verified" else None
     if readiness == "expired":
@@ -507,11 +509,13 @@ def presence_wake(row: sqlite3.Row, runtime: WakeRuntime, now: float) -> Presenc
             return PresenceWake(state="unavailable", unavailable_reason="terminal_channel_required")
         if runtime.channel_connected is None or not runtime.channel_connected(row["agent"], row["handle"], binding):
             return PresenceWake(state="unavailable", unavailable_reason="channel_disconnected")
-    elif state is not None and not runtime.codex_available:
+    elif state is not None and kind == "codex" and not runtime.codex_available:
         return PresenceWake(state="unavailable", unavailable_reason="codex_unavailable")
-    elif state is not None and (method != "codex_queue" or row["wake_replaced"]):
+    elif state is not None and (not is_wake_method(method) or bound_kind(method) != kind or row["wake_replaced"]):
         # Another window holds the name now, so neither an approval nor a wake can reach the bound one.
         return PresenceWake(state="stale")
+    elif state in ("approved", "verified") and runtime.hold_reason(row["agent"], row["wake_generation"]) not in (None, QUEUED):
+        return PresenceWake(state="unavailable", unavailable_reason="wake_on_hold")
     return PresenceWake(state=state or "off", expires_at=_utc(row["wake_expires_at"]) if readiness == "ready" else None)
 
 

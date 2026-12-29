@@ -15,6 +15,7 @@ from .states import is_closed, transition
 from .store_common import REVIEW_COMMIT_SHA, _check_message, _id_number
 from .store_task_close import close_obligations
 from .store_identity import Session
+from .store_stale_close import StaleReview, stale_review
 from .store_records import CloseBasis, Event, EventValue, same_commit
 
 if TYPE_CHECKING:
@@ -44,7 +45,7 @@ def _verified_merge(git_dir: str, reviewed: str, merged: str, deadline: float) -
     try:
         store_commit.commit_git(git_dir, deadline, "merge-base", "--is-ancestor", reviewed, merged)
     except NotGitRoot:
-        raise InvalidInput("Cannot verify merge ancestry in the attached repository") from None
+        raise InvalidInput("Cannot verify merge ancestry in the attached repository", why="reviewed_not_in_merge") from None
     _verify_integrated(git_dir, merged, deadline)
 
 
@@ -111,11 +112,13 @@ def mark_merged(
     store: "Store", actor: str, task_id: str, *, merge_sha: str, proof: Session | None = None, deadline: float | None = None,
 ) -> Event:
     """Close the task after verifying that the reviewed change reached the integration branch."""
-    with store._read():
+    with store._read() as now:
         if proof is not None and store.authenticate(proof).name != actor:
             raise NotAllowed()
         task = store._select_thread(actor, task_id, None, None, None, False)
         _require_merge_authority(store, actor, task)
+        if store._visible_state(task, now) == "stale":
+            raise InvalidTransition(state="stale", action="mark_done", why="stale_merged")
         if task["state"] != "done":
             transition(task["state"], "mark_done")
         verdict = _passing_verdict(store, task)
@@ -146,11 +149,13 @@ def _done_replay(store: "Store", actor: str, task: sqlite3.Row, cause: str, comm
     return saved
 
 def _done_basis(
-    store: "Store", actor: str, task: sqlite3.Row, cause: str, commit: str, activity: "PresenceActivity | None",
-) -> CloseBasis | Event:
+    store: "Store", actor: str, task: sqlite3.Row, cause: str, commit: str, now: float, activity: "PresenceActivity | None",
+) -> CloseBasis | StaleReview | Event:
     answer = store_signoff.check_answer(store, actor, task, cause, commit, activity)
     if answer is not None:
         return answer
+    if store._visible_state(task, now) == "stale":
+        return stale_review(store, task, cause)
     if cause != f"e-{_passing_verdict(store, task)}":
         raise StalePass()
     return "lead_recorded"
@@ -163,7 +168,7 @@ def mark_done(
     """Close against a current pass or the owner's decision on this exact commit."""
     commit = merged.lower()
     activity = presence() if presence else None
-    with store._read():
+    with store._read() as now:
         if proof is not None and store.authenticate(proof).name != actor:
             raise NotAllowed()
         task = store._select_thread(actor, task_id, None, None, None, False)
@@ -172,19 +177,21 @@ def mark_done(
         if saved is not None:
             return saved
         store_commit.normalize_commit(commit)
-        basis = _done_basis(store, actor, task, cause, commit, activity)
+        basis = _done_basis(store, actor, task, cause, commit, now, activity)
         if isinstance(basis, Event):
             return basis
         git_dir = store_repo.bound_git_dir(store._db, task["channel"])
+    deadline = monotonic() + store_repo.PREFLIGHT_SECONDS
+    if isinstance(basis, StaleReview):
+        basis.verify(git_dir, commit, deadline)
     if git_dir is not None:
-        deadline = monotonic() + store_repo.PREFLIGHT_SECONDS
         try:
             store_commit.verify_commit(git_dir, commit, deadline)
         except InvalidInput:
             if basis == "owner_signoff":
                 raise InvalidInput("Cannot verify signed commit in the attached repository", why="signoff_commit_unavailable") from None
             raise
-        if basis == "owner_signoff":
+        if basis == "owner_signoff" or isinstance(basis, StaleReview):
             _verify_integrated(git_dir, commit, deadline)
     # Copy live wait/seen overlays outside the Store lock, as board who does.
     activity = presence() if presence and basis == "owner_signoff" else None
@@ -193,14 +200,15 @@ def mark_done(
         saved = _done_replay(store, actor, task, cause, commit)
         if saved is not None:
             return saved
-        current = _done_basis(store, actor, task, cause, commit, activity)
+        current = _done_basis(store, actor, task, cause, commit, now, activity)
         if isinstance(current, Event):
             return current
         if current != basis:
             raise StalePass()
         if store_repo.bound_git_dir(store._db, task["channel"]) != git_dir:
             raise WrongRepo()
-        return _close_merged_task(store, task, actor, commit, cause, now, basis)
+        return _close_merged_task(
+            store, task, actor, commit, cause, now, "merge_verified" if isinstance(basis, StaleReview) else basis)
 
 def _close_merged_task(
     store: "Store", task: sqlite3.Row, actor: str, merged: str, cause: str, now: float, basis: CloseBasis,
@@ -210,10 +218,12 @@ def _close_merged_task(
     if saved is not None:
         return saved
     payload["close_basis"] = basis
-    state = "done" if basis == "owner_signoff" else transition(task["state"], "mark_done")
+    # The caller proved the basis of a stale close, which no ordinary transition allows.
+    direct = basis == "owner_signoff" or task["state"] == "stale"
+    state = "done" if direct else transition(task["state"], "mark_done")
     store._db.execute("UPDATE tasks SET state = ?, merged_commit = ? WHERE id = ?", (state, merged, task["id"]))
     closed = store._task(task["id"])
-    if basis == "owner_signoff":
+    if direct:
         store._set_lease(closed, now)
         close_obligations(store, task["id"], now)
     event = store._append(closed, "task.done", actor, now, payload, cause=cause_number)

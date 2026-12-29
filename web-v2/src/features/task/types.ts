@@ -10,6 +10,7 @@ export type EventType =
   | "review_request"
   | "review_verdict"
   | "fix_ready"
+  | "withdraw"
   | "pr"
   | "merge"
   | "cancel"
@@ -59,7 +60,7 @@ export interface BoardEvent {
   label?: string;
   /** A question or decision that needs the owner. */
   toOwner?: boolean;
-  /** Why the task was cancelled, for a cancellation. */
+  /** Why the task was cancelled, closed without a merge, or its review taken back. */
   reason?: string;
   /** Claim id, question id or brief file shown next to the milestone. */
   ref?: string;

@@ -9,13 +9,16 @@ from queue import Full, Queue
 import selectors
 import signal
 import stat
+import sys
 from threading import Lock, Thread, current_thread, main_thread
 from time import monotonic
 from typing import BinaryIO, Never
 
 from . import mcp_tools
 from .errors import BoardError, IdentityConflict, error_reason
+from .mcp_chats import ChatContexts, open_contexts
 from .mcp_context import CodexToolCall, ToolContext, call_deadline, tool_call_seconds
+from .paths import Paths
 from .wake_claude import _MAX_FRAME_BYTES, _PROTOCOLS
 
 _MAX_OUTPUT_BYTES = 256 * 1024
@@ -28,6 +31,7 @@ _CLOSE_GRACE_SECONDS = 2
 _DRAIN_SECONDS = 5.0
 _READ_CHUNK_BYTES = 64 * 1024
 _SELECT_FD_LIMIT = 1024  # FD_SETSIZE on Linux and macOS
+_Host = ToolContext | ChatContexts
 
 
 @dataclass(frozen=True)
@@ -59,7 +63,7 @@ def _invalid_number(_value: str) -> Never:
     raise ValueError
 
 
-def _pin_request(request: _Request, context: ToolContext) -> _Request:
+def _pin_request(request: _Request, context: _Host) -> _Request:
     params = request.params
     if (request.codex_call is not None or not isinstance(context, ToolContext)
             or not context.trusted_codex_transport or context.host_kind != "codex"
@@ -74,7 +78,7 @@ def _pin_request(request: _Request, context: ToolContext) -> _Request:
         return replace(request, codex_call=exc)
 
 
-def _dispatch(request: _Request, context: ToolContext | None) -> dict[str, object]:
+def _dispatch(request: _Request, context: _Host | None) -> dict[str, object]:
     request_id, method, params = request.id, request.method, request.params
     if method not in {"ping", "tools/list", "tools/call"}:
         return _error(-32601, "Method not found", request_id)
@@ -91,10 +95,13 @@ def _dispatch(request: _Request, context: ToolContext | None) -> dict[str, objec
         return _error(-32602, "Invalid params", request_id)
     # Count the encoded ID and newline before the tool cuts a page.
     envelope_size = len(_encode({"id": request_id, "result": {}})) - len(b"{}")
+    budget = _MAX_OUTPUT_BYTES - envelope_size
     codex_call = _pin_request(request, context).codex_call
     with call_deadline(request.received + tool_call_seconds(name)):
-        result = mcp_tools.call_tool(context, name, arguments, budget=_MAX_OUTPUT_BYTES - envelope_size,
-                                     codex_call=codex_call)
+        if isinstance(context, ChatContexts):
+            result = context.call(name, arguments, params.get("_meta"), budget=budget)
+        else:
+            result = mcp_tools.call_tool(context, name, arguments, budget=budget, codex_call=codex_call)
     return {"id": request_id, "result": result}
 
 
@@ -186,8 +193,8 @@ class _WorkerQueue:
     requests: Queue[_Request | None] = field(default_factory=lambda: Queue(maxsize=_QUEUE_SIZE))
     workers: list[Thread] = field(default_factory=list)
 
-    def start(self, count: int, prefix: str, context: ToolContext,
-              work: Callable[[ToolContext, Queue[_Request | None]], None]) -> None:
+    def start(self, count: int, prefix: str, context: _Host,
+              work: Callable[[_Host, Queue[_Request | None]], None]) -> None:
         for index in range(count):
             worker = Thread(target=work, args=(context, self.requests), name=f"{prefix}-{index}", daemon=True)
             worker.start()
@@ -214,8 +221,8 @@ def _drain(*queues: _WorkerQueue) -> None:
 
 
 def serve_stdio(
-    stdin: BinaryIO, stdout: BinaryIO, *, open_connection: Callable[[], ToolContext],
-    close_connection: Callable[[ToolContext], None],
+    stdin: BinaryIO, stdout: BinaryIO, *, open_connection: Callable[[], _Host],
+    close_connection: Callable[[_Host], None],
 ) -> None:
     """Serve requests through EOF or a shutdown signal, then close any used connection."""
     output_lock = Lock()
@@ -223,7 +230,7 @@ def serve_stdio(
     with suppress(OSError):
         output_fd = stdout.fileno()
     tools, joins = _WorkerQueue(), _WorkerQueue()
-    context: ToolContext | None = None
+    context: _Host | None = None
     stopping = False
     starting_workers = False
     deferred_signal: int | None = None
@@ -240,7 +247,7 @@ def serve_stdio(
         stopping = True
         raise SystemExit(128 + signum)
 
-    def close(active_context: ToolContext) -> None:
+    def close(active_context: _Host) -> None:
         # Shutdown has no peer for a reply. Keep cleanup exceptions out of the process logs.
         with suppress(BoardError, OSError):
             close_connection(active_context)
@@ -269,7 +276,7 @@ def serve_stdio(
                 # The peer can stop reading before it closes stdin.
                 return
 
-    def respond(request: _Request, active_context: ToolContext | None) -> None:
+    def respond(request: _Request, active_context: _Host | None) -> None:
         try:
             send(_dispatch(request, active_context))
         except Exception:
@@ -277,7 +284,7 @@ def serve_stdio(
             # exception text nor a traceback belongs on the protocol or in its logs.
             send(_error(_INTERNAL_ERROR, "internal", request.id))
 
-    def work(active_context: ToolContext, requests: Queue[_Request | None]) -> None:
+    def work(active_context: _Host, requests: Queue[_Request | None]) -> None:
         while not stopping:
             request = requests.get()
             if request is None or stopping:
@@ -367,3 +374,10 @@ def serve_stdio(
             finally:
                 for sig, handler in previous_handlers.items():
                     signal.signal(sig, handler)
+
+
+def serve_opencode(paths: Paths) -> int:
+    """Serve every chat of an OpenCode project from this one process."""
+    chats = open_contexts(paths, os.environ)
+    serve_stdio(sys.stdin.buffer, sys.stdout.buffer, open_connection=lambda: chats, close_connection=lambda _: chats.close())
+    return 0

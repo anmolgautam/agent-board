@@ -26,7 +26,8 @@ class Scene:
         self.checkout = None
 
     def join(self, name, kind, **options):
-        session = self.store.join(name, kind, channels=[CHANNEL], **options)
+        chat = {"opencode_chat": "ses_firstchat00000Aab12"} if kind == "opencode" else {}
+        session = self.store.join(name, kind, channels=[CHANNEL], **chat, **options)
         Paths().save_session(session)
         self.cli.tokens[name] = f"{session.name}@{session.handle}.{session.secret}"
         return session

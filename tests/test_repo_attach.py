@@ -38,15 +38,20 @@ def attach(board, agent, *args, cwd=None, as_json=True):
 _REFUSALS = {
     "not_allowed": "not_allowed Check your board identity and role.",
     "branch_required": "branch_required: A working branch is required. Fix: pass --branch B (not main).",
-    "wrong_repo": "wrong_repo Use a checkout of the channel repository. Its lead binds the channel with board repo attach.",
     "wrong_branch": "wrong_branch Use the channel's bound working branch.",
 }
 
 
-def assert_json_refusal(reply, code):
+def other_folder(board, chat):
+    home = board.repo.resolve()
+    return (f"wrong_repo: This chat runs in {chat.resolve()}. Channel {CHANNEL} belongs to {home}. "
+            f"Fix: Open the chat in {home}.")
+
+
+def assert_json_refusal(reply, code, message=None):
     """With --json, stderr is one object whose message is exactly the line text mode prints."""
     assert reply.returncode == 3 and reply.stdout == ""
-    assert json.loads(reply.stderr) == {"error": code, "reason": None, "message": _REFUSALS[code]}
+    assert json.loads(reply.stderr) == {"error": code, "reason": None, "message": message or _REFUSALS[code]}
 
 
 def agent_attach(board, agent, *args):
@@ -119,7 +124,7 @@ def test_attaching_a_different_repo_is_refused(http_board, tmp_path):
     other = tmp_path / "other-repo"
     init_committed_git(other)
     refused = attach(http_board, COORDINATOR, "--branch", "working", cwd=other)
-    assert_json_refusal(refused, "wrong_repo")
+    assert_json_refusal(refused, "wrong_repo", other_folder(http_board, other))
     assert binding(http_board)[0] == str(http_board.repo.resolve())
 
 
@@ -197,12 +202,12 @@ def test_attach_over_the_socket_needs_a_credential(http_board):
     assert binding(http_board)[2] is None
 
 
-def test_wrong_repo_hint_points_the_lead_to_repo_attach(http_board, tmp_path):
+def test_wrong_repo_hint_points_the_lead_to_the_attached_folder(http_board, tmp_path):
     assert attach(http_board, COORDINATOR, "--branch", "working").returncode == 0
     other = tmp_path / "elsewhere"
     init_committed_git(other)
     refused = attach(http_board, COORDINATOR, "--branch", "working", cwd=other)
-    assert_json_refusal(refused, "wrong_repo")
+    assert_json_refusal(refused, "wrong_repo", other_folder(http_board, other))
     text = attach(http_board, COORDINATOR, "--branch", "working", cwd=other, as_json=False)
-    assert text.returncode == 3 and text.stderr == _REFUSALS["wrong_repo"] + "\n"
-    assert "board repo attach" in text.stderr
+    assert text.returncode == 3 and text.stderr == other_folder(http_board, other) + "\n"
+    assert "repo attach" not in text.stderr

@@ -241,6 +241,11 @@ export function buildReplay(events: readonly BoardEvent[], trail: ReviewTrail | 
           line = [text(`${who} closed it without a merge`)];
         }
         break;
+      case "withdraw":
+        state.word = "Review taken back";
+        state.wordTone = "n";
+        line = [text(`${who} took the review of `), commit(event.sha), text(" back")];
+        break;
       case "cancel":
         tone = "done";
         state.word = "Cancelled";

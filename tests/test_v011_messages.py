@@ -176,7 +176,9 @@ def test_join_twin_lookup_stops_after_three_who_pages(http_board, monkeypatch, c
     args = ("join", "--kind", "codex", "--focus", "ui")
     assert _run(monkeypatch, capsys, *args)[0] == 0
     for name in later_agents:
-        assert _run(monkeypatch, capsys, "join", name, "--kind", "opencode")[0] == 0
+        with monkeypatch.context() as chat:
+            chat.setenv("OPENCODE_SESSION_ID", "ses_firstchat00000Aab12")
+            assert _run(monkeypatch, capsys, "join", name, "--kind", "opencode")[0] == 0
 
     who = Store.who
     cursors = []

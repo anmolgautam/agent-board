@@ -14,21 +14,22 @@ from agent_board.store import Store
 from agent_board.wake_channel_registry import ChannelRegistry
 from _sqlite_procs import SPAWN, spawn_worker
 from _wake_recovery import RecoveryBoard, _RECOVERY_CHANNEL, _RECOVERY_THREAD
+from chat_board import AGENT, CHANNEL, LEAD, chat_board
 from waits import MUST_HAPPEN
 
-METHODS = ("codex_queue", "claude_channel")
+METHODS = ("codex_queue", "claude_channel", "opencode_session")
 DAY, HOUR = 86400.0, 3600.0
 START = 1_000_000.0
 DAILY, HOURLY = 200, 10
 
 
 class Desk:
-    """One bound agent on a test board, and what its owner can see."""
+    """One bound agent with either of the two test boards behind it, and what its owner can see."""
 
-    def __init__(self, board: RecoveryBoard) -> None:
-        self.board, self.agent, self.channel, self.sender = board, board.window.name, _RECOVERY_CHANNEL, board.sender
+    def __init__(self, board, agent, channel, sender) -> None:
+        self.board, self.agent, self.channel, self.sender = board, agent, channel, sender
         self.clock.advance(START - self.clock.now())
-        board.bind(2)
+        board.bind(*((2,) if isinstance(board, RecoveryBoard) else ()))
 
     @property
     def clock(self):
@@ -40,7 +41,7 @@ class Desk:
 
     @property
     def doorbells(self):
-        return self.board.doorbells
+        return self.board.doorbells if isinstance(self.board, RecoveryBoard) else self.board.runtime._doorbells
 
     def spend(self, ages) -> None:
         """Record earlier wakes, each ``age`` seconds ago."""
@@ -53,25 +54,29 @@ class Desk:
         return self.clock.now() - oldest + DAY
 
     def ask(self, count: int = 1):
-        return self.board.questions(count)
+        if isinstance(self.board, RecoveryBoard):
+            return self.board.questions(count)
+        return [self.board.ask(f"Question {index}") for index in range(count)]
 
     def done(self, question) -> None:
-        self.board.resolve(question)
+        self.board.resolve(question) if isinstance(self.board, RecoveryBoard) else self.board.answer(question)
 
     def reads(self) -> None:
         """The agent reads its open work, so the next work needs a wake of its own."""
-        self.board.page()
+        self.board.page() if isinstance(self.board, RecoveryBoard) else self.board.reads_pending()
 
     def step(self, seconds: float = 0) -> None:
-        self.board.tick(seconds)
+        self.board.tick(seconds) if isinstance(self.board, RecoveryBoard) else self.board.step(seconds)
 
     def sent(self) -> int:
-        return len(self.board.notices)
+        return len(self.board.notices) if isinstance(self.board, RecoveryBoard) else self.board.sends()
 
     def restart(self) -> None:
         self.board.restart()
 
     def show(self) -> dict[str, object]:
+        if not isinstance(self.board, RecoveryBoard):
+            return self.board.show()
         channels = ChannelRegistry(clock=self.clock.now)
         channels.register(self.agent, self.board.window.handle, _RECOVERY_THREAD, _RECOVERY_THREAD, capacity=1)
         return api_wake.dispatch(self.store, self.agent, self.board.window.handle, "GET", "/wake", {},
@@ -98,10 +103,15 @@ def spend(db, agent: str, times) -> None:
 
 
 @pytest.fixture
-def desk(request, tmp_path) -> Iterator[Desk]:
-    board = RecoveryBoard(tmp_path / "board.sqlite", getattr(request, "param", "codex_queue"))
+def desk(request, tmp_path, monkeypatch) -> Iterator[Desk]:
+    method = getattr(request, "param", "codex_queue")
+    if method == "opencode_session":
+        with chat_board(tmp_path, monkeypatch) as board:
+            yield Desk(board, AGENT, CHANNEL, LEAD)
+        return
+    board = RecoveryBoard(tmp_path / "board.sqlite", method)
     try:
-        yield Desk(board)
+        yield Desk(board, board.window.name, _RECOVERY_CHANNEL, board.sender)
     finally:
         board.store.close()
 
@@ -157,8 +167,12 @@ def test_all_work_kept_back_arrives_in_one_wake_with_its_count(desk: Desk) -> No
     desk.done(asked[1])
     desk.step(opens - desk.clock.now())
     assert desk.sent() == 1
-    assert desk.board.notices[-1][2] == 3
-    assert desk.board.page().ids == tuple(event.id for event in asked if event is not asked[1])
+    if isinstance(desk.board, RecoveryBoard):
+        assert desk.board.notices[-1][2] == 3
+        assert desk.board.page().ids == tuple(event.id for event in asked if event is not asked[1])
+    else:
+        message, = desk.board.inside()["messages"]
+        assert "3 " in str(message)
 
 
 # How a held wake is shown.
@@ -285,7 +299,7 @@ def test_the_text_names_the_limit_and_the_local_time(desk: Desk, in_kolkata) -> 
     assert _local(opens) == "20:40"
     desk.ask()
     desk.step(3)
-    assert "| daily wake limit reached, next wake possible at 20:40" in cli_pickup._wake_format("show", desk.show())[0]
+    assert "| daily wake limit reached, next wake possible at 20:40" in cli_pickup.wake_text("show", desk.show())
 
 
 # The one message.
@@ -644,6 +658,6 @@ def test_the_server_hands_the_hold_to_the_page(desk: Desk, monkeypatch) -> None:
     from types import SimpleNamespace
     from agent_board.web_api.context import ApiContext
 
-    runtime = SimpleNamespace(wake_available=True, limit_hold=desk.doorbells.limits.hold)
+    runtime = SimpleNamespace(wake_available=True, hold_reason=lambda *_: None, limit_hold=desk.doorbells.limits.hold)
     context = SimpleNamespace(_service=SimpleNamespace(pickup_runtime=runtime))
     assert ApiContext.wake_runtime(context).limit_hold == desk.doorbells.limits.hold

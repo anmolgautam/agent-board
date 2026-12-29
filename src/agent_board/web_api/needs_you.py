@@ -8,6 +8,7 @@ import sqlite3
 from pydantic import BaseModel
 
 from ..store_threads import BoardScope
+from ..wake_methods import DEFAULT_METHOD, METHODS
 from .boards import WAKE_COLUMNS, WAKE_JOINS, presence_wake
 from .context import WakeRuntime
 from .scope import board_scope_clause
@@ -17,6 +18,10 @@ ITEM_LIMIT = 10
 QUESTION_LIMIT = 1_000
 WAKE_PAGE = 100
 WAKE_PAGES = 20
+# A method can only wake its own kind of agent. The one parameter says whether Codex can be woken now.
+_KIND_AND_METHOD = " OR ".join(
+    f"({'? AND ' if method.name == DEFAULT_METHOD else ''}a.kind='{method.kind}' AND w.method='{method.name}')" for method in METHODS
+)
 
 
 class OwnerDecision(BaseModel):
@@ -144,7 +149,7 @@ def _wake_page(
         SELECT a.name AS agent, w.set_at, {WAKE_COLUMNS}
         FROM wake_targets AS w JOIN agents AS a ON a.name=w.agent {WAKE_JOINS}
         WHERE w.state='pending' AND w.session_handle IS s.handle
-          AND ((a.kind='claude' AND w.method='claude_channel') OR (? AND a.kind='codex' AND w.method='codex_queue'))
+          AND ({_KIND_AND_METHOD})
           AND EXISTS (SELECT 1 FROM team_members AS m WHERE m.agent=w.agent AND {visible}) {earlier}
         ORDER BY w.set_at DESC, w.agent LIMIT ?
         """,  # noqa: S608 - Trusted columns and a bound board filter.

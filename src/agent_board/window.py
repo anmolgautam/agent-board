@@ -14,11 +14,12 @@ _ELIGIBLE: frozenset[str] = frozenset()
 
 
 # Join spec §3: (kind, marker variable, required marker value or None for any nonempty value,
-# window id candidate variable or None). Cursor IDE and OpenCode have no known marker.
+# window id candidate variable or None). Cursor IDE has no known marker.
 _MARKERS: tuple[tuple[str, str, str | None, str | None], ...] = (
     ("claude", "CLAUDECODE", None, "CLAUDE_CODE_SESSION_ID"),
     ("codex", "CODEX_THREAD_ID", None, "CODEX_THREAD_ID"),
     ("cursor", "CURSOR_AGENT", "1", None),
+    ("opencode", "OPENCODE_SESSION_ID", None, "OPENCODE_SESSION_ID"),
 )
 
 _DOMAIN = "agent-board/window"
@@ -58,6 +59,9 @@ def detect_window(env: Mapping[str, str], requested_kind: str | None = None) -> 
     if requested_kind is not None and requested_kind not in _KINDS:
         raise InvalidInput()
     found = [(kind, candidate) for kind, marker, value, candidate in _MARKERS if _present(env, marker, value)]
+    if len(found) > 1 and requested_kind != "opencode":
+        # A chat started from an OpenCode shell inherits that shell's marker. Its own marker decides.
+        found = [entry for entry in found if entry[0] != "opencode"]
     detected = tuple(kind for kind, _ in found)
     if requested_kind is not None and detected and requested_kind not in detected:
         raise KindMismatch(detected=",".join(detected), requested=requested_kind)

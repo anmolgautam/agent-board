@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Self, TypeVar, cast
 from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
 from . import attachment_envelope, server_attachments, server_connection, server_owner
 from .api import dispatch, join
+from .api_chat_move import Moves
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
 from .errors import (
@@ -258,7 +259,7 @@ class _Handler(BaseHTTPRequestHandler):
                 scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
                 result = server_attachments.upload(self, path, self._body_size(attachment_envelope.MAX_BODY))
                 self.board.notify_waiters()
-                sent = self._send(HTTPStatus.OK, result)
+                sent = self._send(HTTPStatus.OK, server_presence.decorate_post(self.board, path, result))
                 return
             size = self._body_size(limit)
             if not write and size:
@@ -346,8 +347,10 @@ class _Handler(BaseHTTPRequestHandler):
                         reply = api_wake.dispatch(
                             self.board.store, agent.name, session.handle, self.command, path, values,
                             wake_available=self.board.pickup_runtime.wake_available, channels=self.board.pickup_runtime.channels,
+                            hold_reason=self.board.pickup_runtime.hold_reason,
                         )
-                    result = api_wake.complete(self.board.store, reply, self.board.pickup_runtime.enqueue_handshake)
+                    runtime = self.board.pickup_runtime
+                    result = api_wake.complete(self.board.store, reply, runtime.enqueue_handshake, chats=runtime.chats)
                 elif not write and path == "/wait/stream":
                     result = server_wait.wait_stream(self.board, session, query, self.connection, self._wait_seen)
                 elif write and path == "/wait":
@@ -389,7 +392,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not sent:
                 if path in {"/wait", "/wait/stream", "/pending", "/inbox"}:
                     server_attachments.decorate_page(self.board.store, session.name, result)
-                self._send(HTTPStatus.OK, result)
+                self._send(HTTPStatus.OK, server_presence.decorate_post(self.board, path, result) if write else result)
                 sent = True
         except BoardError as error:
             # A refused decision can still commit lease expiry and its inbox entries.
@@ -454,6 +457,7 @@ class BoardService:
     def __init__(self, host: str, port: int, store: Store, auth: RequestAuth, *, clock: Clock | None = None) -> None:
         self.store = store
         self.auth = auth
+        self.chat_moves = Moves()
         self.task_lists = web.TaskLists(store, now=clock.now if clock is not None else monotonic, presence=self.read_owner_presence)
         self._started_at = store._clock.now()
         self._changed = Condition()

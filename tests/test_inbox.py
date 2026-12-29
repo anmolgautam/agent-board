@@ -87,5 +87,5 @@ def test_raw_wait_by_contrast_displaces_a_live_listen(http_board: BoardHTTP) -> 
     http_board.drain(REVIEWER)
     listening = http_board.background_wait(REVIEWER, timeout=5)
     sleep(0.3)
-    http_board.ok("GET", "/wait?timeout=0", as_agent=REVIEWER)
+    http_board.ok("GET", "/wait?timeout=1", as_agent=REVIEWER)
     assert listening.get(timeout=MUST_HAPPEN) == {"replaced": True}

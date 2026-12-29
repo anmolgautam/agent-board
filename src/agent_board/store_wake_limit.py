@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from . import store_wake_budget as budget, store_wake_dispatch as dispatch, store_wake_recovery as recovery
 from .board_policy import BoardPolicyContext, resolve_board_policy
+from .store_wake_hold import coordinator_for
 
 if TYPE_CHECKING:
     from .store import Store
@@ -49,18 +50,6 @@ def hold(db: sqlite3.Connection, target: dispatch.Binding, now: float) -> LimitH
         after, waiting = 0, reminder.count if reminder is not None else 0
     oldest = wake_duty_ids(db, key.agent, target.channel, after=after, limit=1) if waiting else []
     return LimitHold(opening.limit, opening.at, waiting, oldest[0]) if oldest else None
-
-
-def coordinator_for(store: "Store", agent: str, channel: str) -> str | None:
-    """Name who hears about this agent's stuck wake: its team's coordinator, else the channel's lead."""
-    holder = store._db.execute(
-        """SELECT holder.agent FROM team_members m JOIN teams t ON t.channel=m.channel AND t.name=m.team
-               JOIN team_members holder ON holder.channel=t.channel AND holder.agent=t.coordinator
-               WHERE m.channel=? AND m.agent=? AND holder.agent<>m.agent""",
-        (channel, agent),
-    ).fetchone()
-    name = (holder[0] if holder else None) or store._coordinator(channel)
-    return None if name == agent else name
 
 
 def recipient(store: "Store", agent: str, channel: str) -> str | None:

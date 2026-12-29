@@ -27,6 +27,13 @@ it("keeps a verdict only for the latest visible request: a new request shows as 
   expect(detailAsOf(detail, story().slice(0, 7)).current_verdict?.payload).toMatchObject({ commit: "8be21d4bbbb", result: "findings" });
 });
 
+it("shows no requested review once its request was taken back", () => {
+  const events = story().slice(0, 4);
+  events.push({ id: "e-5", type: "withdraw", at: at(30), author: "codex-a", sha: "3f9a0c1aaaa", cause: "e-4", reason: "One more fix.", text: "" });
+  expect(detailAsOf(detail, events.slice(0, 4)).review_request_id).toBe("e-4");
+  expect(detailAsOf(detail, events)).toMatchObject({ review_request_id: null, current_verdict: null });
+});
+
 it("names the people from the visible assignments, claims and rounds, never the final ones", () => {
   const events: BoardEvent[] = [
     { id: "e-1", type: "created", at: at(0), author: "lead", text: "x" },

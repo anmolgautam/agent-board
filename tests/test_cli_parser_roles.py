@@ -18,7 +18,7 @@ SECTIONS = [
 EVERY_AGENT = ["join", "whoami", "who", "wait", "listen", "pending", "pickup", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
 BUILDER = ["task next", "task claim", "claim check", "task own", "run", "review request", "slot run", "slot who"]
 COORDINATOR = ["lead take", "team take", "task create", "task assign", "task cancel", "decision ask", "decision answer"]
-LEAD = ["team create", "task park", "task promote", "task grant", "review accept", "task pr", "task merged", "task done",
+LEAD = ["team create", "task park", "task promote", "task grant", "review accept", "review withdraw", "task pr", "task merged", "task done",
         "wake approve"]
 LEGACY_WORDS = ["takeover", "renew", "show", "coordinator", "task move", "task reclaim", "slot take"]
 LEGACY_FORMS = [
@@ -115,7 +115,7 @@ def test_every_command_sits_in_exactly_one_section():
 def test_owner_codex_and_document_sections_name_their_commands():
     sections = _sections(_help())
     owner = sections["Owner only (agents never run these):"]
-    for word in ("init", "uninstall", "upgrade", "up", "down", "open", "serve", "repo attach", "slot release --force", "wake resume"):
+    for word in ("init", "uninstall", "upgrade", "up", "down", "open", "serve", "repo attach", "slot release --force", "wake resume", "wake move"):
         assert word in owner
     assert "wake enable | confirm | show | disable" in sections["Codex window (owner opt-in):"]
     assert "doc create | update | read" in sections["Documents (not in the agent skill):"]
@@ -194,3 +194,9 @@ def test_wait_follow_keeps_its_own_timeout_rules(capsys):
     assert args.timeout == 3.0
     assert _fails(["wait", "--follow", "--timeout", "0"], capsys)
     assert "60m" in _fails(["wait", "--follow", "--timeout", "61m"], capsys)
+
+
+def test_a_withdrawal_names_the_request_it_takes_back(capsys):
+    assert "--cause" in _fails(["review", "withdraw", "T1", "--reason", "On hold"], capsys)
+    args = parser().parse_args(["review", "withdraw", "T1", "--cause", "e-3", "--reason", "On hold", "--park"])
+    assert (args.cause, args.reason, args.park) == ("e-3", "On hold", True)

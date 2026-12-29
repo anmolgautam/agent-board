@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 import sqlite3
 
+from .wake_methods import capabilities
 
-RETRY_DELAYS = (120.0, 600.0, 1800.0)
-CODEX_RETRY_DELAYS = (600.0, 1800.0)
+RETRY_DELAYS = capabilities("claude_channel").reminder_delays
+CODEX_RETRY_DELAYS = capabilities("codex_queue").reminder_delays
 PICKUP_HOLD = 1800.0
 READ_QUIET = 60.0
 READ_DELAY_CAP = 300.0
@@ -37,7 +38,7 @@ def _counts(
 
 def delays(method: str) -> tuple[float, ...]:
     """Return the retry schedule for this binding's current transport."""
-    return CODEX_RETRY_DELAYS if method == "codex_queue" else RETRY_DELAYS
+    return capabilities(method).reminder_delays
 
 
 def release_resolved_send(db: sqlite3.Connection, agent: str, generation: int, through: int, now: float) -> None:
@@ -221,7 +222,7 @@ def offer(db: sqlite3.Connection, agent: str, generation: int, channel: str, met
     if _read_delays(row, method, now):
         return None
     through = max(row["through_event_id"], row["newest_event_id"] or 0)
-    if method == "codex_queue" and codex_submitted_through(db, agent, generation) >= through:
+    if not capabilities(method).repeats_submitted and codex_submitted_through(db, agent, generation) >= through:
         return None
     _, eligible, last, _ = _counts(db, agent, channel, through, now)
     return Offer(row["id"], min(eligible, 200), last) if eligible else None
@@ -329,7 +330,7 @@ def status(
     count, _, _, oldest = _counts(db, agent, channel, through, now)
     if count and oldest is not None and now >= oldest + STALL_AFTER:
         return "stalled"
-    if count and method == "codex_queue":
+    if count and not capabilities(method).repeats_submitted:
         # store_actions depends on this module. Use the canonical latest open duty.
         from .store_actions import wake_duty_latest
 
