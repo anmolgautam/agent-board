@@ -321,9 +321,12 @@ export interface TaskCommit {
   kind: "under_review" | "reviewed" | "merged";
 }
 
-/** The web address of each commit in one question, or null when no remote branch is known to hold it. */
+/**
+ * The web address of each commit in one question. `not_seen`: the commit is in the project's repository, and this
+ * computer knows no branch on GitHub that holds it. One that could not be checked now is left out.
+ */
 export interface CommitLinkList {
-  items: { commit: string; url: string | null }[];
+  items: { commit: string; url: string | null; state?: "github" | "not_seen" | "no_link" }[];
 }
 
 export interface TextEvent {

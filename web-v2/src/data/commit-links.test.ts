@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, createFetchAdapter } from "./adapters";
-import { createCommitLinks, githubCommit, type CommitLinkList } from "./commit-links";
+import { createCommitLinks, githubCommit, NOT_SEEN, type CommitLinkList } from "./commit-links";
 
 const id = (n: number, length = 40): string => n.toString(16).padStart(length, "0");
 const link = (sha: string): string => `https://github.com/example/board/commit/${sha}`;
@@ -243,4 +243,38 @@ it("reads the links from one route", async () => {
   const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ items: [] }));
   await createFetchAdapter(request).commitLinks("#one", [id(1), id(2)]);
   expect(request.mock.calls[0]?.[0]).toBe(`/api/v1/commit-links?board=%23one&commits=${id(1)}%2C${id(2)}`);
+});
+
+it("tells a commit that this computer has not seen on GitHub from one that has no address", async () => {
+  const states = ["not_seen", "no_link", "github", undefined] as const;
+  const { links } = setup(async (_, commits) => ({ items: commits.map((commit, n) => ({ commit, url: null, state: states[n] })) }));
+  for (const n of [1, 2, 3, 4]) links.subscribe("one", id(n), () => {});
+  await settle();
+  expect([1, 2, 3, 4].map((n) => links.read("one", id(n)))).toEqual([NOT_SEEN, null, null, null]);
+});
+
+it("keeps what it knew when a lookup fails or leaves the commit out, and asks for an unseen one again after a minute", async () => {
+  const answers: (() => Promise<CommitLinkList>)[] = [
+    async () => ({ items: [{ commit: id(1), url: null, state: "not_seen" }] }),
+    async () => { throw new ApiError(503, "busy", "Try again."); },
+    async () => ({ items: [] }),
+    async () => ({ items: [{ commit: id(1), url: link(id(1)), state: "github" }] }),
+  ];
+  const { load, links } = setup(() => answers[load.mock.calls.length - 1]());
+  links.subscribe("one", id(1), () => {});
+  await settle();
+  for (const asked of [2, 3]) {
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(load).toHaveBeenCalledTimes(asked);
+    expect(links.read("one", id(1))).toBe(NOT_SEEN);
+  }
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(links.read("one", id(1))).toBe(link(id(1)));
+});
+
+it("never calls a commit unseen because its first lookup failed", async () => {
+  const { links } = setup(async () => { throw new ApiError(503, "busy", "Try again."); });
+  links.subscribe("one", id(1), () => {});
+  await settle();
+  expect(links.read("one", id(1))).toBeNull();
 });

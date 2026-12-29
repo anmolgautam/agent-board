@@ -126,3 +126,34 @@ it.each([["under_review", "Under review"], ["reviewed", "Reviewed"], ["merged", 
   show(address, { kind });
   expect((await screen.findByRole("link")).parentElement?.textContent).toBe(`5984b0b↗${word}`);
 });
+
+function unseen(props: Partial<Parameters<typeof CommitId>[0]> = {}) {
+  const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => ({ commit, url: null, state: "not_seen" as const })) }) };
+  return render(<DataProvider adapter={adapter}><CommitId sha={sha} board="one" {...props} /></DataProvider>);
+}
+
+it("marks a commit that this computer has not seen on GitHub, by eye and by name", async () => {
+  unseen();
+  const button = await screen.findByRole("button", { name: "Copy full commit id 5984b0b, not on GitHub" });
+  expect(button.querySelector("[data-icon=laptop]")).not.toBeNull();
+  expect(button.getAttribute("aria-description")).toBe("This computer has not seen it on GitHub");
+  fireEvent.focus(button);
+  expect(screen.getByText("This computer has not seen it on GitHub. Click to copy.")).toBeTruthy();
+  fireEvent.click(button);
+  expect(writeText).toHaveBeenCalledWith(sha);
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Copied. This computer has not seen it on GitHub."));
+});
+
+it("says it in words where there is room, once for a screen reader", async () => {
+  unseen({ words: true });
+  await screen.findByRole("button");
+  const words = screen.getByText("not on GitHub");
+  expect(words.getAttribute("aria-hidden")).toBe("true");
+});
+
+it.each([["on GitHub", address], ["without an address", null]])("has no such words or mark for a commit %s", async (_, url) => {
+  show(url, { words: true });
+  await waitFor(() => expect(document.querySelector("a.commit-ref, button.commit-ref")).not.toBeNull());
+  expect(screen.queryByText("not on GitHub")).toBeNull();
+  expect(document.querySelector("[data-icon=laptop]")).toBeNull();
+});

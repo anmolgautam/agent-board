@@ -103,3 +103,13 @@ it("keeps the row of All tasks as one link to the task, followed by the commit",
   expect(row.getAttribute("href")).toContain("/tasks/T71");
   expect(row.contains(commit)).toBe(false);
 });
+
+it("says beside every commit in a task's story that it is not on GitHub: the request, the findings and the fix round", async () => {
+  const base = board(false);
+  const adapter: ReadAdapter = { ...base, commitLinks: async (_, commits) => ({ items: commits.map((commit) => ({ commit, url: null, state: "not_seen" })) }) };
+  window.history.replaceState(null, "", "/tasks/T71");
+  render(<DataProvider adapter={adapter}><App /></DataProvider>);
+  await waitFor(() => expect(document.querySelectorAll(".task-chapters .commit-copy").length).toBeGreaterThan(3), { timeout: 4000 });
+  const ids = [...document.querySelectorAll(".task-head .commit-id, .task-chapters .commit-id, .task-prop .commit-id")];
+  expect(ids.filter((id) => id.querySelector(".commit-where") === null)).toEqual([]);
+});

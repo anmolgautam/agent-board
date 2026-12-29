@@ -128,3 +128,16 @@ describe("the column beside the thread", () => {
     expect(rule(".task-rail-stack > .task-rail")).toMatch(/position:\s*static[^}]*max-height:\s*none[^}]*overflow:\s*visible/);
   });
 });
+
+describe("a commit that is not on GitHub", () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("opens its hint upwards in the side panel, which cuts off what hangs below its last row", () => {
+    expect(rules(css).find(([selector]) => selector === ".task-prop .commit-copy > .name-tip")?.[1]).toMatch(/top:\s*auto;\s*bottom:\s*calc\(100% \+ 8px\)/);
+  });
+
+  it("says it in words in the side panel, and in the page itself only where no side panel shows", () => {
+    const panel = /@media \(min-width: 1280px\) \{\s*@container \(min-width: 960px\) \{\s*([^{}]+)\{\s*display:\s*none;\s*\}/.exec(plain.slice(plain.indexOf(".commit-where") - 200));
+    expect(panel?.[1].trim()).toBe(":is(.task-head, .task-chapters) .commit-where");
+  });
+});

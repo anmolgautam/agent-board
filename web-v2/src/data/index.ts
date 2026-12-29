@@ -1,4 +1,5 @@
 export { ApiError, createFetchAdapter } from "./adapters";
+export { NOT_SEEN, type CommitAnswer } from "./commit-links";
 export { createFixtureAdapter } from "./fixtures";
 export {
   DataProvider, useActivity, useBoards, useCommitLink, useLane, useOverview, usePending, usePresence, useStreamStatus,
