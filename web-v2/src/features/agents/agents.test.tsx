@@ -98,7 +98,7 @@ vi.mock("../../data", () => ({
         : {
           items: [
             { ...agent, name: "zane", kind: "cursor", status: "waiting", team: "claude" },
-            { ...agent, name: "bea", status: "active", team: "codex",
+            { ...agent, name: "bea", status: "active", team: "codex", fix: { say: "Open its Codex chat and paste:", text: "Turn wake on.", kind: "paste", then: null },
               claims: [{ task: "T9", title: "Release layout", state: "building" }],
               reviews_owed: [{ task: "T8", request_event: "e-7" }],
               unread: { count: 99, capped: true }, last_seen_at: "2026-12-06T08:30:00Z" },
@@ -386,6 +386,13 @@ it("speaks of the past while the rows are old, and drops a wake that ends meanwh
   expect(row("sleeper")).toMatch(/^Not reachable: wake ran out/);
   expect(row("listener")).toBe("Listening at 14:03");
   vi.useRealTimers();
+});
+
+it("gives no step for a busy agent, though the board sends one: it can be reached", () => {
+  render(<AgentsTab />);
+  const row = screen.getByText("bea").closest("li");
+  expect(row?.querySelector(".agent-status")?.textContent).toMatch(/^Busy/);
+  expect(row?.textContent).not.toContain("Turn wake on.");
 });
 
 it("names a reached wake limit until its time, offers it as a status and says how to continue", () => {
