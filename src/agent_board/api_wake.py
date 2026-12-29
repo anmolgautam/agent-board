@@ -19,7 +19,7 @@ from .wake_channel_registry import ChannelNotice, ChannelRegistry, Connector
 from .store_wake_binding import binding_status, chat_holder
 from .store_wake_approval import approval_route, post_pending_notice
 from .store_wake_delivery import HandshakeReservation, finish_delivery, prepare_handshake
-from .store_wake_hold import QUEUED, UNKNOWN
+from .store_wake_hold import QUEUED, SENT_BY_ITSELF, UNKNOWN
 from .wake_methods import DEFAULT_METHOD, KINDS, capabilities, is_wake_method, matching, uses_connector
 
 _LOG = logging.getLogger(__name__)
@@ -100,6 +100,8 @@ def _apply_hold(db: sqlite3.Connection, view: dict[str, object], generation: int
     elif reason is not None and (waits or view["wake"] == "approved"):
         if reason == QUEUED:
             view["delivery_state"] = "awaiting pickup"
+        elif reason in SENT_BY_ITSELF:
+            view["unavailable_reason"] = reason  # It explains the wait of a wake that works.
         elif reason == UNKNOWN:
             view.update(delivery_state="delivery unknown", unavailable_reason="notice_unknown")
         else:

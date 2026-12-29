@@ -10,16 +10,13 @@ import json
 import sqlite3
 from typing import Literal, NamedTuple, cast
 
+from .cli_opencode import not_confirmed
 from .store_pickup_read import _RESOLVE_TARGETS
 from .store_threads import AllBoards, BoardScope
 from .store_wake_binding import binding_status
-from .store_wake_hold import QUEUED, RUNS_AGAIN, UNKNOWN
+from .store_wake_hold import SENT_BY_ITSELF, UNKNOWN
 from .store_wake_limit import LimitHold
 from .wake_methods import DEFAULT_METHOD, KINDS as WAKE_KINDS, METHODS, bound_kind, capabilities, is_wake_method, matching
-
-# Reasons of the chat's own lane that are no hold: the work goes on by itself and needs nobody. A chat that a person has
-# stopped is not one of them. It stays quiet until somebody writes in it, and then runs again.
-SENT_BY_ITSELF = frozenset({QUEUED, RUNS_AGAIN})
 
 WORK_LIMIT = 5_000
 WAKE_LIMIT = 2_000
@@ -54,6 +51,7 @@ class WakeRuntime(NamedTuple):
     limit_hold: Callable[[str, int], LimitHold | None] = lambda _agent, _generation: None
     # Why no Codex window can be woken, as a code.
     codex_reason: str | None = None
+    last_ran: Callable[[str, int], float | None] = lambda _agent, _generation: None
 
 
 DETACHED = WakeRuntime()
@@ -80,8 +78,8 @@ class WakeView(NamedTuple):
     limit: LimitHold | None = None
     # What exactly keeps the board from starting it now, as the code that `board wake show` explains.
     cause: str | None = None
-    # A turn runs in its chat now, as its host says. That is a sign of life, also when the agent has not called the board.
-    runs: bool = False
+    # When its host last said that a turn runs in its chat. That is a sign of life, also when the agent has not called the board.
+    ran_at: float | None = None
 
     @property
     def works(self) -> bool:
@@ -113,7 +111,7 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Coll
     readiness = binding_status(state, row["wake_generation"], row["wake_expires_at"], now) if state == "verified" else None
     if readiness == "expired":
         return WakeView("expired")
-    reason = None
+    ran_at = None
     if kind == "claude":
         binding = row["wake_binding"]
         if binding is None:
@@ -126,15 +124,17 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Coll
         # Another window holds the name now, so neither an approval nor a wake can reach the bound one.
         return WakeView("stale")
     elif state in ("approved", "verified"):
-        reason = runtime.hold_reason(row["agent"], row["wake_generation"])
+        reason, ran_at = runtime.hold_reason(row["agent"], row["wake_generation"]), runtime.last_ran(row["agent"], row["wake_generation"])
         if reason is not None and reason not in SENT_BY_ITSELF:
             cause = "notice_unknown" if reason == UNKNOWN else reason
-            return WakeView("unavailable", "wake_on_hold", chat_gone=reason == "opencode_gone", cause=cause)
+            if state == "approved":
+                cause = not_confirmed(cause)
+            return WakeView("unavailable", "wake_on_hold", chat_gone=reason == "opencode_gone", cause=cause, ran_at=ran_at)
     if state != "verified":
         return WakeView(cast(WakeState, state or "off"))
     # The last scan found the limit. This reads no table.
     limit = runtime.limit_hold(row["agent"], row["wake_generation"])
-    return WakeView("verified", expires_at=row["wake_expires_at"] if readiness == "ready" else None, limit=limit, runs=reason == RUNS_AGAIN)
+    return WakeView("verified", expires_at=row["wake_expires_at"] if readiness == "ready" else None, limit=limit, ran_at=ran_at)
 
 
 @dataclass(frozen=True, slots=True)

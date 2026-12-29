@@ -46,6 +46,23 @@ def test_every_reason_has_words_for_the_owner_and_for_the_agent(reason):
     assert (CODEX_OFF[reason].for_agent if reason in CODEX_OFF else words) in shown
 
 
+# These two are found only for a wake that is already confirmed.
+AT_A_CONFIRMATION = sorted({*OPENCODE} - {store_wake_hold.RUNS_AGAIN, "notice_unknown"})
+
+
+@pytest.mark.parametrize("reason", AT_A_CONFIRMATION)
+def test_after_a_confirmation_that_was_not_sent_nothing_promises_a_wake(reason):
+    unsent = {"agent": "sage", "wake": "unavailable", "thread": None, "handshake": "failed", "parent_route": None,
+              "unavailable_reason": reason, "binding_state": "awaiting_verification"}
+    shown = wake_text("show", unsent)
+    page = why_not_now(cli_opencode.not_confirmed(reason))
+    assert page and page in shown and f"({reason})" in shown
+    # Nothing repeats it, so the words say how to get another one. Without the guard there is none.
+    assert ("nable wake again" in page) is (reason != "opencode_guard")
+    assert not re.search(r"is sent\.|goes out|let wakes through|looks again", page)
+    assert why_not_now(reason) in wake_text("show", {**unsent, "wake": "held", "binding_state": "ready"})
+
+
 def test_no_words_are_left_for_a_reason_that_no_part_gives():
     assert set(cli_opencode.WAITS) == set(OPENCODE) and set(CODEX_OFF) == set(CODEX)
 
@@ -64,4 +81,6 @@ def test_every_reason_of_the_page_has_its_words_and_a_step(reason):
 
 def test_what_goes_out_by_itself_is_the_notice_in_the_chat_and_a_chat_that_runs_again():
     assert {store_wake_hold.QUEUED, store_wake_hold.RUNS_AGAIN} == SENT_BY_ITSELF
+    # Nobody hears of these, neither the owner on the page nor the coordinator.
+    assert SENT_BY_ITSELF.isdisjoint(store_wake_hold.TOLD)
     assert health_read.SENT_BY_ITSELF.isdisjoint({"interrupted", "interrupted_unconfirmed"})

@@ -19,7 +19,7 @@ from .mcp_context import OPERATION_KEY_PATTERN, Binding, CodexToolCall, ToolCont
 from .next_steps import CODEX_OFF
 from .store_actions import WAKE_HELPERS_PER_ENTRY
 from .store_common import MAX_PAGE_SIZE, MAX_QUESTION_BYTES, REVIEW_COMMIT_SHA
-from .store_identity import Session, window
+from .store_identity import HANDLE_PATTERN, NAME_PATTERN, Session, window
 from .store_wake_drains import CONTINUATION_PATTERN
 from .window import KindMismatch
 
@@ -198,8 +198,8 @@ _PROPERTIES: dict[str, dict[str, object]] = {
     "result": {"type": "string", "enum": list(_RESULTS)},
     "op_key": {"type": "string", "pattern": f"^{OPERATION_KEY_PATTERN.pattern}$",
                "description": "Optional. Send the same new key again to repeat this call safely."},
-    "name": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,32}$", "description": "Agent name without @ and the handle."},
-    "handle": {"type": "string", "pattern": "^[a-z0-9]{1,32}$", "description": "Handle from the resume part of the join reply."},
+    "name": {"type": "string", "pattern": f"^{NAME_PATTERN}$", "description": "Agent name without @ and the handle."},
+    "handle": {"type": "string", "pattern": f"^{HANDLE_PATTERN}$", "description": "Handle from the resume part of the join reply."},
 }
 # Fields whose form differs by tool.
 _TOOL_PROPERTIES: dict[tuple[str, str], dict[str, object]] = {

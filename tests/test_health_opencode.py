@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_board import cli_opencode, cli_pickup, cli_status, server_status, store_chat_owner
+from agent_board import cli_opencode, cli_pickup, cli_status, next_steps, server_status, store_chat_owner
 from agent_board.health import read_health
 from agent_board.health_read import SENT_BY_ITSELF, WakeRuntime, read_people, wake_view
 from agent_board.store_threads import AllBoards
@@ -27,7 +27,8 @@ def board(tmp_path, monkeypatch):
 
 
 def _runtime(board, hold=None):
-    return WakeRuntime(hold_reason=board.runtime.hold_reason if hold is None else lambda *_: hold, limit_hold=board.runtime.limit_hold)
+    return WakeRuntime(hold_reason=board.runtime.hold_reason if hold is None else lambda *_: hold, limit_hold=board.runtime.limit_hold,
+                       last_ran=board.runtime.last_ran)
 
 
 def _wake(board, hold=None):
@@ -177,6 +178,44 @@ def test_a_chat_that_was_stopped_once_more_is_a_problem_in_every_place(board):
     code, lines = _status(board)
     assert (needs.unreachable.count, row.needs_you, row.wake.unavailable_reason) == (1, True, "wake_on_hold")
     assert code == 1 and any(cli_opencode.WAITS["interrupted"] in line for line in lines)
+
+
+def test_the_end_of_a_turn_that_the_board_saw_is_a_sign_of_life(board):
+    _stop_then_write_again(board)
+    standin.end_turn(board.program, CHAT)
+    board.run(60)
+    assert board.sends() == 1 and _problem(board) is None
+    board.run(500)
+    assert _problem(board) is None
+    board.run(120)
+    assert _problem(board).state == "no_answer"
+
+
+def test_a_second_stop_leaves_ten_minutes_before_the_chat_is_a_problem(board):
+    _stop_then_write_again(board)
+    standin.press_stop(board.program, CHAT)
+    board.run(500)
+    assert board.runtime.hold_reason(AGENT, board.key.generation) == "interrupted" and _problem(board) is None
+    board.run(160)
+    assert _problem(board).state == "not_reachable"
+
+
+def test_a_turn_of_an_earlier_wake_is_no_sign_of_life(board):
+    _stop_then_write_again(board)
+    generation = board.key.generation
+    assert board.runtime.last_ran(AGENT, generation) is not None
+    assert board.runtime.last_ran(AGENT, generation + 1) is None
+
+
+def test_the_page_says_how_to_repeat_a_confirmation_that_was_not_sent(board):
+    with board.store._write():
+        board.store._db.execute("UPDATE wake_targets SET state='approved'")
+    view = _wake(board, "opencode_stopped")
+    fix = next_steps.reachable_again(next_steps.Chat(AGENT, "OpenCode"), "opencode", view)
+    assert view.reason == "wake_on_hold" and fix.then == "OpenCode is not running, so the confirmation was not sent. " \
+        "Open it, then enable wake again in the chat."
+    archived = next_steps.reachable_again(next_steps.Chat(AGENT, "OpenCode"), "opencode", _wake(board, "opencode_archived"))
+    assert archived.say == "Open its OpenCode chat. That chat is archived. Restore it, and enable wake again in the chat. Then paste:"
 
 
 def test_a_deleted_chat_is_gone_and_a_moved_agent_is_not(board):

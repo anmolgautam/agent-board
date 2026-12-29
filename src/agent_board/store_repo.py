@@ -31,26 +31,18 @@ MAX_GENERATED_SUFFIX = 9
 _COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
-class GitGaveNoAnswer(NotGitRoot):
-    """Git could not start or did not finish, so nothing is known about the folder."""
-
-
 def git(path: Path, *args: str, deadline: float | None = None) -> str:
     """Run a bounded noninteractive local Git operation without exposing diagnostics."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     timeout = 10.0 if deadline is None else deadline - monotonic()
     if timeout <= 0:
-        raise GitGaveNoAnswer()
+        raise NotGitRoot()
     try:
         result = subprocess.run(
             ["git", "-C", str(path), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, timeout=timeout, check=True, env={**env, "GIT_TERMINAL_PROMPT": "0", "GIT_GRAFT_FILE": os.devnull},
         )
-    except subprocess.CalledProcessError as error:
-        raise (GitGaveNoAnswer() if error.returncode < 0 else NotGitRoot()) from None
-    except (OSError, subprocess.SubprocessError):
-        raise GitGaveNoAnswer() from None
-    except ValueError:
+    except (OSError, ValueError, subprocess.SubprocessError):
         raise NotGitRoot() from None
     return os.fsdecode(result.stdout.removesuffix(b"\n"))
 
