@@ -67,6 +67,12 @@ def _wake_move(board: "BoardService", host: "Agent", values: dict[str, object]) 
     return api_chat_move.owner_move(board.store, host.name, values, board.pickup_runtime.chats, board.chat_moves)
 
 
+def _status(board: "BoardService", host: "Agent", values: dict[str, object]) -> dict[str, object]:
+    from . import server_status
+
+    return server_status.for_owner(board, host, values)
+
+
 _CHECKED: dict[tuple[str, str], Callable[["BoardService", "Agent", dict[str, object]], dict[str, object]]] = {
     ("POST", "/owner/repo/attach"): _attach,
     ("POST", "/owner/wake/approve"): _wake_approve,
@@ -74,6 +80,7 @@ _CHECKED: dict[tuple[str, str], Callable[["BoardService", "Agent", dict[str, obj
     ("POST", "/owner/wake/resume"): _wake_resume,
     ("POST", "/slots/force-release"): _force_release,
     ("GET", "/slots/who"): _slots_who,
+    ("GET", "/owner/status"): _status,
 }
 # Sign-in checks the credential itself, in the same step that issues the code or rotates it.
 _SELF_CHECKING: dict[tuple[str, str], Callable[["BoardService", str, dict[str, object]], dict[str, object]]] = {

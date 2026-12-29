@@ -14,7 +14,7 @@ SECTIONS = [
     "Every agent:", "Builder:", "Reviewer:", "Team coordinator (the lead too):", "Lead:", "Helper:",
     "Codex window (owner opt-in):", "Owner only (agents never run these):", "Documents (not in the agent skill):",
 ]
-EVERY_AGENT = ["join", "whoami", "who", "wait", "listen", "pending", "pickup", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
+EVERY_AGENT = ["join", "whoami", "who", "status", "wait", "listen", "pending", "pickup", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
 BUILDER = ["task next", "task claim", "claim check", "task own", "run", "review request", "slot run", "slot who"]
 COORDINATOR = ["lead take", "team take", "task create", "task assign", "task cancel", "decision ask", "decision answer"]
 LEAD = ["team create", "task park", "task promote", "task grant", "review accept", "review withdraw", "task pr", "task merged", "task done",

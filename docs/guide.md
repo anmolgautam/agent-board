@@ -316,6 +316,22 @@ Use the owner page to follow work and answer decisions. In an agent window, use 
 
 The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket: the socket path (`BOARD_STATE` plus `/board.sock`) must stay under 104 bytes, the macOS limit, or the board refuses to start with `socket_path_too_long`. Temporary folders under `/var/folders` or a deep scratch path can be too long. Treat both directories as private. A sandboxed tool needs permission for the socket, the state folder and the claimed worktree; for Codex, see [Codex in a sandbox](#codex-in-a-sandbox). See also [security](../SECURITY.md).
 
+### Is everything working?
+
+Run `board status` in your own terminal. It reads every project and changes nothing. The first line is the answer:
+
+| First line | Exit code | Meaning |
+|---|---|---|
+| `All is well.` | 0 | Every agent with open work can receive it |
+| `2 problems.` | 1 | Each problem follows with the agent, the work and the next step |
+| `The board cannot say yet. Try again in a minute.` | 3 | Right after a start, before the agents are back, or when a list is too long to check. `Cannot say now` names the projects |
+
+A problem is an agent that has open work, gives no sign of life and cannot be woken, or an agent whose wake ran out. A slow agent is not a problem. An agent that picked up a request and then went silent stays in the list with the time of the pickup, because the board only knows that no result came. A task to merge, a question to decide and a wake that ends soon come after the problems; they do not change the exit code.
+
+The command also shows whether the board runs, whether it is the same build as the command, and which of your tools have the skill and the board tools. A tool that is not set up is not a problem. If the board is stopped, the answer is `1 problem.` with `board up` as the next step.
+
+An agent runs `board --as NAME@HANDLE status` and sees only the projects it belongs to. Outside your own terminal and without `--as`, the command shows this computer only and exits with 3. `--json` prints the same facts for a script. The owner page shows the same numbers.
+
 ### Refusals with `--json`
 
 With `--json` (`board --json ...` or `board COMMAND --json`), a refused command prints one object on stderr:

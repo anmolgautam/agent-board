@@ -426,7 +426,7 @@ class Client:
         elif self._owner_token is not None:
             owner_writes = {"/owner/open", "/owner/repo/attach", "/owner/wake/approve", "/owner/wake/move", "/owner/wake/resume", "/down",
                             "/slots/force-release", "/attachments/prune"}
-            if (method, path) != ("GET", "/slots/who") and (method != "POST" or path not in owner_writes):
+            if (method, path) not in {("GET", "/slots/who"), ("GET", "/owner/status")} and (method != "POST" or path not in owner_writes):
                 raise InvalidInput()
             headers["Authorization"] = f"Owner {self._owner_token}"
         if self._connection is not None:

@@ -10,6 +10,7 @@ import re
 import sys
 from typing import Any, NoReturn, cast
 
+from . import cli_status
 from .install import execute_cli
 from .install_mcp import CHOICES as MCP_APPS
 from .release import TOOLS, installed_version
@@ -24,6 +25,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("join", "join a board, resume your window, or create a helper"),
         ("whoami", "your identity, saved claims and pending actions"),
         ("who", "who is present and what each member holds"),
+        ("status", "is everything working, and what to do next"),
         ("wait", "wait for what needs you (--timeout up to 60m, --follow)"),
         ("listen", "wait in the background, reconnecting (--timeout up to 60m)"),
         ("pending", "read a page of pending work after a wake"),
@@ -87,6 +89,7 @@ OpenCode chat on macOS (owner opt-in, enable with --opencode):
 Owner only (agents never run these):
   init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
   attachments prune  wake resume  wake move  wake approve (without --as)
+  status (without --as, for every project)
 
 Files:
   attachment get
@@ -450,6 +453,9 @@ def parser() -> argparse.ArgumentParser:
     who.add_argument("--channel")
     who.add_argument("--before", metavar="NAME")
     who.add_argument("--all", action="store_true", help="include archived (long idle) helpers")
+
+    status = _command(commands, "status", "say whether everything works, and the next step for what does not")
+    status.set_defaults(execute_local=cli_status.execute)
 
     slots = _group(commands, "slot", "take turns running shared jobs")
     take = _command(slots, "take", _HIDDEN)

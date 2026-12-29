@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from .board_policy import BoardPolicyContext, resolve_board_policy
 from .errors import BoardError, InvalidInput
+from .health_read import WakeRuntime
 from .presence import WaitTicket
 from .store_identity import Session
 from .store_presence import PresenceActivity, WhoPage, _status
@@ -30,6 +31,12 @@ def snapshot_activity(board: "BoardService") -> PresenceActivity:
         listened = board._listened.copy()
         now = board._episode_clock()
     return PresenceActivity(seen, waits, recent, now, board._started_at, listened)
+
+
+def wake_runtime(board: "BoardService") -> WakeRuntime:
+    """Say which agents this server can wake now, and which wakes are held back."""
+    runtime = board.pickup_runtime
+    return WakeRuntime(runtime.wake_available, getattr(runtime, "channel_connected", None), runtime.hold_reason, runtime.limit_hold)
 
 
 def who(board: "BoardService", proof: Session, query: dict[str, str]) -> dict[str, object]:

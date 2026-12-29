@@ -21,7 +21,7 @@ from threading import BoundedSemaphore, Condition, Event, Lock, Thread, current_
 from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
 
-from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
+from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_status, server_wait, web
 from . import attachment_envelope, server_attachments, server_connection, server_owner
 from .api import dispatch, join
 from .api_chat_move import Moves
@@ -34,6 +34,7 @@ from .errors import (
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
 from .presence import SeenObservation, WaitEpisode, WaitTicket
+from .release import installed_version
 from .server_capacity import BoundedThreads as _BoundedThreads, ConnectionSlot
 from .store import Claim, Store
 from .store_identity import Session
@@ -328,6 +329,8 @@ class _Handler(BaseHTTPRequestHandler):
                 session = session_proof(self.headers) if suite_heartbeat or path == "/pending" else self._request_proof()
                 if not write and path == "/who":
                     result = server_presence.who(self.board, session, query)
+                elif not write and path == "/status":
+                    result = server_status.for_agent(self.board, session, query)
                 elif not write and path == "/pending":
                     sent = server_wait.respond_pending(self.board, session, query, lambda payload: self._send(
                         HTTPStatus.OK, server_attachments.decorate_page(self.board.store, session.name, payload),
@@ -463,6 +466,7 @@ class BoardService:
         self._changed = Condition()
         self._notification_generation = 0
         self.build_id = build_id()
+        self.version = installed_version()
         self._channel_waits = 0
         self._max_waiters, self._max_requests = server_capacity.connection_limits()
         self.upload_slots = server_attachments.TransferSlots(server_capacity.MAX_ATTACHMENT_UPLOADS, 1)
