@@ -307,11 +307,11 @@
 }
 
 @media (max-width: 799px) {
-  .dashboard-tab a.dashboard-link,
+  .dashboard-tab .dashboard-link,
   .dashboard-tab a.task-link {
     position: relative;
   }
-  .dashboard-tab a.dashboard-link::after,
+  .dashboard-tab .dashboard-link::after,
   .dashboard-tab a.task-link::after {
     content: "";
     position: absolute;
