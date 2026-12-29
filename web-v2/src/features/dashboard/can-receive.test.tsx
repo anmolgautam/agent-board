@@ -55,25 +55,25 @@ it("leaves out who cannot be reached: one with work stands under Needs you, the 
   ], withProblems(needsOf([]), { wakes: [wakeEnd("wake-over")] }));
   expect(rows()).toEqual(["claude-junoIdleListening"]);
   const rest = section().getByText(/not reachable/);
-  expect(rest.textContent).toBe("2 more are not reachable, and no work waits for them. See Agents.");
+  expect(rest.textContent).toBe("2 more are not reachable, and no work waits for them. Agents");
   expect(within(rest).getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/agents");
 });
 
 it("says it for one", () => {
   show([agent("claude-juno"), agent("asleep", { status: "quiet" })]);
-  expect(section().getByText(/not reachable/).textContent).toBe("1 more is not reachable, and no work waits for it. See Agents.");
+  expect(section().getByText(/not reachable/).textContent).toBe("1 more is not reachable, and no work waits for it. Agents");
 });
 
 it("an agent the board does not know enough about is neither reachable nor a problem", () => {
   show([agent("claude-juno"), agent("new-one", { needs_you: null }), agent("quiet-one", { status: "quiet", needs_you: null })]);
   expect(rows()).toEqual(["claude-junoIdleListening"]);
-  expect(section().getByText(/not known/).textContent).toBe("For 2 more it is not known yet. See Agents.");
+  expect(section().getByText(/not known/).textContent).toBe("For 2 more it is not known yet. Agents");
 });
 
 it("never says that nobody can when it does not know", () => {
   show([agent("new-one", { needs_you: null })]);
   expect(section().queryByText("Nobody right now.")).toBeNull();
-  expect(section().getByText(/not known/).textContent).toBe("It is not known yet. See Agents.");
+  expect(section().getByText(/not known/).textContent).toBe("It is not known yet. Agents");
   cleanup();
   show([agent("asleep", { status: "quiet" })]);
   expect(section().getByText("Nobody right now.")).toBeTruthy();
@@ -88,7 +88,7 @@ it("does not list one whose wake a limit holds back", () => {
 it("holds eight and names the Agents page for the rest", () => {
   show(Array.from({ length: 11 }, (_, n) => agent(`agent-${n}`)));
   expect(rows()).toHaveLength(8);
-  expect(section().getByText(/3 more can/).textContent).toBe("3 more can. See Agents.");
+  expect(section().getByText(/3 more can/).textContent).toBe("3 more can. Agents");
 });
 
 it("speaks in the past while the board has stopped", () => {

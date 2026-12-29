@@ -73,7 +73,7 @@ function Roster({ agents, needs, taskHref, agentsHref, stale, updatedAt }: Omit<
           })}
         </ul>
       ) : unknown === 0 ? <p className="dashboard-muted">Nobody right now.</p> : null}
-      {rest === "" ? null : <p className="dashboard-muted dashboard-reach-rest">{rest} See <a href={agentsHref} className="dashboard-link">Agents</a>.</p>}
+      {rest === "" ? null : <p className="dashboard-muted dashboard-reach-rest">{rest} <a href={agentsHref} className="dashboard-link">Agents</a></p>}
     </>
   );
 }

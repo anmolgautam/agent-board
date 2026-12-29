@@ -22,7 +22,7 @@ export function FixSteps({ fix, agent, children }: { fix: Fix; agent: string; ch
     <>
       <p>{children} {fix.say}</p>
       {fix.text === null ? null : <ToCopy text={fix.text} name={`${fix.kind === "run" ? "command" : "words"} for ${agent}`} />}
-      {fix.then === null ? null : <p className="dashboard-muted">{fix.then}</p>}
+      {fix.then === null ? null : <p>{fix.then}</p>}
     </>
   );
 }
