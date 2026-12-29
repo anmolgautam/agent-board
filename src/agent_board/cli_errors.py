@@ -120,6 +120,15 @@ def _at_owner_terminal() -> bool:
     return cli_lifecycle.owner_terminal()
 
 
+def _join_again(args: Namespace | None) -> str | None:
+    """Return the refused new join as it was typed. Any other command has no join to repeat."""
+    if args is None or args.command != "join" or args.resume is not None:
+        return None
+    return wrong_folder.join_command(
+        name=args.name, parent=args.selector, helper=args.helper, kind=args.kind, tool=args.tool, role=args.role,
+        focus=args.focus, team=args.team, channels=args.channel)
+
+
 def fix_line(error: BoardError, args: Namespace | None) -> str | None:
     """Format a supported code and reason using only fixed text and validated IDs."""
     if isinstance(error, WebRuntimeStartFailed):
@@ -133,8 +142,8 @@ def fix_line(error: BoardError, args: Namespace | None) -> str | None:
         from .agent_kinds import safe_suggestion
         if suggestion := safe_suggestion(error.details.get("suggestion")):
             return f"invalid_input (vague_name). Try {suggestion} with matching role and focus. Reserved tool prefixes and slugs over 27 characters use other."
-    if error.code == "wrong_repo" and (folders := wrong_folder.line(error.details)) is not None:
-        return folders
+    if error.code == "wrong_repo":
+        return wrong_folder.line(error.details, _join_again(args))
     if error.code == "owner_terminal_only" and args is not None:
         command = f"wake {args.action}" if args.command == "wake" else args.command
         if command in _OWNER_COMMANDS:

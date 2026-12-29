@@ -12,7 +12,7 @@
 - **Withdraw a review.** `board review withdraw T --cause e-N --reason TEXT` ends the review that request e-N opened, for the lead or the agent that asked for it. Repeating the command never ends a newer review. `board handoff T` shows the open request. The reviewer is told and the task goes back to building; the lead can add `--park` to move it to Backlog. Activity and the task page say who took the review of which commit back, and why.
 - **Close merged work after a stale claim.** `board task done` now closes a stale task with the owner's recorded sign-off on a commit that is on the main branch, or with a passing review that covers exactly what was merged.
 - **Clearer closing and parking refusals.** `board task merged` says when a squash merge does not contain the reviewed commit, and names the command that closes the task. `board task park` says what can be parked and what to do instead.
-- **Wrong folder.** Joining from the wrong project names the folder the chat runs in and the folder the channel belongs to, in the CLI and over MCP. It mentions `board repo attach` only when the channel has no folder yet.
+- **Wrong folder.** Joining from the wrong project names the folder the chat is in and the folder the channel uses, and prints the same join command to repeat there, in the same words in the CLI and over MCP. The skill tells the agent to do that once by itself instead of asking you. If the linked checkout is gone, the message says so. Only the lead of a channel without a folder is pointed to `board repo attach`.
 - **Posts to quiet agents.** The reply to a post names each mentioned agent that is not listening, and names `board ask` for a tracked request, in the CLI and over MCP.
 
 ## 0.3.1
