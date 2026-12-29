@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_board import cli, cli_lifecycle, cli_owner, codex_check, pickup_runtime, store_wake, store_wake_dispatch
+from agent_board import cli, cli_lifecycle, cli_owner, codex_check, pickup_runtime, store_wake, store_wake_dispatch, wake_codex
 from agent_board.cli_pickup import _UNAVAILABLE_WAKE, wake_text
 from agent_board.clock import FakeClock
 from agent_board.paths import Paths
@@ -242,7 +242,7 @@ def test_one_check_runs_at_a_time_and_nothing_waits_for_it(started, clock, store
         for _ in range(5):
             clock.advance(300)
             runtime._scheduler.tick()
-        assert calls == [0, 1]
+        assert calls == [0, 1] and not runtime._worker._jobs
         # The check holds neither the store nor the scheduler nor a transaction.
         assert not store._db.in_transaction
         for lock in (store._lock, runtime._lifecycle, runtime._scheduler._running):
@@ -367,19 +367,29 @@ def test_held_work_stays_within_the_limits(started, clock, store, waiting):
     assert waiting.sent == []
 
 
-def test_a_window_that_is_gone_is_not_offered_again(started, clock, store, waiting):
-    runtime = started(Answers(clock, "no_answer", "supported"))
+def test_held_work_is_left_alone_while_the_program_cannot_be_used(started, clock, store, waiting):
+    runtime = started(Answers(clock, "not_allowed"))
     waiting.assign()
     clock.advance(3)
     until(lambda: waiting.state() == "deferred")
+    for _ in range(3):
+        clock.advance(31)
+        runtime._doorbells._scan()
+        assert waiting.state() == "deferred"
+
+
+@pytest.mark.parametrize(("change", "offered"), [
+    ("", 1), ("expires_at=1000", 0), ("state='stale'", 0), ("method='claude_channel'", 0), ("method='opencode_session'", 0),
+], ids=["a Codex window", "its wake ended", "another window", "a Claude terminal", "an OpenCode chat"])
+def test_only_the_held_work_of_a_reachable_codex_window_is_offered(store, waiting, change, offered):
     with store._write() as now:
-        store._db.execute("UPDATE wake_targets SET expires_at=? WHERE agent=?", (now + 1, waiting.actor.name))
-    clock.advance(27)
-    until(lambda: runtime._scheduler.tick() and runtime.wake_available)
-    clock.advance(31)
-    runtime._doorbells._scan()
-    assert waiting.sent == []
-    assert waiting.state() != "queued"
+        db = store._db
+        if change:
+            db.execute("DROP TRIGGER wake_target_rebind")
+            db.execute(f"UPDATE wake_targets SET {change}")
+        db.execute("INSERT INTO wake_dispatch(agent,generation,state,retry_at) VALUES (?,1,'deferred',?)", (waiting.actor.name, now + 900))
+        assert store_wake_dispatch.offer_held(db, now) == offered
+        assert db.execute("SELECT state FROM wake_dispatch").fetchone()[0] == ("queued" if offered else "deferred")
 
 
 SLOW_ALWAYS = {
@@ -397,7 +407,8 @@ def _gone(pid):
 
 
 @pytest.mark.parametrize("body", SLOW_ALWAYS.values(), ids=SLOW_ALWAYS)
-def test_a_stop_ends_a_running_check_and_leaves_no_process(store, paths, program, clock, caplog, body):
+def test_a_stop_ends_a_running_check_and_leaves_no_process(store, paths, program, clock, caplog, monkeypatch, body):
+    monkeypatch.setattr(wake_codex, "_VERSION_TIMEOUT", 60.0)  # So only the stop can end it.
     pids = Path(f"{program(body)}.pids")
     first = iter(["no_answer"])
     runtime = PickupRuntime(store, paths, lambda: None)
