@@ -9,7 +9,6 @@ from pathlib import Path
 import pty
 import selectors
 import shutil
-import signal
 import subprocess
 import sys
 from threading import Event, Thread
@@ -35,6 +34,7 @@ ON = {
 }
 EMPTY = {"claude": "{}\n", "codex": 'model = "test"\n', "grok": "{}\n"}
 _ASKS = b"[y/N] "
+_TAKE_TERMINAL = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execvp(sys.argv[1], sys.argv[1:])"
 
 
 @dataclass
@@ -108,7 +108,7 @@ class Computer:
 
     def run(
         self, *args: str, answers: Sequence[str] = (), terminal: bool = True, project: Path | None = None,
-        command: str = "init", **env: str,
+        command: str = "init", early: str = "", **env: str,
     ) -> tuple[int, str]:
         """Run ``board init`` and return its exit code and everything that it showed, in order."""
         argv = [sys.executable, str(ROOT / "tests/init_child.py"), command, *args]
@@ -119,8 +119,20 @@ class Computer:
                 start_new_session=True, timeout=MUST_HAPPEN, check=False,
             )
             return _checked(done.returncode, done.stdout)
-        return _checked(*_in_terminal(argv, cwd, every, [f"{answer}\n".encode() if len(answer) != 1 or answer.isprintable()
-                                                         else answer.encode() for answer in answers]))
+        # A control key is pressed alone. Anything else is a line.
+        keys = [answer.encode() if answer in ("\x03", "\x04") else f"{answer}\n".encode() for answer in answers]
+        return _checked(*_in_terminal(argv, cwd, every, keys, early.encode()))
+
+    def paste(self, text: str, *, project: Path | None = None) -> str:
+        """Run the command after "Next:" in a shell, as the owner would, and return what it showed."""
+        board = self.bin / "board"
+        if not board.exists():
+            board.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests/init_child.py"}" "$@"\n')
+            board.chmod(0o755)
+        self.env.update(GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@example.invalid")
+        code, shown = _checked(*_in_terminal(["/bin/sh", "-c", next_step(text)], str(project or self.project), self.env, [], b""))
+        assert code == 0, shown
+        return shown
 
     def json(self, *args: str, **kwargs: object) -> tuple[int, dict[str, object]]:
         code, text = self.run("--json", *args, **kwargs)  # type: ignore[arg-type]
@@ -148,6 +160,13 @@ class Computer:
                     assert not thread.is_alive()
 
 
+def next_step(text: str) -> str:
+    """Return the next step. It must be the last line, and the only one of its kind."""
+    lines = text.splitlines()
+    assert [line for line in lines if line.startswith("Next:")] == lines[-1:], text
+    return lines[-1].removeprefix("Next: ")
+
+
 def _checked(code: int, shown: bytes) -> tuple[int, str]:
     text = shown.decode("utf-8", "replace").replace("\r\n", "\n")
     assert code != 97 and "TOUCHED THE REAL HOME" not in text, text
@@ -155,15 +174,16 @@ def _checked(code: int, shown: bytes) -> tuple[int, str]:
     return code, text
 
 
-def _in_terminal(argv: list[str], cwd: str, env: dict[str, str], answers: list[bytes]) -> tuple[int, bytes]:
-    pid, terminal = pty.fork()
-    if pid == 0:
-        try:
-            os.chdir(cwd)
-            os.execve(argv[0], argv, env)  # noqa: S606 - this Python and a file of the tests
-        finally:
-            os._exit(127)
+def _in_terminal(argv: list[str], cwd: str, env: dict[str, str], answers: list[bytes], early: bytes) -> tuple[int, bytes]:
+    terminal, inside = pty.openpty()
+    # A board of the test runs in threads here, so nothing is forked. The new program takes the terminal as its own.
+    child = subprocess.Popen(  # noqa: S603 - this Python and a file of the tests
+        [sys.executable, "-I", "-S", "-c", _TAKE_TERMINAL, *argv], cwd=cwd, env=env, stdin=inside, stdout=inside, stderr=inside, start_new_session=True,
+    )
+    os.close(inside)
     shown, sent, deadline = b"", 0, monotonic() + MUST_HAPPEN
+    if early:
+        os.write(terminal, early)
     ready = selectors.DefaultSelector()
     ready.register(terminal, selectors.EVENT_READ)
     try:
@@ -181,14 +201,14 @@ def _in_terminal(argv: list[str], cwd: str, env: dict[str, str], answers: list[b
                 assert sent < len(answers), f"a question without an answer:\n{shown.decode('utf-8', 'replace')}"
                 os.write(terminal, answers[sent])
                 sent += 1
+        code = child.wait(timeout=MUST_HAPPEN)
     except BaseException:
-        os.kill(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
+        child.kill()
+        child.wait()
         raise
     finally:
         ready.close()
         os.close(terminal)
-    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     assert sent == len(answers), f"{len(answers) - sent} answers were never asked for:\n{shown.decode('utf-8', 'replace')}"
     return code, shown
 

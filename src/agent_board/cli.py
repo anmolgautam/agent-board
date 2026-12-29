@@ -974,6 +974,10 @@ def main() -> int:
     except BoardError as error:
         hint = cli_pickup.error_hint(args, error) or cli_worktrees.error_hint(error)
         output.error(error, hint=hint, args=args)
+        if args.command == "init" and not args.json:
+            from .install_next import after_error
+
+            print(f"Next: {after_error(error, args)}", flush=True)
         if isinstance(error, IdentityConflict):
             return 2
     except (OSError, UnicodeError):

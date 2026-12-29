@@ -233,13 +233,30 @@ def _delete_checked(before: _Snapshot) -> None:
     Path(before.resolved).unlink()
 
 
+def digest(path: Path) -> str:
+    """Return a mark of the file's content, without the content. A missing file has a mark of its own."""
+    try:
+        return _digest(_read_regular(os.path.realpath(path)))
+    except _Unsafe as error:
+        return str(error)
+
+
+def copies(path: Path) -> list[Path]:
+    """List the copies of old settings beside this file."""
+    return [copy for number in range(1, _MAX_BACKUPS + 1) if os.path.lexists(copy := _copy_name(path, number))]
+
+
+def _copy_name(path: Path, number: int) -> Path:
+    return path.with_name(f"{path.name}.agent-board-backup{'' if number == 1 else f'.{number}'}")
+
+
 def _keep_backup(path: Path, raw: bytes) -> Path:
     """Copy the old settings into a new private file beside ``path`` and return that file.
 
     An earlier copy is never touched. The copy is complete and on the disk when this returns; a failure leaves none.
     """
     for number in range(1, _MAX_BACKUPS + 1):
-        copy = path.with_name(f"{path.name}.agent-board-backup{'' if number == 1 else f'.{number}'}")
+        copy = _copy_name(path, number)
         try:
             descriptor = os.open(copy, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         except FileExistsError:

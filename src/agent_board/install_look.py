@@ -174,6 +174,14 @@ class Attached:
     lead: str | None
 
 
+@dataclass(frozen=True)
+class Places:
+    """The channels of this project. The ones with a lead come first; ``more`` counts what a long list leaves out."""
+
+    items: tuple[Attached, ...]
+    more: int = 0
+
+
 def attach_request(paths: Paths, selected: str | None, **fields: str | bool | None) -> dict[str, object]:
     """Ask the board about this checkout from the owner's terminal."""
     def ask(client: Client) -> dict[str, object]:
@@ -182,16 +190,16 @@ def attach_request(paths: Paths, selected: str | None, **fields: str | bool | No
     return owner_operation(paths, selected, ask)
 
 
-def look_at_attached(paths: Paths, root: Path) -> list[Attached] | None:
+def look_at_attached(paths: Paths, root: Path) -> Places | None:
     """Ask the board which channels this project has. None when it does not run or cannot be asked from here."""
     try:
         reply = attach_request(paths, None, repo=str(root), dry_run=True)
     except BoardError:
         return None  # It is stopped, this is no terminal of the owner, or the board is older than the question.
-    return [
+    return Places(tuple(
         Attached(str(item["channel"]), str(item["checkout"]), str(item["branch"]), cast("str | None", item["lead"]))
         for item in cast(Sequence[Mapping[str, object]], reply.get("attached") or ())
-    ]
+    ), cast(int, reply.get("more", 0)))
 
 
 def runs(paths: Paths) -> bool:

@@ -439,11 +439,13 @@ def _attached(store: "Store", checkout: str) -> dict[str, object]:
     except NotGitRoot:
         return {"checkout": checkout, "attached": []}
     with store._lock:
+        # A channel with a lead comes first, so a short list never hides that this checkout has one.
         rows = store._db.execute(
-            "SELECT channel,repo,branch,lead FROM channels WHERE git_dir=? AND branch IS NOT NULL ORDER BY channel LIMIT ?",
+            "SELECT channel,repo,branch,lead,COUNT(*) OVER () AS every FROM channels WHERE git_dir=? AND branch IS NOT NULL "
+            "ORDER BY lead IS NULL, channel LIMIT ?",
             (repo.git_dir, _ATTACHED_LIMIT),
         ).fetchall()
-    return {"checkout": checkout, "attached": [
+    return {"checkout": checkout, "more": rows[0]["every"] - len(rows) if rows else 0, "attached": [
         {"channel": row["channel"], "checkout": row["repo"] or repo.root, "branch": row["branch"], "lead": row["lead"]} for row in rows
     ]}
 

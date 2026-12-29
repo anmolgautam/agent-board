@@ -1,583 +1,265 @@
-"""board init finishes setup: skill stays on, tools wait for a yes, one Next line."""
+"""The details of `board init`: answers, settings files, Ctrl-C and the options."""
 
-from pathlib import Path
+import json
 import os
-import pty
-import select
 import stat
-import subprocess
-import sys
-import time
 
 import pytest
 
-from agent_board import cli_lifecycle, cli_parser, install, install_mcp, release
-from agent_board.paths import Paths
+from helpers_init import COMMIT, CREATED, ON, computer, next_step  # noqa: F401
+
+ASK_CLAUDE = "Claude Code: skill on, board tools off.\nAdd the board tools to Claude Code? [y/N] "
+STAY_OFF = "Board tools for Claude Code stay off. Run board init --mcp claude when you want them.\n"
+STOPPED = "\nStopped. Changed until then: the gate files, the skill links"
 
 
-class _Output:
-    def __init__(self):
-        self.payload = None
-        self.text = ""
-
-    def show(self, payload, text):
-        self.payload, self.text = payload, text
+def has_tools(computer, file=".claude.json"):
+    path = computer.home / file
+    return path.exists() and "agent-board" in path.read_text()
 
 
-@pytest.fixture
-def world(tmp_path, monkeypatch, git_root):
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("BOARD_HOME", str(tmp_path / "board-home"))
-    monkeypatch.setenv("BOARD_STATE", str(tmp_path / "board-state"))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.delenv("CODEX_HOME", raising=False)
-    monkeypatch.setattr(release, "which", lambda _name: None)
-    monkeypatch.setattr("agent_board.install_setup.which", lambda _name: None)
-    monkeypatch.setattr(release, "_SYSTEM_APPS", tmp_path / "Applications")
-    source = tmp_path / "pkg/skill"
-    (source / "scripts").mkdir(parents=True)
-    (source / "SKILL.md").write_text("# Agent Board\n")
-    gate = Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/gate.sh"
-    (source / "scripts/gate.sh").write_bytes(gate.read_bytes())
-    monkeypatch.setattr(release, "packaged_skill", lambda: source)
-    monkeypatch.chdir(git_root)
-    return home, git_root
+# Answers.
 
 
-def _detect(home, *tools):
-    for tool in tools:
-        if tool == "claude":
-            (home / ".claude").mkdir(exist_ok=True)
-        elif tool == "codex":
-            (home / ".codex").mkdir(exist_ok=True)
-        elif tool == "grok":
-            (home / ".grok").mkdir(exist_ok=True)
-        elif tool == "cursor":
-            (home / ".cursor").mkdir(exist_ok=True)
-        elif tool == "opencode":
-            (home / ".config/opencode").mkdir(parents=True, exist_ok=True)
+@pytest.mark.parametrize("answer, shown", [("", "\n"), ("n", "n\n"), ("yep", "yep\n"), ("\x04", None)])
+def test_anything_but_yes_is_a_no(computer, answer, shown):
+    computer.app("claude")
+    code, text = computer.run(answers=[answer])
+    assert code == 0 and not has_tools(computer)
+    assert STAY_OFF in text and next_step(text) == COMMIT.removeprefix("Next: ").strip()
+    if shown is not None:
+        assert text == f"{CREATED}\n{ASK_CLAUDE}{shown}{STAY_OFF}\n{COMMIT}"
 
 
-def _init(*extra, answers=(), terminal=False, monkeypatch=None):
-    if monkeypatch is not None:
-        monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: terminal)
-        replies = iter(answers)
-        monkeypatch.setattr("builtins.input", lambda _prompt="": next(replies))
-        typed_replies = iter(answers)
-        monkeypatch.setattr("agent_board.cli_owner.typed_answer", lambda _prompt="": next(typed_replies))
-    args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev", *extra])
-    out = _Output()
-    code = install.execute_cli(args, Paths(), out)
-    return code, out
+@pytest.mark.parametrize("answer", ["y", "Y", " yes "])
+def test_yes_can_be_written_in_these_ways(computer, answer):
+    computer.app("claude")
+    assert computer.run(answers=[answer])[0] == 0 and has_tools(computer)
 
 
-def _next_lines(text):
-    return [line for line in text.splitlines() if line.startswith("Next:")]
+def test_keys_typed_before_the_question_do_not_answer_it(computer):
+    computer.app("claude")
+    code, text = computer.run(answers="n", early="y\ny\n")
+    assert code == 0 and STAY_OFF in text and not has_tools(computer)
 
 
-def test_init_without_a_terminal_asks_nothing_and_changes_no_app_settings(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude", "codex", "cursor")
-    code, out = _init(terminal=False, monkeypatch=monkeypatch)
-    assert code == 0
-    assert "Add the board tools" not in out.text
-    assert "No app settings were changed." in out.text
-    assert "channel demo" not in out.text
-    assert not (home / ".claude.json").exists()
-    assert len(_next_lines(out.text)) == 1
-    assert out.text.rstrip().endswith(_next_lines(out.text)[0])
+# Ctrl-C.
 
 
-def test_dry_run_previews_the_questions_and_writes_nothing(world, monkeypatch):
-    home, repo = world
-    _detect(home, "claude")
-    code, out = _init("--dry-run", terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert "Would ask: Add the board tools to Claude Code? [y/N]" in out.text
-    assert "Nothing was asked or changed." in out.text
-    assert not (home / ".claude.json").exists()
-    assert not (repo / ".board/gate.conf").exists()
-    assert out.text.rstrip().endswith("Next: board init")
+def test_ctrl_c_stops_everything_and_says_what_was_changed(computer):
+    computer.app("claude", "codex", "grok")
+    code, text = computer.run("--no-ci", answers=["y", "\x03"])
+    assert code == 130 and has_tools(computer) and not has_tools(computer, ".codex/config.toml")
+    assert "Grok Build" not in text and "Board tools for Codex stay off" not in text
+    assert text.endswith(
+        f"Add the board tools to Codex? [y/N] ^C\n{STOPPED}, the settings of Claude Code.\n\nNext: board init --no-ci\n"
+    ) and text.count("Kept a copy") == 1
 
 
-def test_a_yes_adds_the_tools_and_keeps_a_private_backup(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    (home / ".claude.json").write_text("{}\n")
-    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    backup = home / ".claude.json.agent-board-backup"
-    assert backup.is_file()
-    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
-    assert "agent-board" in (home / ".claude.json").read_text()
-    assert "Claude Code: skill on, board tools on." in out.text
-    assert "Board tools configured. Reopen this app's chat to load them." in out.text
-    assert "Kept a copy of the old file at" in out.text
-    assert len(_next_lines(out.text)) == 1
+def test_ctrl_c_with_nothing_changed(computer):
+    computer.app("claude")
+    computer.skill("claude")
+    computer.commit_gate()
+    code, text = computer.run(answers=["\x03"])
+    assert code == 130 and text.endswith("^C\n\nStopped. Nothing was changed.\n\nNext: board init\n")
 
 
-def test_a_yes_prints_no_backup_when_the_old_file_was_missing(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert (home / ".claude.json").is_file()
-    assert "Kept a copy of the old file" not in out.text
-
-
-def test_a_no_leaves_the_skill_on_and_the_tools_off(world, monkeypatch):
-    home, _ = world
-    _detect(home, "codex")
-    code, out = _init(answers=("n", "n"), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert "Codex: skill on, board tools off." in out.text
-    assert not (home / ".codex/config.toml").exists()
-    assert (home / ".codex/skills/agent-board").exists()
-
-
-def test_grok_without_cursor_counts_as_installed(world, monkeypatch):
-    home, _ = world
-    _detect(home, "grok")
-    code, out = _init(answers=("n",), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert "Grok Build" in out.text
-    assert "~/.cursor is missing" in out.text
-    assert "Cursor will see the tools too." in out.text
-    assert not (home / ".cursor").exists()
-
-
-def test_grok_yes_creates_cursor_files_only_after_the_yes(world, monkeypatch):
-    home, _ = world
-    _detect(home, "grok")
-    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert (home / ".cursor/mcp.json").is_file()
-    assert "Grok Build: skill on, board tools on." in out.text
-
-
-def test_an_existing_entry_is_named_only_by_its_file(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    (home / ".claude.json").write_text(
-        '{"mcpServers":{"agent-board":{"command":"other-board","args":["mcp","--token","secret-value"]}}}\n'
+def test_ctrl_c_right_after_the_settings_were_replaced(computer):
+    computer.app("claude")
+    code, text = computer.run(answers="y", TEST_INTERRUPT="replace:.claude.json")
+    copy = computer.home / ".claude.json.agent-board-backup"
+    assert code == 130 and has_tools(computer) and copy.read_text() == "{}\n"
+    assert text.endswith(
+        f"y\n{STOPPED}, the settings of Claude Code.\n"
+        "Kept a copy of the old file at ~/.claude.json.agent-board-backup\n\nNext: board init\n"
     )
-    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert "already has an agent-board entry" in out.text
-    assert "secret-value" not in out.text
-    assert "other-board" not in out.text
-    assert "other-board" in (home / ".claude.json").read_text()
+    assert "Claude Code: skill on, board tools on." in computer.run()[1]
 
 
-def test_everything_already_on_says_so_first(world, monkeypatch):
-    home, repo = world
-    _detect(home, "claude")
-    _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
-    code, out = _init(terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert "Everything is set up." not in out.text
-    assert "Add the board tools" not in out.text
-    assert (repo / ".board/gate.conf").is_file()
+def test_ctrl_c_right_after_the_codex_path_was_saved(computer):
+    computer.app("codex", tools="on")
+    program = computer.program()
+    code, text = computer.run(answers="y", TEST_INTERRUPT="replace:codex-path")
+    assert code == 130 and computer.path_file.read_text() == f"{program}\n"
+    assert text.endswith(f"y\n{STOPPED}, the Codex path.\n\nNext: board init\n") and "Kept a copy" not in text
 
 
-def test_init_never_prints_the_fixed_channel_demo(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    _, out = _init(terminal=False, monkeypatch=monkeypatch)
-    assert "channel demo" not in out.text
-    assert "Use the agent-board skill and join the Agent Board channel demo." not in out.text
+@pytest.mark.parametrize("interrupt, changed", [("link:gate.conf", "the gate files"), ("symlink:agent-board", "the gate files, the skill links")])
+def test_ctrl_c_while_the_files_are_written(computer, interrupt, changed):
+    computer.app("claude")
+    code, text = computer.run(TEST_INTERRUPT=interrupt)
+    assert (code, text) == (130, f"Stopped. Changed until then: {changed}.\n\nNext: board init\n")
 
 
-def test_an_earlier_backup_is_not_overwritten(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    (home / ".claude.json").write_text("{}\n")
-    backup = home / ".claude.json.agent-board-backup"
-    backup.write_text("keep-me\n")
-    os.chmod(backup, 0o600)
-    _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
-    assert backup.read_text() == "keep-me\n"
+def test_ctrl_c_without_a_terminal_is_told_too(computer):
+    computer.app("claude")
+    code, text = computer.run("--mcp", "claude", terminal=False, TEST_INTERRUPT="replace:.claude.json")
+    assert code == 130 and f"{STOPPED}, the settings of Claude Code.\nKept a copy" in text and next_step(text) == "board init --mcp claude"
 
 
-def test_codex_wake_asks_with_the_found_path(world, monkeypatch):
-    home, board_home = world[0], Path(os.environ["BOARD_HOME"])
-    _detect(home, "codex")
-    binary = home / "bin" / "codex"
-    binary.parent.mkdir()
-    binary.write_text("#!/bin/sh\n")
-    binary.chmod(0o755)
-    monkeypatch.setattr(release, "which", lambda name: str(binary) if name == "codex" else None)
-    monkeypatch.setattr("agent_board.install_setup.which", lambda name: str(binary) if name == "codex" else None)
-    code, out = _init(answers=("n", "y"), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert f"Codex found at {binary}" in out.text
-    assert f"Use {binary} to deliver wakes to individually approved Codex chats? [y/N]" in out.text
-    path_file = board_home / "codex-path"
-    assert path_file.read_text() == f"{binary}\n"
-    assert stat.S_IMODE(path_file.stat().st_mode) & 0o022 == 0
-    assert "Restart the board when no agent is in the middle of work: board down, then board up." in out.text
+# Settings files.
 
 
-def test_mcp_flag_keeps_a_private_backup_of_an_undetected_app(world, monkeypatch):
-    home, _ = world
-    (home / ".claude.json").write_text("{}\n")
-    code, out = _init("--mcp", "claude", terminal=False, monkeypatch=monkeypatch)
-    assert code == 0
-    backup = home / ".claude.json.agent-board-backup"
-    assert backup.is_file()
-    assert backup.read_text() == "{}\n"
-    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
-    assert "Kept a copy of the old file at" in out.text
+def test_the_copy_is_private_and_complete_and_an_earlier_one_stays(computer):
+    computer.app("claude")
+    settings, copy = computer.home / ".claude.json", computer.home / ".claude.json.agent-board-backup"
+    settings.write_text('{"theme": "dark"}\n')
+    copy.write_text("mine\n")
+    code, text = computer.run(answers="y")
+    second = copy.with_name(f"{copy.name}.2")
+    assert code == 0 and "Kept a copy of the old file at ~/.claude.json.agent-board-backup.2\n" in text
+    assert copy.read_text() == "mine\n" and second.read_text() == '{"theme": "dark"}\n'
+    assert stat.S_IMODE(second.stat().st_mode) == 0o600
 
 
-def test_backup_is_private_when_it_is_created(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    (home / ".claude.json").write_text("{}\n")
-    seen: list[int] = []
-    real_open = os.open
+def test_no_copy_is_named_when_there_was_no_file(computer):
+    computer.app("claude", tools=None)
+    _, text = computer.run(answers="y")
+    assert has_tools(computer) and "Kept a copy" not in text
 
-    def watch(path, flags, mode=0o777, **kwargs):
-        descriptor = real_open(path, flags, mode, **kwargs)
-        if str(path).endswith(".agent-board-backup") and flags & os.O_CREAT:
-            seen.append(stat.S_IMODE(os.fstat(descriptor).st_mode))
-        return descriptor
 
-    monkeypatch.setattr(os, "open", watch)
-    old = os.umask(0)
+@pytest.mark.parametrize("content", ["{not json\n", '{"a":' * 2000 + "1" + "}" * 2000, "[]", '{"mcpServers": []}'])
+def test_a_file_that_cannot_be_read_is_named_and_not_asked_about(computer, content):
+    computer.app("claude", "grok")
+    settings = computer.home / ".claude.json"
+    settings.write_text(content)
+    code, text = computer.run(answers="y")
+    assert code == 0 and settings.read_text() == content and not list(computer.home.glob("*.agent-board-backup"))
+    assert "Claude Code: skill on, board tools unknown.\n~/.claude.json: The file " in text
+    assert "Grok Build: skill on, board tools on." in text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_an_error_in_one_app_does_not_stop_the_next(computer):
+    computer.app("claude", "codex", "grok")
+    locked = computer.home / ".codex/config.toml"
+    locked.chmod(0)
+    code, text = computer.run(answers="yy")
+    assert code == 0 and has_tools(computer) and has_tools(computer, ".cursor/mcp.json")
+    assert "~/.codex/config.toml: Could not access the file (Permission denied); nothing was changed." in text
+    next_step(text)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
+def test_a_copy_that_cannot_be_written_leaves_the_settings_alone(computer):
+    computer.app("codex")
+    folder, settings = computer.home / ".codex", computer.home / ".codex/config.toml"
+    computer.skill("codex")
+    before = settings.read_bytes()
+    folder.chmod(0o500)
     try:
-        _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
+        code, text = computer.run(answers="y")
     finally:
-        os.umask(old)
-    assert seen == [0o600]
+        folder.chmod(0o700)
+    assert code == 0 and settings.read_bytes() == before and "Kept a copy" not in text
+    assert "Codex: skill on, board tools unknown.\n~/.codex/config.toml: Could not keep a private copy of the old file" in text
 
 
-def test_no_ci_next_names_only_the_gate_files_that_were_written(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    _, out = _init("--no-ci", terminal=False, monkeypatch=monkeypatch)
-    nxt = _next_lines(out.text)[0]
-    assert ".board/gate.conf" in nxt
-    assert "skills/agent-board/scripts/gate.sh" in nxt
-    assert "agent-board-gate.yml" not in nxt
+@pytest.mark.parametrize("entry", [
+    {"type": "stdio", "command": "board", "args": ["mcp"], "env": {}}, {"command": "board", "args": ["mcp"]},
+    {"command": "/opt/tools/bin/board", "args": ["mcp"]},
+])
+def test_an_entry_that_starts_the_board_tools_counts_as_on(computer, entry):
+    computer.app("claude")
+    (computer.home / ".claude.json").write_text(json.dumps({"mcpServers": {"agent-board": entry}}))
+    _, text = computer.run()
+    assert "Claude Code: skill on, board tools on.\n" in text and "already has" not in text
 
 
-def test_a_second_run_does_not_ask_to_commit_unchanged_gate_files(world, monkeypatch):
-    home, repo = world
-    _detect(home, "claude")
-    _init(terminal=False, monkeypatch=monkeypatch)
-    code, out = _init(terminal=False, monkeypatch=monkeypatch)
-    assert code == 0
-    nxt = _next_lines(out.text)[0]
-    assert "git commit" in nxt
-    assert (repo / ".board/gate.conf").is_file()
+@pytest.mark.parametrize("entry", [
+    {"command": "board", "args": ["mcp"], "disabled": True}, {"command": "board", "args": ["wake", "channel"]}, {"url": "http://localhost"}, 7,
+])
+def test_an_entry_that_does_something_else_is_left_and_named(computer, entry):
+    computer.app("claude")
+    settings = computer.home / ".claude.json"
+    settings.write_text(json.dumps({"mcpServers": {"agent-board": entry}}))
+    before = settings.read_bytes()
+    _, text = computer.run()
+    assert "Claude Code: skill on, board tools off.\n~/.claude.json already has an agent-board entry." in text
+    assert settings.read_bytes() == before
 
 
-def test_grok_disclosure_is_printed_before_the_question(world, monkeypatch, capsys):
-    home, _ = world
-    _detect(home, "grok")
-    seen: list[str] = []
-
-    def ask(prompt=""):
-        seen.append(capsys.readouterr().out + prompt)
-        return "n"
-
-    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
-    monkeypatch.setattr("builtins.input", ask)
-    monkeypatch.setattr("agent_board.cli_owner.typed_answer", ask)
-    args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev"])
-    out = _Output()
-    install.execute_cli(args, Paths(), out)
-    assert seen
-    assert "Cursor will see the tools too." in seen[0]
+@pytest.mark.parametrize("args", [(), ("--mcp", "claude")])
+def test_the_tools_under_another_name_are_on_and_named(computer, args):
+    computer.app("claude")
+    settings = computer.home / ".claude.json"
+    settings.write_text(json.dumps({"mcpServers": {"my\x1b[31mboard": {"command": "board", "args": ["mcp"]}}}))
+    before = settings.read_bytes()
+    _, text = computer.run(*args)
+    assert "Claude Code: skill on, board tools on.\nThey are in ~/.claude.json under the name my?[31mboard.\n" in text
+    assert "\x1b" not in text and settings.read_bytes() == before
 
 
-def test_typed_answer_is_used_instead_of_standard_input(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    asked: list[str] = []
-
-    def typed(prompt: str) -> str:
-        asked.append(prompt)
-        return "n"
-
-    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
-    monkeypatch.setattr("agent_board.cli_owner.typed_answer", typed)
-    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
-    args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev"])
-    out = _Output()
-    install.execute_cli(args, Paths(), out)
-    assert asked
-    assert not (home / ".claude.json").exists()
-    assert "Board tools for Claude Code stay off." in out.text
+def test_what_hides_the_entry_in_this_project_is_said_after_the_yes(computer):
+    computer.app("claude")
+    (computer.project / ".mcp.json").write_text(ON["claude"])
+    _, text = computer.run(answers="y")
+    assert ".mcp.json in this project names agent-board and would shadow the user entry" in text
 
 
-def test_status_is_printed_before_the_claude_question(world, monkeypatch, capsys):
-    home, _ = world
-    _detect(home, "claude")
-    seen: list[str] = []
-
-    def ask(prompt=""):
-        seen.append(capsys.readouterr().out + prompt)
-        return "n"
-
-    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
-    monkeypatch.setattr("builtins.input", ask)
-    monkeypatch.setattr("agent_board.cli_owner.typed_answer", ask)
-    args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev"])
-    out = _Output()
-    install.execute_cli(args, Paths(), out)
-    assert seen
-    assert "Claude Code: skill on, board tools off." in seen[0]
+@pytest.mark.parametrize("value, words", [("", "CLAUDE_CONFIG_DIR is set but empty"), ("nowhere", "CLAUDE_CONFIG_DIR is not an absolute path")])
+def test_a_wrong_folder_variable_is_named_instead_of_a_question(computer, value, words):
+    computer.app("claude")
+    _, text = computer.run(CLAUDE_CONFIG_DIR=value)
+    assert words in text and "[y/N]" not in text and "Run the app once" not in text
 
 
-def test_a_broken_file_is_not_backed_up_when_nothing_changes(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    (home / ".claude.json").write_text("{not json\n")
-    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert not (home / ".claude.json.agent-board-backup").exists()
-    assert (home / ".claude.json").read_text() == "{not json\n"
-    assert "Kept a copy of the old file" not in out.text
+def test_settings_that_were_moved_are_still_offered(computer):
+    computer.program()
+    moved = computer.base / "moved"
+    moved.mkdir()
+    _, text = computer.run(answers="yn", CODEX_HOME=str(moved))
+    assert "Codex: ~/.codex is missing. To link the skill there: board init --link-skills codex\n" in text
+    assert (moved / "config.toml").exists() and "Codex: skill off, board tools on." in text
 
 
-def test_nested_json_does_not_traceback(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    nested = "{\"a\":" * 2000 + "1" + "}" * 2000
-    (home / ".claude.json").write_text(nested)
-    code, out = _init("--mcp", "claude", terminal=False, monkeypatch=monkeypatch)
-    assert code == 0
-    assert (home / ".claude.json").read_text() == nested
-    assert len(_next_lines(out.text)) == 1
-
-
-def test_an_empty_env_is_the_same_tools_entry(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    (home / ".claude.json").write_text(
-        '{"mcpServers":{"agent-board":{"type":"stdio","command":"board","args":["mcp"],"env":{}}}}\n'
+def test_an_app_that_never_ran_is_not_asked_about(computer):
+    (computer.base / "Applications/Claude.app").mkdir()
+    (computer.base / "Applications/OpenCode.app").mkdir()
+    _, text = computer.run()
+    assert text == (
+        f"{CREATED}\nClaude Code: skill off, board tools off.\n"
+        "Claude Code: ~/.claude is missing. Run the app once, then run board init again.\n\n"
+        f"OpenCode: ~/.config/opencode is missing. Run the app once, then run board init again.\n\n{COMMIT}"
     )
-    code, out = _init(terminal=False, monkeypatch=monkeypatch)
-    assert code == 0
-    assert "already has an agent-board entry" not in out.text
-    assert "Claude Code: skill on, board tools on." in out.text
 
 
-def test_json_keeps_the_mcp_field_for_a_foreign_entry(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    (home / ".claude.json").write_text('{"mcpServers":{"agent-board":{"command":"other"}}}\n')
-    args = cli_parser.parser().parse_args(["init", "--no-attach", "--dev", "--mcp", "claude", "--json"])
-    out = _Output()
-    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: False)
-    code = install.execute_cli(args, Paths(), out)
-    assert code == 0
-    assert out.payload is not None
-    assert "mcp" in out.payload
-    assert out.payload["mcp"][0]["action"] == "kept"
+def test_without_any_app(computer):
+    assert computer.run() == (0, f"{CREATED}\n{COMMIT}")
 
 
-def test_a_skill_conflict_still_ends_with_one_next_line(world, monkeypatch):
-    home, _ = world
-    skill = home / ".claude/skills/agent-board"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("not a link\n")
-    code, out = _init(terminal=False, monkeypatch=monkeypatch)
-    assert code == 3
-    assert len(_next_lines(out.text)) == 1
-    assert out.text.rstrip().endswith(_next_lines(out.text)[0])
+# --mcp, --json and --dry-run.
 
 
-def test_an_untrusted_codex_path_is_refused(world, monkeypatch):
-    home, board_home = world[0], Path(os.environ["BOARD_HOME"])
-    _detect(home, "codex")
-    binary = home / "bin" / "codex"
-    binary.parent.mkdir()
-    binary.write_text("#!/bin/sh\n")
-    binary.chmod(0o777)
-    binary.parent.chmod(0o777)
-    monkeypatch.setattr(release, "which", lambda name: str(binary) if name == "codex" else None)
-    monkeypatch.setattr("agent_board.install_setup.which", lambda name: str(binary) if name == "codex" else None)
-    code, out = _init(answers=("n", "y"), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert not (board_home / "codex-path").exists()
-    assert "Wrote the Codex path" not in out.text
-    assert "codex" in out.text.lower()
+def test_mcp_is_a_direct_yes_also_for_an_app_that_was_not_found(computer):
+    (computer.home / ".claude.json").write_text("{}\n")
+    code, text = computer.run("--mcp", "claude", terminal=False)
+    assert code == 0 and has_tools(computer) and "[y/N]" not in text and "No app settings were changed" not in text
+    assert (computer.home / ".claude.json.agent-board-backup").read_text() == "{}\n"
+    assert "Kept a copy of the old file at ~/.claude.json.agent-board-backup\nClaude Code: skill off, board tools on.\nAdded to ~/.claude.json.\n" in text
 
 
-def test_no_found_app_does_not_invite_claude_by_default(world, monkeypatch):
-    from agent_board.install_setup import _next_line
-
-    home, repo = world
-    paths = Paths()
-    binding = {"action": "created", "channel": "shop", "checkout": str(repo), "lead": None}
-    nxt = _next_line(paths, binding, (), home, dry_run=False, everything=False)
-    assert "Claude Code" not in nxt
-    assert "shop" in nxt
-
-
-def _pty_init(repo, home, *extra, answers=(), interrupt=False, timeout=12):
-    env = os.environ.copy()
-    for marker in ("BOARD_AS", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT"):
-        env.pop(marker, None)
-    env["HOME"] = str(home)
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    argv = [sys.executable, "-c", "from agent_board.cli import main; raise SystemExit(main())", "init", "--dev", *extra]
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.chdir(repo)
-        os.execve(sys.executable, argv, env)
-        os._exit(127)
-    out = b""
-    sent = 0
-    deadline = time.time() + timeout
-    status = None
-    replies = [answer.encode() + b"\n" for answer in answers]
-    while time.time() < deadline:
-        ready, _, _ = select.select([fd], [], [], 0.2)
-        if fd in ready:
-            try:
-                chunk = os.read(fd, 8192)
-            except OSError:
-                break
-            if not chunk:
-                break
-            out += chunk
-            text = out.decode("utf-8", "replace")
-            prompts = text.count("[y/N]")
-            if interrupt and prompts and sent == 0:
-                os.write(fd, b"\x03")
-                sent = 1
-            while not interrupt and sent < prompts and sent < len(replies):
-                os.write(fd, replies[sent])
-                sent += 1
-        waited_pid, waited_status = os.waitpid(pid, os.WNOHANG)
-        if waited_pid == pid:
-            status = waited_status
-            break
-    if status is None:
-        os.kill(pid, 9)
-        os.waitpid(pid, 0)
-        raise AssertionError(f"init did not finish:\n{out.decode('utf-8', 'replace')}")
-    return os.waitstatus_to_exitcode(status), out.decode("utf-8", "replace")
+def test_json_keeps_its_fields(computer):
+    computer.app("claude", "grok")
+    (computer.home / ".claude.json").write_text('{"mcpServers": {"agent-board": {"command": "other"}}}')
+    code, reply = computer.json("--mcp", "grok", "--mcp", "claude", "--mcp", "codex", terminal=False)
+    assert code == 0 and set(reply) == {"text", "tools", "mcp", "next"} and len(reply["tools"]) == 4
+    assert [(row["app"], row["action"]) for row in reply["mcp"]] == [("grok", "added"), ("claude", "kept"), ("codex", "skipped")]
+    assert {"app", "path", "action", "note", "hint", "code"} <= set(reply["mcp"][0])
+    assert reply["text"].endswith(f"\nNext: {reply['next']}")
+    assert "mcp" not in computer.json(terminal=False)[1]
 
 
-def _commit_gate(repo):
-    subprocess.run(["git", "-C", str(repo), "add", "-f", ".board/gate.conf", "skills/agent-board/scripts/gate.sh",
-                    ".github/workflows/agent-board-gate.yml"], check=True, timeout=5)
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Board Test", "-c", "user.email=board@test",
-                    "commit", "-qm", "Add the Agent Board gate"], check=True, timeout=5)
+def test_json_in_a_terminal_asks_nothing(computer):
+    computer.app("claude")
+    code, reply = computer.json()
+    assert code == 0 and not has_tools(computer) and "To add the board tools" in reply["text"]
 
 
-def test_terminal_dry_run_prints_the_whole_preview(world, monkeypatch):
-    home, repo = world
-    _detect(home, "claude")
-    code, text = _pty_init(repo, home, "--dry-run", "--no-attach")
-    assert code == 0
-    assert "Would create" in text
-    assert "Would ask: Add the board tools to Claude Code? [y/N]" in text
-    assert "Nothing was asked or changed." in text
-    assert text.rstrip().endswith("Next: board init")
-    assert not (repo / ".board/gate.conf").exists()
-
-
-def test_a_terminal_question_is_printed_once(world, monkeypatch):
-    home, repo = world
-    _detect(home, "claude")
-    code, text = _pty_init(repo, home, "--no-attach", answers=("n",))
-    assert code == 0
-    assert text.count("Add the board tools to Claude Code? [y/N]") == 1
-    assert "Board tools for Claude Code stay off." in text
-    assert text.rstrip().splitlines()[-1].startswith("Next:")
-
-
-def test_next_after_the_commit_is_a_real_attach_command(world, monkeypatch):
-    home, repo = world
-    _detect(home, "claude")
-    _init(terminal=False, monkeypatch=monkeypatch)
-    _commit_gate(repo)
-    code, out = _init(terminal=False, monkeypatch=monkeypatch)
-    assert code == 0
-    nxt = _next_lines(out.text)
-    assert len(nxt) == 1
-    assert "<channel>" not in nxt[0]
-    assert "<branch>" not in nxt[0]
-    assert f"--channel {repo.name}" in nxt[0]
-    assert "--create-branch" in nxt[0]
-
-
-def test_a_failed_write_keeps_an_older_backup(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    real = home / "dotfiles"
-    real.mkdir()
-    (real / ".claude.json").write_text("{}\n")
-    older = real / ".claude.json.agent-board-backup"
-    older.write_text("older-backup\n")
-    os.chmod(older, 0o600)
-    (home / ".claude.json").symlink_to(real / ".claude.json")
-
-    def fail_write(_before, _data):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(install_mcp, "_write_checked", fail_write)
-    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert older.read_text() == "older-backup\n"
-    assert (home / ".claude.json").is_symlink()
-    assert (real / ".claude.json").read_text() == "{}\n"
-
-
-def test_a_short_backup_write_does_not_change_the_settings(world, monkeypatch):
-    home, _ = world
-    _detect(home, "claude")
-    original = '{"keep": true, "pad": "' + ("x" * 200) + '"}\n'
-    (home / ".claude.json").write_text(original)
-    real_write = os.write
-
-    def short_write(fd, data):
-        if len(data) > 8:
-            return real_write(fd, data[:8])
-        return real_write(fd, data)
-
-    monkeypatch.setattr(os, "write", short_write)
-    code, out = _init(answers=("y",), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert (home / ".claude.json").read_text() == original
-    backup = home / ".claude.json.agent-board-backup"
-    if backup.exists():
-        assert backup.read_bytes() == original.encode()
-
-
-def test_codex_wake_saves_the_path_on_PATH(world, monkeypatch):
-    home, board_home = world[0], Path(os.environ["BOARD_HOME"])
-    _detect(home, "codex")
-    real = home / "lib" / "codex.js"
-    real.parent.mkdir()
-    real.write_text("#!/bin/sh\n")
-    real.chmod(0o755)
-    link = home / "bin" / "codex"
-    link.parent.mkdir()
-    link.symlink_to(real)
-    monkeypatch.setattr(release, "which", lambda name: str(link) if name == "codex" else None)
-    monkeypatch.setattr("agent_board.install_setup.which", lambda name: str(link) if name == "codex" else None)
-    code, out = _init(answers=("n", "y"), terminal=True, monkeypatch=monkeypatch)
-    assert code == 0
-    assert f"Codex found at {link}" in out.text
-    assert str(real) not in out.text
-    assert (board_home / "codex-path").read_text() == f"{link}\n"
-
-
-def test_ctrl_c_stops_and_ends_with_next(world, monkeypatch):
-    home, repo = world
-    _detect(home, "claude")
-    code, text = _pty_init(repo, home, "--no-attach", interrupt=True)
-    assert "Add the board tools to Claude Code? [y/N]" in text
-    assert text.rstrip().endswith("Next: board init")
-    assert "Board tools for Claude Code stay off." not in text
-
+def test_a_preview_leads_to_the_same_command(computer):
+    computer.app("claude")
+    code, text = computer.run("--dry-run", "--no-ci", "--mcp", "claude")
+    assert code == 0 and next_step(text) == "board init --no-ci --mcp claude" and not has_tools(computer)
+    assert "MCP claude: Would add ~/.claude.json" in text and "agent-board-gate.yml" not in text
+    computer.paste(text)
+    assert has_tools(computer)

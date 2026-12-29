@@ -30,6 +30,19 @@ def _guard(event: str, args: tuple[object, ...]) -> None:
             os._exit(97)
 
 
+def _interrupt_after(call: str, ending: str) -> None:
+    """Press Ctrl-C right after the first ``call`` of os that put a file with this ending in place."""
+    real = getattr(os, call)
+
+    def interrupted(source: object, target: object, *args: object, **kwargs: object) -> None:
+        real(source, target, *args, **kwargs)
+        if os.fsdecode(target).endswith(ending):
+            setattr(os, call, real)
+            raise KeyboardInterrupt
+
+    setattr(os, call, interrupted)
+
+
 def main() -> int:
     if _below(os.path.realpath(Path.home()), _REAL_HOME):
         os.write(2, b"\nTOUCHED THE REAL HOME: HOME is not a test folder\n")
@@ -42,6 +55,8 @@ def main() -> int:
     release.packaged_skill = lambda: skill
     if touch := os.environ.get("TEST_TOUCH"):
         Path(touch).open("a").close()
+    if interrupt := os.environ.get("TEST_INTERRUPT"):
+        _interrupt_after(*interrupt.split(":", 1))
     return cli.main()
 
 

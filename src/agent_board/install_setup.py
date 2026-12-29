@@ -7,7 +7,7 @@ The last line is always the one next step.
 from argparse import Namespace
 from collections.abc import Sequence
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 from tempfile import mkstemp
@@ -17,7 +17,7 @@ from . import cli_lifecycle, cli_owner, install_attach, install_look, install_mc
 from .codex_check import reason_for
 from .errors import BoardError
 from .install import InitResult, InstallChange, init_repository, install_skills, project_root
-from .install_look import App, Attached, short
+from .install_look import App, Attached, Places, short
 from .next_steps import CODEX_OFF
 from .paths import Paths
 from .wake_codex import probe_codex_version
@@ -93,7 +93,7 @@ class _Setup:
         self.apps: list[App] = []
         self.codex = install_look.CodexProgram(None)
         self.mcp: dict[str, install_mcp.McpChange] = {}
-        self.changed: list[str] = []
+        self.before: _State | None = None
         self.offered = False
 
     def run(self) -> tuple[int, str]:
@@ -108,10 +108,11 @@ class _Setup:
                 return self._refused()
         self._look()
         places = None if args.channel is not None else install_look.look_at_attached(self.paths, self.root)
-        if places and self._is_settled():
+        if places is not None and places.items and self._is_settled():
             self.out.part("Everything is set up.")
-            self.out.part(*(line for item in places for line in _attached_lines("Already attached", item)))
+            self.out.part(*_places_lines(places))
             return 0, self._next(None)
+        self.before = self._state()
         if not args.dry_run:
             self.result = self._install(dry_run=False)
             if self.result.blocked:
@@ -136,22 +137,38 @@ class _Setup:
         return 0, self._next(place)
 
     def stop(self) -> tuple[int, str]:
-        """End after Ctrl-C: say what was changed until then."""
-        self.out.part(f"Stopped. Changed until then: {', '.join(self.changed)}." if self.changed else "Stopped. Nothing was changed.")
+        """End after Ctrl-C. What was changed comes from a new look, because the key can fall between a change and its line."""
+        before, now = self.before, self._state() if self.before is not None else None
+        changed, copies = now.since(before) if before is not None and now is not None else ([], [])
+        self.out.part(
+            f"Stopped. Changed until then: {', '.join(changed)}." if changed else "Stopped. Nothing was changed.",
+            *(line for copy in copies if (line := _kept_copy(short(copy))) not in self.out.lines),
+        )
         return STOPPED, install_next.init_command(self.args)
 
     # What is there.
 
     def _install(self, *, dry_run: bool) -> InitResult:
         args = self.args
-        result = init_repository(
+        return init_repository(
             Path.cwd(), install_ci=not args.no_ci, dry_run=dry_run, dev=args.dev, force=args.force, link_skills=tuple(args.link_skills or ()),
         )
-        if not dry_run and any(change.action in ("created", "updated") for change in result.changes if self._in_project(change)):
-            self.changed.append("the gate files")
-        if not dry_run and any(change.action in ("created", "updated") for change in result.changes if not self._in_project(change)):
-            self.changed.append("the skill links")
-        return result
+
+    def _state(self) -> "_State":
+        """Read everything that this command may change."""
+        settings = {app.label: app.tools.path for app in self.apps if app.tools is not None}
+        places = install_look.look_at_attached(self.paths, self.root) if self.args.channel is not None else None
+        return _State(
+            files={
+                "the gate files": tuple(_content(self.root / name) for name in install_look.GATE_FILES),
+                "the skill links": tuple(_content(app.skill_path) for app in self.apps),
+                **{f"the settings of {label}": (_content(path),) for label, path in settings.items()},
+                "the Codex path": (_content(self.paths.codex_path_file),),
+                "the folder ~/.cursor": (str((self.home / ".cursor").is_dir()),),
+            },
+            copies=frozenset(copy for path in settings.values() for copy in install_mcp.copies(path)),
+            channels=frozenset(item.channel for item in places.items) if places is not None else None,
+        )
 
     def _in_project(self, change: InstallChange) -> bool:
         return any(change.path == self.root / name for name in install_look.GATE_FILES)
@@ -183,8 +200,12 @@ class _Setup:
 
     def _conflict(self) -> tuple[int, str]:
         blocking = [change for change in self._result.changes if change.action == "conflict"]
-        self.out.part(*(f"Conflict {short(change.path)}. {change.note}" for change in blocking), "Nothing was changed.")
-        return 3, install_next.after_conflict(self.args, blocking[0])
+        first, spare = blocking[0], install_next.spare_place()
+        self.out.part(*(f"Conflict {short(change.path)}. {change.note}" for change in blocking))
+        if "already exists" in first.note:
+            self.out.say(_what_lies_there(first.path), f"It is yours and is kept: the step below moves it, unchanged, to {short(spare)}.")
+        self.out.say("Nothing was changed.")
+        return 3, install_next.after_conflict(self.args, first, spare)
 
     def _refused(self) -> tuple[int, str]:
         binding = self.binding or {}
@@ -252,7 +273,7 @@ class _Setup:
     def _already_on(self, app: App, tools: install_mcp.McpChange) -> None:
         other = tools.entry != install_mcp.SERVER_NAME
         why = [] if app.skill or app.config.is_dir() else [self._run_it_once(app)]
-        self.out.part(_state(app, "on"), *why, tall=other or bool(why))
+        self.out.part(_stands(app, "on"), *why, tall=other or bool(why))
         if other:
             self.out.say(f"They are in {tools.shown} under the name {install_mcp.printable(tools.entry)}.")
 
@@ -264,7 +285,7 @@ class _Setup:
     def _offer(self, app: App, tools: install_mcp.McpChange) -> None:
         name = _APPS[app.tool]
         no_cursor = app.tool == "cursor" and not app.config.is_dir()
-        self.out.part(_state(app, "off" if tools.state != "unknown" else "unknown"))
+        self.out.part(_stands(app, "off" if tools.state != "unknown" else "unknown"))
         if no_cursor:
             self.out.say(_NO_CURSOR)
         elif not app.config.is_dir() and not app.moved:
@@ -301,11 +322,9 @@ class _Setup:
             self.out.say(f"Could not set up {app.label} ({reason}).")
             return
         self.mcp[name] = change
-        if change.action == "added":
-            self.changed.append(f"the settings of {app.label}")
         if change.backup:
-            self.out.say(f"Kept a copy of the old file at {change.backup}")
-        self.out.say(_state(app, "off" if change.state == "foreign" else change.state))
+            self.out.say(_kept_copy(change.backup))
+        self.out.say(_stands(app, "off" if change.state == "foreign" else change.state))
         if change.action == "added":
             if name in self.direct:
                 self.out.say(f"Added to {change.shown}.")
@@ -320,7 +339,7 @@ class _Setup:
     def _preview(self, app: App, tools: install_mcp.McpChange) -> None:
         name = _APPS[app.tool]
         no_cursor = app.tool == "cursor" and app.found and not app.config.is_dir()
-        words = [_state(app, "off" if tools.state == "foreign" else tools.state)]
+        words = [_stands(app, "off" if tools.state == "foreign" else tools.state)]
         if not app.skill and app.config.is_dir():
             words.append("Would link the skill.")
         ready = tools.action == "would add" or no_cursor
@@ -377,13 +396,58 @@ class _Setup:
                 trial.unlink(missing_ok=True)
         except (OSError, UnicodeError) as error:
             return f"Could not write the Codex path ({getattr(error, 'strerror', None) or 'I/O error'})."
-        self.changed.append("the Codex path")
         if install_look.runs(self.paths):
             return "Wrote the Codex path. Restart the board when no agent is in the middle of work: board down, then board up."
         return "Wrote the Codex path. The board uses it from its next start."
 
 
-def _state(app: App, tools: str) -> str:
+@dataclass(frozen=True)
+class _State:
+    """What stands on this computer at one moment, for everything that this command may change."""
+
+    files: dict[str, tuple[bytes | str | None, ...]]
+    copies: frozenset[Path]
+    channels: frozenset[str] | None
+
+    def since(self, before: "_State") -> tuple[list[str], list[Path]]:
+        """Name what is different from ``before``, and the copies of old settings that are new."""
+        changed = [name for name, content in self.files.items() if content != before.files.get(name)]
+        changed += [f"the project is attached to channel {channel}" for channel in sorted((self.channels or frozenset()) - (before.channels or frozenset()))]
+        return changed, sorted(self.copies - before.copies)
+
+
+def _content(path: Path) -> bytes | str | None:
+    """Tell one state of a file or link from another. A file that cannot be read stands for itself."""
+    try:
+        if path.is_symlink() and path.is_dir():
+            return os.readlink(path)
+        return install_mcp.digest(path)
+    except OSError as error:
+        return error.strerror
+
+
+def _what_lies_there(path: Path) -> str:
+    """Name what the owner has in the place of the skill, without printing any content."""
+    try:
+        if not path.is_dir():
+            return "A file of your own lies there."
+        names = sorted(install_mcp.printable(item.name) for item in path.iterdir())
+    except OSError:
+        return "Something of your own lies there."
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    return f"A folder of your own lies there. It holds {', '.join(names[:3])}{more}." if names else "An empty folder of your own lies there."
+
+
+def _kept_copy(place: str) -> str:
+    return f"Kept a copy of the old file at {place}"
+
+
+def _places_lines(places: Places) -> list[str]:
+    lines = [line for item in places.items for line in _attached_lines("Already attached", item)]
+    return [*lines, f"and {places.more} more channel{'' if places.more == 1 else 's'}"] if places.more else lines
+
+
+def _stands(app: App, tools: str) -> str:
     return f"{app.label}: skill {'on' if app.skill else 'off'}, board tools {tools}."
 
 
@@ -412,8 +476,6 @@ def execute(args: Namespace, paths: Paths, output: Output) -> int:
     try:
         code, step = setup.run()
     except KeyboardInterrupt:
-        if not setup.out.live:
-            raise
         code, step = setup.stop()
     setup.out.part(f"Next: {step}")
     if not setup.out.live:
@@ -422,7 +484,8 @@ def execute(args: Namespace, paths: Paths, output: Output) -> int:
 
 
 def _payload(setup: _Setup, step: str) -> dict[str, object]:
-    payload: dict[str, object] = {"text": setup.out.text, "tools": [row.json() for row in setup._result.tools], "next": step}
+    tools = setup.result.tools if setup.result is not None else ()
+    payload: dict[str, object] = {"text": setup.out.text, "tools": [row.json() for row in tools], "next": step}
     if setup.binding is not None:
         payload["binding"] = setup.binding
     if changes := [setup.mcp[app] for app in setup.direct if app in setup.mcp]:
