@@ -1,5 +1,5 @@
 // Lane fixtures for the lane tests and the preview page. Never imported by production code.
-import type { NeedsYou, TaskSummary } from "../../data";
+import { ALL_WORKS, type NeedsYou, type TaskSummary } from "../../data";
 import type { LiveActivity } from "../../components/live-pill";
 import type { LaneGroup } from "./model";
 
@@ -105,6 +105,7 @@ export function needsOf(groups: readonly LaneGroup[], agents: readonly string[] 
   return {
     count: group?.count ?? 0, capped: false,
     decisions: { count: decisions.length, items: decisions }, merges: { count: merges.length, items: merges },
-    wake_requests: { count: agents.length, items: agents.map((agent) => ({ agent, asked_at, command: `board wake approve ${agent}` })) },
+    wake_requests: { count: agents.length, items: agents.map((agent) => ({ agent, asked_at, command: `board wake approve ${agent}`, fix: { say: "Run this in your own terminal:", text: `board wake approve ${agent}`, kind: "run", then: "Then type its name." } })) },
+    ...ALL_WORKS,
   };
 }

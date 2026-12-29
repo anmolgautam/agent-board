@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createFixtureAdapter, DataProvider } from "../../data";
+import { commitLink, createFixtureAdapter, DataProvider } from "../../data";
 import { CommitBoard, CommitId } from "./commit-id";
 
 const sha = "5984b0b3c1d2e4f5a6b7c8d9e0f1a2b3c4d5e6f7";
@@ -17,7 +17,7 @@ afterEach(cleanup);
 function show(url: string | null | Error, props: Partial<Parameters<typeof CommitId>[0]> = {}) {
   const adapter = { ...createFixtureAdapter(), commitLinks: vi.fn(async (_: string, commits: readonly string[]) => {
     if (url instanceof Error) throw url;
-    return { items: commits.map((commit) => ({ commit, url })) };
+    return { items: commits.map((commit) => commitLink(commit, url)) };
   }) };
   render(<DataProvider adapter={adapter}><CommitBoard value="one"><CommitId sha={sha} {...props} /></CommitBoard></DataProvider>);
   return adapter;
@@ -72,7 +72,7 @@ it("keeps the copy button under the reader's focus when a link comes in", async 
   vi.useFakeTimers();
   try {
     let url: string | null = null;
-    const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => ({ commit, url })) }) };
+    const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => commitLink(commit, url)) }) };
     render(<DataProvider adapter={adapter}><CommitId sha={sha} board="one" /></DataProvider>);
     await act(() => vi.advanceTimersByTimeAsync(100));
     const button = screen.getByRole("button");
@@ -91,7 +91,7 @@ it("keeps the reader's place when the link under the focus becomes a copy button
   vi.useFakeTimers();
   try {
     let url: string | null = address;
-    const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => ({ commit, url })) }) };
+    const adapter = { ...createFixtureAdapter(), commitLinks: async (_: string, commits: readonly string[]) => ({ items: commits.map((commit) => commitLink(commit, url)) }) };
     render(<DataProvider adapter={adapter}><CommitId sha={sha} board="one" /><CommitId sha={sha} board="one" /></DataProvider>);
     await act(() => vi.advanceTimersByTimeAsync(100));
     act(() => screen.getAllByRole("link")[1].focus());

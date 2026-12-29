@@ -434,7 +434,7 @@ it("a board with no tasks shows the command that opens the first one", async () 
   const base = createFixtureAdapter();
   const adapter: ReadAdapter = {
     ...base,
-    boards: async () => ({ items: [{ id: "new", label: "New board", lead: null }], next_cursor: null }),
+    boards: async () => ({ items: [{ id: "new", label: "New board", lead: null, needs_you: { count: 0, capped: false } }], next_cursor: null }),
     overview: async () => {
       const seed = await base.overview("web");
       const none = { items: [], next_cursor: null };
@@ -534,7 +534,7 @@ it("no visible boards: says so with a Refresh, and reads nothing for a board", a
   expect(within(lane()).queryByRole("status", { name: "Loading tasks" })).toBeNull();
   expect(within(lane()).getByText("No boards")).toBeTruthy();
   expect(scoped).not.toHaveBeenCalled();
-  boards = [{ id: "web", label: "Web v2", lead: null }];
+  boards = [{ id: "web", label: "Web v2", lead: null, needs_you: { count: 0, capped: false } }];
   await user.click(within(content()).getByRole("button", { name: "Refresh" }));
   expect(await within(lane()).findByRole("link", { name: /Build the task workspace/ }, { timeout: 4000 })).toBeTruthy();
 });
@@ -662,7 +662,7 @@ it("opening a task on the board already shown keeps the lane and repeats no boar
   mount({
     ...base,
     // With one project the address never names it.
-    boards: async () => ({ items: [{ id: "board", label: "Agent Board", lead: "observer" }], next_cursor: null }),
+    boards: async () => ({ items: [{ id: "board", label: "Agent Board", lead: "observer", needs_you: { count: 0, capped: false } }], next_cursor: null }),
     lane: async (query, signal) => ((calls.lane += 1), asked.lane(query, signal)),
     overview: async (board, signal) => ((calls.overview += 1), base.overview(board, signal)),
     presence: async (query, signal) => ((calls.presence += 1), base.presence(query, signal)),

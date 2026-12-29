@@ -2,10 +2,10 @@ import { useEffect, useRef } from "react";
 import { readStored, storeChoice } from "../shell-size";
 import { navigate, type Route } from "./router";
 
-/** What the choice needs to know about a project. A count that is not known counts as none. */
-type Choice = { id: string; needs_you?: { count: number } | null };
+/** What the choice needs to know about a project. A capped count counts as what is known of it. */
+type Choice = { id: string; needs_you: { count: number } };
 
-const waiting = (board: Choice): number => board.needs_you?.count ?? 0;
+const waiting = (board: Choice): number => board.needs_you.count;
 
 /**
  * The project to open when the address names none: the last used one, unless nothing waits for the owner there

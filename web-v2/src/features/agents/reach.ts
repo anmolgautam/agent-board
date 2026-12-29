@@ -168,7 +168,7 @@ export function doingOf(agent: PresenceItem, now = new Date()): Doing {
       if (review === undefined) continue;
       const { task, picked_up_at: since } = review;
       if (since) return { text: "Reviewing", task, after: ` since ${readTime(new Date(since), now)}`, more };
-      return { text, task, after: since === null ? ", not picked up yet" : undefined, more };
+      return { text, task, after: ", not picked up yet", more };
     }
     const claim = agent.claims.find((held) => held.state === state);
     if (claim !== undefined) return { text, task: claim.task, more };

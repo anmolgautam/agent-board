@@ -11,11 +11,11 @@ function agent(extra: Partial<PresenceItem> = {}): PresenceItem {
   return {
     name: "codex-builder", kind: "codex", team: "codex", roles: [], status: "quiet", status_since: null,
     last_seen_at: at(-30 * MINUTE), claims: [], claims_more: false, reviews_owed: [], reviews_more: false,
-    unread: { count: 0, capped: false }, pickup: { count: 0, capped: false }, wake: null, ...extra,
+    unread: { count: 0, capped: false }, pickup: { count: 0, capped: false }, wake: null, needs_you: false, fix: null, ...extra,
   };
 }
 const claim = (task: string, state: PresenceItem["claims"][number]["state"]) => ({ task, title: "x", state });
-const review = (task: string) => ({ task, request_event: "e-1" });
+const review = (task: string) => ({ task, request_event: "e-1", picked_up_at: null });
 const verified = { state: "verified", expires_at: at(3 * DAY) } as const;
 
 describe("a failed refresh: the rows say what was true, and when", () => {
@@ -160,13 +160,13 @@ describe("what an agent is doing: the first match wins", () => {
     [{ claims: all, reviews_owed: [review("T9")] }, "Waiting for your decision on", "T4", "+5 more"],
     [{ claims: all.filter(({ task }) => task !== "T4"), reviews_owed: [review("T9")] }, "Building", "T6", "+4 more"],
     [{ claims: [claim("T6", "fixing")] }, "Fixing", "T6", ""],
-    [{ claims: [claim("T5", "in_review"), claim("T8", "stale")], reviews_owed: [review("T9")] }, "Owes review of", "T9", "+2 more"],
+    [{ claims: [claim("T5", "in_review"), claim("T8", "stale")], reviews_owed: [review("T9")] }, "Owes review of", "T9", "+2 more", ", not picked up yet"],
     [{ claims: [claim("T5", "in_review"), claim("T8", "stale")] }, "Claim expired on", "T8", "+1 more"],
     [{ claims: [claim("T7", "passed_review"), claim("T5", "in_review")] }, "Waiting for review of", "T5", "+1 more"],
     [{ claims: [claim("T7", "passed_review")] }, "Waiting for you to merge", "T7", ""],
-  ] as const)("%#: %s", (work, text, task, more) => {
+  ] as const)("%#: %s", (work, text, task, more, after?: string) => {
     const row = agent({ ...work, claims: [...work.claims], reviews_owed: "reviews_owed" in work ? [...work.reviews_owed] : [] });
-    expect(doingOf(row)).toEqual({ text, task, more });
+    expect(doingOf(row)).toEqual({ text, task, more, ...(after && { after }) });
   });
 
   it("says that a cut list holds even more", () => {

@@ -2,7 +2,6 @@
 // ../api/schema when the generated contract is available on the shared base.
 
 import type { components } from "../api/schema";
-import type { Count } from "../features/needs/types";
 
 export type EventAttachment = components["schemas"]["EventAttachment"];
 /** What one agent is doing now on a task, as the board serves it. */
@@ -17,8 +16,8 @@ export interface BoardItem {
   id: string;
   label: string;
   lead: string | null;
-  /** What waits for the owner there: the same number as in that project's lane. Null or left out: not known. */
-  needs_you?: Count | null;
+  /** What waits for the owner there: the same number as in that project's lane. Capped: at least this many. */
+  needs_you: PresenceCount;
 }
 
 export interface CancellationPayload {
@@ -169,11 +168,15 @@ export interface PresenceItem {
   wake_limit?: components["schemas"]["PresenceWakeLimit"] | null;
   /** The visible agent that started this helper. */
   helper_of?: string | null;
+  /** It stands under `unreachable` in the lane of the asked board. Null: not known now. */
+  needs_you: boolean | null;
+  /** What makes it reachable again. Null when it can receive work. */
+  fix: Fix | null;
 }
 
 export interface PresenceReview {
   /** When this agent picked the request up. Null: it has only been sent. */
-  picked_up_at?: string | null;
+  picked_up_at: string | null;
   request_event: string;
   task: string;
 }
@@ -328,12 +331,9 @@ export interface TaskCommit {
   kind: "under_review" | "reviewed" | "merged";
 }
 
-/**
- * The web address of each commit in one question. `not_seen`: the commit is in the project's repository, and this
- * computer knows no branch on GitHub that holds it. One that could not be checked now is left out.
- */
+/** The web address of each commit in one question, or why there is none. One that could not be checked now is left out. */
 export interface CommitLinkList {
-  items: { commit: string; url: string | null; state?: "github" | "not_seen" | "no_link" }[];
+  items: components["schemas"]["CommitLink"][];
 }
 
 export interface TextEvent {
@@ -397,7 +397,18 @@ export interface NeedsYou {
   decisions: { count: number; items: OwnerDecision[] };
   merges: { count: number; items: TaskSummary[] };
   wake_requests: { count: number; items: WakeRequest[] };
+  /** What does not work: `unreachable` and the wakes that are over. */
+  problems: PresenceCount;
+  unreachable: components["schemas"]["UnreachableList"];
+  wakes: components["schemas"]["EndingWakeList"];
 }
+
+/** Open work waits for an agent that gives no sign of life. One for each agent, with its oldest work. */
+export type UnreachableAgent = components["schemas"]["UnreachableAgent"];
+/** A wake that is over, or that ends within a day. */
+export type EndingWake = components["schemas"]["EndingWake"];
+/** One step for the owner, in the server's words: `say`, then `text` to paste or run, then `then`. */
+export type Fix = components["schemas"]["Fix"];
 
 export interface OwnerDecision {
   asked_at: string;
@@ -406,12 +417,7 @@ export interface OwnerDecision {
   task: TaskSummary;
 }
 
-export interface WakeRequest {
-  agent: string;
-  asked_at: string;
-  /** What the owner runs on their computer to approve it. */
-  command: string;
-}
+export type WakeRequest = components["schemas"]["WakeRequest"];
 
 export interface LaneView {
   groups: Array<{ key: LaneKey; count: number; preview: TaskSummary[] }>;

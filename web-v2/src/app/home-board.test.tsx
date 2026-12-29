@@ -7,7 +7,7 @@ import { createFixtureAdapter, DataProvider, type BoardItem } from "../data";
 import { App } from "./app";
 import { pickBoard } from "./home-board";
 
-const board = (id: string, count: number | null, capped = false): BoardItem => ({ id, label: id, lead: null, needs_you: count === null ? null : { count, capped } });
+const board = (id: string, count: number, capped = false): BoardItem => ({ id, label: id, lead: null, needs_you: { count, capped } });
 
 it.each([
   ["the last used one, when something waits there", [board("harbor", 1), board("lantern", 3)], "harbor", "harbor"],
@@ -16,7 +16,7 @@ it.each([
   ["the one with the most, when none was used", [board("harbor", 1), board("lantern", 3)], null, "lantern"],
   ["the first of two with the same number", [board("harbor", 2), board("lantern", 2)], null, "harbor"],
   ["the first one, when nothing waits and the last used one is gone", [board("harbor", 0), board("lantern", 0)], "pier", "harbor"],
-  ["the last used one, when no count is known", [board("harbor", null), board("lantern", null)], "lantern", "lantern"],
+  ["the last used one, when no count is known", [board("harbor", 0, true), board("lantern", 0, true)], "lantern", "lantern"],
   ["the last used one, when no other count is known to be more than zero", [board("harbor", 0), board("lantern", 0, true)], "harbor", "harbor"],
   ["none, when there is none", [], "harbor", undefined],
 ])("opens %s", (_, boards, last, chosen) => {

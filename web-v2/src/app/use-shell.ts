@@ -6,13 +6,12 @@
 import { useLayoutEffect, useMemo } from "react";
 import {
   useBoards, useLane, useOverview, usePresence,
-  type LaneView, type NeedsYou, type Overview, type PresencePage, type ReadResult, type TaskCounts, type TaskSummary,
+  type LaneView, type NeedsYou, type Overview, type PresenceCount, type PresencePage, type ReadResult, type TaskCounts, type TaskSummary,
 } from "../data";
 import type { LaneGroup } from "../features/lane/model";
-import type { Count } from "../features/needs/types";
 import { useRetry, type Retryable } from "./retry";
 
-export type ShellBoard = { id: string; label: string; lead: string; needs_you: Count | null };
+export type ShellBoard = { id: string; label: string; lead: string; needs_you: PresenceCount };
 
 export type BoardList = {
   /** `ready` with no boards is a settled answer: the owner can see none. */
@@ -101,7 +100,7 @@ export function useBoardList(): BoardList {
   const boards = useBoards({ limit: BOARD_PAGE });
   const gate = useRetry();
   const items = boards.data?.items;
-  const list = useMemo(() => (items ?? []).map((entry) => ({ id: entry.id, label: entry.label, lead: entry.lead ?? "nobody", needs_you: entry.needs_you ?? null })), [items]);
+  const list = useMemo(() => (items ?? []).map((entry) => ({ id: entry.id, label: entry.label, lead: entry.lead ?? "nobody", needs_you: entry.needs_you })), [items]);
   return {
     status: items !== undefined ? "ready" : boards.status === "error" ? "error" : "loading",
     offline: boards.status === "error" && boards.error?.status === 0,
@@ -113,9 +112,12 @@ export function useBoardList(): BoardList {
   };
 }
 
+/** Nothing is counted yet: "at least none". */
+const NOT_KNOWN: PresenceCount = { count: 0, capped: true };
+
 function boardOf(id: string, list: BoardList): ShellBoard {
   const found = list.boards.find((entry) => entry.id === id);
-  return { id, label: found?.label ?? id, lead: found?.lead ?? "nobody", needs_you: found?.needs_you ?? null };
+  return { id, label: found?.label ?? id, lead: found?.lead ?? "nobody", needs_you: found?.needs_you ?? NOT_KNOWN };
 }
 
 type Snap<T> = Pick<ReadResult<T>, "data" | "status" | "error" | "stale" | "refresh">;

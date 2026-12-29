@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { createFixtureAdapter, DataProvider, type LaneView, type PublicEvent, type ReadAdapter, type TaskDetail, type TaskSummary } from "../data";
+import { commitLink, createFixtureAdapter, DataProvider, type LaneView, type PublicEvent, type ReadAdapter, type TaskDetail, type TaskSummary } from "../data";
 import { needsOf } from "../features/lane/fixtures";
 import { App } from "./app";
 
@@ -48,7 +48,7 @@ function board(done: boolean): ReadAdapter {
     },
     thread: async (id, query) => { const page = await base.thread(id, query); return { ...page, items: id === "T71" ? events(page.items, false) : page.items }; },
     activity: async (query) => { const page = await base.activity(query); return { ...page, items: events(page.items, true) }; },
-    commitLinks: async (_, commits) => ({ items: commits.map((commit) => ({ commit, url: commit === MERGED ? link(commit) : null })) }),
+    commitLinks: async (_, commits) => ({ items: commits.map((commit) => commitLink(commit, commit === MERGED ? link(commit) : null)) }),
   };
 }
 

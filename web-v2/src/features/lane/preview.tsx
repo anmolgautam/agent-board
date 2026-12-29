@@ -28,7 +28,7 @@ const groups = moved(state === "busy" ? BUSY : state === "clear" ? CLEAR : state
 const total = state === "busy" ? 167 : state === "empty" ? 0 : 98;
 const agent = (name: string, status: PresenceItem["status"]): PresenceItem => ({
   name, kind: "claude", team: null, roles: [], status, status_since: null, last_seen_at: null, claims: [], claims_more: false,
-  reviews_owed: [], reviews_more: false, unread: { count: 0, capped: false }, pickup: { count: 0, capped: false },
+  reviews_owed: [], reviews_more: false, unread: { count: 0, capped: false }, pickup: { count: 0, capped: false }, needs_you: false, fix: null,
 });
 
 const base = createFixtureAdapter();
@@ -39,7 +39,7 @@ const story = mockStory().map((event) => ({ ...event, created_at: new Date(Date.
 let broken = false;
 const adapter: ReadAdapter = {
   ...base,
-  boards: async () => ({ items: state === "noboards" ? [] : [{ id: "agent-board", label: "agent-board", lead: "claude-lead" }, { id: "web", label: "web", lead: "claude-lead" }], next_cursor: null }),
+  boards: async () => ({ items: state === "noboards" ? [] : [{ id: "agent-board", label: "agent-board", lead: "claude-lead", needs_you: { count: 0, capped: false } }, { id: "web", label: "web", lead: "claude-lead", needs_you: { count: 0, capped: false } }], next_cursor: null }),
   overview: async () => {
     const seed = await base.overview("board");
     const counts = Object.fromEntries(Object.keys(seed.counts).map((key) => [key, { count: key === "done" ? total : 0, capped: false }])) as typeof seed.counts;
