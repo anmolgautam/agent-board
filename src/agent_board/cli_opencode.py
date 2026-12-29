@@ -24,7 +24,7 @@ WAITS = {
     "opencode_guard": "This computer cannot stop the OpenCode command from starting OpenCode. Wake is off for it.",
     "opencode_version": "This OpenCode version is not supported.",
     "opencode_not_local": "OpenCode accepts connections from other computers. Set it back to this computer only.",
-    "opencode_unclear": "The board did not understand OpenCode's answer. It asks again in a few minutes.",
+    "opencode_unclear": "The board could not read this chat or its project folder. It looks again in a few minutes.",
     "opencode_busy": "The board still waited for OpenCode, so the confirmation was not sent. Enable wake again in the chat.",
     "opencode_archived": "That chat is archived. Restore it to wake it.",
     "opencode_moved": "That chat now works in another project. Move it back or enable wake again.",

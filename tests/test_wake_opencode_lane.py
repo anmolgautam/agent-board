@@ -413,6 +413,26 @@ def test_a_git_command_that_cannot_start_does_not_say_that_the_chat_moved(board,
     assert (_said(board)[0], board.sends(), board.charges()) == ("verified", 1, 1)
 
 
+def test_a_damaged_project_does_not_say_that_the_chat_moved(board):
+    config = board.project / ".git" / "config"
+    sound = config.read_text()
+    config.write_text(f"{sound}[broken\n")
+    board.ask()
+    board.run(1300)
+    text, _ = cli_pickup._wake_format("show", board.show())
+    assert _said(board)[2] == "opencode_unclear" and "another project" not in text and "project folder" in text
+    assert (board.sends(), board.charges()) == (0, 0)
+    config.write_text(sound)
+    waited = 0
+    while not board.sends():
+        board.run(10)
+        waited += 10
+    assert waited <= 600 and (_said(board)[0], board.charges()) == ("verified", 1)
+    # Later there are only the usual reminders.
+    board.run(660)
+    assert [round((row["at"] - board.attempts()[0]["at"]) / 60) for row in board.attempts()] == [0, 2, 10]
+
+
 # A busy chat.
 
 def test_a_busy_chat_gets_one_notice_and_new_work_no_second_one(board):

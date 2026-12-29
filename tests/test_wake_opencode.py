@@ -366,8 +366,8 @@ def project(tmp_path: Path) -> tuple[str, str]:
 
 @pytest.mark.parametrize("error", [
     BlockingIOError(errno.EAGAIN, "no process"), OSError(errno.EMFILE, "no file"), FileNotFoundError(errno.ENOENT, "no git"),
-    subprocess.TimeoutExpired("git", 2), subprocess.CalledProcessError(-9, "git"),
-], ids=["no process", "no file", "no git", "too slow", "killed"])
+    subprocess.TimeoutExpired("git", 2), subprocess.CalledProcessError(-9, "git"), subprocess.CalledProcessError(128, "git"),
+], ids=["no process", "no file", "no git", "too slow", "killed", "refused"])
 def test_without_an_answer_from_git_the_project_is_not_known(project: tuple[str, str], monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     def fails(*_: object, **__: object) -> None:
         raise error
@@ -382,16 +382,93 @@ def test_without_an_answer_from_git_the_project_is_not_known(project: tuple[str,
     assert wake_opencode.in_project(*project)
 
 
-@pytest.mark.parametrize(("code", "is_known"), [(errno.EMFILE, False), (errno.ENOMEM, False), (errno.EACCES, False), (errno.ENOENT, True)])
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.ENOMEM, errno.EACCES, errno.ENOENT])
 def test_two_git_folders_that_cannot_be_compared_are_not_two_projects(
-    project: tuple[str, str], monkeypatch: pytest.MonkeyPatch, code: int, is_known: bool,
+    project: tuple[str, str], monkeypatch: pytest.MonkeyPatch, code: int,
 ) -> None:
     def fails(*_: object) -> None:
         raise OSError(code, os.strerror(code))
 
     monkeypatch.setattr(Path, "samefile", fails)
-    if is_known:
-        assert not wake_opencode.in_project(*project)
-    else:
-        with pytest.raises(HostUnavailable, match="opencode_unclear"):
-            wake_opencode.in_project(*project)
+    _is_unclear(*project)
+
+
+def _is_unclear(folder: Path | str, git_dir: str) -> None:
+    with pytest.raises(HostUnavailable, match="opencode_unclear"):
+        wake_opencode.in_project(str(folder), git_dir)
+
+
+def test_a_damaged_checkout_is_not_another_project(tmp_path: Path) -> None:
+    project, linked = tmp_path / "project", tmp_path / "linked"
+    (project / "sub").mkdir(parents=True)
+    _git(project, "init", "-q")
+    _git(project, "commit", "-q", "--allow-empty", "-m", "first")
+    _git(project, "worktree", "add", "-q", str(linked))
+    git_dir, config = str((project / ".git").resolve()), project / ".git" / "config"
+    sound = config.read_text()
+    config.write_text(f"{sound}[broken\n")
+    for folder in (project, project / "sub", project / ".git", linked):
+        _is_unclear(folder, git_dir)
+    config.write_text(sound)
+    for folder in (project, project / "sub", linked):
+        assert wake_opencode.in_project(str(folder), git_dir)
+
+
+def test_a_damaged_project_inside_another_repository_is_not_that_one(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    for folder in (tmp_path, project):
+        _git(folder, "init", "-q")
+    git_dir, head = str((project / ".git").resolve()), project / ".git" / "HEAD"
+    sound = head.read_text()
+    # Git passes over a folder without a sound HEAD and answers for the repository around it.
+    head.write_text("")
+    _is_unclear(project, git_dir)
+    head.write_text(sound)
+    assert wake_opencode.in_project(str(project), git_dir)
+    assert not wake_opencode.in_project(str(tmp_path), git_dir)
+
+
+@pytest.mark.parametrize("closed", [".git", "."])
+def test_a_checkout_that_may_not_be_read_is_not_another_project(project: tuple[str, str], closed: str) -> None:
+    folder, git_dir = project
+    place = Path(folder) / closed
+    place.chmod(0)
+    try:
+        _is_unclear(folder, git_dir)
+    finally:
+        place.chmod(0o700)
+    assert wake_opencode.in_project(folder, git_dir)
+
+
+def test_only_a_sound_checkout_or_none_at_all_is_another_project(project: tuple[str, str], tmp_path_factory: pytest.TempPathFactory) -> None:
+    _, git_dir = project
+    outside = tmp_path_factory.mktemp("outside")
+    other, plain, bare = outside / "other", outside / "plain", outside / "bare"
+    for folder in (other, plain, bare):
+        folder.mkdir()
+    _git(other, "init", "-q")
+    _git(bare, "init", "-q", "--bare")
+    (outside / "file").write_text("")
+    for folder in (other, plain, bare, outside / "absent", outside / "absent" / "deeper", outside / "file"):
+        assert not wake_opencode.in_project(str(folder), git_dir)
+    # Git cannot answer for these, so nothing says that they are another project.
+    for damaged in (other / ".git", bare):
+        (damaged / "config").write_text("[broken\n")
+    _is_unclear(other, git_dir)
+    _is_unclear(bare, git_dir)
+    # Nor is anything known without the board's own Git folder.
+    third = outside / "third"
+    third.mkdir()
+    _git(third, "init", "-q")
+    _is_unclear(third, str(outside / "gone" / ".git"))
+
+
+def test_a_folder_without_a_checkout_needs_no_git_to_be_known(
+    project: tuple[str, str], tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fails(*_: object, **__: object) -> None:
+        raise OSError(errno.EMFILE, "no file")
+
+    monkeypatch.setattr(store_repo.subprocess, "run", fails)
+    assert not wake_opencode.in_project(str(tmp_path_factory.mktemp("plain")), project[1])

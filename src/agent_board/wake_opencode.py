@@ -23,7 +23,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from .errors import NotGitRoot
-from .store_repo import GitGaveNoAnswer, git
+from .store_repo import git
 from .trusted_program import NO_ROOM, NoRoom, configured_path, is_named, is_present, trusted_executable
 from .wake_methods import OPENCODE_CHAT
 
@@ -117,17 +117,49 @@ def plain(text: str, limit: int) -> str:
 def in_project(folder: str, git_dir: str) -> bool:
     """Whether a folder belongs to a repository. Its subfolders and linked worktrees do.
 
-    Raise ``HostUnavailable`` when that cannot be found out now.
+    It does not only when Git answers for both and they differ, or when the folder is certainly in no checkout.
+    Git exits in the same way for a damaged checkout, so everything else raises ``HostUnavailable``.
     """
+    deadline = monotonic() + _COMMAND_SECONDS
     try:
-        common = git(Path(folder), "rev-parse", "--path-format=absolute", "--git-common-dir", deadline=monotonic() + _COMMAND_SECONDS)
-        return Path(common).samefile(git_dir)
-    except GitGaveNoAnswer:
-        raise HostUnavailable("opencode_unclear") from None
-    except (NotGitRoot, FileNotFoundError, NotADirectoryError, ValueError):
+        if _repository(folder, deadline).samefile(git_dir):
+            return True
+        # Git passes over a damaged repository and answers for the one around it.
+        if _repository(git_dir, deadline).samefile(git_dir):
+            return False
+    except NotGitRoot:
+        if _is_in_no_checkout(folder):
+            return False
+    except (OSError, ValueError):
+        pass
+    raise HostUnavailable("opencode_unclear")
+
+
+def _repository(folder: str, deadline: float) -> Path:
+    return Path(git(Path(folder), "rev-parse", "--path-format=absolute", "--git-common-dir", deadline=deadline))
+
+
+def _is_in_no_checkout(folder: str) -> bool:
+    """Whether the folder is gone, or neither it nor one above it holds anything that Git would open."""
+    try:
+        place = Path(folder).resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, RuntimeError, ValueError):
         return False
+    try:
+        return not any(_is_there(above / ".git") or (_is_there(above / "HEAD") and _is_there(above / "objects"))
+                       for above in (place, *place.parents))
     except OSError:
-        raise HostUnavailable("opencode_unclear") from None
+        return False
+
+
+def _is_there(path: Path) -> bool:
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 class OpenCode:
