@@ -10,6 +10,7 @@ import stat
 
 _MAX_CONFIG_BYTES = 4096
 NO_ROOM = frozenset({errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE})
+_NOT_THERE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
 
 
 class NoRoom(Exception):
@@ -22,12 +23,24 @@ def _pass_on_no_room(error: Exception) -> None:
 
 
 def is_named(path_file: Path) -> bool:
-    """Whether the owner's path file is there, in whatever state."""
+    """Whether the owner's path file is there, in whatever state. Only a clear "no" is one.
+
+    A file that cannot be reached counts as there, so that no other program takes the place of the owner's choice.
+    """
+    return _is_there(path_file, follow=False)
+
+
+def is_present(place: Path) -> bool:
+    """Whether a program is in this place, also behind a link. One that cannot be reached counts as there."""
+    return _is_there(place, follow=True)
+
+
+def _is_there(path: Path, *, follow: bool) -> bool:
     try:
-        os.lstat(path_file)
-    except (OSError, ValueError) as error:
+        os.stat(path) if follow else os.lstat(path)
+    except OSError as error:
         _pass_on_no_room(error)
-        return False
+        return error.errno not in _NOT_THERE
     return True
 
 

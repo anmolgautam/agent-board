@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from agent_board.pickup_runtime import PickupRuntime
 from agent_board.store import Store
 from agent_board.wake_codex import DoorbellJob, HandshakeJob, probe_codex_version, run_wake
 from agent_board.wake_opencode import HostUnavailable, OpenCode
+from chat_board import chat_board
 from waits import MUST_HAPPEN
 
 NO_ROOM = [errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE]
@@ -35,6 +37,7 @@ class Files:
     def __init__(self, folder: Path, names: dict[Path, str], monkeypatch: pytest.MonkeyPatch) -> None:
         self.asked: list[str] = []
         self.fail: tuple[str, int] | None = None
+        self.skip = 0  # So many times the step to fail still succeeds.
         self._folder, self._names, self._open = folder, names, {}
         for call in ("open", "stat", "lstat", "readlink", "fstat", "fdopen", "close"):
             monkeypatch.setattr(os, call, self._watched(call, getattr(os, call)))
@@ -42,6 +45,9 @@ class Files:
     def ask(self, call: str, name: str) -> None:
         self.asked.append(step := f"{call} {name}")
         if self.fail is not None and self.fail[0] == step:
+            self.skip -= 1
+            if self.skip >= 0:
+                return
             raise OSError(self.fail[1], os.strerror(self.fail[1]))
 
     def _watched(self, call, real):
@@ -178,11 +184,101 @@ def test_a_send_without_room_starts_nothing_and_says_that_nothing_went_out(paths
     assert (result.outcome, result.native_item_id) == ("unavailable", None)
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="the guard exists on macOS only")
-@pytest.mark.parametrize("step", STEPS[:8])
-def test_opencode_without_room_is_held_and_not_started(paths, files, step, monkeypatch):
+def test_a_path_file_that_cannot_be_reached_counts_as_a_choice(paths, files):
+    paths.codex_path_file.unlink()
+    files.fail = "lstat path", errno.EACCES
+    assert probe_codex_version(paths.codex_path_file, paths.state, runner=_never) == "not_allowed"
+
+
+macos = pytest.mark.skipif(sys.platform != "darwin", reason="the guard exists on macOS only")
+
+
+@pytest.fixture
+def opencode(paths, files, tmp_path, monkeypatch):
+    """The named program, and another valid one in a default place. Nothing may start."""
+    other = tmp_path.resolve() / "links/other"
+    other.write_text("#!/bin/sh\nexit 9\n")
+    other.chmod(0o700)
+    monkeypatch.setattr(wake_opencode, "_PLACES", (tmp_path.resolve() / "links/codex", other))
     monkeypatch.setattr(wake_opencode.subprocess, "Popen", _never)
-    files.fail = step, errno.EMFILE
-    with pytest.raises(HostUnavailable) as held:
-        OpenCode(paths.codex_path_file, paths.state).look("ses_firstchat00000Aab12")
-    assert held.value.reason == "opencode_missing"
+    chosen = []
+    trusted = wake_opencode.trusted_executable
+    monkeypatch.setattr(wake_opencode, "trusted_executable", lambda path: chosen.append(path.name) or trusted(path))
+    host = OpenCode(paths.codex_path_file, paths.state)
+
+    def refused() -> str:
+        with pytest.raises(HostUnavailable) as held:
+            host.look("ses_firstchat00000Aab12")
+        assert "other" not in chosen
+        return held.value.reason
+
+    return SimpleNamespace(refused=refused, find=host._find)
+
+
+@macos
+@pytest.mark.parametrize("code", NO_ROOM, ids=errno.errorcode.get)
+@pytest.mark.parametrize("step", ["lstat path", *STEPS[:8]])
+def test_opencode_without_room_is_unclear_and_no_other_program_is_chosen(files, opencode, step, code):
+    files.fail = step, code
+    assert opencode.refused() == "opencode_unclear"
+    files.fail = None
+    assert opencode.find().name == "codex"
+
+
+@macos
+@pytest.mark.parametrize("code", NO_ROOM, ids=errno.errorcode.get)
+def test_opencode_without_room_for_the_last_look_at_its_program_is_unclear(files, opencode, code):
+    files.fail, files.skip = ("stat program", code), 1
+    assert opencode.refused() == "opencode_unclear"
+
+
+@macos
+@pytest.mark.parametrize("code", NO_ROOM, ids=errno.errorcode.get)
+def test_a_default_place_without_room_does_not_lead_to_the_next_one(paths, files, opencode, code):
+    paths.codex_path_file.unlink()
+    files.fail = "stat link", code
+    assert opencode.refused() == "opencode_unclear"
+    files.fail = None
+    assert opencode.find().name == "codex"
+
+
+@macos
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EIO], ids=errno.errorcode.get)
+def test_a_choice_that_cannot_be_reached_is_refused_and_not_passed_over(paths, files, opencode, code):
+    files.fail = "lstat path", code
+    paths.codex_path_file.chmod(0)  # A file that cannot be asked about cannot be read either.
+    assert opencode.refused() == "opencode_missing"
+
+
+@macos
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EIO], ids=errno.errorcode.get)
+def test_a_default_place_that_cannot_be_reached_still_has_to_pass_the_whole_check(paths, files, opencode, code):
+    paths.codex_path_file.unlink()
+    files.fail = "stat link", code
+    assert opencode.find().name == "codex"
+    files.fail = "stat program", code
+    assert opencode.refused() == "opencode_missing"
+
+
+@macos
+@pytest.mark.parametrize("code", [errno.ENOENT, errno.ENOTDIR, errno.ELOOP], ids=errno.errorcode.get)
+def test_a_default_place_without_a_program_leads_to_the_next_one(paths, files, tmp_path, monkeypatch, code):
+    other = tmp_path.resolve() / "links/node"
+    monkeypatch.setattr(wake_opencode, "_PLACES", (tmp_path.resolve() / "links/codex", other))
+    paths.codex_path_file.unlink()
+    files.fail = "stat link", code
+    assert OpenCode(paths.codex_path_file, paths.state)._find() == other
+
+
+@macos
+def test_a_wake_held_without_room_goes_out_at_the_next_look(tmp_path, monkeypatch):
+    with chat_board(tmp_path, monkeypatch) as board:
+        files = Files(tmp_path, {board.paths.opencode_path_file: "path"}, monkeypatch)
+        files.fail = "lstat path", errno.EMFILE
+        board.ask()
+        board.step(3)
+        shown = board.show()
+        assert (shown["wake"], shown["unavailable_reason"], board.sends(), board.charges()) == ("unavailable", "opencode_unclear", 0, 0)
+        files.fail = None
+        board.run(60)
+        assert (board.show()["wake"], board.sends(), board.charges()) == ("verified", 1, 1)
