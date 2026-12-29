@@ -140,6 +140,8 @@ class ChatLane:
         with self._changed:
             accepted = not self._stopping and len(self._confirmations) < _QUEUE_CAPACITY
             if accepted:
+                # A new confirmation is on its way, so the words about the last one are out of date.
+                self._holds.pop(reservation.agent, None)
                 self._confirmations.append(reservation)
                 self._changed.notify()
         if not accepted:
@@ -414,6 +416,8 @@ class ChatLane:
         if not current or row is None:
             self._settle(reservation, "reserved", "cancelled")
             return "cancelled"
+        # An earlier confirmation may have stored its reason after this one was queued.
+        self._forget(dispatch.BindingKey(reservation.agent, 0))
         try:
             look = self._chats.look(row["thread_uuid"], seconds=seconds)
             reason = holds.blocked(look, moved=row["git_dir"] is None or not in_project(look.folder, row["git_dir"]))
