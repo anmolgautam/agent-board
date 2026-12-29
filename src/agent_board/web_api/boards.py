@@ -11,6 +11,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..board_policy import BoardPolicyContext, resolve_board_policy
+from ..health_read import PICKED_UP_AT
 from .. import store_archive
 from ..states import STATES
 from ..store_wake_binding import binding_status
@@ -22,6 +23,7 @@ from ..store_presence import ISSUED_AT_SQL, NotListening, PresenceActivity, _sta
 from ..store_threads import AllBoards, BoardScope, scoped_channels
 from .context import DETACHED, ApiContext, OwnerContext, WakeRuntime
 from .errors import ApiError
+from .health_items import Fix
 from .pagination import BoardFilter, BoardPageQuery, Page, PageQuery, RESPONSE_BYTE_BUDGET, fit_page
 from .scope import board_scope_clause, require_board
 from .tasks import EventPage, TaskPage, TaskState, read_activity, read_tasks
@@ -35,14 +37,6 @@ _ROLES: tuple[Role, ...] = ("lead", "coordinator", "helper")
 
 class _Projection(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-class BoardItem(_Projection):
-    """One visible board and its display information."""
-
-    id: str
-    label: str
-    lead: str | None
 
 
 class PendingItem(_Projection):
@@ -66,10 +60,11 @@ class PresenceClaim(_Projection):
 
 
 class PresenceReview(_Projection):
-    """A visible review assignment with its event link."""
+    """A visible review assignment, its event link, and when this reviewer picked it up."""
 
     task: str
     request_event: str
+    picked_up_at: datetime | None
 
 
 class PresenceCount(_Projection):
@@ -77,6 +72,15 @@ class PresenceCount(_Projection):
 
     count: int
     capped: bool
+
+
+class BoardItem(_Projection):
+    """One visible board, its display information, and how much waits for the owner there."""
+
+    id: str
+    label: str
+    lead: str | None
+    needs_you: PresenceCount = Field(description="The same number as `needs_you` in this board's lane. Capped: at least this many.")
 
 
 class NotListeningItem(_Projection):
@@ -127,6 +131,10 @@ class PresenceItem(_Projection):
     wake: PresenceWake | None = None
     wake_limit: PresenceWakeLimit | None = None
     helper_of: str | None = Field(default=None, description="The visible agent that started this helper.")
+    needs_you: bool | None = Field(description=(
+        "Whether this agent stands under `unreachable` in the lane of the asked board. Null: not known now."
+    ))
+    fix: Fix | None = Field(description="What makes this agent reachable again. Null when it can receive work.")
 
 
 class TaskCounts(_Projection):
@@ -239,7 +247,9 @@ def read_boards(
         + " ORDER BY channel COLLATE BINARY LIMIT :limit",
         {**params, "before": before, "limit": limit},
     )
-    return [(row["rowid"], BoardItem(id=row["channel"], label=row["channel"], lead=row["lead"])) for row in rows]
+    return [(row["rowid"], BoardItem(
+        id=row["channel"], label=row["channel"], lead=row["lead"], needs_you=PresenceCount(count=0, capped=True),
+    )) for row in rows]
 
 
 def read_counts(
@@ -418,19 +428,20 @@ def _presence_reviews(
         + """
         ranked AS (
             SELECT t.reviewer, t.id, t.review_request_id,
+                   """ + PICKED_UP_AT.format(request="t.review_request_id", agent="t.reviewer") + """ AS picked_at,
                    row_number() OVER (PARTITION BY t.reviewer ORDER BY t.id) AS position
             FROM visible CROSS JOIN tasks t INDEXED BY tasks_by_channel ON t.channel=visible.channel
             JOIN team_members m ON m.channel=t.channel AND m.agent=t.reviewer
             JOIN events e ON e.id=t.review_request_id AND e.thread_id=t.id AND e.type='review.request'
             WHERE t.state='in_review' AND t.reviewer IN (SELECT value FROM json_each(:names))
         )
-        SELECT reviewer, id, review_request_id FROM ranked WHERE position <= :work_limit
+        SELECT reviewer, id, review_request_id, picked_at FROM ranked WHERE position <= :work_limit
         ORDER BY reviewer, position
         """,
         params,
     ):
         result.setdefault(row["reviewer"], []).append(
-            PresenceReview(task=f"T{row['id']}", request_event=f"e-{row['review_request_id']}"),
+            PresenceReview(task=f"T{row['id']}", request_event=f"e-{row['review_request_id']}", picked_up_at=_utc(row["picked_at"])),
         )
     return result
 
@@ -568,7 +579,7 @@ def read_presence(
                 idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
                 oldest_at=cast(datetime, _utc(alert.oldest_at)), reason=alert.reason,
             ),
-            wake=shown, wake_limit=_wake_limit(row, shown, wake), helper_of=row["helper_of"],
+            wake=shown, wake_limit=_wake_limit(row, shown, wake), helper_of=row["helper_of"], needs_you=None, fix=None,
         ))
     return result
 

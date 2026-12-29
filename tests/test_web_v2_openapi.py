@@ -73,3 +73,56 @@ def test_attachment_schema_describes_optional_metadata_and_byte_responses():
         model = models[name]
         assert "attachments" not in model["required"]
         assert model["properties"]["attachments"]["maxItems"] == 5
+
+
+def _models():
+    import json
+
+    return json.loads(openapi_bytes())["components"]["schemas"]
+
+
+def _ref(name):
+    return {"$ref": f"#/components/schemas/{name}"}
+
+
+def test_the_lane_names_what_does_not_work_and_a_fix_for_each():
+    models = _models()
+    needs = models["NeedsYou"]
+    assert set(needs["required"]) == set(needs["properties"]) == {
+        "count", "capped", "problems", "decisions", "merges", "wake_requests", "unreachable", "wakes",
+    }
+    assert needs["properties"]["problems"]["$ref"] == _ref("PresenceCount")["$ref"]
+    agent = models["UnreachableAgent"]
+    assert set(agent["required"]) == set(agent["properties"]) == {
+        "agent", "app", "board", "state", "work", "subject", "since", "picked_up_at", "last_seen_at", "helper_of", "more", "fix",
+    }
+    assert agent["properties"]["state"]["enum"] == ["not_reachable", "no_answer", "not_listening", "chat_ended"]
+    assert agent["properties"]["work"]["enum"] == ["review", "doc_review", "assignment", "fix", "claim", "answer", "question"]
+    assert set(models["WorkSubject"]["required"]) == {"kind", "id", "title"}
+    wake = models["EndingWake"]
+    assert set(wake["required"]) == set(wake["properties"]) == {"agent", "app", "board", "ends_at", "over", "fix"}
+    fix = models["Fix"]
+    assert set(fix["required"]) == set(fix["properties"]) == {"say", "text", "kind", "then"}
+    assert "fix" in models["WakeRequest"]["required"]
+
+
+def test_boards_and_agents_can_say_that_the_answer_is_not_known():
+    models = _models()
+    assert models["BoardItem"]["properties"]["needs_you"]["$ref"] == _ref("PresenceCount")["$ref"]
+    agent = models["PresenceItem"]
+    assert {"needs_you", "fix"} <= set(agent["required"])
+    assert agent["properties"]["needs_you"]["anyOf"] == [{"type": "boolean"}, {"type": "null"}]
+    assert agent["properties"]["fix"]["anyOf"] == [_ref("Fix"), {"type": "null"}]
+    assert {"type": "null"} in models["PresenceReview"]["properties"]["picked_up_at"]["anyOf"]
+
+
+def test_a_commit_link_says_why_it_has_no_address():
+    link = _models()["CommitLink"]
+    assert set(link["required"]) == {"commit", "url", "state"}
+    assert link["properties"]["state"]["enum"] == ["github", "not_seen", "no_link"]
+
+
+def test_a_task_says_when_its_review_was_picked_up_only_while_it_is_in_review():
+    task = _models()["TaskSummary"]
+    assert "review_picked_up_at" not in task["required"]
+    assert {"type": "null"} in task["properties"]["review_picked_up_at"]["anyOf"]

@@ -12,11 +12,16 @@ import os
 import re
 from threading import Lock
 from time import monotonic
+from typing import Literal, NamedTuple
 
 from ..errors import NotGitRoot
 from ..store_commit import commit_git
 
-# How long a repository rests after a lookup failed or ran out of time.
+# What is known of a commit: a branch of `origin` on GitHub holds it, it is here and no such branch is known to hold it,
+# or there is no address to give because the repository has none or does not have the commit.
+CommitState = Literal["github", "not_seen", "no_link"]
+
+# How long a repository rests after a lookup failed or ran out of time, and how long a missing commit stays missing.
 REST_SECONDS = 30.0
 
 # The owner worker times out at half a second; leave room for its own bookkeeping.
@@ -77,20 +82,32 @@ def _remote_state(git_dir: str) -> bytes | None:
     return state.digest()
 
 
-def _pushed(git_dir: str, commits: Sequence[str], deadline: float) -> set[str]:
-    """Return the given commits that a remote-tracking branch of `origin` contains, with two Git processes."""
+class CommitAnswer(NamedTuple):
+    """What is known of one commit, and its web address when it has one."""
+
+    state: CommitState
+    url: str | None
+
+
+NO_LINK = CommitAnswer("no_link", None)
+
+
+def _states(git_dir: str, commits: Sequence[str], deadline: float) -> dict[str, CommitState]:
+    """Tell which commits a remote-tracking branch of `origin` contains and which are only here, with two Git processes."""
     present = set(commit_git(
         git_dir, deadline, "rev-list", "--ignore-missing", "--no-walk=unsorted", *commits, "--",
     ).split()) & set(commits)
+    states: dict[str, CommitState] = dict.fromkeys(commits, "no_link")
     if not present:
-        return set()
+        return states
     local = commit_git(
         git_dir, deadline, "rev-list", "--ignore-missing", f"--max-count={_MAX_UNPUSHED}",
         *sorted(present), "--not", "--remotes=origin", "--",
     ).split()
     if len(local) >= _MAX_UNPUSHED:
         raise NotGitRoot()
-    return present.difference(local)
+    here = present.intersection(local)
+    return states | {commit: "not_seen" if commit in here else "github" for commit in present}
 
 
 @dataclass(slots=True)
@@ -101,11 +118,13 @@ class _Kept:
     base: str | None = None
     asked: bool = False
     rests_until: float = 0.0
-    known: OrderedDict[str, bool] = field(default_factory=OrderedDict)
+    known: OrderedDict[str, CommitState] = field(default_factory=OrderedDict)
+    # A commit that is not here can arrive without a sign, so it is asked for again after this time.
+    missing_until: dict[str, float] = field(default_factory=dict)
 
 
 class CommitLinks:
-    """Find links for many commits at once and keep the answers, both found and not found, within fixed limits."""
+    """Find links for many commits at once and keep the answers, with and without a link, within fixed limits."""
 
     def __init__(self, *, clock: Callable[[], float] = monotonic) -> None:
         self._clock = clock
@@ -121,8 +140,8 @@ class CommitLinks:
             self._repositories.popitem(last=False)
         return kept
 
-    def find(self, git_dir: str | None, commits: Sequence[str]) -> dict[str, str | None]:
-        """Return the web address of each commit on GitHub and None for every other one.
+    def find(self, git_dir: str | None, commits: Sequence[str]) -> dict[str, CommitAnswer]:
+        """Return what is known of each commit.
 
         A commit that could not be checked now is left out: that is no answer, and an earlier one still stands.
         """
@@ -131,33 +150,37 @@ class CommitLinks:
         except (OSError, NotGitRoot):
             return {}
         if git_dir is None or state is None:
-            return dict.fromkeys(commits)
+            return dict.fromkeys(commits, NO_LINK)
         with self._lock:
             kept = self._kept(git_dir, state)
             base, asked = kept.base, kept.asked
             if asked and base is None:
-                return dict.fromkeys(commits)
+                return dict.fromkeys(commits, NO_LINK)
             answers = {commit: kept.known[commit] for commit in commits if commit in kept.known}
             for commit in answers:
                 kept.known.move_to_end(commit)
-            resting = kept.rests_until > self._clock()
-        missing = [commit for commit in dict.fromkeys(commits) if commit not in answers]
-        if missing and not resting:
+            now = self._clock()
+            resting = kept.rests_until > now
+            again = {commit for commit in answers if kept.missing_until.get(commit, now + 1) <= now}
+        wanted = [commit for commit in dict.fromkeys(commits) if commit not in answers or commit in again]
+        if wanted and not resting:
             deadline = monotonic() + _LOOKUP_SECONDS
             try:
                 if not asked:
                     base = _read_base(git_dir, deadline)
-                pushed = _pushed(git_dir, missing, deadline) if base is not None else set()
+                new = _states(git_dir, wanted, deadline) if base is not None else dict.fromkeys(wanted, NO_LINK.state)
             except NotGitRoot:
                 with self._lock:
                     kept.rests_until = self._clock() + REST_SECONDS
             else:
-                new = {commit: commit in pushed for commit in missing}
                 answers |= new
                 self._keep(git_dir, kept, base, new)
-        return {commit: f"{base}/commit/{commit}" if answers[commit] else None for commit in commits if commit in answers}
+        return {
+            commit: CommitAnswer(answers[commit], f"{base}/commit/{commit}" if answers[commit] == "github" else None)
+            for commit in commits if commit in answers
+        }
 
-    def _keep(self, git_dir: str, kept: _Kept, base: str | None, answers: dict[str, bool]) -> None:
+    def _keep(self, git_dir: str, kept: _Kept, base: str | None, answers: dict[str, CommitState]) -> None:
         # A push or a fetch during the lookup makes its answers doubtful for either state.
         try:
             if _remote_state(git_dir) != kept.state:
@@ -169,6 +192,11 @@ class CommitLinks:
             kept.known.update(answers)
             while len(kept.known) > _KEPT_COMMITS:
                 kept.known.popitem(last=False)
+            again = self._clock() + REST_SECONDS
+            kept.missing_until |= {commit: again for commit, state in answers.items() if state == "no_link"}
+            kept.missing_until = {
+                commit: until for commit, until in kept.missing_until.items() if kept.known.get(commit) == "no_link"
+            }
 
 
 def _read_base(git_dir: str, deadline: float) -> str | None:
