@@ -12,17 +12,17 @@ import secrets
 import sqlite3
 from threading import Lock
 from time import monotonic
-from typing import TYPE_CHECKING, Annotated, NamedTuple
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import Depends, Request
 
 from ..attachment_files import BlobFiles
 from ..auth import Unauthorized
+from ..health_read import DETACHED, WakeRuntime
 from ..server_capacity import MAX_OWNER_ATTACHMENT_DOWNLOADS
 from ..server_presence import snapshot_activity
 from ..store_presence import PresenceActivity
 from ..store_threads import AllBoards, BoardScope
-from ..store_wake_limit import LimitHold
 from .commit_lookup import CommitLinks
 from .errors import ApiError
 from .live_feed import LiveFeed
@@ -31,22 +31,6 @@ from .reader import ReadPool
 
 if TYPE_CHECKING:
     from ..server import BoardService
-
-ChannelConnected = Callable[[str, str, str], bool]
-HoldReason = Callable[[str, int], str | None]
-FindLimit = Callable[[str, int], LimitHold | None]
-
-
-class WakeRuntime(NamedTuple):
-    """What the running server knows about waking agents. Without a server it can wake nobody through a window."""
-
-    codex_available: bool = False
-    channel_connected: ChannelConnected | None = None
-    hold_reason: HoldReason = lambda _agent, _generation: None
-    limit_hold: FindLimit = lambda _agent, _generation: None
-
-
-DETACHED = WakeRuntime()
 
 
 class BootstrapCache:
