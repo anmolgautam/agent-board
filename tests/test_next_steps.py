@@ -5,7 +5,8 @@ from itertools import product
 
 import pytest
 
-from agent_board import next_steps
+from agent_board import cli_opencode, next_steps
+from agent_board.cli_pickup import wake_text
 from agent_board.errors import NotAllowed
 from agent_board.health_read import WakeView
 from agent_board.next_steps import Case, Chat, Fix, Lead
@@ -152,11 +153,81 @@ def test_the_answer_is_built_from_what_the_board_stored(desk):  # noqa: F811
     ("claude", WakeView("unavailable", "channel_disconnected"), None),
     ("codex", WakeView("unavailable", "codex_unavailable"), None),
     ("other", WakeView("unavailable", "unsupported_tool"), "Check the board and keep listening."),
+    ("codex", WakeView("unavailable", "other_project"), "Check the board and keep listening."),
 ])
 def test_each_state_of_a_wake_has_its_own_next_step(kind, wake, text):
     fix = next_steps.reachable_again(FERN, kind, wake)
     assert (fix.text if fix else None) == text
     assert (fix is None) == wake.works
+
+
+# Why the board cannot start the chat now.
+
+CODEX_OFF = {
+    "codex_not_set_up": "Codex wake is off. It is not set up on this computer. "
+                        'The owner sets it up as "Wake a Codex window" in the guide says, and restarts the board.',
+    "codex_not_allowed": "Codex wake is off. The program named in codex-path is missing, or others than the owner can change it, "
+                         "its folder or codex-path. The owner repairs that and restarts the board.",
+    "codex_too_old": "Codex wake is off. The Codex program is too old: wake needs Codex CLI 0.171.0 or later. "
+                     "The owner updates it and restarts the board.",
+    "codex_no_version": "Codex wake is off. The Codex program did not say its version. The owner repairs it and restarts the board.",
+    "codex_no_answer": "Codex wake is off. Codex did not answer in time. The board checks again by itself.",
+}
+SAGE = Chat("sage", "OpenCode")
+ARCHIVED = "That chat is archived. Restore it to wake it."
+REVERT = "Finish or undo the revert in OpenCode."
+
+
+@pytest.mark.parametrize(("cause", "words"), CODEX_OFF.items())
+def test_the_owner_reads_why_codex_cannot_be_woken_and_who_acts_next(cause, words):
+    off = WakeView("unavailable", "codex_unavailable", cause=cause)
+    assert next_steps.reach_parent(FERN, cause).then == next_steps.ending_wake(FERN, cause).then == words
+    # The row on the Agents page says already that Codex wake is off.
+    assert next_steps.reachable_again(FERN, "codex", off) == Fix(words.removeprefix("Codex wake is off. "))
+    assert next_steps.reach(replace(CASE, cause=cause)) == Fix("Open its Codex chat and paste:", "Check the board.", "paste", words)
+
+
+def test_the_reason_comes_before_the_second_way():
+    fix = next_steps.reach(replace(CASE, cause="codex_no_answer", silent_for_a_day=True))
+    assert fix.then.startswith(f"{CODEX_OFF['codex_no_answer']} If that chat is still in Codex, open it again. If it is gone, tell ")
+
+
+def test_a_reason_that_this_version_does_not_know_changes_no_step():
+    assert next_steps.reach(replace(CASE, cause="codex_newer")) == next_steps.reach(CASE)
+    general = Fix('The guide names the settings under "Wake a Codex window".')
+    for cause in (None, "codex_newer"):
+        assert next_steps.reachable_again(FERN, "codex", WakeView("unavailable", "codex_unavailable", cause=cause)) == general
+
+
+@pytest.mark.parametrize(("cause", "words"), [("revert", REVERT), ("opencode_archived", ARCHIVED)])
+def test_what_must_happen_in_the_chat_comes_before_the_line_to_paste(cause, words):
+    own = Fix(f"Open its OpenCode chat. {words} Then paste:", "Check the board.", "paste")
+    assert next_steps.reachable_again(SAGE, "opencode", WakeView("unavailable", "wake_on_hold", cause=cause)) == own
+    held = replace(CASE, chat=SAGE, cause=cause)
+    # The board has seen this chat, so nobody is told what to do if it is gone.
+    assert next_steps.reach(held) == next_steps.reach(replace(held, silent_for_a_day=True)) == own
+    parent = f"sage runs this helper. Open the OpenCode chat of sage. {words} Then paste:"
+    assert next_steps.reach(replace(CASE, parent=SAGE, cause=cause)).say == next_steps.reach_parent(SAGE, cause).say == parent
+    lead = next_steps.reach(replace(GONE, lead=Lead(Chat("iris", "OpenCode"), reached=False, cause=cause)))
+    assert lead.say == ("Its chat no longer exists. iris leads this project and cannot be reached either. "
+                        f"Open the OpenCode chat of iris. {words} Then paste:")
+
+
+def test_a_stopped_chat_gets_the_line_and_the_reason():
+    """A person writes in it with that very line. Until then the board stays out of the chat."""
+    fix = next_steps.reachable_again(SAGE, "opencode", WakeView("unavailable", "wake_on_hold", cause="interrupted"))
+    assert fix == Fix("Open its OpenCode chat and paste:", "Check the board.", "paste",
+                      "The chat was interrupted. Write in it to let wakes through.")
+
+
+@pytest.mark.parametrize("cause", sorted({*CODEX_OFF, *cli_opencode.WAITS}))
+def test_the_step_and_wake_show_use_the_same_words(cause):
+    reply = {"agent": "sage", "wake": "unavailable", "thread": None, "handshake": None, "parent_route": None}
+    said = wake_text("show", {**reply, "unavailable_reason": cause})
+    words = next_steps.why_not_now(cause)
+    assert words is not None and words.removeprefix("Codex wake is off. ") in said
+    fix = next_steps.reach(replace(CASE, chat=SAGE, cause=cause))
+    assert f"{fix.say} {fix.then}".count(words) == 1
 
 
 def test_a_chat_that_is_gone_is_never_asked_to_turn_wake_on():
@@ -174,6 +245,12 @@ def _every_sentence():
     for kind in ("claude", "codex"):
         yield next_steps.ended_wake(long, kind)
     yield from (next_steps.ending_wake(long), next_steps.held_back(long), next_steps.reach_parent(long))
+    for cause, parent, gone in product((*CODEX_OFF, *cli_opencode.WAITS), (None, long), flags):
+        yield next_steps.reach(Case(
+            long, "c" * 64, "question", "T1000000", True, False, gone, True, parent, Lead(Chat("d" * 32, "OpenCode"), False, cause=cause), cause,
+        ))
+        yield next_steps.reach_parent(long, cause)
+        yield next_steps.ending_wake(long, cause)
 
 
 def test_every_sentence_is_short_plain_and_has_a_kind_exactly_when_it_has_a_text():

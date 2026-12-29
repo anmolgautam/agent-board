@@ -1,4 +1,4 @@
-"""What a person can do next, in words. No other module holds one of these sentences.
+"""What a person can do next, in words. Only the words about an OpenCode chat have their own place, `cli_opencode.WAITS`.
 
 The page, the Agents page and `board status` show them as they are, so each one names a step that a person can take,
 and none says more than the board knows.
@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from .agent_kinds import kind_label
+from .cli_opencode import WAITS
 
 if TYPE_CHECKING:
     from .health_read import WakeView, Work
@@ -18,6 +19,17 @@ _ASKS = "If the board then shows a wake request, approve it."
 _NO_CHAT = "Its chat no longer exists."
 _LABELS = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode"}
 _UNNAMED = kind_label("other", None)
+# Why Codex cannot be woken. `board wake show`, `board up`, `board status` and the page use these words.
+CODEX_OFF = {
+    "codex_not_set_up": 'It is not set up on this computer. The owner sets it up as "Wake a Codex window" in the guide says, and restarts the board.',
+    "codex_not_allowed": "The program named in codex-path is missing, or others than the owner can change it, its folder or codex-path. "
+                         "The owner repairs that and restarts the board.",
+    "codex_too_old": "The Codex program is too old: wake needs Codex CLI 0.171.0 or later. The owner updates it and restarts the board.",
+    "codex_no_version": "The Codex program did not say its version. The owner repairs it and restarts the board.",
+    "codex_no_answer": "Codex did not answer in time. The board checks again by itself.",
+}
+# These come first: an archived chat takes no line before it is restored, and a line must not decide about an open revert.
+_BEFORE_THE_LINE = frozenset({"revert", "opencode_archived"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +69,8 @@ class Lead:
     chat_gone: bool = False
     # The control project refuses a new lead while this one has a session, and a chat that is gone still has one.
     replaceable: bool = True
+    # Why the board cannot start this chat now, as a code of `why_not_now`.
+    cause: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +87,19 @@ class Case:
     silent_for_a_day: bool
     parent: Chat | None
     lead: Lead
+    # Why the board cannot start the chat that gets the line, which is the parent's for a helper.
+    cause: str | None = None
+
+
+def codex_wake_off(reason: object) -> str | None:
+    """Say in one line that Codex wake is off and why, or nothing for a reason this version does not know."""
+    words = CODEX_OFF.get(reason) if isinstance(reason, str) else None
+    return f"Codex wake is off. {words}" if words is not None else None
+
+
+def why_not_now(cause: str | None) -> str | None:
+    """Say what keeps the board from starting a chat now, and whether that ends by itself or somebody must act."""
+    return WAITS.get(cause or "") or codex_wake_off(cause)
 
 
 def app_label(kind: str, tool: str | None) -> str:
@@ -86,11 +113,20 @@ def _paste(say: str, text: str, then: str | None = None) -> Fix:
 
 
 def _open(chat: Chat) -> str:
-    return f"Open its {chat.named} and paste:"
+    return f"Open its {chat.named}"
 
 
 def _open_named(chat: Chat) -> str:
-    return f"Open the {chat.named} of {chat.agent} and paste:"
+    return f"Open the {chat.named} of {chat.agent}"
+
+
+def _paste_there(where: str, text: str, cause: str | None = None, then: str | None = None) -> Fix:
+    """Paste into a chat that the board cannot start, and say why it cannot. The pasted line needs no wake."""
+    why = why_not_now(cause)
+    if why is not None and cause in _BEFORE_THE_LINE:
+        # The board has looked at this chat, so there is no second way for one that is gone.
+        return _paste(f"{where}. {why} Then paste:", text)
+    return _paste(f"{where} and paste:", text, " ".join(part for part in (why, then) if part) or None)
 
 
 def _hand_over(work: "Work", subject: str) -> str:
@@ -123,8 +159,9 @@ def reach(case: Case) -> Fix:
     if case.parent is not None:
         chat = case.parent
         say = f"{chat.agent} runs this helper. {_open_named(chat)}"
-        return _paste(say, f"{_CHECK} Your helper {case.chat.agent} {_not_done(case.work, case.subject)}.", _second_way(case, chat))
-    return _paste(_open(chat), _CHECK if case.wakeable else _LISTEN, _second_way(case, chat))
+        text = f"{_CHECK} Your helper {case.chat.agent} {_not_done(case.work, case.subject)}."
+        return _paste_there(say, text, case.cause, _second_way(case, chat))
+    return _paste_there(_open(chat), _CHECK if case.wakeable else _LISTEN, case.cause, _second_way(case, chat))
 
 
 def _second_way(case: Case, chat: Chat) -> str | None:
@@ -159,15 +196,15 @@ def _without_chat(case: Case) -> Fix:
         )
     if lead.reached:
         return _paste(f"{_NO_CHAT} Paste to {lead.chat.agent}, who leads this project:", text)
-    return _paste(
+    return _paste_there(
         f"{_NO_CHAT} {lead.chat.agent} leads this project and cannot be reached either. {_open_named(lead.chat)}",
-        f"Check the board, then {text[0].lower()}{text[1:]}",
+        f"Check the board, then {text[0].lower()}{text[1:]}", lead.cause,
     )
 
 
 def _claude_setup(chat: Chat) -> Fix:
-    return _paste(
-        _open(chat), "Run board wake channel-setup with your own selector and show me what it prints.",
+    return _paste_there(
+        _open(chat), "Run board wake channel-setup with your own selector and show me what it prints.", None,
         "Close that chat. Start Claude in your terminal with the first line it printed. Paste the second line into the new "
         "chat. Then approve the wake request that the board shows.",
     )
@@ -175,16 +212,19 @@ def _claude_setup(chat: Chat) -> Fix:
 
 def ended_wake(chat: Chat, kind: str) -> Fix:
     """Turn on a wake that has run out."""
-    return _claude_setup(chat) if kind == "claude" else _paste(_open(chat), "Turn wake on again.", _ASKS)
+    return _claude_setup(chat) if kind == "claude" else _paste_there(_open(chat), "Turn wake on again.", None, _ASKS)
 
 
-def ending_wake(chat: Chat) -> Fix:
+def ending_wake(chat: Chat, cause: str | None = None) -> Fix:
     """Keep a wake that still works: any call of this chat gives it seven new days."""
-    return _paste(_open(chat), _CHECK)
+    return _paste_there(_open(chat), _CHECK, cause)
 
 
 def reachable_again(chat: Chat, kind: str, wake: "WakeView") -> Fix | None:
-    """Say how an agent without waiting work can receive work again, or None when its wake works."""
+    """Say how an agent without waiting work can receive work again, or None when its wake works.
+
+    Only the Agents page shows this, beside a few words that name the reason. So this repeats no reason.
+    """
     if wake.chat_gone:
         return Fix(_NO_CHAT)
     if wake.works:
@@ -195,30 +235,28 @@ def reachable_again(chat: Chat, kind: str, wake: "WakeView") -> Fix | None:
         case "pending", _:
             return approve(chat.agent)
         case "approved", _:
-            return _paste(_open(chat), _CHECK)
+            return _paste_there(_open(chat), _CHECK)
         case "expired", _:
             return ended_wake(chat, kind)
-        case _, "unsupported_tool":
-            return _paste(_open(chat), _LISTEN)
+        case _, "unsupported_tool" | "other_project":
+            return _paste_there(_open(chat), _LISTEN)
         case _, "terminal_channel_required":
-            return _paste(_open(chat), _LISTEN, "The board can only start Claude in a terminal.")
+            return _paste_there(_open(chat), _LISTEN, None, "The board can only start Claude in a terminal.")
         case _, "channel_disconnected":
             return Fix("In its Claude chat, open /mcp and reconnect agent-board.")
         case _, "codex_unavailable":
-            return Fix('Codex wake is off on this computer. The guide names the settings under "Wake a Codex window".')
-        case _, "other_project":
-            return _paste(_open(chat), _LISTEN, "Its wake is for another project.")
+            return Fix(CODEX_OFF.get(wake.cause or "", 'The guide names the settings under "Wake a Codex window".'))
         case _, "wake_on_hold":
-            return _paste(_open(chat), _CHECK)
+            return _paste_there(_open(chat), _CHECK, wake.cause)
         case _:
-            return _claude_setup(chat) if kind == "claude" else _paste(_open(chat), "Turn wake on.", _ASKS)
+            return _claude_setup(chat) if kind == "claude" else _paste_there(_open(chat), "Turn wake on.", None, _ASKS)
 
 
 def held_back(chat: Chat) -> Fix:
     """Go on at once although a wake limit holds the waiting work back. A line in the chat needs no wake."""
-    return _paste(_open(chat), _CHECK)
+    return _paste_there(_open(chat), _CHECK)
 
 
-def reach_parent(parent: Chat) -> Fix:
+def reach_parent(parent: Chat, cause: str | None = None) -> Fix:
     """A helper gets its work through the agent that started it."""
-    return _paste(f"{parent.agent} runs this helper. {_open_named(parent)}", _CHECK)
+    return _paste_there(f"{parent.agent} runs this helper. {_open_named(parent)}", _CHECK, cause)

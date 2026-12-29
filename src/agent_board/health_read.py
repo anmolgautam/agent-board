@@ -13,9 +13,13 @@ from typing import Literal, NamedTuple, cast
 from .store_pickup_read import _RESOLVE_TARGETS
 from .store_threads import AllBoards, BoardScope
 from .store_wake_binding import binding_status
-from .store_wake_hold import QUEUED
+from .store_wake_hold import QUEUED, UNKNOWN
 from .store_wake_limit import LimitHold
 from .wake_methods import DEFAULT_METHOD, KINDS as WAKE_KINDS, METHODS, bound_kind, is_wake_method
+
+# Reasons of the chat's own lane that are no hold: the work goes on by itself and needs nobody. A chat that a person has
+# stopped is not one of them. It stays quiet until somebody writes in it.
+SENT_BY_ITSELF = frozenset({QUEUED})
 
 WORK_LIMIT = 5_000
 WAKE_LIMIT = 2_000
@@ -48,6 +52,8 @@ class WakeRuntime(NamedTuple):
     channel_connected: Callable[[str, str, str], bool] | None = None
     hold_reason: Callable[[str, int], str | None] = lambda _agent, _generation: None
     limit_hold: Callable[[str, int], LimitHold | None] = lambda _agent, _generation: None
+    # Why no Codex window can be woken, as a code.
+    codex_reason: str | None = None
 
 
 DETACHED = WakeRuntime()
@@ -72,6 +78,8 @@ class WakeView(NamedTuple):
     chat_gone: bool = False
     # The wake limit that keeps waiting work back from a wake that is fine otherwise.
     limit: LimitHold | None = None
+    # What exactly keeps the board from starting it now, as the code that `board wake show` explains.
+    cause: str | None = None
 
     @property
     def works(self) -> bool:
@@ -109,12 +117,15 @@ def wake_view(row: sqlite3.Row, runtime: WakeRuntime, now: float, projects: Coll
         if runtime.channel_connected is None or not runtime.channel_connected(row["agent"], row["handle"], binding):
             return WakeView("unavailable", "channel_disconnected")
     elif state is not None and kind == "codex" and not runtime.codex_available:
-        return WakeView("unavailable", "codex_unavailable")
+        return WakeView("unavailable", "codex_unavailable", cause=runtime.codex_reason)
     elif state is not None and (not is_wake_method(method) or bound_kind(method) != kind or row["wake_replaced"]):
         # Another window holds the name now, so neither an approval nor a wake can reach the bound one.
         return WakeView("stale")
-    elif state in ("approved", "verified") and runtime.hold_reason(row["agent"], row["wake_generation"]) not in (None, QUEUED):
-        return WakeView("unavailable", "wake_on_hold")
+    elif state in ("approved", "verified"):
+        reason = runtime.hold_reason(row["agent"], row["wake_generation"])
+        if reason is not None and reason not in SENT_BY_ITSELF:
+            cause = "notice_unknown" if reason == UNKNOWN else reason
+            return WakeView("unavailable", "wake_on_hold", chat_gone=reason == "opencode_gone", cause=cause)
     if state != "verified":
         return WakeView(cast(WakeState, state or "off"))
     # The last scan found the limit. This reads no table.

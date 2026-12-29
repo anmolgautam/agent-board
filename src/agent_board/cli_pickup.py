@@ -10,6 +10,7 @@ from . import cli_opencode, cli_owner
 from .cli_errors import ENABLE_AGAIN
 from .client import Client, InvalidResponse
 from .errors import BoardError, InvalidInput, InvalidTransition, NotAllowed
+from .next_steps import CODEX_OFF
 from .paths import Paths
 from .store_common import _id_number
 from .store_identity import canonical_name
@@ -33,19 +34,8 @@ _UNAVAILABLE_WAKE = {
     "channel_disconnected": "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
     "unsupported_tool": "This tool cannot be woken while idle yet.",
     "codex_unavailable": "Codex wake is off on this machine. See board wake show.",
-    "codex_not_set_up": 'It is not set up on this computer. The owner sets it up as "Wake a Codex window" in the guide says, and restarts the board.',
-    "codex_not_allowed": "The program named in codex-path is missing, or others than the owner can change it, its folder or codex-path. "
-                         "The owner repairs that and restarts the board.",
-    "codex_too_old": "The Codex program is too old: wake needs Codex CLI 0.171.0 or later. The owner updates it and restarts the board.",
-    "codex_no_version": "The Codex program did not say its version. The owner repairs it and restarts the board.",
-    "codex_no_answer": "Codex did not answer in time. The board checks again by itself.",
+    **CODEX_OFF,
 }
-
-
-def codex_wake_off(reason: object) -> str | None:
-    """Tell the owner in one line why Codex cannot be woken, or nothing for a reason this version does not know."""
-    words = _UNAVAILABLE_WAKE.get(reason) if isinstance(reason, str) and reason.startswith("codex_") else None
-    return f"Codex wake is off. {words}" if words is not None else None
 
 
 class _ChannelDisconnected(_ChannelNotConnected):

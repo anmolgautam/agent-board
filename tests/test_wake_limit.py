@@ -659,6 +659,6 @@ def test_the_server_hands_the_hold_to_the_page(desk: Desk, monkeypatch) -> None:
     from types import SimpleNamespace
     from agent_board.web_api.context import ApiContext
 
-    runtime = SimpleNamespace(wake_available=True, hold_reason=lambda *_: None, limit_hold=desk.doorbells.limits.hold)
+    runtime = SimpleNamespace(wake_available=True, codex_reason=None, hold_reason=lambda *_: None, limit_hold=desk.doorbells.limits.hold)
     context = SimpleNamespace(_service=SimpleNamespace(pickup_runtime=runtime))
     assert ApiContext.wake_runtime(context).limit_hold == desk.doorbells.limits.hold

@@ -179,7 +179,7 @@ def test_an_agent_row_names_the_project_its_wake_is_for(page, desk):  # noqa: F8
     assert shown("#second") == shown(None) == ("verified", None, "#second", True)
     assert shown(BOARD) == ("unavailable", "other_project", "#second", False)
     fix = page.agents()[BUILDER].fix
-    assert (fix.text, fix.then) == ("Check the board and keep listening.", "Its wake is for another project.")
+    assert (fix.text, fix.then) == ("Check the board and keep listening.", None)  # The row names the project.
     assert page.agents("#second")[BUILDER].fix is None
     # Who may not see that project does not learn its name.
     only = Boards(frozenset({BOARD}))
