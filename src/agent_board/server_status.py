@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from .errors import InvalidInput
 from .health import EndingWake, Health, Unreachable, read_health, together
+from .health_read import count_agents
 from .next_steps import Fix
 from .server_presence import snapshot_activity, wake_runtime
 from .store_threads import AllBoards, BoardScope, Boards
@@ -42,6 +43,7 @@ def _report(board: "BoardService", scope: BoardScope, name: str) -> dict[str, ob
     activity, wake = snapshot_activity(board), wake_runtime(board)
     with board.store._read() as now:
         projects = read_health(board.store._db, scope, None, now, activity, wake)
+        agents = count_agents(board.store._db, scope)
     total = together(projects.values())
     # A long list keeps the projects that need something, and those that nobody can speak for now.
     kept = sorted(projects, key=lambda project: (_quiet(projects[project]), project))[:PROJECT_LIMIT]
@@ -55,6 +57,7 @@ def _report(board: "BoardService", scope: BoardScope, name: str) -> dict[str, ob
             for project in sorted(kept)
         ],
         "projects_more": len(projects) - len(kept),
+        "agents": agents,
         "unreachable": {"count": len(total.unreachable), "items": [_agent(item) for item in total.unreachable[:ITEM_LIMIT]]},
         "wakes": {"count": len(total.wakes), "over": total.over, "items": [_wake(item) for item in total.wakes[:ITEM_LIMIT]]},
         "for_you": [{"board": project, **_for_you(projects[project])} for project in waiting[:ITEM_LIMIT]],

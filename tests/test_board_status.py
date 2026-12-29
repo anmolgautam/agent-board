@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 import json
 from pathlib import Path
+import sqlite3
 import sys
 
 import pytest
@@ -82,8 +83,21 @@ def test_all_is_well(status, running):
     assert lines[0] == "All is well."
     assert lines[1].startswith("Board             running")
     assert lines[2:] == [
-        f"Projects          {CHANNEL}", "Can receive work  everyone with open work", "Needs you         nothing",
+        f"Projects          {CHANNEL}", "Waiting work      no agent with open work is out of reach",
+        "Needs you         nothing",
     ]
+
+
+def test_a_new_board_names_the_first_step(status, running):
+    with sqlite3.connect(running.database) as db:
+        db.execute("DELETE FROM team_members")
+    db.close()
+    code, out, _ = status()
+    assert code == 0 and "Waiting work      no agents yet\n" in out and "No project yet" not in out
+    code, lines = _render(projects=[], agents=0)
+    assert (code, lines) == (0, [
+        "All is well.", "Board             running, version 0.4.0", "No project yet. In its folder run: board init",
+    ])
 
 
 def test_each_problem_comes_with_its_next_step_and_without_the_title(status, running):
@@ -287,7 +301,7 @@ def _item(**over):
 def _report(**over):
     return {
         "version": "0.4.0", "scope": "all", "problems": {"count": 0, "capped": False}, "needs_you": {"count": 0, "capped": False},
-        "projects": [{"id": "harbor", "needs_you": {"count": 0, "capped": False}}], "projects_more": 0,
+        "projects": [{"id": "harbor", "needs_you": {"count": 0, "capped": False}}], "projects_more": 0, "agents": 5,
         "unreachable": {"count": 0, "items": []}, "wakes": {"count": 0, "over": 0, "items": []}, "for_you": [], "for_you_more": 0, **over,
     }
 

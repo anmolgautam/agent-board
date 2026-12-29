@@ -146,11 +146,15 @@ def _render(report: dict[str, object], outdated: bool, apps: list[dict[str, obje
         first = _CANNOT_SAY if capped else "All is well."
     projects = _items(report["projects"])
     lines = [first, *_facts(_text(report["version"]) if report["version"] is not None else None, outdated, apps)]
-    lines.append(_fact("Projects", _names(projects, _number(report["projects_more"]))))
+    members = _number(report["agents"])
+    if projects or report["scope"] != "all":
+        lines.append(_fact("Projects", _names(projects, _number(report["projects_more"]))))
+    else:
+        lines.append("No project yet. In its folder run: board init")
     if unknown := [item for item in projects if _object(item["needs_you"])["capped"]]:
         lines.append(_fact("Cannot say now", _names(unknown, 0)))
-    if code == EXIT_WELL:
-        lines.append(_fact("Can receive work", "everyone with open work"))
+    if code == EXIT_WELL and projects:
+        lines.append(_fact("Waiting work", "no agent with open work is out of reach" if members else "no agents yet"))
         if not _number(needs["count"]) and report["scope"] == "all":
             lines.append(_fact("Needs you", "nothing"))
     if listed:
