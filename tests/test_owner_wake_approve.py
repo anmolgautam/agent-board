@@ -18,6 +18,7 @@ _ROUTE = "/owner/wake/approve"
 _THREAD = "11111111-2222-3333-4444-5555555589ab"
 _NEXT_THREAD = "21111111-2222-3333-4444-5555555589ac"
 _REFUSED = (403, {"error": "not_allowed"})
+_NOT_PENDING = (403, {"error": "not_allowed", "reason": "wake_not_pending"})
 
 
 @pytest.fixture
@@ -117,8 +118,8 @@ def test_a_request_no_lead_could_approve_is_neither_shown_nor_approved(wake_boar
     elif case == "not a member":
         _sql(board, "DELETE FROM team_members WHERE agent=?", BUILDER)
     before = _state(board)
-    assert _owner(board, agent=target) == _REFUSED
-    assert _owner(board, agent=target, request=request) == _REFUSED
+    assert _owner(board, agent=target) == _NOT_PENDING
+    assert _owner(board, agent=target, request=request) == _NOT_PENDING
     assert _state(board) == before and queued == []
 
 
@@ -140,7 +141,8 @@ def test_approval_applies_only_to_the_request_that_was_shown(wake_board, change)
         if change != "disabled":
             _enable(board)
     before, jobs = _state(board), list(queued)
-    assert _owner(board, agent=BUILDER, request=request) == _REFUSED
+    ended = change in ("disabled", "approved by the lead")
+    assert _owner(board, agent=BUILDER, request=request) == (_NOT_PENDING if ended else _REFUSED)
     assert _state(board) == before and queued == jobs
 
 

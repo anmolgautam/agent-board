@@ -61,10 +61,10 @@ def test_wrong_project_lead_gets_control_channel_and_cannot_approve(pending_wake
     assert (refused.status, refused.data) == (403, {"error": "not_allowed", "control_channel": CHANNEL})
     for actor in (_TARGET, _PEER, REVIEWER, _OTHER_LEAD):
         refused = board.call("POST", "/wake/approve", as_agent=actor, body={"agent": _TARGET})
-        assert (refused.status, refused.data) == (403, {"error": "not_allowed"})
+        assert (refused.status, refused.data) == (403, {"error": "not_allowed", "reason": "wake_not_approver"})
     for target in (_PEER, "missing-agent"):
         refused = board.call("POST", "/wake/approve", as_agent=_PROJECT_LEAD, body={"agent": target})
-        assert (refused.status, refused.data) == (403, {"error": "not_allowed"})
+        assert (refused.status, refused.data) == (403, {"error": "not_allowed", "reason": "wake_not_approver"})
     assert queued == []
     assert board.ok("GET", "/wake", as_agent=_TARGET)["wake"] == "pending"
 
@@ -109,11 +109,11 @@ def test_control_lead_approves_once_and_target_window_confirms(pending_wake):
     assert board.ok("GET", "/wake", as_agent=_TARGET)["wake"] == "approved"
 
     replay = board.call("POST", "/wake/approve", as_agent=COORDINATOR, body={"agent": _TARGET})
-    assert (replay.status, replay.data) == (403, {"error": "not_allowed"})
+    assert (replay.status, replay.data) == (403, {"error": "not_allowed", "reason": "wake_not_pending"})
     confirmed = board.ok("POST", "/wake/confirm", as_agent=_TARGET, body={"nonce": job.nonce})
     assert confirmed == {"agent": _TARGET, "state": "verified"}
     refused = board.call("POST", "/wake/approve", as_agent=_PROJECT_LEAD, body={"agent": _TARGET})
-    assert (refused.status, refused.data) == (403, {"error": "not_allowed"})
+    assert (refused.status, refused.data) == (403, {"error": "not_allowed", "reason": "wake_not_approver"})
     view = board.ok("GET", "/wake", as_agent=_TARGET)
     assert view["wake"] == "verified" and view["thread"] == "…89ab"
     assert queued == [job]

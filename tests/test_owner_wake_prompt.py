@@ -252,7 +252,8 @@ def test_a_selected_window_always_takes_the_agent_path(http_board, monkeypatch, 
         monkeypatch.setenv("BOARD_AS", selector)
     monkeypatch.setattr(sys, "argv", ["board", *(["--as", selector] if flag else []), "wake", "approve", BUILDER])
     assert cli.main() == 3
-    assert capsys.readouterr().err == "not_allowed Check your board identity and role.\n"
+    assert capsys.readouterr().err == (
+        "not_allowed: This agent cannot approve wake requests. Fix: The owner runs board wake approve NAME in their own terminal.\n")
     assert _wake(http_board) == ("pending", None)
 
 
