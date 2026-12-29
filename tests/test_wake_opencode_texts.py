@@ -86,5 +86,5 @@ def test_the_setup_for_opencodes_tools_starts_the_right_process():
 def test_the_guide_explains_the_words_of_the_owner_page():
     page = (ROOT / "web-v2/src/features/agents/reach.ts").read_text()
     guide = (ROOT / "docs/guide.md").read_text()
-    assert 'reason: "wake is on hold"' in page
+    assert 'wake_on_hold: "wake is on hold"' in page
     assert "**wake is on hold**" in guide
