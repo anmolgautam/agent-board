@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PresenceItem } from "../../data";
-import { doingOf, overdueOf, reachOf } from "./reach";
+import { doingOf, reachOf } from "./reach";
 
 const NOW = new Date(2027, 0, 1, 12, 0, 0);
 const at = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
@@ -42,27 +42,6 @@ describe("a failed refresh: the rows say what was true, and when", () => {
     expect(late({ wake })).toMatchObject({ key: "unreachable", label: "Not reachable", reason: "wake ran out" });
     expect(late({ wake, status: "active" }).label).toBe("Busy at 11:14");
     expect(doingOf(agent({ wake, status: "active" }), NOW).text).toBe("No open task");
-  });
-});
-
-describe("work that waits for an agent", () => {
-  const waiting = (extra: object) => ({ idle_seconds: 1800, oldest_event: "e-44", oldest_task: "T13", oldest_at: at(-DAY), reason: "action", ...extra }) as NonNullable<PresenceItem["not_listening"]>;
-
-  it.each([
-    [{}, { before: "Has not picked up ", task: "T13", after: " for 30 min" }],
-    [{ idle_seconds: 7200 }, { before: "Has not picked up ", task: "T13", after: " for 2 hr" }],
-    // The request came after the agent went idle: count from the request.
-    [{ oldest_at: at(-12 * MINUTE) }, { before: "Has not picked up ", task: "T13", after: " for 12 min" }],
-    [{ oldest_at: at(-20_000) }, { before: "Has not picked up ", task: "T13", after: " for less than 1 min" }],
-    [{ oldest_task: null }, { before: "Has not picked up a message", task: null, after: " for 30 min" }],
-    [{ oldest_task: null, reason: "inbox_backlog" }, { before: "Has not read its messages", task: null, after: " for 30 min" }],
-    [{ reason: "inbox_backlog" }, { before: "Has not read its messages", task: null, after: " for 30 min" }],
-  ])("%j", (extra, words) => {
-    expect(overdueOf(waiting(extra), NOW)).toEqual(words);
-  });
-
-  it("speaks of the past after a failed refresh", () => {
-    expect(overdueOf(waiting({}), NOW, { now: NOW, stale: true })).toEqual({ before: "Had not picked up ", task: "T13", after: " for 30 min at 12:00" });
   });
 });
 

@@ -35,18 +35,28 @@ function Subject({ item: { subject, work }, taskHref }: { item: UnreachableAgent
   return <>{PART[work]}<TaskLink id={subject.id} href={taskHref?.(subject.id)} /> <TaskReference id={subject.id} taskHref={taskHref}>{title}</TaskReference></>;
 }
 
-/** Work that waits for an agent nobody can reach: who, what and since when. It claims only what the board has stored. */
-export function UnreachableRow({ item, taskHref, now }: { item: UnreachableAgent; taskHref?: TaskHref; now: Date }): ReactElement {
+type UnreachableProps = { item: UnreachableAgent; taskHref?: TaskHref; now: Date };
+
+/**
+ * What waits for an agent and since when, as the end of a sentence that begins with its name. The Dashboard and the
+ * Agents page both say it with this, so an agent never has two reasons. It claims only what the board has stored.
+ */
+export function WaitsFor({ item, taskHref, now }: UnreachableProps): ReactElement {
   const work = <><Subject item={item} taskHref={taskHref} />{item.more > 0 && ` and ${item.more} more`}</>;
   const at = (time: string) => readTime(new Date(time), now);
   return (
-    <Item kind="reach" agent={item.agent} fix={item.fix}>
-      {item.state === "not_listening" ? " is not listening. It " : " "}
+    <>
+      {item.state === "not_listening" && "is not listening. It "}
       {item.picked_up_at === null
         ? <>has not picked up {work} since {at(item.since)}{item.state === "no_answer" && ", no answer yet"}.</>
         : <>picked up {work} at {at(item.picked_up_at)}, no result yet.</>}
-    </Item>
+    </>
   );
+}
+
+/** Work that waits for an agent nobody can reach, and what the owner does about it. */
+export function UnreachableRow(props: UnreachableProps): ReactElement {
+  return <Item kind="reach" agent={props.item.agent} fix={props.item.fix}> <WaitsFor {...props} /></Item>;
 }
 
 export function RequestRow({ request }: { request: WakeRequest }): ReactElement {

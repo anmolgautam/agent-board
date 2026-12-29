@@ -1,7 +1,7 @@
 // What the Agents page says about one agent: how it can be reached, and what it is doing.
 // Pure: no React, no reads. In both lists the first match wins, from the top.
 import { readTime } from "../../components/last-updated";
-import type { NotListening, PresenceItem, PresenceWake } from "../../data";
+import type { PresenceItem, PresenceWake } from "../../data";
 
 export type ReachKey = "listening" | "starts" | "held" | "busy" | "unreachable" | "helper" | "unknown";
 
@@ -11,8 +11,6 @@ export type Reach = { key: ReachKey; label: string; reason?: string };
 /** The task sits after the words: "Building T6". `after` follows it: "Reviewing T28 since 14:14". `more` counts the rest of the agent's open work. */
 export type Doing = { text: string; task: string | null; after?: string; more: string };
 
-/** Work that has waited too long: the words around the task's link. */
-export type Overdue = { before: string; task: string | null; after: string };
 
 /** The clock now, and whether the rows are kept from an earlier read because a refresh failed. */
 export type Late = { now: Date; stale: boolean };
@@ -121,22 +119,6 @@ export function reachOf(
   // A wake that ended after the read did still work then, so its row claims no time.
   const ended = live(agent) && endPassed(agent, now) && !endPassed(agent, read);
   return { key: "unreachable", label: `Not reachable${ended ? "" : then}`, reason: whyNot(agent, now) };
-}
-
-function duration(ms: number): string {
-  const minutes = Math.floor(ms / MINUTE);
-  if (minutes < 1) return "less than 1 min";
-  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} hr`;
-}
-
-/** The work this agent has not picked up, and for how long: it cannot be longer than the agent has been away. */
-export function overdueOf(alert: NotListening, read: Date, { now, stale }: Late = { now: read, stale: false }): Overdue {
-  const waited = Math.min(alert.idle_seconds * 1000, read.getTime() - Date.parse(alert.oldest_at));
-  const after = ` for ${duration(waited)}${stale ? ` at ${readTime(read, now)}` : ""}`;
-  const has = stale ? "Had" : "Has";
-  if (alert.reason === "inbox_backlog") return { before: `${has} not read its messages`, task: null, after };
-  if (alert.oldest_task === null) return { before: `${has} not picked up a message`, task: null, after };
-  return { before: `${has} not picked up `, task: alert.oldest_task, after };
 }
 
 const CLAIM_WORDS: readonly (readonly [state: PresenceItem["claims"][number]["state"] | "review", text: string])[] = [

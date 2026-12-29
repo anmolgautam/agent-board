@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { lost, paste } from "../needs/fixtures";
 import { AgentsTab } from "./index";
 
 const { longRoster, notListening, wakeRoster, fix } = vi.hoisted(() => ({
@@ -16,6 +17,11 @@ const { longRoster, notListening, wakeRoster, fix } = vi.hoisted(() => ({
 const failing = vi.hoisted(() => ({ value: null as null | "all" | "older" | "outage" | "limit", refresh: vi.fn() }));
 
 vi.mock("../../data", () => ({
+  useLane: (board?: string) => ({ status: "success", data: { groups: [], needs_you: { unreachable: { count: 2, items: notListening.value && board !== "elsewhere" ? [
+    lost("ola", { subject: { kind: "task", id: "T7", title: "Mend the pier" }, more: 2, fix: paste("Codex") }),
+    lost("ida", { state: "no_answer", work: "assignment", subject: { kind: "task", id: "T9", title: "Paint the boat" }, fix: paste("Codex") }),
+    lost("kit"), lost("wen"),
+  ] : [] } } } }),
   usePresence: ({ before }: { before?: string }) => {
     if (longRoster.value) {
       const page = Number(before ?? 1);
@@ -32,12 +38,12 @@ vi.mock("../../data", () => ({
         status: "success",
         data: {
           items: [
-            { ...agent, name: "ola", status: "quiet", team: "claude", needs_you: true,
-              not_listening: { idle_seconds: 720, oldest_event: "e-41", oldest_task: "T7", oldest_at: "2026-12-08T10:00:00Z", reason: "action" } },
+            { ...agent, name: "ola", status: "quiet", team: "claude", needs_you: true, fix: paste("Codex"),
+              not_listening: { idle_seconds: 720, oldest_event: "e-41", oldest_task: "T6", oldest_at: "2026-12-08T10:00:00Z", reason: "action" } },
             { ...agent, name: "wen", status: "waiting", team: "claude", not_listening: null },
-            { ...agent, name: "uma", status: "quiet", team: "claude", needs_you: true,
+            { ...agent, name: "uma", status: "quiet", team: "claude", needs_you: true, fix: fix("Open its Codex chat and paste:", "Turn wake on."),
               not_listening: { idle_seconds: 900, oldest_event: "e-3", oldest_task: null, oldest_at: "2026-12-08T10:00:00Z", reason: "inbox_backlog" } },
-            { ...agent, name: "ida", status: "quiet", needs_you: true, wake: { state: "verified", expires_at: "2099-01-01T00:00:00Z" } },
+            { ...agent, name: "ida", status: "quiet", needs_you: true, fix: paste("Codex"), wake: { state: "verified", expires_at: "2099-01-01T00:00:00Z" } },
             { ...agent, name: "kit", status: "quiet", needs_you: null,
               not_listening: { idle_seconds: 720, oldest_event: "e-4", oldest_task: "T8", oldest_at: "2026-12-08T10:00:00Z", reason: "action" } },
           ],
@@ -181,23 +187,28 @@ it("shows Grok Build and the supplied or fallback tool name", async () => {
   expect(screen.getByText(/Gemini CLI/).classList.contains("agent-meta")).toBe(true);
 });
 
-it("shows how long work has waited for an agent, and never flags one in a wait", async () => {
+it("shows what waits for an agent in the words of the Dashboard, and never flags one in a wait", async () => {
   notListening.value = true;
   const user = userEvent.setup();
   render(<AgentsTab />);
   const ola = screen.getByText("ola").closest("li");
-  expect(within(ola as HTMLElement).getByText(/^Has not picked up/).textContent).toBe("Has not picked up T7 for 12 min");
+  expect(ola?.querySelector(".agent-alert")?.textContent).toBe("has not picked up T7 Mend the pier and 2 more since 12:05.");
+  expect(ola?.textContent).not.toContain("T6");
+  expect(within(ola as HTMLElement).getByRole("tooltip", { hidden: true }).textContent).toBe("Open its Codex chat and paste: Check the board.");
   expect(ola?.textContent).not.toContain("e-41");
   expect(ola?.querySelector(".agent-status")?.getAttribute("data-status")).toBe("stuck");
   expect(within(ola as HTMLElement).getByText("T7")).toBeTruthy();
   const wen = screen.getByText("wen").closest("li") as HTMLElement;
   expect(within(wen).getByText("Listening")).toBeTruthy();
-  expect(within(wen).queryByText(/Has not picked up/)).toBeNull();
+  expect(wen.querySelector(".agent-alert")).toBeNull();
   const uma = screen.getByText("uma").closest("li") as HTMLElement;
-  expect(within(uma).getByText("Has not read its messages for 15 min")).toBeTruthy();
-  // Picked up, and no sign of life since: the board has no longer wait to name, but its work waits all the same.
+  // Not among the items the board sent: no task is guessed, and the step is the agent's own.
+  expect(uma.querySelector(".agent-alert")?.textContent).toBe("Has work that waits");
+  expect(within(uma).getByRole("tooltip", { hidden: true }).textContent).toBe("Open its Codex chat and paste: Turn wake on.");
+  // The board can start it, so no reason stands beside its status: the step has its own line.
   const ida = screen.getByText("ida").closest("li") as HTMLElement;
-  expect(ida.querySelector(".agent-alert")?.textContent).toBe("Has open work, no answer yet");
+  expect(ida.querySelector(".agent-alert")?.textContent).toBe("has not picked up T9 Paint the boat since 12:05, no answer yet.");
+  expect(within(ida).getByText(/^Open its Codex chat and paste:/).textContent).toBe("Open its Codex chat and paste: Check the board.");
   // Not known now: no problem is claimed.
   const kit = screen.getByText("kit").closest("li") as HTMLElement;
   expect(kit.querySelector(".agent-alert")).toBeNull();
@@ -323,7 +334,6 @@ it("keeps the task that waits inline and clickable", () => {
   render(<AgentsTab taskHref={(id) => `/tasks/${id}`} />);
   const ola = screen.getByText("ola").closest("li") as HTMLElement;
   expect(within(ola).getByRole("link", { name: "Open task T7" }).getAttribute("href")).toBe("/tasks/T7");
-  expect(within(ola).getByText(/^Has not picked up/).classList.contains("agent-alert")).toBe(true);
 });
 
 it("hides the page heading visually but keeps it as the focus target", () => {

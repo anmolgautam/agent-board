@@ -4,10 +4,11 @@ import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode }
 import { Avatar } from "../../components/ui/avatar";
 import { RefreshFailed } from "../../components/last-updated";
 import { useStoppedAt } from "../../components/stopped-at";
-import type { Fix, PresenceItem } from "../../data";
+import { useLane, type Fix, type PresenceItem, type UnreachableAgent } from "../../data";
 import { useTip } from "../../lib/use-tip";
+import { WaitsFor } from "../needs/rows";
 import { PresencePages, presencePageLimit } from "./presence-pages";
-import { doingOf, overdueOf, reachOf, type Doing as Work, type Overdue, type Reach } from "./reach";
+import { doingOf, reachOf, type Doing as Work, type Reach } from "./reach";
 import "./agents.css";
 
 type AgentsProps = {
@@ -28,7 +29,8 @@ const LONGEST_TIMER = 2 ** 31 - 1;
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 type Agent = PresenceItem;
-type Row = { agent: Agent; reach: Reach; doing: Work; overdue: Overdue | null };
+/** `waiting`: what "Needs you" says of this agent. Null when that item is not among the ten the board sends. */
+type Row = { agent: Agent; reach: Reach; doing: Work; waiting: UnreachableAgent | null };
 
 function kindLabel(agent: Agent): string {
   if (agent.kind === "other") return agent.tool_name?.trim() ? agent.tool_name : "Other agent";
@@ -71,11 +73,9 @@ function Steps({ fix: { say, text, then } }: { fix: Fix }): ReactElement {
   return <>{say}{text === null ? null : <> <code>{text}</code></>}{then === null ? null : ` ${then}`}</>;
 }
 
-/** The board knows that work waits for this agent, but not for how long. */
-const SILENT: Overdue = { before: "Has open work, no answer yet", task: null, after: "" };
-
-function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }: {
+function AgentRow({ row: { agent, reach, doing, waiting }, now, taskHref, agentHref }: {
   row: Row;
+  now: Date;
   taskHref?: AgentsProps["taskHref"];
   agentHref?: AgentsProps["agentHref"];
 }): ReactElement {
@@ -96,16 +96,17 @@ function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }
         </div>
       </div>
       <div className="agent-state">
-        <p className="agent-status" data-status={overdue ? "stuck" : reach.key}>
+        <p className="agent-status" data-status={agent.needs_you ? "stuck" : reach.key}>
           <span>{reach.label}{reach.reason && ": "}</span>
           {reach.reason && (agent.fix ? <WakeHint short={reach.reason} full={<Steps fix={agent.fix} />} /> : reach.reason)}
         </p>
         <Doing doing={doing} taskHref={taskHref} />
-        {overdue && (
+        {agent.needs_you && (
           <p className="agent-meta agent-alert">
-            {overdue.before}{overdue.task && <TaskId id={overdue.task} taskHref={taskHref} />}{overdue.after}
+            {waiting === null ? "Has work that waits" : <WaitsFor item={waiting} taskHref={taskHref} now={now} />}
           </p>
         )}
+        {agent.needs_you && !reach.reason && agent.fix && <p className="agent-meta"><Steps fix={agent.fix} /></p>}
         <p className="agent-meta">
           Last seen {lastSeen && Number.isFinite(lastSeen.valueOf())
             ? <time dateTime={agent.last_seen_at ?? undefined}>{dateFormat.format(lastSeen)}</time>
@@ -122,9 +123,10 @@ function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }
   );
 }
 
-function AgentGroup({ name, rows, taskHref, agentHref }: {
+function AgentGroup({ name, rows, now, taskHref, agentHref }: {
   name: "Current" | "Inactive";
   rows: Row[];
+  now: Date;
   taskHref?: AgentsProps["taskHref"];
   agentHref?: AgentsProps["agentHref"];
 }): ReactElement | null {
@@ -136,7 +138,7 @@ function AgentGroup({ name, rows, taskHref, agentHref }: {
         <h2 id={id} className="text-base font-semibold">{name}</h2>
         <span className="agent-meta font-mono">{rows.length}</span>
       </header>
-      <ul>{rows.map((row) => <AgentRow key={row.agent.name} row={row} taskHref={taskHref} agentHref={agentHref} />)}</ul>
+      <ul>{rows.map((row) => <AgentRow key={row.agent.name} row={row} now={now} taskHref={taskHref} agentHref={agentHref} />)}</ul>
     </section>
   );
 }
@@ -210,11 +212,11 @@ function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, set
   const late = { now: useWakeEnds(agents), stale: useStoppedAt() !== null || refreshFailed };
   // Ages count from when the rows were read, so old rows never claim a newer "seen".
   const read = updatedAt === undefined ? late.now : new Date(updatedAt);
+  const lost = useLane(board).data?.needs_you.unreachable.items ?? [];
   const all = agents.map((agent): Row => ({
-    agent, reach: reachOf(agent, read, agents, late), doing: doingOf(agent, late.now),
-    overdue: !agent.needs_you ? null : agent.not_listening ? overdueOf(agent.not_listening, read, late) : SILENT,
+    agent, reach: reachOf(agent, read, agents, late), doing: doingOf(agent, late.now), waiting: lost.find((item) => item.agent === agent.name) ?? null,
   }));
-  const has = ({ overdue, reach }: Row, key: string) => key === "stuck" ? overdue !== null : reach.key === key;
+  const has = ({ agent, reach }: Row, key: string) => key === "stuck" ? agent.needs_you === true : reach.key === key;
   const available = statuses.filter(([key]) => all.some((row) => has(row, key)));
   const selectedStatus = available.some(([key]) => key === status) ? status : "";
   const rows = all.filter((row) => (!selectedStatus || has(row, selectedStatus)) && (!team || team === row.agent.team));
@@ -269,8 +271,8 @@ function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, set
         </div>
       </div>}
 
-      <AgentGroup name="Current" rows={rows.filter(({ agent }) => !inactive(agent))} taskHref={taskHref} agentHref={agentHref} />
-      <AgentGroup name="Inactive" rows={rows.filter(({ agent }) => inactive(agent))} taskHref={taskHref} agentHref={agentHref} />
+      <AgentGroup name="Current" rows={rows.filter(({ agent }) => !inactive(agent))} now={late.now} taskHref={taskHref} agentHref={agentHref} />
+      <AgentGroup name="Inactive" rows={rows.filter(({ agent }) => inactive(agent))} now={late.now} taskHref={taskHref} agentHref={agentHref} />
       {(presenceStatus === "complete" || presenceStatus === "partial") && !rows.length && (
         <p role="status" className="agent-meta">{agents.length ? "No agents match these filters." : "No agents found."}</p>
       )}
