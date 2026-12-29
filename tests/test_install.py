@@ -198,7 +198,7 @@ def test_editable_links_require_opt_in(git_root, installation, monkeypatch):
     retained = init_repository(git_root)
     assert link.readlink() == checkout_skill
     assert link.is_symlink()
-    assert "python -m pip install ." in retained.text()
+    assert "The skill is current." in retained.text() and "pip install" not in retained.text()
 
 
 def test_wheel_packs_skill_and_installs_links_inside_site_packages(git_root, tmp_path):
@@ -436,11 +436,14 @@ def test_init_cli_force_is_explicit_and_previewed(git_root, installation, monkey
 
     code, message = invoke()
     assert code != 0
-    assert str(link) in message
+    assert "Conflict ~/.codex/skills/agent-board. Symlink points elsewhere." in message
+    assert message.endswith("\nNext: board init --force --dry-run\n")
     assert not other.exists()
     code, preview = invoke("--force", "--dry-run")
     assert code == 0
     assert "Would ask: Add the board tools to Codex? [y/N]" in preview
+    assert f"~/.codex/skills/agent-board: Previous target: {target}." in preview
+    assert preview.endswith("\nNext: board init --force\n")
     assert not other.exists()
     assert link.readlink() == target
     code, message = invoke("--force")

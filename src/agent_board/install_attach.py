@@ -1,4 +1,4 @@
-"""Plan owner-authorized channel binding together with the local init workflow."""
+"""Attach a checkout to a channel from the owner's terminal, as one part of `board init`."""
 
 from argparse import Namespace
 import os
@@ -8,83 +8,59 @@ import shlex
 from . import cli_owner
 from .client import Unreachable
 from .errors import InvalidInput
-from .install import InitResult, _GATE_CONFIG, _GATE_SCRIPT, _GATE_WORKFLOW, init_repository
+from .install import InitResult
+from .install_look import GATE_FILES, attach_request
 from .paths import Paths
-from .store_repo import Repository, exclude_board, git
+from .store_repo import Repository, exclude_board
 
 
-def _binding_text(binding: dict[str, object]) -> str:
-    channel = shlex.quote(str(binding["channel"]))
-    branch = shlex.quote(str(binding["branch"])) if binding["branch"] is not None else "work"
-    path = binding["checkout"]
-    action = binding["action"]
-    if action == "refused":
-        hints = {
-            "protected_branch": "Choose a working branch, for example --branch work.",
-            "invalid_branch": "Choose a valid Git working branch, for example --branch work.",
-            "channel_bound_elsewhere": f"This channel is already attached to {path}. Choose another channel.",
-            "branch_mismatch": "This channel already has a working branch. Consult its lead before changing the binding.",
-            "branch_missing": f"Create the branch with git branch -- {branch} HEAD or pass --create-branch.",
-            "branch_required": "The first attach needs --branch, for example --branch work.",
-            "gate_files_uncommitted": "Run board init locally, then commit the gate files on your base branch before creating the working branch.",
-            "not_git_root": f"{path} is not the root of a Git checkout. Use its root folder.",
-            "unreachable": "Start the board in the owner terminal with board up and rerun this command.",
-        }
-        return f"Attach refused ({binding['reason']}). {hints.get(str(binding['reason']), 'Check the binding and retry.')}"
-    label = {"create": "Would attach", "created": "Attached", "kept": "Already attached"}[str(action)]
-    text = f"{label} {path} to channel {channel} on branch {branch}."
-    if sha := binding.get("base_sha"):
-        text += f" Working branch from {sha}."
-    if lead := binding.get("lead"):
-        return f"{text}\nLead: {lead}."
-    return f"{text}\nLead seat open. Invite the lead to join channel {channel} and run board lead take {channel}."
-
-
-def setup(args: Namespace, paths: Paths) -> tuple[InitResult, dict[str, object] | None, str, bool]:
-    """Preflight both halves of init before writing local files or binding the channel."""
-    def local(dry_run: bool) -> InitResult:
-        return init_repository(Path.cwd(), install_ci=not args.no_ci, dry_run=dry_run,
-                               dev=args.dev, force=args.force, link_skills=tuple(args.link_skills or ()))
-
+def check(args: Namespace) -> None:
+    """Refuse options that do not fit together, and an attach that the owner did not type, before anything is written."""
     if args.channel is None:
         if args.branch is not None or args.create_branch:
             raise InvalidInput("--branch and --create-branch require --channel")
-        result = local(args.dry_run)
-        text = result.text()
-        return result, None, text, result.blocked
+        return
+    cli_owner.require_terminal(_selected(args))
 
-    selected = args.selector or os.environ.get("BOARD_AS")
-    cli_owner.require_terminal(selected)
-    result = local(True)
-    if result.blocked:
-        return result, None, result.text(), True
-    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve(strict=True)
 
-    def request(preview: bool) -> dict[str, object]:
-        try:
-            return cli_owner.owner_operation(paths, selected, lambda client: client.request(
-                "POST", "/owner/repo/attach", channel=args.channel, repo=str(root), branch=args.branch,
-                create_branch=args.create_branch, dry_run=preview,
-            ))
-        except (Unreachable, cli_owner.OwnerRefused) as error:
-            if isinstance(error, cli_owner.OwnerRefused) and paths.socket.exists():
-                raise
-            return {"channel": args.channel, "checkout": str(root), "branch": args.branch, "lead": None,
-                    "action": "refused", "reason": "unreachable"}
+def _selected(args: Namespace) -> str | None:
+    return args.selector or os.environ.get("BOARD_AS")
 
-    binding = request(True)
-    if binding.get("base_sha") and any(
-        change.action == "would create" and change.path in {root / _GATE_CONFIG, root / _GATE_SCRIPT, root / _GATE_WORKFLOW}
-        for change in result.changes
+
+def request(args: Namespace, paths: Paths, root: Path, *, preview: bool, plan: InitResult | None = None) -> dict[str, object]:
+    """Ask the board to attach this checkout, or what it would do. A refusal is part of the answer."""
+    try:
+        binding = attach_request(
+            paths, _selected(args), channel=args.channel, repo=str(root), branch=args.branch, create_branch=args.create_branch, dry_run=preview,
+        )
+    except (Unreachable, cli_owner.OwnerRefused) as error:
+        if isinstance(error, cli_owner.OwnerRefused) and paths.socket.exists():
+            raise
+        return {"channel": args.channel, "checkout": str(root), "branch": args.branch, "lead": None, "action": "refused", "reason": "unreachable"}
+    gate = {root / name for name in GATE_FILES}
+    if binding.get("base_sha") and plan is not None and any(
+        change.action == "would create" and change.path in gate for change in plan.changes
     ):
-        binding = {**binding, "action": "refused", "reason": "gate_files_uncommitted"}
-    if not args.dry_run and binding["action"] != "refused":
-        result = local(False)
-        if result.blocked:
-            return result, binding, result.text(), True
-        binding = request(False)
-        if binding["action"] == "created":
-            exclude_board(Repository.inspect(root))
-    lines = result.text().splitlines()
-    lines.append(_binding_text(binding))
-    return result, binding, "\n".join(lines), binding["action"] == "refused"
+        # The new branch would start at a commit that does not hold the gate files.
+        return {**binding, "action": "refused", "reason": "gate_files_uncommitted"}
+    if binding["action"] == "created":
+        exclude_board(Repository.inspect(root))
+    return binding
+
+
+def refusal(binding: dict[str, object]) -> str:
+    """Say why the board did not attach the project."""
+    branch = shlex.quote(str(binding["branch"])) if binding["branch"] is not None else "work"
+    path = binding["checkout"]
+    hints = {
+        "protected_branch": "Choose a working branch, for example --branch work.",
+        "invalid_branch": "Choose a valid Git working branch, for example --branch work.",
+        "channel_bound_elsewhere": f"This channel is already attached to {path}. Choose another channel.",
+        "branch_mismatch": "This channel already has a working branch. Consult its lead before changing the binding.",
+        "branch_missing": f"Create the branch with git branch -- {branch} HEAD or pass --create-branch.",
+        "branch_required": "The first attach needs --branch, for example --branch work.",
+        "gate_files_uncommitted": "Run board init locally, then commit the gate files on your base branch before creating the working branch.",
+        "not_git_root": f"{path} is not the root of a Git checkout. Use its root folder.",
+        "unreachable": "Start the board in the owner terminal with board up and rerun this command.",
+    }
+    return f"Attach refused ({binding['reason']}). {hints.get(str(binding['reason']), 'Check the binding and retry.')}"

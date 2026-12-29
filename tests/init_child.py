@@ -1,0 +1,49 @@
+"""Run `board` for a setup test as a program of its own, and end it loudly when it reaches for the real home."""
+
+import os
+from pathlib import Path
+import pwd
+import sys
+
+_REAL_HOME = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+_CODE = tuple(os.path.realpath(path) for path in (*sys.path, sys.prefix, sys.base_prefix, Path(__file__).parents[1]) if path)
+_WRITES = {"os.mkdir": 1, "os.rename": 2, "os.symlink": 2, "os.link": 2, "os.remove": 1, "os.rmdir": 1, "os.chmod": 1, "os.truncate": 1}
+
+
+def _below(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def _guard(event: str, args: tuple[object, ...]) -> None:
+    if event == "open":
+        paths, writes = args[:1], bool(isinstance(args[2], int) and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT))
+    elif event in _WRITES:
+        paths, writes = args[:_WRITES[event]], True
+    else:
+        return
+    for path in paths:
+        if not isinstance(path, (str, bytes)):
+            continue
+        real = os.path.realpath(os.fsdecode(path))
+        if _below(real, _REAL_HOME) and (writes or not any(_below(real, folder) for folder in _CODE)):
+            os.write(2, f"\nTOUCHED THE REAL HOME: {event}\n".encode())
+            os._exit(97)
+
+
+def main() -> int:
+    if _below(os.path.realpath(Path.home()), _REAL_HOME):
+        os.write(2, b"\nTOUCHED THE REAL HOME: HOME is not a test folder\n")
+        return 97
+    sys.addaudithook(_guard)
+    from agent_board import cli, release
+
+    skill = Path(os.environ["TEST_SKILL"])
+    release._SYSTEM_APPS = Path(os.environ["TEST_APPS"])
+    release.packaged_skill = lambda: skill
+    if touch := os.environ.get("TEST_TOUCH"):
+        Path(touch).open("a").close()
+    return cli.main()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

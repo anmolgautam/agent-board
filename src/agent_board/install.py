@@ -11,11 +11,10 @@ import os
 from pathlib import Path, PurePosixPath
 import shlex
 import stat
-import sys
 from tempfile import TemporaryDirectory
 from typing import Literal, Protocol
 
-from . import cli_lifecycle, install_mcp, release
+from . import install_mcp, release
 from .errors import BoardError, NotGitRoot
 from .paths import Paths
 from .store_repo import git
@@ -24,6 +23,7 @@ _GATE_CONFIG = ".board/gate.conf"
 _GATE_SCRIPT = "skills/agent-board/scripts/gate.sh"
 _GATE_WORKFLOW = ".github/workflows/agent-board-gate.yml"
 _INVITATION = ""
+_CURRENT = "The skill is current."
 _DEV_WARNING = "Dev checkout: the skill links follow the working tree."
 _WHEEL_HINT = "From an Agent Board checkout, run python -m pip install ., then run board upgrade, or pass --dev for this checkout."
 _Action = Literal["created", "updated", "kept", "would create", "would update", "skipped", "conflict", "removed", "would remove"]
@@ -106,7 +106,9 @@ class UpgradeResult:
     def text(self) -> str:
         """Render the installed builds and any owner restart instruction."""
         status = self.release
-        lines = [change.text() for change in self.changes]
+        lines = [change.text() for change in self.changes if change.note != _CURRENT]
+        if len(lines) < len(self.changes):
+            lines.insert(0, _CURRENT)
         lines.append(f"CLI build: {status.cli}")
         if status.server is None:
             lines.append("Server is stopped. Start it in the owner terminal with `board up`.")
@@ -217,6 +219,13 @@ def _link_skill(
     return InstallChange(path, "created", note)
 
 
+def _editable_link(path: Path, source: Path) -> InstallChange:
+    """Leave a link alone without --dev. One that leads to this checkout's own skill already is what it should be."""
+    if release.matches_skill(path, source):
+        return InstallChange(path, "kept", _CURRENT)
+    return InstallChange(path, "skipped", _WHEEL_HINT)
+
+
 def install_skills(
     *,
     policy: _LinkPolicy = "upgrade",
@@ -237,7 +246,7 @@ def install_skills(
         locations = tuple(path for path in locations if os.path.lexists(path))
     editable = release.is_dev_skill(source)
     if editable and not dev:
-        return tuple(InstallChange(path, "skipped", _WHEEL_HINT) for path in locations)
+        return tuple(_editable_link(path, source) for path in locations)
     return tuple(
         _link_skill(path, source, dry_run=dry_run, dev=editable, policy=policy, home=anchor, create_config=True)
         for path in locations
@@ -318,7 +327,7 @@ def _init_skills(
             create_parent = not path.parent.exists()
             create_config = not path.parent.parent.exists()
             if editable and not dev:
-                change = InstallChange(path, "skipped", _WHEEL_HINT)
+                change = _editable_link(path, source)
             else:
                 change = _link_skill(
                     path, source, dry_run=dry_run, dev=editable, policy=policy, home=home, create_config=explicit,
@@ -600,49 +609,22 @@ class _CommandOutput(Protocol):
 
 def execute_cli(args: Namespace, paths: Paths, output: _CommandOutput) -> int:
     """Run the local installation command before resolving a board identity."""
-    code = 0
-    binding = None
-    mcp: tuple[install_mcp.McpChange, ...] = ()
-    record = install_mcp.record_path(paths.home)
     if args.command == "init":
-        from .install_attach import setup
+        from .install_setup import execute
 
-        result, binding, text, blocked = setup(args, paths)
-        if blocked:
-            code = 3
-            if not any(line.startswith("Next:") for line in text.splitlines()):
-                text = text.rstrip() + "\nNext: board init"
-        else:
-            from .install_setup import finish_setup
-
-            text, mcp = finish_setup(args, paths, result, binding, text)
-    elif args.command == "uninstall":
-        mcp = install_mcp.remove(record=record, home=Path.home(), dry_run=args.dry_run)
-        text = uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)
+        return execute(args, paths, output)
+    payload: dict[str, object] = {}
+    if args.command == "uninstall":
+        mcp = install_mcp.remove(record=install_mcp.record_path(paths.home), home=Path.home(), dry_run=args.dry_run)
+        text = "\n".join([*(change.text() for change in mcp), uninstall_repository(Path.cwd(), dry_run=args.dry_run).text(paths)])
+        if mcp:
+            payload["mcp"] = [change.json() for change in mcp]
     else:
         text = upgrade_installation(paths, dev=args.dev).text()
-    if mcp and args.command == "uninstall":
-        text = "\n".join([*(change.text() for change in mcp), text])
-    payload: dict[str, object] = {"text": text}
-    if args.command == "init":
-        payload["tools"] = [row.json() for row in result.tools]
-    if binding is not None:
-        payload["binding"] = binding
-    if mcp:
-        payload["mcp"] = [change.json() for change in mcp]
-    streamed = (
-        args.command == "init"
-        and not bool(getattr(args, "json", False))
-        and cli_lifecycle.owner_terminal()
-        and sys.stdout.isatty()
-    )
-    if not streamed:
-        output.show(payload, text)
-    return code
+    output.show({"text": text, **payload}, text)
+    return 0
 
 
-def _project_root() -> Path:
-    try:
-        return Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve(strict=True)
-    except NotGitRoot:
-        return Path.cwd()
+def project_root() -> Path:
+    """Return the root of the Git checkout that the command runs in."""
+    return Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve(strict=True)

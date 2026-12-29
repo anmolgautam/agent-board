@@ -32,6 +32,7 @@ def world(tmp_path, monkeypatch):
     (source / "scripts/gate.sh").write_bytes(gate.read_bytes())
     monkeypatch.setattr(release, "packaged_skill", lambda: source)
     monkeypatch.setattr(release, "which", lambda _name: None)
+    monkeypatch.setattr(release, "_SYSTEM_APPS", tmp_path / "Applications")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("BOARD_HOME", str(tmp_path / "board-home"))
     monkeypatch.setenv("BOARD_STATE", str(tmp_path / "board-state"))

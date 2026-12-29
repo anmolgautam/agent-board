@@ -96,10 +96,18 @@ def run(args: argparse.Namespace, paths: Paths, selected: str | None) -> tuple[d
 
 
 def typed_answer(text: str) -> str | None:
+    """Ask as ``typed_line`` does, and take Ctrl-C as no answer."""
+    try:
+        return typed_line(text)
+    except KeyboardInterrupt:
+        return None
+
+
+def typed_line(text: str) -> str | None:
     """Show ``text`` on the controlling terminal and return the line typed after it.
 
     Standard input, output and arguments are never used, so neither a pipe nor keys typed before
-    the question can answer it. End of input, an overlong line or Ctrl-C returns None.
+    the question can answer it. End of input or an overlong line returns None. Ctrl-C ends the line and passes through.
     """
     try:
         with open("/dev/tty", "w", encoding="utf-8", errors="replace") as screen, \
@@ -110,7 +118,8 @@ def typed_answer(text: str) -> str | None:
             try:
                 line = keys.readline(_MAX_ANSWER)
             except KeyboardInterrupt:
-                line = ""
+                screen.write("\n")
+                raise
             if line.endswith("\n"):
                 return line[:-1]
             screen.write("\n")

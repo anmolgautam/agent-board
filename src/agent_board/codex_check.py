@@ -20,6 +20,11 @@ _LOG = logging.getLogger("agent_board.pickup_runtime")  # One log name for every
 Probe = Callable[[Path, Path], VersionStatus]
 
 
+def reason_for(status: VersionStatus) -> str | None:
+    """Name why Codex cannot be woken after a check, or None when it can."""
+    return _REASONS.get(status)
+
+
 class CodexCheck:
     """Hold the last answer about the Codex program, and when to ask again.
 
