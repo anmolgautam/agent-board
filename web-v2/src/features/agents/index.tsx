@@ -1,10 +1,10 @@
 import { TaskLink } from "../../components/ui/task-link";
 import { AgentName } from "../../components/ui/agent-name";
-import { useEffect, useId, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Avatar } from "../../components/ui/avatar";
 import { RefreshFailed } from "../../components/last-updated";
 import { useStoppedAt } from "../../components/stopped-at";
-import type { PresenceItem } from "../../data";
+import type { Fix, PresenceItem } from "../../data";
 import { useTip } from "../../lib/use-tip";
 import { PresencePages, presencePageLimit } from "./presence-pages";
 import { doingOf, overdueOf, reachOf, type Doing as Work, type Overdue, type Reach } from "./reach";
@@ -17,10 +17,10 @@ type AgentsProps = {
   agentHref?: (name: string) => string;
 };
 
-/** The Status filter, in its sort order. The last one cuts across the others: the agents a red line names. */
+/** The Status filter, in its sort order. The last one cuts across the others: the agents that stand under "Needs you". */
 const statuses = [
   ["listening", "Listening"], ["starts", "Starts when asked"], ["held", "Wake limit reached"], ["busy", "Busy"], ["helper", "Run by another agent"],
-  ["unreachable", "Not reachable"], ["stuck", "Has work not picked up"],
+  ["unreachable", "Not reachable"], ["unknown", "Not known yet"], ["stuck", "Has work that waits"],
 ] as const;
 const statusOrder = new Map<string, number>(statuses.map(([status], index) => [status, index]));
 /** What setTimeout can hold, about 24 days. */
@@ -44,7 +44,7 @@ function TaskId({ id, taskHref }: { id: string; taskHref?: AgentsProps["taskHref
 }
 
 /** A muted label on the status line. The full reason shows on hover, keyboard focus and phone tap (focus). */
-function WakeHint({ short, full }: { short: string; full: string }): ReactElement {
+function WakeHint({ short, full }: { short: string; full: ReactNode }): ReactElement {
   const tipId = useId();
   const tip = useTip();
   return (
@@ -66,11 +66,20 @@ function Doing({ doing: { text, task, after, more }, taskHref }: { doing: Work; 
   return <p className="agent-doing">{text}{task && <> <TaskId id={task} taskHref={taskHref} /></>}{after}{more && ` ${more}`}</p>;
 }
 
+/** What makes an agent reachable again, as the board wrote it. The words to paste can be selected. */
+function Steps({ fix: { say, text, then } }: { fix: Fix }): ReactElement {
+  return <>{say}{text === null ? null : <> <code>{text}</code></>}{then === null ? null : ` ${then}`}</>;
+}
+
+/** The board knows that work waits for this agent, but not for how long. */
+const SILENT: Overdue = { before: "Has open work, no answer yet", task: null, after: "" };
+
 function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }: {
   row: Row;
   taskHref?: AgentsProps["taskHref"];
   agentHref?: AgentsProps["agentHref"];
 }): ReactElement {
+  const step = agent.fix === null ? reach.help : <Steps fix={agent.fix} />;
   const lastSeen = agent.last_seen_at ? new Date(agent.last_seen_at) : null;
   return (
     <li className="agent-row">
@@ -90,7 +99,7 @@ function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }
       <div className="agent-state">
         <p className="agent-status" data-status={overdue ? "stuck" : reach.key}>
           <span>{reach.label}{reach.reason && ": "}</span>
-          {reach.reason && reach.help && <WakeHint short={reach.reason} full={reach.help} />}
+          {reach.reason && (step ? <WakeHint short={reach.reason} full={step} /> : reach.reason)}
         </p>
         <Doing doing={doing} taskHref={taskHref} />
         {overdue && (
@@ -204,7 +213,7 @@ function Roster({ agents, board, taskHref, agentHref, team, setTeam, status, set
   const read = updatedAt === undefined ? late.now : new Date(updatedAt);
   const all = agents.map((agent): Row => ({
     agent, reach: reachOf(agent, read, agents, late), doing: doingOf(agent, late.now),
-    overdue: agent.not_listening ? overdueOf(agent.not_listening, read, late) : null,
+    overdue: !agent.needs_you ? null : agent.not_listening ? overdueOf(agent.not_listening, read, late) : SILENT,
   }));
   const has = ({ overdue, reach }: Row, key: string) => key === "stuck" ? overdue !== null : reach.key === key;
   const available = statuses.filter(([key]) => all.some((row) => has(row, key)));

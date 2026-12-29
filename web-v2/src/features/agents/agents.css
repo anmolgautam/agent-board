@@ -143,6 +143,12 @@
   pointer-events: auto;
 }
 
+/* The words to paste, which can be selected here. */
+.agent-wake-tip code {
+  font-family: var(--font-mono);
+  color: var(--t1);
+}
+
 .agent-wake-tip::before {
   position: absolute;
   inset-block-end: 100%;

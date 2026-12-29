@@ -18,10 +18,10 @@ const claim = (task: string, state: PresenceItem["claims"][number]["state"]) => 
 const review = (task: string) => ({ task, request_event: "e-1", picked_up_at: null });
 const verified = { state: "verified", expires_at: at(3 * DAY) } as const;
 
-describe("a failed refresh: the rows say what was true, and when", () => {
-  const read = new Date(2027, 0, 1, 11, 14, 0);
-  const late = (extra: Partial<PresenceItem>, now = NOW, others: PresenceItem[] = []) => reachOf(agent(extra), read, others, { now, stale: true });
+const read = new Date(2027, 0, 1, 11, 14, 0);
+const late = (extra: Partial<PresenceItem>, now = NOW, others: PresenceItem[] = []) => reachOf(agent(extra), read, others, { now, stale: true });
 
+describe("a failed refresh: the rows say what was true, and when", () => {
   it.each([
     [{ status: "waiting" }, "Listening at 11:14"],
     [{ wake: verified }, "Could start when asked at 11:14"],
@@ -40,7 +40,6 @@ describe("a failed refresh: the rows say what was true, and when", () => {
     const wake = { state: "verified", expires_at: at(-10 * MINUTE) } as const;
     expect(late({ wake }, new Date(2027, 0, 1, 11, 40, 0))).toMatchObject({ key: "starts" });
     expect(late({ wake })).toMatchObject({ key: "unreachable", label: "Not reachable", reason: "wake ran out" });
-    expect(late({ wake, kind: "claude" }).help).toContain("Ask this agent to run board wake channel-setup");
     expect(late({ wake, status: "active" }).label).toBe("Busy at 11:14");
     expect(doingOf(agent({ wake, status: "active" }), NOW).text).toBe("No open task");
   });
@@ -90,7 +89,7 @@ describe("reach: the first match wins", () => {
     // The time has come, so the board sends.
     expect(reachOf(held("day", 0), NOW).key).toBe("starts");
     expect(reachOf(held("day", 90 * MINUTE, { status: "waiting" }), NOW).key).toBe("listening");
-    expect(reachOf(held("day", 90 * MINUTE, { status: "ended" }), NOW).reason).toBe("chat ended");
+    expect(reachOf(held("day", 90 * MINUTE, { status: "ended" }), NOW).reason).toBe("no longer connected");
     expect(reachOf(held("day"), new Date(2027, 0, 1, 11, 14, 0), [], { now: NOW, stale: true })).toMatchObject({
       label: "Could not start at 11:14", reason: "daily wake limit reached, next wake possible at 13:30",
     });
@@ -106,35 +105,32 @@ describe("reach: the first match wins", () => {
   });
 
   it.each([
-    [{ state: "pending" }, "needs your approval", "board wake approve codex-builder"],
-    [{ state: "approved" }, "approved, not tested yet", "chat"],
-    [{ state: "expired" }, "wake ran out", "turn wake on again"],
-    [{ state: "stale" }, "wake no longer works", "turn wake on again"],
-    [{ state: "failed" }, "wake setup failed", "turn wake on again"],
-    [{ state: "off" }, "wake is off", "turn wake on"],
-    [null, "wake is off", "turn wake on"],
-    [{ state: "verified", expires_at: null }, "wake no longer works", "turn wake on again"],
-    [{ state: "unavailable", unavailable_reason: "terminal_channel_required" }, "wake is not set up", "board channel"],
-    [{ state: "unavailable", unavailable_reason: "channel_disconnected" }, "disconnected", "/mcp"],
-    [{ state: "unavailable", unavailable_reason: "unsupported_tool" }, "this tool cannot be woken", "listen"],
-    [{ state: "unavailable", unavailable_reason: "codex_unavailable" }, "Codex wake is off on this machine", "Ask this agent to run board wake show"],
-    [{ state: "unavailable", unavailable_reason: "wake_on_hold" }, "wake is on hold", "write in this chat"],
-  ] as const)("says why an agent cannot be reached: %j", (wake, reason, help) => {
-    const reach = reachOf(agent({ wake }), NOW);
-    expect(reach).toMatchObject({ key: "unreachable", label: "Not reachable", reason });
-    expect(reach.help).toContain(help);
+    [{ state: "pending" }, "needs your approval"],
+    [{ state: "approved" }, "approved, not tested yet"],
+    [{ state: "expired" }, "wake ran out"],
+    [{ state: "stale" }, "wake no longer works"],
+    [{ state: "failed" }, "wake setup failed"],
+    [{ state: "off" }, "wake is off"],
+    [null, "wake is off"],
+    [{ state: "verified", expires_at: null }, "wake no longer works"],
+    [{ state: "unavailable", unavailable_reason: "terminal_channel_required" }, "wake is not set up"],
+    [{ state: "unavailable", unavailable_reason: "channel_disconnected" }, "disconnected"],
+    [{ state: "unavailable", unavailable_reason: "unsupported_tool" }, "this tool cannot be woken"],
+    [{ state: "unavailable", unavailable_reason: "codex_unavailable" }, "Codex wake is off on this machine"],
+    [{ state: "unavailable", unavailable_reason: "wake_on_hold" }, "wake is on hold"],
+  ] as const)("says why an agent cannot be reached: %j", (wake, reason) => {
+    // What to do about it is the board's own text (`fix`), never this page's.
+    expect(reachOf(agent({ wake }), NOW)).toEqual({ key: "unreachable", label: "Not reachable", reason });
   });
 
   it("treats an OpenCode chat like any chat the board can wake", () => {
     const chat = (wake: PresenceItem["wake"]) => reachOf(agent({ name: "opencode-builder", kind: "opencode", wake }), NOW);
-    expect(chat({ state: "off" })).toMatchObject({ reason: "wake is off", help: "Ask this agent to turn wake on, then approve it." });
-    expect(chat({ state: "pending" }).help).toContain("board wake approve opencode-builder");
+    expect(chat({ state: "off" })).toMatchObject({ reason: "wake is off" });
     expect(chat(verified)).toEqual({ key: "starts", label: "Starts when asked, until 4 Jan" });
-    expect(chat({ state: "expired" }).help).not.toContain("channel-setup");
   });
 
-  it("an ended or never seen chat is not reachable, even with a wake that worked", () => {
-    expect(reachOf(agent({ status: "ended", wake: verified }), NOW)).toMatchObject({ label: "Not reachable", reason: "chat ended" });
+  it("one that signed off or was never seen is not reachable, even with a wake that worked", () => {
+    expect(reachOf(agent({ status: "ended", wake: verified }), NOW)).toMatchObject({ label: "Not reachable", reason: "no longer connected" });
     expect(reachOf(agent({ status: "not seen" }), NOW)).toMatchObject({ label: "Not reachable", reason: "not seen yet" });
   });
 
@@ -151,6 +147,19 @@ describe("reach: the first match wins", () => {
     expect(reachOf(helper, NOW, [helper, parent]).label).toBe("Run by codex-coordinator, not reachable");
     expect(reachOf(helper, NOW, [helper, { ...parent, status: "waiting" }]).label).toBe("Run by codex-coordinator");
     expect(reachOf(helper, NOW, [helper]).label).toBe("Run by codex-coordinator");
+  });
+});
+
+describe("what the board does not know now", () => {
+  it.each([
+    [{ status: "waiting" }, "Listening"], [{ status: "active", last_seen_at: at(-MINUTE) }, "Busy, seen 1 min ago"],
+    [{ status: "quiet", wake: verified }, "Quiet"], [{ status: "quiet", wake: { state: "off" } }, "Quiet"], [{ status: "not seen" }, "Not seen yet"],
+  ] as const)("is shown as it is, neither reachable nor a problem: %j", (extra, label) => {
+    expect(reachOf(agent({ ...extra as Partial<PresenceItem>, needs_you: null }), NOW)).toEqual({ key: "unknown", label });
+  });
+
+  it("speaks of the past after a failed refresh", () => {
+    expect(late({ needs_you: null }).label).toBe("Quiet at 11:14");
   });
 });
 

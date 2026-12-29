@@ -3,9 +3,9 @@
 import { readTime } from "../../components/last-updated";
 import type { NotListening, PresenceItem, PresenceWake } from "../../data";
 
-export type ReachKey = "listening" | "starts" | "held" | "busy" | "unreachable" | "helper";
+export type ReachKey = "listening" | "starts" | "held" | "busy" | "unreachable" | "helper" | "unknown";
 
-/** `reason` and `help` come only with "Not reachable" and with a wake that a limit holds back: why, and the next step. */
+/** `reason` comes with "Not reachable" and with a wake that a limit holds back: why. `help` is the next step for that limit. */
 export type Reach = { key: ReachKey; label: string; reason?: string; help?: string };
 
 /** The task sits after the words: "Building T6". `after` follows it: "Reviewing T28 since 14:14". `more` counts the rest of the agent's open work. */
@@ -21,57 +21,45 @@ const MINUTE = 60_000;
 const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const hour = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 
-type Why = { reason: string; help: string };
-const AGAIN = "Ask this agent to turn wake on again, and approve it if asked.";
-const OFF: Why = { reason: "wake is off", help: "Ask this agent to turn wake on, then approve it." };
-const BROKEN: Why = { reason: "wake no longer works", help: AGAIN };
-
-const UNAVAILABLE: Record<NonNullable<PresenceWake["unavailable_reason"]>, Why> = {
-  terminal_channel_required: {
-    reason: "wake is not set up", help: "Start this agent in Claude Code in a terminal with the board channel to wake it.",
-  },
-  channel_disconnected: { reason: "disconnected", help: "In Claude Code, open /mcp and reconnect agent-board." },
-  unsupported_tool: { reason: "this tool cannot be woken", help: "Ask it to listen for work in its own window." },
-  codex_unavailable: { reason: "Codex wake is off on this machine", help: "Ask this agent to run board wake show and tell you why." },
-  wake_on_hold: { reason: "wake is on hold", help: "Open OpenCode and write in this chat. The agent can run board wake show to see why." },
+const UNAVAILABLE: Record<NonNullable<PresenceWake["unavailable_reason"]>, string> = {
+  terminal_channel_required: "wake is not set up",
+  channel_disconnected: "disconnected",
+  unsupported_tool: "this tool cannot be woken",
+  codex_unavailable: "Codex wake is off on this machine",
+  wake_on_hold: "wake is on hold",
 };
-
-function ranOut(agent: PresenceItem): Why {
-  return {
-    reason: "wake ran out",
-    help: agent.kind === "claude"
-      ? "Ask this agent to run board wake channel-setup. Start it again with the line it prints, have it turn wake on, then approve it."
-      : AGAIN,
-  };
-}
+const OFF = "wake is off", BROKEN = "wake no longer works", RAN_OUT = "wake ran out";
 
 /** The end of its wake has passed, whether or not the board has said so yet. */
 function endPassed(agent: PresenceItem, now: Date): boolean {
   return agent.wake?.state === "verified" && agent.wake.expires_at != null && Date.parse(agent.wake.expires_at) <= now.getTime();
 }
 
-function whyNot(agent: PresenceItem, now: Date): Why {
-  if (agent.status === "ended") return { reason: "chat ended", help: "Open its chat again, or start a new one." };
-  if (agent.status === "not seen") return { reason: "not seen yet", help: "It joined the board but has not called it yet." };
+/** Why, in a few words. What to do about it is the board's own text, `fix`. */
+function whyNot(agent: PresenceItem, now: Date): string {
+  if (agent.status === "ended") return "no longer connected";
+  if (agent.status === "not seen") return "not seen yet";
   const { wake } = agent;
   if (!wake) return OFF;
   if (wake.unavailable_reason) return UNAVAILABLE[wake.unavailable_reason];
-  if (endPassed(agent, now)) return ranOut(agent);
+  if (endPassed(agent, now)) return RAN_OUT;
   switch (wake.state) {
     case "pending":
-      return { reason: "needs your approval", help: `Run board wake approve ${agent.name} on your computer.` };
+      return "needs your approval";
     case "approved":
-      return { reason: "approved, not tested yet", help: "The board sends one test message. The chat answers it, then it can start when asked." };
+      return "approved, not tested yet";
     case "expired":
-      return ranOut(agent);
+      return RAN_OUT;
     case "failed":
-      return { reason: "wake setup failed", help: AGAIN };
+      return "wake setup failed";
     case "off":
       return OFF;
     default:
       return BROKEN;
   }
 }
+
+const PLAIN: Record<PresenceItem["status"], string> = { waiting: "Listening", active: "Busy", quiet: "Quiet", ended: "No longer connected", "not seen": "Not seen yet" };
 
 function untilLabel(end: string, now: Date): string {
   const date = new Date(end);
@@ -110,6 +98,10 @@ export function reachOf(
   agent: PresenceItem, read: Date, others: readonly PresenceItem[] = [], { now, stale }: Late = { now: read, stale: false },
 ): Reach {
   const then = stale ? ` at ${readTime(read, now)}` : "";
+  // The board cannot tell now whether work waits for it: its state as it is, neither reachable nor a problem.
+  if (agent.needs_you === null && !agent.helper_of) {
+    return { key: "unknown", label: PLAIN[agent.status] + (stale ? then : agent.status === "active" ? seen(agent, read) : "") };
+  }
   if (agent.status === "waiting") return { key: "listening", label: `Listening${then}` };
   if (agent.helper_of) {
     const by = `Run by ${agent.helper_of}`;
@@ -128,7 +120,7 @@ export function reachOf(
   if (agent.status === "active") return { key: "busy", label: `Busy${stale ? then : seen(agent, read)}` };
   // A wake that ended after the read did still work then, so its row claims no time.
   const ended = live(agent) && endPassed(agent, now) && !endPassed(agent, read);
-  return { key: "unreachable", label: `Not reachable${ended ? "" : then}`, ...whyNot(agent, now) };
+  return { key: "unreachable", label: `Not reachable${ended ? "" : then}`, reason: whyNot(agent, now) };
 }
 
 function duration(ms: number): string {
