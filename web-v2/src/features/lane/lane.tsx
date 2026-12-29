@@ -7,6 +7,8 @@ import { CommitId } from "../../components/ui/commit-id";
 import type { NeedsYou, TaskSummary, WakeRequest } from "../../data";
 import { readStored, storeChoice } from "../../shell-size";
 import { allTasksSearch, DEFAULT_QUERY } from "../all-tasks/query";
+import { NEEDS_ALL, needsAnchor, needsLink } from "../needs/anchors";
+import { showAnchor } from "../needs/mark";
 import { Glyph, type GlyphName } from "./glyphs";
 import { rowActivity } from "./live";
 import { age, countLabel, laneSections, requestRows, rowFacts, type LaneGroup, type LaneSection, type TaskFilter } from "./model";
@@ -61,7 +63,9 @@ const LEAD: Record<"ask" | "stuck" | "talk", GlyphName> = { ask: "ask", stuck: "
 /** All tasks' own URL for a group (`allTasksHref`'s query), through the shell's Link so the board is kept. */
 const filterLink = (filter: TaskFilter) => ({ view: "all" as const, viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group: filter }), hash: "" });
 /** Where all of a group is listed. Needs you holds more than tasks, so its whole list is on the Dashboard. */
-const allLink = (section: LaneSection) => (section.key === "needs_you" ? viewLink("dashboard") : filterLink(section.filter));
+const allLink = (section: LaneSection) => (section.key === "needs_you"
+  ? { to: needsLink(NEEDS_ALL), onClick: () => showAnchor(NEEDS_ALL) }
+  : { to: filterLink(section.filter) });
 /** A view opened from navigation starts clean: no filter or anchor carried over from the same view. */
 export const viewLink = (view: View) => ({ view, viewQuery: null, hash: "" });
 
@@ -92,9 +96,10 @@ function LaneRow({ section, task, ctx }: { section: LaneSection; task: TaskSumma
 }
 
 function RequestRow({ request, now }: { request: WakeRequest; now: Date }): ReactElement {
+  const anchor = needsAnchor("request", request.agent);
   return (
     <li>
-      <Link to={viewLink("dashboard")} className="ln-row" data-nav-row="" data-group="needs_you">
+      <Link to={needsLink(anchor)} onClick={() => showAnchor(anchor)} className="ln-row" data-nav-row="" data-group="needs_you">
         <Glyph name="agents" className="ln-ico ln-lead" />
         <span className="ln-title">Wake request from {request.agent}</span>
         <span className="ln-sub">
@@ -153,7 +158,7 @@ function GroupSection({ section, ctx }: { section: LaneSection; ctx: RowContext 
           </span>
         )}
         {!clear ? (
-          <Link to={allLink(section)} className="ln-all" aria-label={`View all ${section.label}`}>
+          <Link {...allLink(section)} className="ln-all" aria-label={`View all ${section.label}`}>
             View all
           </Link>
         ) : null}
@@ -192,7 +197,7 @@ function FoldedGroups({ groups, needs, activeFilter, view }: { groups: readonly 
       {laneSections(groups).map((section) => (
         <Link
           key={section.key}
-          to={allLink(section)}
+          {...allLink(section)}
           className="ln-glink"
           data-key={section.key}
           aria-current={view === "all" && activeFilter === section.filter ? "true" : undefined}

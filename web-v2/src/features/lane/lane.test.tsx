@@ -118,7 +118,7 @@ it("folded on Activity and All tasks: views plus group names with counts that op
   expect(links.map((link) => link.textContent)).toEqual(["Needs you2", "Stuck1", "In motion3", "Discussions1", "Ready to claim9", "Merged today4"]);
   expect(within(groups).getByRole("link", { name: /Stuck/ }).getAttribute("aria-current")).toBe("true");
   // Only the Dashboard lists all three kinds, so every way to "all of Needs you" leads there.
-  expect(within(groups).getByRole("link", { name: /Needs you/ }).getAttribute("href")).toBe("/dashboard");
+  expect(within(groups).getByRole("link", { name: /Needs you/ }).getAttribute("href")).toBe("/dashboard#needs-all");
   expect(within(groups).getByRole("link", { name: /In motion/ }).getAttribute("aria-current")).toBeNull();
 });
 
@@ -287,7 +287,7 @@ it("a roster kept after a failed refresh says it may be out of date, with Retry"
 it("every View all and folded group link is All tasks' own URL for that group; Merged today is Done", () => {
   const href = (group: Parameters<typeof allTasksHref>[0]["group"]) => allTasksHref({ ...DEFAULT_QUERY, group });
   setup();
-  expect(screen.getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard");
+  expect(screen.getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard#needs-all");
   for (const [name, group] of [["Stuck", "stuck"], ["In motion", "in_motion"], ["Discussions", "discussions"], ["Ready to claim", "ready"], ["Merged today", "done"]] as const) {
     const link = screen.queryByRole("link", { name: `View all ${name}` });
     if (link !== null) expect(link.getAttribute("href")).toBe(href(group));
@@ -379,8 +379,8 @@ it("lists decisions, tasks to merge and wake requests together, five rows at mos
   expect(rows().map((row) => [row.querySelector(".ln-title")?.textContent, row.querySelector(".ln-meta")?.textContent, row.getAttribute("href")])).toEqual([
     ["Decide me", "Asks you", "/tasks/T7"],
     ["Merge me", "Ready to merge", "/tasks/T8"],
-    ["Wake request from codex-builder", "Needs your approval", "/dashboard"],
-    ["Wake request from grok-builder", "Needs your approval", "/dashboard"],
+    ["Wake request from codex-builder", "Needs your approval", "/dashboard#needs-request-codex-builder"],
+    ["Wake request from grok-builder", "Needs your approval", "/dashboard#needs-request-grok-builder"],
   ]);
   expect(rows()[2]?.textContent).toContain("4m");
   expect(rows().map((row) => row.hasAttribute("data-owner"))).toEqual([true, false, false, false]);

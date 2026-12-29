@@ -14,6 +14,7 @@ import { Lane, LaneGroups, viewLink, type GlyphSlot } from "../features/lane/lan
 import { countLabel, filterFrom, laneSections, type LaneGroup } from "../features/lane/model";
 import { TabBar } from "../features/lane/tab-bar";
 import { BoardChoices, BoardSwitcher } from "../features/nav/board-switcher";
+import { isNeeds } from "../features/needs/anchors";
 import { useRowKeys } from "../features/nav/use-row-keys";
 import { StoryGlyph, TaskView } from "../features/task";
 import { Link, navigate, routeUrl, useRoute, viewRouteOf, type Route } from "./router";
@@ -35,7 +36,7 @@ type Mounted = { route: ViewRoute };
 type TabProps = { board?: string; taskHref?: (taskId: string) => string; tasksHref?: string };
 export type Views = {
   TaskView: ComponentType<{ taskId: string } & Mounted>;
-  DashboardTab: ComponentType<TabProps & Mounted>;
+  DashboardTab: ComponentType<TabProps & { title?: string } & Mounted>;
   AgentsTab: ComponentType<TabProps & { selectedAgent?: string | null; agentHref?: (name: string) => string } & Mounted>;
   DocsTab: ComponentType<Mounted>;
   /** Owner page v2: the board timeline at `/activity` and the task list at `/all`. */
@@ -108,7 +109,12 @@ function WorkspaceHome({ shell, route, narrow, now, glyph }: HomeProps): ReactEl
   );
 }
 
-function header(route: Route, shell: ShellRead, now: Date, actions: ReactNode): ReactElement {
+/** The page's name. A phone opens "Needs you" as a page of its own, which on a desktop is a part of the Dashboard. */
+function titleOf(view: keyof typeof TITLES, hash: string, narrow: boolean): string {
+  return narrow && view === "dashboard" && isNeeds(hash) ? "Needs you" : TITLES[view];
+}
+
+function header(route: Route, shell: ShellRead, now: Date, narrow: boolean, actions: ReactNode): ReactElement {
   const taskId = route.view === "workspace" ? route.taskId : null;
   if (taskId !== null) {
     const order = laneOrder(shell.lane.groups);
@@ -123,7 +129,7 @@ function header(route: Route, shell: ShellRead, now: Date, actions: ReactNode): 
   }
   const count = route.view === "all" && shell.allCount !== null ? <span className="ln-mono">{shell.allCount}</span> : undefined;
   const feedList = route.view === "activity" || route.view === "all";
-  return <ContextHeader title={TITLES[route.view]} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} feedList={feedList} />;
+  return <ContextHeader title={titleOf(route.view, route.hash, narrow)} detail={route.view === "activity" ? ACTIVITY_DETAIL : count} actions={actions} feedList={feedList} />;
 }
 
 /** Where the shell is, for its frame: the route, the screen and the clock. */
@@ -218,7 +224,7 @@ function contentOf(shell: ShellRead, { route, views, narrow, now }: Place, viewR
   }
   if (route.view === "dashboard") {
     const tasksHref = routeUrl({ view: "all", viewQuery: allTasksSearch({ ...DEFAULT_QUERY, group: "needs_you" }), space: route.space, board: route.board });
-    return <Dashboard board={board.id} taskHref={taskHref} tasksHref={tasksHref} route={viewRoute} />;
+    return <Dashboard title={titleOf(route.view, route.hash, narrow)} board={board.id} taskHref={taskHref} tasksHref={tasksHref} route={viewRoute} />;
   }
   const agentHref = (name: string) => routeUrl({
     view: "all", viewQuery: new URLSearchParams({ q: name }).toString(), space: route.space, board: route.board,
@@ -321,7 +327,7 @@ function Frame({ shell, place }: { shell: ShellRead; place: Place }): ReactEleme
           glyph={views.glyph}
         />
       }
-      header={header(route, shell, now, narrow ? search : null)}
+      header={header(route, shell, now, narrow, narrow ? search : null)}
       content={
         <>
           <span className="sr-only" aria-live="polite">{needsCount === null ? "" : needsSpoken(needsCount, needs?.capped)}</span>

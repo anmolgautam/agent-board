@@ -1,13 +1,15 @@
 import { TaskLink } from "../../components/ui/task-link";
 import { markdownLabel } from "../../components/markdown";
 import { BoardText } from "../../components/ui/board-text";
-import { useEffect, useRef, type ReactElement, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactElement, type ReactNode } from "react";
 import { lastUpdated, RefreshFailed } from "../../components/last-updated";
 import { Card } from "../../components/ui/card";
 import { useCopy } from "../../components/use-copy";
 import { useLane, useOverview, type NeedsYou, type TaskState, type PresenceCount, type WakeRequest } from "../../data";
 import { PresencePages, presencePageLimit } from "../agents/presence-pages";
 import { countLabel } from "../lane/model";
+import { NEEDS_ALL, needsAnchor } from "../needs/anchors";
+import { Pointed, useMark } from "../needs/mark";
 import "./dashboard.css";
 
 type DashboardProps = {
@@ -15,6 +17,10 @@ type DashboardProps = {
   taskHref?: (taskId: string) => string;
   /** All tasks with the Needs you filter: the rest of a list that is cut here. */
   tasksHref?: string;
+  /** The page's name, as the header shows it. */
+  title?: string;
+  /** The page's address: its anchor marks an item of "Needs you". */
+  route?: { hash: string };
 };
 
 const milestoneLabels: Readonly<Record<string, string>> = {
@@ -57,16 +63,18 @@ function formatCount({ count, capped }: PresenceCount): string {
   return capped ? `${count}+` : String(count);
 }
 
-function Section({ id, title, scrollable, owner, count, children }: {
+function Section({ id, title, scrollable, mark, owner, count, children }: {
   id: string;
   title: string;
   count?: string;
   scrollable?: boolean;
+  /** From `useMark`, for a section that an address can point to. */
+  mark?: ReturnType<typeof useMark<HTMLElement>>;
   owner?: boolean;
   children: ReactNode;
 }): ReactElement {
   return (
-    <section className="dashboard-section" aria-labelledby={id} tabIndex={scrollable ? 0 : undefined}>
+    <section {...mark} className="dashboard-section" aria-labelledby={id} tabIndex={scrollable ? 0 : mark?.tabIndex}>
       <h2 id={id} className="mb-3 text-base font-semibold">
         {owner ? (
           <span className="dashboard-owner-pill">{title}{count === undefined ? null : <> <span className="dashboard-owner-count">{count}</span></>}</span>
@@ -97,7 +105,7 @@ function Rest({ shown, count, href }: { shown: number; count: number; href?: str
 function WakeRow({ request }: { request: WakeRequest }): ReactElement {
   const [state, copy] = useCopy(request.command);
   return (
-    <li className="dashboard-wake">
+    <li {...useMark<HTMLLIElement>(needsAnchor("request", request.agent))} className="dashboard-wake">
       <p><strong className="font-medium">{request.agent}</strong> wants the board to start it when it is needed. To approve, run this on your computer:</p>
       <div className="dashboard-command">
         <code>{request.command}</code>
@@ -153,11 +161,24 @@ function NeedsYouLists({ needs, taskHref, tasksHref }: { needs: NeedsYou } & Pic
   );
 }
 
+function NeedsSection({ needs, taskHref, tasksHref, children }: { needs?: NeedsYou; children: ReactNode } & Pick<DashboardProps, "taskHref" | "tasksHref">): ReactElement {
+  return (
+    <Section id="dashboard-needs" title="Needs you" scrollable mark={useMark<HTMLElement>(NEEDS_ALL)} owner count={needs && countLabel(needs.count, needs.capped)}>
+      {needs ? <NeedsYouLists needs={needs} taskHref={taskHref} tasksHref={tasksHref} /> : children}
+    </Section>
+  );
+}
+
 /** Overview of work and owner actions for the selected board. */
-export function DashboardTab({ board, taskHref, tasksHref }: DashboardProps = {}): ReactElement {
+export function DashboardTab({ title = "Dashboard", ...props }: DashboardProps = {}): ReactElement {
+  return <Pointed value={props.route?.hash ?? ""}><Dashboard title={title} {...props} /></Pointed>;
+}
+
+function Dashboard({ board, taskHref, tasksHref, title }: DashboardProps): ReactElement {
   const page = useRef<HTMLDivElement>(null);
-  // Needs you is at the top: another page's scroll position must not hide it.
-  useEffect(() => {
+  // Needs you is at the top: another page's scroll position must not hide it. Before paint, so that an item the
+  // address points to is brought on the screen after it.
+  useLayoutEffect(() => {
     const main = page.current?.closest(".ab-main");
     if (main) main.scrollTop = 0;
   }, []);
@@ -189,7 +210,7 @@ export function DashboardTab({ board, taskHref, tasksHref }: DashboardProps = {}
   return (
     <div className="dashboard-tab" ref={page}>
       <header>
-        <h1 className="sr-only">Dashboard</h1>
+        <h1 className="sr-only">{title}</h1>
         <p className="text-[var(--t2)]">{board ?? "All boards"}</p>
       </header>
       {overview.status === "error" && overview.data && (
@@ -198,11 +219,9 @@ export function DashboardTab({ board, taskHref, tasksHref }: DashboardProps = {}
 
       <div className="dashboard-layout">
         <div className="dashboard-needs">
-          <Section id="dashboard-needs" title="Needs you" scrollable owner count={needs && countLabel(needs.count, needs.capped)}>
-            {needs
-              ? <NeedsYouLists needs={needs} taskHref={taskHref} tasksHref={tasksHref} />
-              : <QueryNotice status={lane.status} refresh={lane.refresh} />}
-          </Section>
+          <NeedsSection needs={needs} taskHref={taskHref} tasksHref={tasksHref}>
+            <QueryNotice status={lane.status} refresh={lane.refresh} />
+          </NeedsSection>
         </div>
 
         <div className="dashboard-main">

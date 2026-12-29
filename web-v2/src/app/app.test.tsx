@@ -121,7 +121,7 @@ it("rows read from the lane read: exact counts, owner rows that ask you, and Vie
   await within(needs).findByRole("link", { name: /Pick the idle timeout/ });
   expect(within(needs).getByText("2")).toBeTruthy();
   expect(within(needs).getByRole("link", { name: /Pick the idle timeout/ }).textContent).toContain("Asks you");
-  expect(within(needs).getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard");
+  expect(within(needs).getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard#needs-all");
   expect(within(group("In motion")).getByRole("link", { name: /Group results/ }).textContent).toContain("codex-a building");
 });
 
@@ -160,7 +160,7 @@ it("the phone tab bar badges the Needs you count", async () => {
   const tabs = screen.getByRole("navigation", { name: "Tabs" });
   const needs = within(tabs).getByRole("link", { name: /Needs you/ });
   await vi.waitFor(() => expect(needs.textContent).toContain("2"));
-  expect(needs.getAttribute("href")).toBe("/dashboard");
+  expect(needs.getAttribute("href")).toBe("/dashboard#needs-you");
 });
 
 it("the header arrows walk the lane order and replace the history entry", async () => {

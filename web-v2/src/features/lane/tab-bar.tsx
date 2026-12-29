@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode }
 import { Link, type Route } from "../../app/router";
 import { DESKTOP_QUERY } from "../../app/use-narrow";
 import { Glyph } from "./glyphs";
+import { isNeeds, NEEDS, needsLink } from "../needs/anchors";
 import { viewLink } from "./lane";
 import { countLabel } from "./model";
 import "./lane.css";
@@ -98,14 +99,16 @@ function More({ current, theme, boards }: { current: boolean; theme: ReactNode; 
   );
 }
 
-/** The phone's only navigation: Workspace, Needs you, Activity, Tasks, More. Every tab is a URL. */
 /** The Dashboard opens with Needs you at its top; a page that was scrolled down goes back there. */
 const showNeeds = () => {
   const main = document.querySelector(".ab-main");
   if (main !== null) main.scrollTop = 0;
 };
 
+/** The phone's only navigation: Workspace, Needs you, Activity, Tasks, More. Every tab is a URL. */
 export function TabBar({ route, needsCount, needsMore, theme, boards }: Props): ReactElement {
+  // The Dashboard is two pages here: its list, as a tab, and the whole of it, under More.
+  const needs = route.view === "dashboard" && isNeeds(route.hash);
   const tab = (on: boolean) => (on ? "page" : undefined);
   return (
     <nav aria-label="Tabs" className="ab-tabbar">
@@ -113,7 +116,7 @@ export function TabBar({ route, needsCount, needsMore, theme, boards }: Props): 
         <Glyph name="work" />
         Workspace
       </Link>
-      <Link to={viewLink("dashboard")} className="ab-tab" onClick={showNeeds} aria-current={tab(route.view === "dashboard")}>
+      <Link to={needsLink(NEEDS)} className="ab-tab" onClick={showNeeds} aria-current={tab(needs)}>
         <Glyph name="inbox" />
         Needs you
         {needsCount !== null && (needsCount > 0 || needsMore) ? <span className="ab-badge">{countLabel(needsCount, needsMore)}</span> : null}
@@ -126,7 +129,7 @@ export function TabBar({ route, needsCount, needsMore, theme, boards }: Props): 
         <Glyph name="list" />
         Tasks
       </Link>
-      <More current={route.view === "agents"} theme={theme} boards={boards} />
+      <More current={route.view === "agents" || (route.view === "dashboard" && !needs)} theme={theme} boards={boards} />
     </nav>
   );
 }

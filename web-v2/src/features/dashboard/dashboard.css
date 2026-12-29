@@ -105,6 +105,22 @@
   gap: .4rem;
 }
 
+/* What the address points to: an item as the task page marks an entry, the list by its frame. */
+.dashboard-wake[data-marked] {
+  border-radius: var(--radius-row);
+  background: var(--s3);
+  box-shadow: 0 0 0 .5rem var(--s3);
+}
+
+.dashboard-section[data-marked] {
+  border-color: var(--t2);
+}
+
+/* The mark says it; a ring only for a reader who came by the keyboard. */
+[data-marked]:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .dashboard-command {
   display: flex;
   flex-wrap: wrap;
