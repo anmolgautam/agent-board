@@ -1,4 +1,4 @@
-"""Look again, while the board runs, at a Codex program that could not be used before."""
+"""Ask a Codex program again, while the board runs, when it did not answer in time."""
 
 from collections.abc import Callable
 from functools import partial
@@ -23,6 +23,9 @@ Probe = Callable[[Path, Path], VersionStatus]
 class CodexCheck:
     """Hold the last answer about the Codex program, and when to ask again.
 
+    Only a check that could not finish is made again. A program that was refused or is too old has to be
+    changed by the owner first, and stays off until the board starts again.
+
     One thread offers a check with ``take``; one worker then makes it with ``run``, or the offer is
     given back with ``drop``. So one check runs at a time, and no caller needs a lock for it.
     """
@@ -34,7 +37,7 @@ class CodexCheck:
         self._cwd = cwd
         self._status: VersionStatus | None = None
         self._pause = 0.0
-        self._next = 0.0
+        self._asked_at = 0.0
         self.busy = False
 
     @property
@@ -44,11 +47,13 @@ class CodexCheck:
 
     def take(self, now: float) -> bool:
         """Say whether a check is due, and reserve it for the caller."""
+        if self._status != "no_answer" or self.busy or self._stopping.is_set():
+            return False
         # A clock that was set back must not put the next check off.
-        if self.busy or self._stopping.is_set() or 0 < self._next - now <= LONGEST_PAUSE:
+        if 0 < self._asked_at + self._pause - now <= LONGEST_PAUSE:
             return False
         self.busy = True
-        self._next = now + self._pause
+        self._asked_at = now
         return True
 
     def drop(self) -> None:
@@ -58,7 +63,7 @@ class CodexCheck:
     def run(self) -> bool:
         """Make the reserved check, and return whether Codex can be woken now."""
         try:
-            return self.look(self._next - self._pause)
+            return self.look(self._asked_at)
         finally:
             self.busy = False
 
@@ -67,12 +72,8 @@ class CodexCheck:
         status = self._probe(self._path_file, self._cwd)
         if self._stopping.is_set():
             return False
-        if status == "no_answer":
-            self._pause = min(LONGEST_PAUSE, self._pause * 2) if self._status == status else FIRST_PAUSE
-        else:
-            # The program has to be changed first, so there is no hurry.
-            self._pause = LONGEST_PAUSE
-        self._next = asked_at + self._pause
+        self._asked_at = asked_at
+        self._pause = min(LONGEST_PAUSE, self._pause * 2) if self._pause else FIRST_PAUSE
         before, self._status = self._status, status
         # A program that works from the start needs no line; one that came back does.
         if status != before and (before is not None or status != "supported"):

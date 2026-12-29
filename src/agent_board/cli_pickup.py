@@ -33,10 +33,11 @@ _UNAVAILABLE_WAKE = {
     "channel_disconnected": "Channel disconnected. In Claude Code, open /mcp and reconnect agent-board.",
     "unsupported_tool": "This tool cannot be woken while idle yet.",
     "codex_unavailable": "Codex wake is off on this machine. See board wake show.",
-    "codex_not_set_up": 'Codex wake is not set up on this computer. The guide says how, under "Wake a Codex window".',
-    "codex_not_allowed": "The program named in codex-path is missing, or others than the owner can change it, its folder or codex-path.",
-    "codex_too_old": "The Codex program is too old. Wake needs Codex CLI 0.171.0 or later.",
-    "codex_no_version": "The Codex program did not say its version.",
+    "codex_not_set_up": 'It is not set up on this computer. The owner sets it up as "Wake a Codex window" in the guide says, and restarts the board.',
+    "codex_not_allowed": "The program named in codex-path is missing, or others than the owner can change it, its folder or codex-path. "
+                         "The owner repairs that and restarts the board.",
+    "codex_too_old": "The Codex program is too old: wake needs Codex CLI 0.171.0 or later. The owner updates it and restarts the board.",
+    "codex_no_version": "The Codex program did not say its version. The owner repairs it and restarts the board.",
     "codex_no_answer": "Codex did not answer in time. The board checks again by itself.",
 }
 

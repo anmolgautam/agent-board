@@ -514,9 +514,17 @@ not be writable by the group or by everyone. The executable itself may be owned 
 the user or by root, and its folder is checked the same way. The server does not
 search `PATH`. It probes that executable with `--version` when it starts.
 Codex CLI 0.171.0 or newer is required, and a prerelease of 0.171.0 does not count.
-If that probe is unsupported or unavailable, no wake is sent and nudges still run.
-After the owner changes the executable or installs a new enough Codex, they restart
-the board so it probes again.
+Until that probe succeeds, no wake is sent and nudges still run.
+
+- If Codex does not answer within two seconds, for example on a very busy computer, the
+  board asks again by itself: after 30 seconds, then with growing pauses, at most five
+  minutes apart. When Codex answers, the work that waited goes out within the usual limits.
+- If the program is refused, too old or does not say its version, the board does not ask
+  again. After the owner changes the executable or installs a new enough Codex, they
+  restart the board so it probes again.
+
+`board up` says in one line when Codex wake is set up and off, and why. `board wake show`
+gives the same reason, and the service log names it in a `wake_runtime_` line.
 
 1. The Codex window runs `board --as NAME@HANDLE wake enable --codex-thread UUID`.
    A pending reply names the control channel and its lead when configured.
@@ -547,7 +555,7 @@ the board so it probes again.
    `board --as LEAD@HANDLE wake show NAME` is a lead of a channel `NAME` is in.
    Any other caller is refused. The line prints the stored wake, the handshake,
    and the parent route. A pending result also shows who can approve it. `unavailable` on an approved or verified binding means
-   this server cannot send a wake. The stored binding stays as it was, and nudges
+   this server cannot send a wake; the line says why. The stored binding stays as it was, and nudges
    continue. Pending and off stay pending and off.
 
 Approved is the lead's or your own yes. Queued means the runner accepted the confirmation, not

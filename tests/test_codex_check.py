@@ -200,13 +200,18 @@ def test_a_program_that_answered_is_not_asked_again(started, clock):
 
 
 @pytest.mark.parametrize("status", ["not_set_up", "not_allowed", "unsupported", "unavailable"])
-def test_a_program_that_cannot_be_used_stays_off_and_is_looked_at_only_every_five_minutes(started, clock, status):
-    probe = Answers(clock, status, status, "supported")
+def test_a_program_that_gave_a_clear_result_is_not_asked_again(started, clock, status):
+    probe = Answers(clock, status, "supported")
     runtime = started(probe)
-    _ticks(runtime, clock, 570)
-    assert (probe.asked, runtime.wake_available) == ([0, 300], False)
-    _ticks(runtime, clock, 30)
-    assert (probe.asked, runtime.wake_available) == ([0, 300, 600], True)
+    _ticks(runtime, clock, 900)
+    assert (probe.asked, runtime.wake_available) == ([0], False)
+
+
+def test_a_later_check_can_find_a_refused_program_and_then_ends(started, clock):
+    probe = Answers(clock, "no_answer", "not_allowed", "supported")
+    runtime = started(probe)
+    _ticks(runtime, clock, 900)
+    assert (probe.asked, runtime.wake_available, runtime.codex_reason) == ([0, 30], False, "codex_not_allowed")
 
 
 def test_a_clock_that_was_set_back_does_not_stop_the_checks(started, clock):
@@ -275,13 +280,14 @@ def test_a_check_that_crashes_is_made_again(started, clock):
     assert runtime.wake_available
 
 
-def test_the_log_names_each_change_once(started, clock, caplog):
+@pytest.mark.parametrize(("last", "level"), [("supported", "INFO"), ("not_allowed", "WARNING")])
+def test_the_log_names_each_change_once(started, clock, caplog, last, level):
     caplog.set_level(logging.INFO, logger="agent_board")
-    runtime = started(Answers(clock, "no_answer", "no_answer", "not_allowed", "not_allowed", "supported"))
+    runtime = started(Answers(clock, "no_answer", "no_answer", "no_answer", last))
     _ticks(runtime, clock, 900)
-    assert runtime.wake_available
+    assert runtime.wake_available is (last == "supported")
     assert [(record.levelname, record.getMessage()) for record in caplog.records if "wake_runtime" in record.getMessage()] == [
-        ("WARNING", "wake_runtime_no_answer"), ("WARNING", "wake_runtime_not_allowed"), ("INFO", "wake_runtime_supported"),
+        ("WARNING", "wake_runtime_no_answer"), (level, f"wake_runtime_{last}"),
     ]
 
 
@@ -464,7 +470,8 @@ def test_wake_show_names_the_reason_for_an_approved_codex_window(board, reason):
 def test_each_reason_has_plain_words_without_a_path(reason):
     words = _UNAVAILABLE_WAKE[reason]
     assert "/" not in words and "_" not in words and words.endswith(".")
-    assert ("again" in words) is (reason == "codex_no_answer")
+    assert ("again by itself" in words) is (reason == "codex_no_answer")
+    assert ("The owner" in words and "restarts the board" in words) is (reason != "codex_no_answer")
 
 
 def test_the_words_name_the_version_that_the_check_asks_for():
