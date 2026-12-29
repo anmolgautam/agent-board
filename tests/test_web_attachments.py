@@ -182,13 +182,15 @@ def test_owner_event_pages_add_metadata_only_to_its_parent(http_board, attached)
     owner = http_board.owner_headers()
     expected = [{"id": attachment, "filename": "Résumé.md", "byte_size": len(_MARKDOWN),
                  "media_type": "text/markdown", "availability": "available"}]
-    routes = [f"/api/v1/tasks/{task}/events", "/api/v1/activity", "/api/v1/overview"]
+    routes = [f"/api/v1/tasks/{task}/events", "/api/v1/activity"]
     for route in routes:
         page = http_board.ok("GET", route, headers=owner)
-        entries = (page["activity"] if route.endswith("overview") else page)["items"]
+        entries = page["items"]
         assert next(row for row in entries if row["id"] == event)["attachments"] == expected
         assert any("attachments" not in row for row in entries if row["id"] != event)
         assert "Attachment fixture" not in json.dumps(page)
+    # A post is no milestone, so the overview does not list it.
+    assert event not in [row["id"] for row in http_board.ok("GET", "/api/v1/overview", headers=owner)["activity"]["items"]]
 
     page = http_board.ok("GET", f"/api/v1/tasks/{task}/events?limit=1", headers=owner)
     assert page["items"][0]["id"] == event and page["next_cursor"]

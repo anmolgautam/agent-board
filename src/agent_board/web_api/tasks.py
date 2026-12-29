@@ -871,12 +871,61 @@ def _activity_keys(
     )
 
 
+# What the Dashboard calls a milestone. The page has a word for each; its test compares both.
+MILESTONE_KINDS = ("task.create", "review.request", "verdict", "task.done", "task.cancel", "decision.answer")
+# No index holds an event's kind, so a read looks at this many of the newest events and no further.
+MILESTONE_REACH = 10_000
+
+
+def _milestone_keys(scope: BoardScope, board: str | None, limit: int) -> tuple[str, tuple[_SqlValue, ...]]:
+    kinds = ", ".join(f"'{kind}'" for kind in MILESTONE_KINDS)
+    if isinstance(scope, AllBoards) and board is None:
+        return (
+            f"SELECT id FROM events WHERE id>(SELECT max(id) FROM events)-? AND type IN ({kinds}) ORDER BY id DESC LIMIT ?",  # noqa: S608 - Constant kinds.
+            (MILESTONE_REACH, limit),
+        )
+    visible, visible_params = board_scope_clause(scope, "allowed.value", board)
+    boards = [board] if board is not None else sorted(scope.channels) if isinstance(scope, Boards) else []
+    # As in `_activity_keys`, the newest of each board. The boards share the reach, so many cost no more than one.
+    return (
+        f"""
+        SELECT CAST(candidate.value AS INTEGER) AS id FROM json_each(?) AS allowed
+        CROSS JOIN json_each((
+            SELECT json_group_array(event_id) FROM (
+                SELECT event_id FROM event_boards WHERE board=allowed.value AND event_id>COALESCE((
+                    SELECT event_id FROM event_boards WHERE board=allowed.value ORDER BY event_id DESC LIMIT 1 OFFSET ?
+                ), 0) AND EXISTS (SELECT 1 FROM events AS e WHERE e.id=event_id AND e.type IN ({kinds}))
+                ORDER BY event_id DESC LIMIT ?
+            )
+        )) AS candidate
+        WHERE {visible} ORDER BY id DESC LIMIT ?
+        """,  # noqa: S608 - Constant kinds, trusted visibility predicate and bound values.
+        (json.dumps(boards), max(1, MILESTONE_REACH // max(1, len(boards))), limit, *visible_params, limit),
+    )
+
+
+def read_milestones(
+    db: sqlite3.Connection, scope: BoardScope, *, board: str | None = None, limit: int, now: float,
+) -> list[tuple[int, EventItem]]:
+    """Read the newest milestones among the last `MILESTONE_REACH` events.
+
+    Past that reach the reader gets fewer than `limit`, or none, although older ones exist.
+    """
+    return _read_events(db, scope, board, _milestone_keys(scope, board, limit), now)
+
+
 def read_activity(
     db: sqlite3.Connection, scope: BoardScope, *, board: str | None = None,
     before: int | None = None, limit: int, now: float,
 ) -> list[tuple[int, EventItem]]:
     """Read a bounded event-ID page with available task context."""
-    keys_sql, params = _activity_keys(scope, board, before, limit)
+    return _read_events(db, scope, board, _activity_keys(scope, board, before, limit), now)
+
+
+def _read_events(
+    db: sqlite3.Connection, scope: BoardScope, board: str | None, keys: tuple[str, tuple[_SqlValue, ...]], now: float,
+) -> list[tuple[int, EventItem]]:
+    keys_sql, params = keys
     visible, scope_params = board_scope_clause(scope, "th.channel", board)
     rows = db.execute(
         f"""

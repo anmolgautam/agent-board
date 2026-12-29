@@ -1,22 +1,23 @@
 import type { ReactElement, ReactNode } from "react";
 import type { useMark } from "../needs/mark";
 
-export function Section({ id, title, scrollable, mark, owner, count, children }: {
+export function Section({ id, title, low = false, mark, owner, count, children }: {
   id: string;
   title: string;
   /** Beside an `owner` title. Without it nothing waits: no dot. */
   count?: string;
-  scrollable?: boolean;
+  /** The title and one line of text beside it: a box with nothing in it takes no room. */
+  low?: boolean;
   /** From `useMark`, for a section that an address can point to. */
   mark?: ReturnType<typeof useMark<HTMLElement>>;
   owner?: boolean;
   children: ReactNode;
 }): ReactElement {
   return (
-    <section {...mark} className="dashboard-section" aria-labelledby={id} tabIndex={scrollable ? 0 : mark?.tabIndex}>
-      <h2 id={id} className="mb-3 text-base font-semibold">
+    <section {...mark} className="dashboard-section" data-low={low ? "" : undefined} aria-labelledby={id}>
+      <h2 id={id} className="text-base font-semibold">
         {owner ? (
-          <span className="dashboard-owner-pill" data-clear={count === undefined ? "" : undefined}>
+          <span className="dashboard-owner" data-clear={count === undefined ? "" : undefined}>
             {title}{count === undefined ? null : <> <span className="dashboard-owner-count">{count}</span></>}
           </span>
         ) : title}

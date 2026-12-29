@@ -8,8 +8,11 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { DashboardTab } from "./index";
+import { MILESTONES } from "./milestones";
 
-const { presenceDepth, cappedCounts, failing, lane } = vi.hoisted(() => ({
+const { presenceDepth, cappedCounts, failing, first, lane } = vi.hoisted(() => ({
+  /** The first answer has not come: it is on its way, or it failed. */
+  first: { status: "" },
   failing: { value: false, refresh: vi.fn() },
   lane: { requests: [] as { agent: string; command: string; asked_at: string }[], merges: 1, capped: false },
   presenceDepth: { value: 11 },
@@ -20,10 +23,10 @@ vi.mock("../../data", async (original) => {
   const { ALL_WORKS } = await original<typeof import("../../data")>();
   return {
   useOverview: () => ({
-    status: failing.value ? "error" : "success",
+    status: first.status || (failing.value ? "error" : "success"),
     updatedAt: new Date().setHours(14, 5),
     refresh: failing.refresh,
-    data: {
+    data: first.status ? undefined : {
       counts: {
         done: { count: 40, capped: cappedCounts.value },
         building: { count: 3, capped: cappedCounts.value },
@@ -36,15 +39,17 @@ vi.mock("../../data", async (original) => {
       pending: { items: [{ id: "Q-9", kind: "question.ask", thread_id: "T5", question: "Which port do you use?" }], next_cursor: null },
       activity: { items: [
         { id: "e-2", type: "post", task_id: "T8", created_at: "2026-12-06T08:30:00Z" },
-        { id: "e-1", type: "task.done", task_id: "T8", created_at: "2026-12-06T08:00:00Z", payload: { merged_commit: "abc1234" } },
-        { id: "e-3", type: "task.done", task_id: "T8", created_at: "2026-12-06T07:00:00Z", payload: { merged_commit: null } },
+        { id: "e-1", type: "task.done", task_id: "T8", created_at: "2026-12-06T08:00:00Z", payload: { merged_commit: "abc1234" }, task_title: "Ship the board" },
+        { id: "e-3", type: "task.done", task_id: "T8", created_at: "2026-12-06T07:00:00Z", payload: { merged_commit: null }, task_title: "Ship the board" },
+        { id: "e-0", type: "task.create", task_id: "T2", created_at: "2026-12-05T07:00:00Z", payload: {}, task_title: "Lay the keel" },
       ], next_cursor: null },
       tasks: { items: [{ id: "T8", title: "Ship the board" }], next_cursor: null },
     },
   }),
   useLane: () => ({
-    status: "success",
-    data: { needs_you: {
+    status: first.status || "success",
+    refresh: failing.refresh,
+    data: first.status ? undefined : { needs_you: {
       count: 1 + lane.merges + lane.requests.length, capped: lane.capped,
       decisions: { count: 1, items: [{ decision_id: "D-3", question: "<b>Release **now**?</b>", asked_at: "2026-12-06T08:00:00Z", task: { id: "T8", title: "Ship the board" } }] },
       merges: { count: lane.merges, items: [{ id: "T9", title: "Approve package" }] },
@@ -70,6 +75,7 @@ afterEach(() => {
   presenceDepth.value = 11;
   cappedCounts.value = false;
   failing.value = false;
+  first.status = "";
   failing.refresh.mockReset();
   lane.requests = [];
   lane.merges = 1;
@@ -103,42 +109,83 @@ it("uses board counts independently of the task preview", () => {
 it("shows milestones and excludes ordinary posts", () => {
   render(<DashboardTab />);
   const milestones = screen.getByRole("region", { name: "Recent milestones" });
-  expect(within(milestones).getAllByRole("listitem")).toHaveLength(2);
+  expect(within(milestones).getAllByRole("listitem")).toHaveLength(3);
   expect(within(milestones).getByText("Merged")).toBeTruthy();
   expect(within(milestones).getByText("Closed without merge")).toBeTruthy();
 });
 
-it("says who can receive work, under what needs the owner", () => {
+it("reads in the order of what matters: the numbers, what needs the owner, who can receive work, what has happened", () => {
   presenceDepth.value = 3;
   render(<DashboardTab />);
-  const column = document.querySelector(".dashboard-needs")!;
-  expect([...column.querySelectorAll("h2")].map((node) => node.textContent)).toEqual(["Needs you 2", "Can receive work"]);
+  const headings = [...document.querySelectorAll("h1, h2, h3")].map((node) => `${node.tagName} ${node.textContent}`);
+  expect(headings).toEqual(["H1 Dashboard", "H2 Board progress", "H2 Needs you 2", "H3 Ready to merge", "H3 Owner questions", "H2 Can receive work", "H2 Recent milestones"]);
   expect(within(screen.getByRole("region", { name: "Can receive work" })).getAllByRole("listitem")).toHaveLength(3);
+  // The columns come from the grid alone: the keyboard goes where the eye goes, at every width.
+  const css = readFileSync("src/features/dashboard/dashboard.css", "utf8");
+  expect(css).not.toMatch(/display:\s*contents/);
+  expect([...css.replace(/\/\*.*?\*\//gs, "").matchAll(/([^{}]+)\{[^{}]*\sorder:/g)].map((rule) => rule[1]!.trim())).toEqual([".dashboard-strip > progress"]);
+});
+
+const strip = () => within(screen.getByRole("region", { name: "Board progress" }));
+const numbers = () => strip().getAllByText((_, node) => node?.tagName === "P").map((node) => node.textContent);
+
+it("has one low strip with the four numbers and the bar", () => {
+  render(<DashboardTab />);
+  expect(numbers()).toEqual(["40 of 53 tasks shipped", "2 to merge", "4 in flight", "1 review waiting"]);
+  expect(strip().getByRole("progressbar", { name: "Tasks shipped" })).toBeTruthy();
 });
 
 it("labels capped task counts and omits a determinate ratio when either input is capped", () => {
   cappedCounts.value = true;
   render(<DashboardTab />);
-  expect(screen.getByText("40+")).toBeTruthy();
-  expect(screen.getByText(/of 53\+ tasks shipped/)).toBeTruthy();
-  expect(screen.getByText("2+ to merge · 5+ cancelled")).toBeTruthy();
+  expect(numbers()).toEqual(["40+ of 53+ tasks shipped", "2+ to merge", "4+ in flight", "1+ reviews waiting", "Counts marked + are lower bounds."]);
   expect(screen.queryByRole("progressbar")).toBeNull();
-  for (const [label, value] of [["Tasks in flight", "4+"], ["Reviews waiting", "1+"]]) {
-    const metric = within(screen.getByText(label!).closest("dl")!);
-    expect(metric.getByText(value!)).toBeTruthy();
-    expect(metric.getByText("Lower bound")).toBeTruthy();
+});
+
+it("says in each box that its answer is on the way, and offers Retry where it did not come", async () => {
+  first.status = "loading";
+  const { rerender } = render(<DashboardTab />);
+  for (const name of ["Board progress", "Needs you", "Recent milestones"]) {
+    expect(within(screen.getByRole("region", { name })).getByRole("status").textContent).toBe("Loading…");
   }
+  expect(screen.queryByText(/Nothing waits/)).toBeNull();
+  // Without its numbers the strip needs its title: only the one that has them hides it.
+  expect(screen.getByRole("region", { name: "Board progress" }).hasAttribute("data-low")).toBe(true);
+  expect(readFileSync("src/features/dashboard/dashboard.css", "utf8")).toMatch(/\n\.dashboard-section:not\(\[data-low\]\) > #dashboard-progress \{[^}]*clip-path/);
+  first.status = "error";
+  rerender(<DashboardTab />);
+  for (const name of ["Board progress", "Needs you", "Recent milestones"]) {
+    await userEvent.click(within(screen.getByRole("region", { name })).getByRole("button", { name: "Retry" }));
+  }
+  expect(failing.refresh).toHaveBeenCalledTimes(3);
+});
+
+it("names the task of every milestone, also one that is no longer among the newest tasks", () => {
+  render(<DashboardTab taskHref={(id) => `/tasks/${id}`} />);
+  const milestones = within(screen.getByRole("region", { name: "Recent milestones" }));
+  expect(milestones.getByRole("link", { name: "Lay the keel" }).getAttribute("href")).toBe("/tasks/T2");
+});
+
+it("has a word for each kind of event that the board sends as a milestone, and for no other", () => {
+  const server = readFileSync("../src/agent_board/web_api/tasks.py", "utf8");
+  const kinds = [...(/^MILESTONE_KINDS = \(([^)]*)\)/m.exec(server)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((kind) => kind[1]);
+  expect(kinds).toHaveLength(6);
+  expect([...MILESTONES].sort()).toEqual(kinds.sort());
 });
 
 it("counts only building, fixing, reviewing and owner-blocked tasks as in flight", () => {
   render(<DashboardTab />);
-  expect(within(screen.getByText("Tasks in flight").closest("dl")!).getByText("4")).toBeTruthy();
+  expect(numbers()).toContain("4 in flight");
 });
 
-it("uses a neutral needs-you badge and forbids side accent stripes in either feature", () => {
+it("gives Needs you a title as large as the others, and forbids side accent stripes in either feature", () => {
   render(<DashboardTab />);
   const title = screen.getByRole("heading", NEEDS);
-  expect(title.querySelector(".dashboard-owner-pill")).toBeTruthy();
+  expect(title.className).toBe(screen.getByRole("heading", { name: "Can receive work" }).className);
+  const own = /\n\.dashboard-owner \{([^}]*)\}/.exec(readFileSync("src/features/dashboard/dashboard.css", "utf8"))?.[1];
+  expect(title.querySelector(".dashboard-owner")).toBeTruthy();
+  expect(own).toBeTruthy();
+  expect(own).not.toMatch(/font-size|font-weight|background/);
   const dashboard = dirname(fileURLToPath(import.meta.url));
   const folders = [dashboard, resolve(dashboard, "../agents")];
   const sheets = folders.flatMap((folder) => readdirSync(folder, { recursive: true, encoding: "utf8" })
@@ -207,14 +254,6 @@ it("says how many it leaves out and where they are", () => {
   expect(within(more).getByRole("link", { name: "All tasks" }).getAttribute("href")).toBe("/all?group=needs_you");
 });
 
-it("has two numbers and no empty box for tokens", () => {
-  render(<DashboardTab />);
-  expect(screen.queryByText(/Tokens/)).toBeNull();
-  expect([...document.querySelectorAll(".dashboard-metrics dt")].map((node) => node.textContent)).toEqual(["Tasks in flight", "Reviews waiting"]);
-  const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "dashboard.css"), "utf8");
-  expect(css.match(/\.dashboard-metrics\s*\{[^}]*repeat\((\d)/g)?.every((rule) => rule.endsWith("2"))).toBe(true);
-});
-
 it("keeps its numbers and lists when a refresh fails, and says how old they are", async () => {
   failing.value = true;
   render(<DashboardTab />);
@@ -232,19 +271,14 @@ it("starts every title of one list at the same place, after the longest id", () 
   expect(row).toMatch(/grid-template-columns:\s*subgrid/);
 });
 
-it("never cuts the list of what needs the owner: the page scrolls, not the box", () => {
+it("never cuts a list: the page scrolls, not a box", () => {
   render(<DashboardTab />);
   // A box that does not scroll is no stop for the Tab key. A link can still bring the reader to it.
   expect(screen.getByRole("region", NEEDS).tabIndex).toBe(-1);
-  expect(screen.getByRole("region", { name: "Recent milestones" }).tabIndex).toBe(0);
+  expect(document.querySelector("[tabindex='0']")).toBeNull();
   const css = readFileSync("src/features/dashboard/dashboard.css", "utf8");
-  const wide = css.slice(css.indexOf("@container dashboard"));
-  // With a smallest height of 0, the boxes in the column shrink.
-  const needs = /\n {2}\.dashboard-needs \{\s*grid([^}]*)\}/.exec(wide)?.[1];
-  expect(needs).toBeTruthy();
-  expect(needs).not.toMatch(/block-size/);
-  // The other column adds no height of its own: a long list of milestones scrolls in its box.
-  expect(/\n {2}\.dashboard-main \{\s*grid([^}]*)\}/.exec(wide)?.[1]).toMatch(/\sblock-size:\s*0;\s*min-block-size:\s*100%/);
+  expect(css).not.toMatch(/overflow(?:-[xy]|-block|-inline)?:\s*(?:auto|scroll|hidden)/);
+  expect(css).not.toMatch(/\s(?:max-)?block-size:\s*0/);
 });
 
 it("fills the room under the top bar and grows with its content, so that a short page never scrolls and a long one can be read to its end", () => {

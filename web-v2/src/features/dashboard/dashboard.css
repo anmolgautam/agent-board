@@ -15,42 +15,61 @@
   gap: 1rem;
 }
 
-.dashboard-main {
-  display: grid;
-  align-content: start;
-  gap: 1rem;
-  min-inline-size: 0;
-}
-
-.dashboard-needs {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  min-inline-size: 0;
-}
-
 .dashboard-section {
+  min-inline-size: 0;
   border: 1px solid var(--hair);
   background: var(--s1);
   padding: 1rem;
-  overflow: auto;
-  scrollbar-gutter: stable;
 }
 
-.dashboard-owner-pill {
+/* A link to a box shows its upper edge too. */
+.dashboard-section > h2 {
+  scroll-margin-block-start: 1.5rem;
+  margin-block-end: .75rem;
+}
+
+/* One line: a title with its text beside it. */
+.dashboard-section[data-low] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 1rem;
+  padding-block: .6rem;
+}
+
+.dashboard-section[data-low] > h2 {
+  margin: 0;
+}
+
+/* The numbers of the board. Once they are there, the sentence says what the title would. */
+.dashboard-section[aria-labelledby="dashboard-progress"] {
+  padding-block: .6rem;
+}
+
+.dashboard-section:not([data-low]) > #dashboard-progress {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
+.dashboard-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem 1.5rem;
+}
+
+.dashboard-strip > progress {
+  flex: 1 1 8rem;
+}
+
+.dashboard-owner {
   display: inline-flex;
   align-items: center;
   gap: .375rem;
-  block-size: 20px;
-  padding-inline: 8px;
-  border-radius: calc(infinity * 1px);
-  background: var(--s3);
-  color: var(--t1);
-  font-size: 11.5px;
-  font-weight: 500;
+  vertical-align: top;
 }
 
-.dashboard-owner-pill::before {
+.dashboard-owner::before {
   inline-size: 6px;
   block-size: 6px;
   background: var(--owner);
@@ -58,7 +77,7 @@
   content: "";
 }
 
-.dashboard-owner-pill[data-clear]::before {
+.dashboard-owner[data-clear]::before {
   content: none;
 }
 
@@ -186,9 +205,26 @@
   border-block-end: 0;
 }
 
+/* What to do beside what to copy; a text that would squeeze the sentence goes under it. */
 .dashboard-list > .dashboard-wake {
-  grid-template-columns: minmax(0, 1fr);
-  gap: .4rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem 1.5rem;
+}
+
+.dashboard-say {
+  flex: 1 1 22rem;
+  min-inline-size: 0;
+}
+
+.dashboard-why::first-letter {
+  text-transform: uppercase;
+}
+
+.dashboard-then {
+  flex-basis: 100%;
 }
 
 /* What the address points to: an item as the task page marks an entry, the list by its frame. */
@@ -207,15 +243,20 @@
   outline: none;
 }
 
+/* The button itself says "Copied", so that a click moves nothing. Only a failure takes a line below. */
 .dashboard-command {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
   align-items: center;
-  gap: .4rem .6rem;
+  column-gap: .6rem;
+  min-inline-size: 0;
+}
+
+.dashboard-command > [role="status"] {
+  grid-column: 1 / -1;
 }
 
 .dashboard-command code {
-  max-inline-size: calc(100% - 4.5rem);
   min-inline-size: 0;
   padding: .25rem .5rem;
   border-radius: var(--radius-row);
@@ -226,6 +267,7 @@
 }
 
 .dashboard-copy {
+  min-inline-size: 4.25rem;
   min-block-size: 28px;
   padding-inline: 10px;
   border-radius: var(--radius-row);
@@ -238,19 +280,6 @@
   background: var(--s3);
 }
 
-.dashboard-metrics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: .65rem;
-}
-
-.dashboard-progress-label {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: .25rem .75rem;
-}
-
 .dashboard-progress {
   display: block;
   inline-size: 100%;
@@ -261,28 +290,18 @@
   background: var(--s3);
 }
 
+/* Who can receive work keeps its place beside the others, however long they are. */
 @container dashboard (min-width: 49rem) {
   .dashboard-layout {
-    flex: 1;
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template: auto 1fr / minmax(0, 2fr) minmax(0, 1fr);
+    align-items: start;
   }
 
-  /* As tall as the row and never the reason for its height: a long list of milestones scrolls in its box. */
-  .dashboard-main {
-    grid-column: 1;
-    grid-row: 1;
-    block-size: 0;
-    min-block-size: 100%;
-    grid-template-rows: auto auto minmax(0, auto);
-  }
-
-  /* As tall as its lists, so that nothing which waits for the owner is cut: the page scrolls. */
-  .dashboard-needs {
+  .dashboard-section[aria-labelledby="dashboard-reach"] {
+    grid-row: 1 / span 2;
     grid-column: 2;
-    grid-row: 1;
   }
 }
-
 
 .dashboard-progress::-webkit-progress-bar {
   background: var(--s3);
@@ -303,7 +322,6 @@
 
   .dashboard-copy {
     min-block-size: 44px;
-    min-inline-size: 44px;
   }
 }
 
@@ -334,16 +352,15 @@
     gap: 0 1rem;
   }
 
-  /* Copy stays beside the words, which take two lines when they must. What it says takes a line below. */
-  .dashboard-command code {
-    flex: 1 1 60%;
-  }
-
-  .dashboard-command > [role="status"] {
+  /* The text fills the line up to its button. */
+  .dashboard-command {
+    grid-template-columns: minmax(0, 1fr) auto;
     flex-basis: 100%;
   }
 
-  .dashboard-command > [role="status"]:empty {
-    margin-block-start: -.4rem;
+  /* The bar goes below the numbers. It repeats the first of them, so it is read out there. */
+  .dashboard-strip > progress {
+    order: 1;
+    flex-basis: 100%;
   }
 }
