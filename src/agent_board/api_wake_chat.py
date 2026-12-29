@@ -22,7 +22,7 @@ from .wake_opencode import ChatLook, HostUnavailable, in_project, is_chat_id, pl
 METHOD = "opencode_session"
 Reply = tuple[dict[str, object], HandshakeReservation | None]
 _MAX_PIDS = 8
-_TITLE_LENGTH, _FOLDER_LENGTH = 80, 200
+TITLE_LENGTH, FOLDER_LENGTH = 80, 200
 
 
 class Chats(Protocol):
@@ -106,7 +106,7 @@ def approve(store: Store, actor: str, shown: dict[str, object], bound: store_wak
         look = _bound_look(chats, bound)
         reference = sha256(json.dumps([stored, look.title, look.folder]).encode()).hexdigest()
         if request is None:
-            return {**shown, "request": reference, "title": plain(look.title, _TITLE_LENGTH), "folder": plain(look.folder, _FOLDER_LENGTH)}, None
+            return {**shown, "request": reference, "title": plain(look.title, TITLE_LENGTH), "folder": plain(look.folder, FOLDER_LENGTH)}, None
         if request != reference:
             raise NotAllowed()
         with store._write() as now:

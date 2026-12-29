@@ -32,6 +32,7 @@ _NOT_ALLOWED_LINES = {
 _OWNER_COMMANDS = {
     "repo": "board --as LEAD@HANDLE repo attach (add --branch BRANCH the first time)", "down": "board down",
     "wake approve": "board wake approve NAME (the control-channel lead adds their own --as LEAD@HANDLE instead)",
+    "wake move": "board wake move NAME --to CHAT",
 }
 _CONNECTION_LIMITS = {"BOARD_MAX_WAITERS": 1024, "BOARD_MAX_REQUESTS": 256}
 _MAX_FD_EVIDENCE = 2**64 - 1

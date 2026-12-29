@@ -208,13 +208,26 @@ def _persist_off(db: sqlite3.Connection, agent: str, now: float, insert: bool) -
             (agent, now),
         )
     else:
-        db.execute(
-            """UPDATE wake_targets
-               SET method='none', thread_uuid=NULL, state='off', approved_by=NULL,
-                   nonce_hash=NULL, nonce_until=NULL
-               WHERE agent=?""",
-            (agent,),
-        )
+        _forget_binding(db, agent)
+    cancel_reserved(db, agent)
+
+
+def _forget_binding(db: sqlite3.Connection, agent: str) -> None:
+    db.execute(
+        """UPDATE wake_targets
+           SET method='none', thread_uuid=NULL, state='off', approved_by=NULL,
+               nonce_hash=NULL, nonce_until=NULL
+           WHERE agent=?""",
+        (agent,),
+    )
+
+
+def end_binding(db: sqlite3.Connection, agent: str) -> None:
+    """End the agent's own wake with its request, its approval and what waits to be sent. A route to a parent stays."""
+    row = db.execute("SELECT method FROM wake_targets WHERE agent=?", (agent,)).fetchone()
+    if row is None or row["method"] in ROUTES:
+        return
+    _forget_binding(db, agent)
     cancel_reserved(db, agent)
 
 

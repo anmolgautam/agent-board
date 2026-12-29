@@ -45,13 +45,13 @@ class _ChannelDisconnected(_ChannelNotConnected):
 _REQUEST_AGAIN = f"request wake again with {ENABLE_AGAIN}"
 
 
-class _OwnerApprovalStopped(BoardError):
-    """The owner's approval ended without a state change."""
+class OwnerStopped(BoardError):
+    """The owner's command ended without a state change."""
 
     hint = ""
 
 
-class _WakeNotPending(_OwnerApprovalStopped):
+class _WakeNotPending(OwnerStopped):
     """The named agent has no request that can be approved."""
 
     code = "wake_not_pending"
@@ -61,14 +61,14 @@ class _WakeNotPending(_OwnerApprovalStopped):
     )
 
 
-class _WakeNotConfirmed(_OwnerApprovalStopped):
+class _WakeNotConfirmed(OwnerStopped):
     """The owner did not type the agent's name."""
 
     code = "wake_not_confirmed"
     hint = "Nothing was approved. To approve, run the command again and type the agent's name exactly as shown."
 
 
-class _WakeRequestChanged(_OwnerApprovalStopped):
+class _WakeRequestChanged(OwnerStopped):
     """The binding on screen is no longer the pending one."""
 
     code = "wake_request_changed"
@@ -363,7 +363,7 @@ def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
                 f"The owner can run board wake approve {target} in their own terminal.")
     if error.code == "not_found":
         return "If the board predates W2, ask the lead to restart it on the current version."
-    if isinstance(error, (_ChannelNotConnected, _OwnerApprovalStopped)):
+    if isinstance(error, (_ChannelNotConnected, OwnerStopped)):
         return error.hint
     if error.code == "invalid_transition":
         if args.action == "enable":
@@ -375,4 +375,6 @@ def error_hint(args: argparse.Namespace, error: BoardError) -> str | None:
             return "Ask the agent or its channel lead to run board wake show before retrying."
         if args.action in {"enable", "confirm"}:
             return "Run board wake show before retrying."
+        if args.action == "move":
+            return "The agent may have moved. Run the command again to see which chat it belongs to now."
     return None

@@ -1,12 +1,13 @@
 """The one OpenCode chat that an agent belongs to.
 
 A new agent stores the chat it joins from. A resume or a wake request never fills or changes it.
-Callers own the transaction.
+After that only the owner moves the agent. Callers own the transaction.
 """
 
 import sqlite3
 
-from .errors import IdentityConflict, InvalidInput
+from .errors import IdentityConflict, InvalidInput, InvalidTransition, NotFound
+from .store_wake_controls import end_binding
 from .wake_methods import OPENCODE_CHAT
 
 _KIND = "opencode"
@@ -36,3 +37,22 @@ def check_new_agent(db: sqlite3.Connection, kind: str, chat: str | None, parent:
     row = db.execute("SELECT kind,opencode_chat FROM agents WHERE name=?", (parent,)).fetchone()
     if row["kind"] == _KIND and row["opencode_chat"] in (None, chat):
         raise IdentityConflict(reason="parent_chat")
+
+
+def movable(db: sqlite3.Connection, agent: str) -> str | None:
+    """Return the chat of an agent that the owner may move, or None when it has none yet."""
+    row = db.execute("SELECT kind,opencode_chat FROM agents WHERE name=?", (agent,)).fetchone()
+    if row is None:
+        raise NotFound()
+    if row["kind"] != _KIND:
+        raise InvalidTransition(reason="opencode_other_tool")
+    return None if row["opencode_chat"] is None else str(row["opencode_chat"])
+
+
+def move(db: sqlite3.Connection, agent: str, current: str | None, target: str) -> None:
+    """Move the agent from the chat the owner saw, and end the wake of that chat in the same step."""
+    check_form(_KIND, target)
+    moved = db.execute("UPDATE agents SET opencode_chat=? WHERE name=? AND kind=? AND opencode_chat IS ?", (target, agent, _KIND, current))
+    if moved.rowcount != 1:
+        raise InvalidTransition(reason="opencode_move_changed")
+    end_binding(db, agent)

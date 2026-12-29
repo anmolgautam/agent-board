@@ -24,6 +24,12 @@ _OPENCODE_WHY: dict[str, tuple[str, str]] = {
                          "Reopen it without --standalone, then enable again."),
     "opencode_sub_agent": ("This is a sub-agent's chat.", "Enable wake from the main chat."),
     "opencode_no_chat": ("This shell has no OpenCode chat id.", "Run this command from the OpenCode chat itself."),
+    "opencode_same_chat": ("The agent already belongs to that chat.", "Resume it there."),
+    "opencode_other_tool": ("That agent does not use OpenCode, so it has no chat to move.", "Check the name with board who."),
+    "opencode_move_gone": ("OpenCode cannot find the chat to move to.", "Open that chat in OpenCode, check its id and run this again."),
+    "opencode_move_sub_agent": ("The chat to move to is a sub-agent's chat.", "Move the agent to a main chat."),
+    "opencode_move_changed": ("The agent or the chat to move to changed meanwhile, so nothing was moved.",
+                              "Run this again to see what is there now."),
     "opencode_changed": ("The agent, its project or its wake request changed meanwhile, so nothing was done.", "Run this again."),
     "opencode_not_sending": ("This board version cannot send to an OpenCode chat yet.", "Leave the request open and approve it after an upgrade that can."),
 }

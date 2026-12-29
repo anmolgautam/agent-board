@@ -86,7 +86,7 @@ OpenCode chat on macOS (owner opt-in, enable with --opencode):
 
 Owner only (agents never run these):
   init  uninstall  upgrade  up  down  open  serve  repo attach  slot release --force
-  attachments prune  wake resume  wake approve (without --as)
+  attachments prune  wake resume  wake move  wake approve (without --as)
 
 Files:
   attachment get
@@ -369,6 +369,9 @@ def _pickup_commands(commands: argparse._SubParsersAction[_Parser]) -> None:
     _command(wake, "confirm", "confirm this window's wake handshake").add_argument("nonce")
     _command(wake, "disable", "turn off wake").add_argument("name", nargs="?")
     _command(wake, "show", "show wake state").add_argument("name", nargs="?")
+    move = _command(wake, "move", "move an OpenCode agent to another chat (owner only)")
+    move.add_argument("name")
+    move.add_argument("--to", required=True, metavar="CHAT", help="the new chat's id, as the refused chat printed it")
     resume = _command(wake, "resume", "resume wake delivery for a paused pair on one task (owner only)")
     resume.add_argument("task", metavar="TASK")
     resume.add_argument("first", metavar="NAME")
