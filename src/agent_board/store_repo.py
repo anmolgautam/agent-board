@@ -432,15 +432,17 @@ def _gate_committed(root: Path, sha: str, deadline: float) -> bool:
 
 
 def _attached(store: "Store", checkout: str) -> dict[str, object]:
+    from .store_tx import LOCAL_SCOPE
+
     if not Path(checkout).is_absolute():
         raise InvalidInput()
     try:
         repo = Repository.inspect(checkout, deadline=monotonic() + PREFLIGHT_SECONDS)
     except NotGitRoot:
         return {"checkout": checkout, "attached": []}
-    with store._lock:
+    with store.transaction(LOCAL_SCOPE, write=False) as tx:
         # A channel with a lead comes first, so a short list never hides that this checkout has one.
-        rows = store._db.execute(
+        rows = tx.execute(
             "SELECT channel,repo,branch,lead,COUNT(*) OVER () AS every FROM channels WHERE git_dir=? AND branch IS NOT NULL "
             "ORDER BY lead IS NULL, channel LIMIT ?",
             (repo.git_dir, _ATTACHED_LIMIT),
