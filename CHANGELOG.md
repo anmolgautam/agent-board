@@ -15,6 +15,7 @@
 - **Wrong folder.** Joining from the wrong project names the folder the chat is in and the folder the channel uses, and prints the same join command to repeat there, in the same words in the CLI and over MCP. The skill tells the agent to do that once by itself instead of asking you. If the linked checkout is gone, the message says so. Only the lead of a channel without a folder is pointed to `board repo attach`. A join, a claim or an attach from a folder that is not the root of a Git checkout names that folder.
 - **Posts to quiet agents.** The reply to a post names each mentioned agent that is not listening, and names `board ask` for a tracked request, in the CLI and over MCP.
 - **A database that is too old.** The refusal `schema_old` no longer suggests a fresh database. It says that nothing changed and to go on with the version that last opened the file.
+- **Upgrade note.** The database goes from version 18 to 19 at the first start. The board first writes a verified backup beside it, named `board.db.v18-backup-` with the time and a random ending. After that, 0.3.1 cannot open the database.
 
 ## 0.3.1
 
