@@ -182,3 +182,17 @@ describe("what an agent is doing: the first match wins", () => {
     expect(doingOf(agent({ status: "ended" })).text).toBe("No open task");
   });
 });
+
+describe("a review it owes", () => {
+  const owed = (task: string, picked_up_at: string | null) => ({ task, request_event: `e-${task}`, picked_up_at });
+  const said = (row: PresenceItem): string => { const { text, task, after, more } = doingOf(row, NOW); return `${text} ${task}${after ?? ""}${more && ` ${more}`}`; };
+
+  it("is being reviewed only once it was picked up, and says since when", () => {
+    expect(said(agent({ reviews_owed: [owed("T28", at(-46 * MINUTE))] }))).toMatch(/^Reviewing T28 since \d\d:\d\d$/);
+    expect(said(agent({ reviews_owed: [owed("T28", null)] }))).toBe("Owes review of T28, not picked up yet");
+  });
+
+  it("names the one it works on before one that waits", () => {
+    expect(said(agent({ reviews_owed: [owed("T28", null), owed("T30", at(-5 * MINUTE))] }))).toMatch(/^Reviewing T30 since \d\d:\d\d \+1 more$/);
+  });
+});

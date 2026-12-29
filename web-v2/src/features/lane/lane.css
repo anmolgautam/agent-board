@@ -53,7 +53,8 @@
 .ln-talk { color: var(--t2); }
 .ln-title { font-weight: 500; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
 .ln-sub { grid-column: 2; display: flex; align-items: baseline; gap: 8px; margin-top: 2px; min-width: 0; color: var(--t3); font-size: var(--fs-12); white-space: nowrap; }
-.ln-meta { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* Who a row waits for has to be readable: it takes a second line when it must. */
+.ln-meta { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .ln-age { margin-left: auto; padding-left: 8px; }
 /* A merged row's commit stands on the row's second line, as a target of its own. */
 .ln-rows > li { position: relative; }

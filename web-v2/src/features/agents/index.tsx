@@ -61,8 +61,8 @@ function WakeHint({ short, full }: { short: string; full: string }): ReactElemen
   );
 }
 
-function Doing({ doing: { text, task, more }, taskHref }: { doing: Work; taskHref?: AgentsProps["taskHref"] }): ReactElement {
-  return <p className="agent-doing">{text}{task && <> <TaskId id={task} taskHref={taskHref} /></>}{more && ` ${more}`}</p>;
+function Doing({ doing: { text, task, after, more }, taskHref }: { doing: Work; taskHref?: AgentsProps["taskHref"] }): ReactElement {
+  return <p className="agent-doing">{text}{task && <> <TaskId id={task} taskHref={taskHref} /></>}{after}{more && ` ${more}`}</p>;
 }
 
 function AgentRow({ row: { agent, reach, doing, overdue }, taskHref, agentHref }: {

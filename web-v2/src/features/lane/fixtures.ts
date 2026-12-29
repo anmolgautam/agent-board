@@ -36,7 +36,7 @@ export const LANE: LaneGroup[] = [
     key: "in_motion",
     count: 3,
     preview: [
-      withLive(task("T253", "Render Markdown in the file preview", "in_review", 9, { builder: "codex-builder", reviewer: "claude-lead" }), live("claude-lead", "reviewing 4e1c2a9", "review", "active", 190)),
+      withLive(task("T253", "Render Markdown in the file preview", "in_review", 9, { builder: "codex-builder", reviewer: "claude-lead", review_picked_up_at: minutesAgo(3) }), live("claude-lead", "reviewing 4e1c2a9", "review", "active", 190)),
       withLive(task("T252", "Group results in the search palette", "building", 21, { builder: "codex-builder" }), live("codex-builder", "waiting for suite", "slot", "waiting", null)),
       withLive(task("T256", "Compact rows on the agent roster", "building", 2, { builder: "grok-designer" }), live("grok-designer", "running the suite", "slot", "active", 125)),
     ],

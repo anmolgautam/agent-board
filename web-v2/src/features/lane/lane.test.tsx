@@ -363,9 +363,21 @@ it("shows the pill only on In motion rows", () => {
 it("picks the reviewer's activity for a task in review", () => {
   const builder = { agent: "codex-builder", phrase: "building", source: "claim", freshness: "active", since: null } as const;
   const reviewer = { agent: "claude-lead", phrase: "reviewing 4e1c2a9", source: "review", freshness: "active", since: null } as const;
-  setup({ groups: [{ key: "in_motion", count: 1, preview: [withActivity(task("T6", "Review me", "in_review", 3, { builder: "codex-builder", reviewer: "claude-lead" }), [builder, reviewer])] }] });
+  setup({ groups: [{ key: "in_motion", count: 1, preview: [withActivity(task("T6", "Review me", "in_review", 3, { builder: "codex-builder", reviewer: "claude-lead", review_picked_up_at: NOW.toISOString() }), [builder, reviewer])] }] });
   expect(screen.getByLabelText("claude-lead: reviewing 4e1c2a9")).toBeTruthy();
   expect(screen.queryByLabelText("codex-builder: building")).toBeNull();
+});
+
+it("a review that nobody has picked up has no pill that says reviewing, but keeps one for what the reviewer runs", () => {
+  const review = { agent: "claude-lead", phrase: "reviewing 4e1c2a9", source: "review", freshness: "active", since: null } as const;
+  const slot = { ...review, phrase: "running the suite", source: "slot" } as const;
+  const waiting = { builder: "codex-builder", reviewer: "claude-lead", review_picked_up_at: null };
+  setup({ groups: [{ key: "in_motion", count: 2, preview: [
+    withActivity(task("T6", "Review me", "in_review", 3, waiting), [review]), withActivity(task("T7", "Review me too", "in_review", 3, waiting), [slot]),
+  ] }] });
+  expect(screen.getByText("Review requested · waiting for claude-lead")).toBeTruthy();
+  expect(screen.queryByText(/reviewing/)).toBeNull();
+  expect(screen.getByLabelText("claude-lead: running the suite")).toBeTruthy();
 });
 
 it("lists decisions, tasks to merge and wake requests together, five rows at most, and counts them all", () => {

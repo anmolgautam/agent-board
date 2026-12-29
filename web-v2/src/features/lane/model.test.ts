@@ -69,10 +69,20 @@ describe("rowFacts", () => {
     const at = (state: Parameters<typeof task>[2], extra = {}) => rowFacts("in_motion", task("T1", "x", state, 1, extra), ctx).meta;
     expect(at("building", { builder: "codex-builder" })).toBe("codex-builder building");
     expect(at("fixing", { builder: "codex-builder" })).toBe("codex-builder fixing");
-    expect(at("in_review", { reviewer: "claude-lead" })).toBe("claude-lead reviewing");
+    expect(at("in_review", { reviewer: "claude-lead", review_picked_up_at: "2026-12-13T12:50:00Z" })).toBe("claude-lead reviewing");
     expect(at("building")).toBe("Building");
     expect(at("in_review")).toBe("In review");
     expect(rowFacts("in_motion", task("T1", "x", "building", 1), ctx)).toMatchObject({ kind: "glyph", id: null });
+  });
+
+  it("says \"reviewing\" only once the reviewer has picked the request up, whatever else the reviewer does", () => {
+    const at = (extra = {}) => rowFacts("in_motion", task("T1", "x", "in_review", 1, { reviewer: "claude-lead", ...extra }), ctx).meta;
+    const slot = { agent: "claude-lead", phrase: "running the suite", source: "slot", freshness: "active", since: null } as const;
+    expect(at({ review_picked_up_at: null })).toBe("Review requested · waiting for claude-lead");
+    expect(at({ review_picked_up_at: null, activity: [slot] })).toBe("Review requested · waiting for claude-lead");
+    expect(at({ review_picked_up_at: "2026-12-13T12:50:00Z", activity: [] })).toBe("claude-lead reviewing");
+    // A board that does not say it has not said that the review began.
+    expect(at()).toBe("Review requested · waiting for claude-lead");
   });
 
   it("discussion, ready and merged rows show the task number", () => {

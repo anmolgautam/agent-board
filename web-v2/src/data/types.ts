@@ -172,6 +172,8 @@ export interface PresenceItem {
 }
 
 export interface PresenceReview {
+  /** When this agent picked the request up. Null: it has only been sent. */
+  picked_up_at?: string | null;
   request_event: string;
   task: string;
 }
@@ -313,6 +315,8 @@ export interface TaskSummary {
   task_group?: string | null;
   merged_commit?: string | null;
   owner_next?: boolean;
+  /** While in review: when the reviewer picked the request up. Null: it has only been sent. */
+  review_picked_up_at?: string | null;
   /** At most one entry for the builder and one for the reviewer; empty when nothing is live. */
   activity?: LiveActivity[];
   /** The one commit to show for the task. Only the task list serves it, and only for a task that has one. */

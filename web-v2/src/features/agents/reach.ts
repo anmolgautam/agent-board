@@ -8,8 +8,8 @@ export type ReachKey = "listening" | "starts" | "held" | "busy" | "unreachable" 
 /** `reason` and `help` come only with "Not reachable" and with a wake that a limit holds back: why, and the next step. */
 export type Reach = { key: ReachKey; label: string; reason?: string; help?: string };
 
-/** The task sits after the words: "Building T6". `more` counts the rest of the agent's open work. */
-export type Doing = { text: string; task: string | null; more: string };
+/** The task sits after the words: "Building T6". `after` follows it: "Reviewing T28 since 14:14". `more` counts the rest of the agent's open work. */
+export type Doing = { text: string; task: string | null; after?: string; more: string };
 
 /** Work that has waited too long: the words around the task's link. */
 export type Overdue = { before: string; task: string | null; after: string };
@@ -163,8 +163,15 @@ export function doingOf(agent: PresenceItem, now = new Date()): Doing {
   const cut = agent.claims_more || agent.reviews_more;
   const more = count > 1 ? `+${count - 1} ${cut ? "or more" : "more"}` : cut ? "and more" : "";
   for (const [state, text] of CLAIM_WORDS) {
-    const task = (state === "review" ? agent.reviews_owed[0] : agent.claims.find((claim) => claim.state === state))?.task;
-    if (task !== undefined) return { text, task, more };
+    if (state === "review") {
+      const review = agent.reviews_owed.find(({ picked_up_at }) => picked_up_at) ?? agent.reviews_owed[0];
+      if (review === undefined) continue;
+      const { task, picked_up_at: since } = review;
+      if (since) return { text: "Reviewing", task, after: ` since ${readTime(new Date(since), now)}`, more };
+      return { text, task, after: since === null ? ", not picked up yet" : undefined, more };
+    }
+    const claim = agent.claims.find((held) => held.state === state);
+    if (claim !== undefined) return { text, task: claim.task, more };
   }
   const first = agent.claims[0];
   if (first) return { text: "Holds", task: first.task, more };

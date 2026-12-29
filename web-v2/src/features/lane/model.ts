@@ -61,7 +61,8 @@ function motion(task: TaskSummary): string {
     case "fixing":
       return task.builder ? `${task.builder} fixing` : "Fixing";
     case "in_review":
-      return task.reviewer ? `${task.reviewer} reviewing` : "In review";
+      if (!task.reviewer) return "In review";
+      return task.review_picked_up_at ? `${task.reviewer} reviewing` : `Review requested · waiting for ${task.reviewer}`;
     default:
       return "";
   }
