@@ -499,7 +499,7 @@ def test_each_reason_has_plain_words_without_a_path(reason):
     words = _UNAVAILABLE_WAKE[reason]
     assert "/" not in words and "_" not in words and words.endswith(".")
     assert ("again by itself" in words) is (reason == "codex_no_answer")
-    assert ("Ask your owner: " in words) is (reason != "codex_no_answer")
+    assert ("Ask your owner to " in words) is (reason != "codex_no_answer")
     told = codex_wake_off(reason)
     assert "owner" not in told and told.startswith("Codex wake is ")
     # Only a start makes the board check a program again that it has refused.

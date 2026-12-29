@@ -167,7 +167,7 @@ def test_wake_show_names_the_limit_and_the_next_possible_wake(bound_context, mon
 
 @pytest.mark.parametrize(("reason", "words"), [
     ("codex_too_old", "Codex is too old for wake: it needs Codex CLI 0.171.0 or later. "
-                      "Ask your owner: Update Codex, then run board down and board up."),
+                      "Ask your owner to update Codex, and then to run board down and board up."),
     ("codex_no_answer", "Codex did not answer in time. The board checks again by itself."), ("codex_newer", None), (None, None),
 ])
 def test_a_codex_chat_reads_why_it_cannot_be_woken(bound_context, monkeypatch, reason, words):

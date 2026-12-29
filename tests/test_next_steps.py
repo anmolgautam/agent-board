@@ -174,6 +174,16 @@ CODEX_OFF = {
 }
 
 
+START = "and then to run board down and board up."
+ASKS = {
+    "codex_not_set_up": "Ask your owner to set it up; the guide says how, under Wake a Codex window.",
+    "codex_not_allowed": f"Ask your owner to repair that, {START}",
+    "codex_too_old": f"Ask your owner to update Codex, {START}",
+    "codex_no_version": f"Ask your owner to repair or reinstall it, {START}",
+    "codex_no_answer": "The board checks again by itself.",
+}
+
+
 def _alone(cause):
     """The words for the owner where nothing beside them says that this is about waking Codex."""
     words = " ".join(CODEX_OFF[cause])
@@ -203,9 +213,7 @@ def _shown(cause):
 @pytest.mark.parametrize("cause", CODEX_OFF)
 def test_an_agent_reads_the_same_and_asks_its_owner(cause):
     """Only the owner can change the program or restart the board. Nobody has to do anything when the board checks again."""
-    wrong, todo = CODEX_OFF[cause]
-    ask = "" if cause == "codex_no_answer" else "Ask your owner: "
-    assert _shown(cause).endswith(f" | {wrong} {ask}{todo}")
+    assert _shown(cause).endswith(f" | {CODEX_OFF[cause][0]} {ASKS[cause]}")
 
 
 def test_the_reason_comes_before_the_second_way():

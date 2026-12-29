@@ -25,11 +25,11 @@ _BEFORE_THE_LINE = frozenset({"revert", "opencode_archived"})
 
 @dataclass(frozen=True, slots=True)
 class CodexOff:
-    """Why Codex cannot be woken: what is wrong, and what to do, written to the owner."""
+    """Why Codex cannot be woken: what is wrong, what the owner does about it, and what an agent asks its owner to do."""
 
     wrong: str
     todo: str
-    ends_by_itself: bool = False
+    ask: str
 
     @property
     def for_owner(self) -> str:
@@ -38,21 +38,28 @@ class CodexOff:
 
     @property
     def for_agent(self) -> str:
-        """The same for an agent. It cannot change the program or restart the board, so it asks its owner."""
-        return self.for_owner if self.ends_by_itself else f"{self.wrong} Ask your owner: {self.todo}"
+        """The same for an agent, which cannot change the program or restart the board."""
+        return f"{self.wrong} {self.ask}"
 
 
-# Only a start of the board checks a refused program again. The path file and the program are read anew then.
-_RESTART = "then run board down and board up."
+def _refused(wrong: str, owner: str, agent: str) -> CodexOff:
+    """Only a start of the board checks a refused program again. The path file and the program are read anew then."""
+    return CodexOff(wrong, f"{owner}, then run board down and board up.",
+                    f"Ask your owner to {agent}, and then to run board down and board up.")
+
+
 CODEX_OFF = {
-    "codex_not_set_up": CodexOff("Codex wake is not set up on this computer.", "The guide says how, under Wake a Codex window."),
-    "codex_not_allowed": CodexOff(
-        "The program named in codex-path is missing, or other users of this computer can change it, its folder or codex-path.",
-        f"Repair that, {_RESTART}",
+    "codex_not_set_up": CodexOff(
+        "Codex wake is not set up on this computer.", "The guide says how, under Wake a Codex window.",
+        "Ask your owner to set it up; the guide says how, under Wake a Codex window.",
     ),
-    "codex_too_old": CodexOff("Codex is too old for wake: it needs Codex CLI 0.171.0 or later.", f"Update Codex, {_RESTART}"),
-    "codex_no_version": CodexOff("The Codex program did not say its version.", f"Repair or reinstall it, {_RESTART}"),
-    "codex_no_answer": CodexOff("Codex did not answer in time.", "The board checks again by itself.", ends_by_itself=True),
+    "codex_not_allowed": _refused(
+        "The program named in codex-path is missing, or other users of this computer can change it, its folder or codex-path.",
+        "Repair that", "repair that",
+    ),
+    "codex_too_old": _refused("Codex is too old for wake: it needs Codex CLI 0.171.0 or later.", "Update Codex", "update Codex"),
+    "codex_no_version": _refused("The Codex program did not say its version.", "Repair or reinstall it", "repair or reinstall it"),
+    "codex_no_answer": CodexOff("Codex did not answer in time.", "The board checks again by itself.", "The board checks again by itself."),
 }
 
 
