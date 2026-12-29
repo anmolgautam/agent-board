@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..store_repo import bound_git_dir
+from .commit_lookup import CommitState
 from .context import OwnerContext
 from .pagination import BoardFilter
 from .scope import require_board
@@ -25,10 +26,15 @@ class CommitLinkQuery(BaseModel):
 
 
 class CommitLink(BaseModel):
-    """The web address of a commit, or null when no remote branch is known to hold it."""
+    """What this computer knows of a commit, and its web address when GitHub is known to hold it.
+
+    `not_seen`: the commit is here, but no branch of `origin` is known to hold it. `no_link`: the board has no GitHub
+    address, or its repository does not have the commit.
+    """
 
     commit: str
     url: str | None
+    state: CommitState
 
 
 class CommitLinkList(BaseModel):
@@ -42,7 +48,7 @@ router = APIRouter()
 
 @router.get("/commit-links", operation_id="listCommitLinks")
 async def list_commit_links(context: OwnerContext, query: Annotated[CommitLinkQuery, Query()]) -> CommitLinkList:
-    """Look up many commits at once. Without a repository every commit reads as null."""
+    """Look up many commits at once. Without a repository no commit has a link."""
 
     def repository(db: sqlite3.Connection) -> str | None:
         require_board(db, context.scope, query.board)
@@ -52,4 +58,6 @@ async def list_commit_links(context: OwnerContext, query: Annotated[CommitLinkQu
     commits = query.commits.split(",")
     found = await context.compute(lambda: context.commit_links.find(git_dir, commits))
     context.validate()
-    return CommitLinkList(items=[CommitLink(commit=commit, url=found[commit]) for commit in commits if commit in found])
+    return CommitLinkList(items=[
+        CommitLink(commit=commit, url=found[commit].url, state=found[commit].state) for commit in commits if commit in found
+    ])

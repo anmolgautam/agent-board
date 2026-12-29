@@ -361,7 +361,10 @@ def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_b
         assert not any(step.startswith("SCAN") and "json_each" not in step for step in plan), plan
     assert any("SEARCH t USING INTEGER PRIMARY KEY" in step for step in live_plans[0]), live_plans[0]
     assert any("events_by_thread" in step for step in live_plans[0]), live_plans[0]
-    assert not any("pickups" in step for step in live_plans[0]), live_plans[0]
+    # The receipt of the review request is found by the request, never by walking the pickups.
+    receipts = [step for step in live_plans[0] if "SEARCH taken" in step or "SEARCH waits" in step]
+    assert len(receipts) == 2, live_plans[0]
+    assert all("(request_id=?" in step for step in receipts), receipts
     assert any("slot_agent_tickets" in step for plan in live_plans for step in plan), live_plans
     from agent_board.activity import _LAST_SLOT_EVENT
 

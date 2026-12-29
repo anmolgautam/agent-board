@@ -65,7 +65,10 @@ def test_one_list_holds_decisions_merges_and_wake_requests(board):
     assert needs.decisions.items[0].asked_at.timestamp() == 90
     assert [item.id for item in needs.merges.items] == [ready]
     assert [item.model_dump(mode="json") for item in needs.wake_requests.items] == [
-        {"agent": BUILDER, "command": f"board wake approve {BUILDER}", "asked_at": "1970-01-01T00:00:50Z"},
+        {"agent": BUILDER, "command": f"board wake approve {BUILDER}", "asked_at": "1970-01-01T00:00:50Z", "fix": {
+            "say": "Approve its wake request. Run this in your own terminal:", "text": f"board wake approve {BUILDER}",
+            "kind": "run", "then": None,
+        }},
     ]
     assert (needs.decisions.count, needs.merges.count, needs.wake_requests.count) == (1, 1, 1)
     group = _group(lane, "needs_you")

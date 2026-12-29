@@ -73,7 +73,7 @@ export interface paths {
         };
         /**
          * List Commit Links
-         * @description Look up many commits at once. Without a repository every commit reads as null.
+         * @description Look up many commits at once. Without a repository no commit has a link.
          */
         get: operations["listCommitLinks"];
         put?: never;
@@ -478,7 +478,7 @@ export interface components {
         Block: components["schemas"]["Heading"] | components["schemas"]["Prose"] | components["schemas"]["Listing"] | components["schemas"]["Table"] | components["schemas"]["Code"] | components["schemas"]["RawCard"];
         /**
          * BoardItem
-         * @description One visible board and its display information.
+         * @description One visible board, its display information, and how much waits for the owner there.
          */
         BoardItem: {
             /** Id */
@@ -487,6 +487,8 @@ export interface components {
             label: string;
             /** Lead */
             lead: string | null;
+            /** @description The same number as `needs_you` in this board's lane. Capped: at least this many. */
+            needs_you: components["schemas"]["PresenceCount"];
         };
         /**
          * BoardPage
@@ -573,11 +575,19 @@ export interface components {
         };
         /**
          * CommitLink
-         * @description The web address of a commit, or null when no remote branch is known to hold it.
+         * @description What this computer knows of a commit, and its web address when GitHub is known to hold it.
+         *
+         *     `not_seen`: the commit is here, but no branch of `origin` is known to hold it. `no_link`: the board has no GitHub
+         *     address, or its repository does not have the commit.
          */
         CommitLink: {
             /** Commit */
             commit: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "github" | "not_seen" | "no_link";
             /** Url */
             url: string | null;
         };
@@ -976,6 +986,38 @@ export interface components {
             next_cursor: string | null;
         };
         /**
+         * EndingWake
+         * @description A wake that is over, or that ends within a day.
+         */
+        EndingWake: {
+            /** Agent */
+            agent: string;
+            /** App */
+            app: string;
+            /** Board */
+            board: string;
+            /**
+             * Ends At
+             * Format: date-time
+             */
+            ends_at: string;
+            fix: components["schemas"]["Fix"];
+            /** Over */
+            over: boolean;
+        };
+        /**
+         * EndingWakeList
+         * @description The wakes that are over, then those that end soon. `over` tells how many of the count are over.
+         */
+        EndingWakeList: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: components["schemas"]["EndingWake"][];
+            /** Over */
+            over: number;
+        };
+        /**
          * ErrorMessage
          * @description A static public explanation of a request failure.
          */
@@ -1024,6 +1066,32 @@ export interface components {
             items: components["schemas"]["EventItem"][];
             /** Next Cursor */
             next_cursor: string | null;
+        };
+        /**
+         * Fix
+         * @description One step for the owner, in plain text. Without `text`, `say` is all there is.
+         */
+        Fix: {
+            /**
+             * Kind
+             * @description Null exactly when `text` is null.
+             */
+            kind: ("paste" | "run") | null;
+            /**
+             * Say
+             * @description The words before the box, or the only words when `text` is null.
+             */
+            say: string;
+            /**
+             * Text
+             * @description What to paste into a chat or to run in a terminal.
+             */
+            text: string | null;
+            /**
+             * Then
+             * @description The words after the box.
+             */
+            then: string | null;
         };
         /**
          * GrantPayload
@@ -1207,7 +1275,11 @@ export interface components {
             count: number;
             decisions: components["schemas"]["DecisionList"];
             merges: components["schemas"]["MergeList"];
+            /** @description What does not work: the unreachable agents and the wakes that are over. */
+            problems: components["schemas"]["PresenceCount"];
+            unreachable: components["schemas"]["UnreachableList"];
             wake_requests: components["schemas"]["WakeRequestList"];
+            wakes: components["schemas"]["EndingWakeList"];
         };
         /**
          * NotListeningItem
@@ -1402,6 +1474,8 @@ export interface components {
             claims: components["schemas"]["PresenceClaim"][];
             /** Claims More */
             claims_more: boolean;
+            /** @description What makes this agent reachable again. Null when it can receive work. */
+            fix: components["schemas"]["Fix"] | null;
             /**
              * Helper Of
              * @description The visible agent that started this helper.
@@ -1416,6 +1490,11 @@ export interface components {
             last_seen_at: string | null;
             /** Name */
             name: string;
+            /**
+             * Needs You
+             * @description Whether this agent stands under `unreachable` in the lane of the asked board. Null: not known now.
+             */
+            needs_you: boolean | null;
             not_listening?: components["schemas"]["NotListeningItem"] | null;
             pickup: components["schemas"]["PresenceCount"];
             /** Reviews More */
@@ -1451,9 +1530,11 @@ export interface components {
         };
         /**
          * PresenceReview
-         * @description A visible review assignment with its event link.
+         * @description A visible review assignment, its event link, and when this reviewer picked it up.
          */
         PresenceReview: {
+            /** Picked Up At */
+            picked_up_at: string | null;
             /** Request Event */
             request_event: string;
             /** Task */
@@ -2162,6 +2243,11 @@ export interface components {
              * @default false
              */
             owner_next: boolean;
+            /**
+             * Review Picked Up At
+             * @description When the reviewer who is asked now picked the request up, or null while that has not happened. Left out unless the task is in review.
+             */
+            review_picked_up_at?: string | null;
             /** Review Request Id */
             review_request_id: string | null;
             review_trail: components["schemas"]["ReviewTrail"] | null;
@@ -2345,6 +2431,11 @@ export interface components {
              * @default false
              */
             owner_next: boolean;
+            /**
+             * Review Picked Up At
+             * @description When the reviewer who is asked now picked the request up, or null while that has not happened. Left out unless the task is in review.
+             */
+            review_picked_up_at?: string | null;
             /** Reviewer */
             reviewer: string | null;
             /**
@@ -2475,6 +2566,64 @@ export interface components {
             text: string;
         };
         /**
+         * UnreachableAgent
+         * @description An agent that owes work and shows no sign of life. It stands here once for each project, with its oldest work.
+         */
+        UnreachableAgent: {
+            /** Agent */
+            agent: string;
+            /** App */
+            app: string;
+            /** Board */
+            board: string;
+            fix: components["schemas"]["Fix"];
+            /**
+             * Helper Of
+             * @description The agent that runs this helper.
+             */
+            helper_of: string | null;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /**
+             * More
+             * @description Its other open work in this project.
+             */
+            more: number;
+            /**
+             * Picked Up At
+             * @description When this agent picked it up. Null: not picked up.
+             */
+            picked_up_at: string | null;
+            /**
+             * Since
+             * Format: date-time
+             * @description When the work was sent.
+             */
+            since: string;
+            /**
+             * State
+             * @description `not_listening`: this version cannot wake this app. `no_answer`: its wake works and nothing came back. `chat_ended`: its app says that the chat no longer exists. `not_reachable`: everything else.
+             * @enum {string}
+             */
+            state: "not_reachable" | "no_answer" | "not_listening" | "chat_ended";
+            subject: components["schemas"]["WorkSubject"];
+            /**
+             * Work
+             * @enum {string}
+             */
+            work: "review" | "doc_review" | "assignment" | "fix" | "claim" | "answer" | "question";
+        };
+        /**
+         * UnreachableList
+         * @description The agents nobody can reach, the longest wait first. The count goes beyond the items.
+         */
+        UnreachableList: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: components["schemas"]["UnreachableAgent"][];
+        };
+        /**
          * VerdictEvent
          * @description A verdict for a task review request.
          */
@@ -2540,6 +2689,7 @@ export interface components {
             asked_at: string;
             /** Command */
             command: string;
+            fix: components["schemas"]["Fix"];
         };
         /**
          * WakeRequestList
@@ -2550,6 +2700,21 @@ export interface components {
             count: number;
             /** Items */
             items: components["schemas"]["WakeRequest"][];
+        };
+        /**
+         * WorkSubject
+         * @description The task, document or room that the waiting work belongs to.
+         */
+        WorkSubject: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "task" | "doc" | "room";
+            /** Title */
+            title: string;
         };
     };
     responses: never;

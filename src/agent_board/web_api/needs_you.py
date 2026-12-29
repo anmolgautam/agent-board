@@ -5,12 +5,14 @@ from datetime import UTC, datetime
 import json
 import sqlite3
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from ..next_steps import approve
 from ..store_threads import BoardScope
 from ..wake_methods import DEFAULT_METHOD, METHODS
-from .boards import WAKE_COLUMNS, WAKE_JOINS, presence_wake
+from .boards import WAKE_COLUMNS, WAKE_JOINS, PresenceCount, presence_wake
 from .context import WakeRuntime
+from .health_items import EndingWakeList, Fix, UnreachableList, fix_fields
 from .scope import board_scope_clause
 from .tasks import TaskSummary
 
@@ -39,6 +41,7 @@ class WakeRequest(BaseModel):
     agent: str
     command: str
     asked_at: datetime
+    fix: Fix
 
 
 class DecisionList(BaseModel):
@@ -67,9 +70,12 @@ class NeedsYou(BaseModel):
 
     count: int
     capped: bool
+    problems: PresenceCount = Field(description="What does not work: the unreachable agents and the wakes that are over.")
     decisions: DecisionList
     merges: MergeList
     wake_requests: WakeRequestList
+    unreachable: UnreachableList
+    wakes: EndingWakeList
 
 
 def read_needs_you(
@@ -83,6 +89,9 @@ def read_needs_you(
         decisions=DecisionList(count=decisions[0], items=_decisions(db, decisions[1])),
         merges=MergeList(count=merges[0], items=list(merges[1])),
         wake_requests=WakeRequestList(count=len(requests), items=requests[:ITEM_LIMIT]),
+        # Nothing reads these facts yet, so the answer is "not known" and never "all is well".
+        problems=PresenceCount(count=0, capped=True), unreachable=UnreachableList(count=0, items=[]),
+        wakes=EndingWakeList(count=0, over=0, items=[]),
     )
 
 
@@ -122,7 +131,7 @@ def _wake_requests(
         requests += [
             WakeRequest(
                 agent=row["agent"], command=f"board wake approve {row['agent']}",
-                asked_at=datetime.fromtimestamp(row["set_at"], UTC),
+                asked_at=datetime.fromtimestamp(row["set_at"], UTC), fix=fix_fields(approve(row["agent"])),
             )
             for row in rows[:WAKE_PAGE]
             if (state := presence_wake(row, wake, now)) is not None and state.state == "pending"
