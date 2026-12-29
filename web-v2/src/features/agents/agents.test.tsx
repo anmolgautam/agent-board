@@ -61,6 +61,7 @@ vi.mock("../../data", () => ({
             { ...agent, name: "disconnected-claude", status: "quiet", fix: fix("In its Claude chat, open /mcp and reconnect agent-board."), wake: { state: "unavailable", unavailable_reason: "channel_disconnected" } },
             { ...agent, name: "unsupported", status: "quiet", fix: fix("Open its Grok Build chat and paste:", "Check the board and keep listening."), wake: { state: "unavailable", unavailable_reason: "unsupported_tool" } },
             { ...agent, name: "codex-offline", status: "quiet", fix: fix("Codex wake is off on this computer."), wake: { state: "unavailable", unavailable_reason: "codex_unavailable" } },
+            { ...agent, name: "elsewhere", status: "quiet", fix: fix("Open its Codex chat and paste:", "Check the board and keep listening."), wake: { state: "unavailable", unavailable_reason: "other_project", board: "second" } },
             { ...agent, name: "wake-off", status: "quiet", fix: fix("Open its Codex chat and paste:", "Turn wake on."), wake: { state: "off" } },
             { ...agent, name: "old-codex", kind: "codex", status: "quiet", fix: fix("Open its Codex chat and paste:", "Turn wake on again.", "If a wake request appears here, approve it."), wake: { state: "expired" } },
             { ...agent, name: "old-claude", kind: "claude", status: "quiet", wake: { state: "expired" } },
@@ -239,7 +240,7 @@ it("says in plain words how each agent can be reached, and never the old wake wo
   const status = (name: string) => screen.getByText(name).closest("li")?.querySelector(".agent-status");
   const reason = (name: string) => within(status(name) as HTMLElement).getByRole("button").textContent;
   for (const [name, why] of [
-    ["unsupported", "this tool cannot be woken"], ["codex-offline", "Codex wake is off on this machine"],
+    ["unsupported", "this tool cannot be woken"], ["codex-offline", "Codex wake is off on this machine"], ["elsewhere", "its wake is for second"],
     ["wake-off", "wake is off"], ["old-codex", "wake ran out"],
   ] as const) {
     expect(status(name)?.textContent).toMatch(/^Not reachable: /);
