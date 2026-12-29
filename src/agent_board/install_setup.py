@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from shutil import which
+import stat
 import tomllib
 
 from . import cli_lifecycle, install_mcp, release
@@ -13,7 +14,8 @@ from .errors import NotGitRoot
 from .install import InitResult, init_repository
 from .paths import Paths
 from .store_repo import git
-from .trusted_program import configured_path
+
+_MAX_CONFIG_BYTES = 4096
 
 _LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Grok Build", "opencode": "OpenCode"}
 _MCP_APP = {"claude": "claude", "codex": "codex", "cursor": "grok"}
@@ -275,7 +277,7 @@ def _codex_wake(
     args: Namespace, paths: Paths, home: Path, lines: list[str], *, dry_run: bool, terminal: bool, ask: _Ask | None,
 ) -> str:
     found = which("codex")
-    current = configured_path(paths.codex_path_file)
+    current = _configured_path(paths.codex_path_file)
     if current is not None:
         if not dry_run:
             lines.append("Codex wake: path already set.")
@@ -296,6 +298,27 @@ def _codex_wake(
         lines.append(f"Wrote the Codex path. {_RESTART}")
         return "wrote"
     return "ask"
+
+
+def _configured_path(path_file: Path) -> Path | None:
+    try:
+        fd = os.open(path_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                return None
+            with os.fdopen(fd, "rb", closefd=False) as config:
+                raw = config.read(_MAX_CONFIG_BYTES + 1)
+        finally:
+            os.close(fd)
+        if len(raw) > _MAX_CONFIG_BYTES:
+            return None
+        path = raw.decode("utf-8").removesuffix("\n")
+    except (OSError, ValueError):
+        return None
+    if not Path(path).is_absolute() or any(character in path for character in "\0\r\n"):
+        return None
+    return Path(path)
 
 
 def _write_codex_path(paths: Paths, executable: str) -> None:
