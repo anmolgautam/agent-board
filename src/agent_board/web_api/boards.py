@@ -97,9 +97,11 @@ class PresenceWake(_Projection):
 
     state: Literal["pending", "approved", "verified", "off", "stale", "expired", "failed", "unavailable"]
     unavailable_reason: Literal[
-        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable", "wake_on_hold",
+        "terminal_channel_required", "channel_disconnected", "unsupported_tool", "codex_unavailable", "wake_on_hold", "other_project",
     ] | None = None
     expires_at: datetime | None = None
+    # The one project whose work this wake brings. Null: not bound yet, or a project that the reader may not see.
+    board: str | None = None
 
 
 class PresenceWakeLimit(_Projection):
@@ -500,10 +502,11 @@ def _utc(value: float | None) -> datetime | None:
     return datetime.fromtimestamp(value, UTC) if value is not None else None
 
 
-def _wake_fields(view: WakeView | None) -> PresenceWake | None:
+def _wake_fields(view: WakeView | None, project: str | None, scope: BoardScope) -> PresenceWake | None:
     if view is None:
         return None
-    return PresenceWake(state=view.state, unavailable_reason=view.reason, expires_at=_utc(view.expires_at))
+    named = project if isinstance(scope, AllBoards) or project in scope.channels else None
+    return PresenceWake(state=view.state, unavailable_reason=view.reason, expires_at=_utc(view.expires_at), board=named)
 
 
 def _limit_fields(held: LimitHold | None) -> PresenceWakeLimit | None:
@@ -534,6 +537,7 @@ def read_presence(
     flagged = _flag_rows(db, scope, board, rows, now, policy.not_listening_after_seconds, activity)
     needs = together(read_health(db, scope, board, now, activity, wake).values())
     helped = helper_steps(db, scope, board, [row["agent"] for row in rows if row["helper_of"]], now, activity, wake)
+    asked = [board] if board is not None else None if isinstance(scope, AllBoards) else scope.channels
     result = []
     for row in rows:
         name = row["agent"]
@@ -541,7 +545,7 @@ def read_presence(
         current = claims.get(name, [])
         owed = reviews.get(name, [])
         alert = flagged.get(name)
-        shown = wake_view(row, wake, now)
+        shown = wake_view(row, wake, now, asked)
         held = wake_limit(row, shown, wake)
         if (problem := needs.item(name)) is not None:
             fix: next_steps.Fix | None = problem.fix
@@ -560,7 +564,7 @@ def read_presence(
                 idle_seconds=alert.idle_seconds, oldest_event=alert.oldest_event, oldest_task=alert.oldest_task,
                 oldest_at=cast(datetime, _utc(alert.oldest_at)), reason=alert.reason,
             ),
-            wake=_wake_fields(shown), wake_limit=_limit_fields(held), helper_of=row["helper_of"],
+            wake=_wake_fields(shown, row["wake_project"], scope), wake_limit=_limit_fields(held), helper_of=row["helper_of"],
             needs_you=needs.needs(name), fix=None if fix is None else fix_fields(fix),
         ))
     return result

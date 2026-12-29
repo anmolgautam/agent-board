@@ -1545,6 +1545,8 @@ export interface components {
          * @description An agent's public direct wake state, optional recovery reason and the end of a wake that works.
          */
         PresenceWake: {
+            /** Board */
+            board?: string | null;
             /** Expires At */
             expires_at?: string | null;
             /**
@@ -1553,7 +1555,7 @@ export interface components {
              */
             state: "pending" | "approved" | "verified" | "off" | "stale" | "expired" | "failed" | "unavailable";
             /** Unavailable Reason */
-            unavailable_reason?: ("terminal_channel_required" | "channel_disconnected" | "unsupported_tool" | "codex_unavailable" | "wake_on_hold") | null;
+            unavailable_reason?: ("terminal_channel_required" | "channel_disconnected" | "unsupported_tool" | "codex_unavailable" | "wake_on_hold" | "other_project") | null;
         };
         /**
          * PresenceWakeLimit

@@ -5,6 +5,7 @@ import sqlite3
 from threading import Event, Thread
 
 from agent_board import health_read, store_docs
+from agent_board.pickup_runtime import PickupRuntime
 from agent_board.store_presence import oldest_actions
 from agent_board.store_threads import AllBoards
 from conftest import BUILDER, COORDINATOR, OBSERVER, OWNER, REPLACEMENT, REVIEWER, init_git
@@ -118,6 +119,37 @@ def _four_places(status, running):  # noqa: F811
         assert sum(row["needs_you"] is True for row in rows) == lane["unreachable"]["count"], board
         assert any(row["needs_you"] is None for row in rows) <= numbers["capped"], board
     return report
+
+
+def test_all_four_places_know_that_a_wake_is_for_one_project(status, running, monkeypatch):  # noqa: F811
+    """The agent owes work in both projects. The board can start it in one of them only."""
+    monkeypatch.setattr(PickupRuntime, "wake_available", property(lambda _: True))
+    _hidden_project(running, name="#second")
+    running.create()
+    with sqlite3.connect(running.database) as db:
+        db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,generation_floor,expires_at,channel,repo_id)
+               SELECT name,'codex_queue','11111111-2222-3333-4444-5555555589ab','verified',handle,1,1,1,9e9,'#second',? FROM sessions
+               WHERE name=?""", ("0" * 32, BUILDER),
+        )
+    db.close()
+    running.clock.advance(HOUR)
+    owner = running.owner_headers()
+    states = {CHANNEL: "not_reachable", "#second": "no_answer"}
+    report = json.loads(status("--json")[1])
+    assert {item["board"]: item["state"] for item in report["unreachable"]["items"]} == states
+    whole = running.ok("GET", "/api/v1/lane", headers=owner)["needs_you"]["unreachable"]["items"]
+    assert {item["board"]: item["state"] for item in whole} == states
+    for board, state in states.items():
+        name = board.replace("#", "%23")
+        lane, = running.ok("GET", f"/api/v1/lane?board={name}", headers=owner)["needs_you"]["unreachable"]["items"]
+        row, = [row for row in running.ok("GET", f"/api/v1/presence?board={name}", headers=owner)["items"] if row["name"] == BUILDER]
+        assert (lane["state"], row["needs_you"], row["fix"]) == (state, True, lane["fix"])
+        assert (row["wake"]["state"] == "verified") == (state == "no_answer")
+    assert {row["id"]: row["needs_you"]["count"] for row in running.ok("GET", "/api/v1/boards", headers=owner)["items"]} == {
+        CHANNEL: 1, "#second": 1}
+    text = status()[1]
+    assert f"{BUILDER} has not picked up " in text and f"{BUILDER} was sent " in text
 
 
 def test_the_answer_for_an_agent_is_the_same_with_and_without_a_foreign_project(running, monkeypatch):  # noqa: F811

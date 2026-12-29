@@ -161,7 +161,7 @@ class _People:
             )
             if idle is not None:
                 silence = min(idle, inf if seen is None else max(0.0, now - seen))
-        view = wake_view(row, self._wake, now)
+        view = wake_view(row, self._wake, now, (row["channel"],))
         return _Person(
             Chat(name, app_label(row["kind"], row["tool_name"])), row["kind"], row["joined_by"], handle is not None, seen, silence,
             view, wake_limit(row, view, self._wake) is not None,
@@ -227,16 +227,19 @@ def helper_steps(
     db: sqlite3.Connection, scope: BoardScope, board: str | None, helpers: Sequence[str], now: float,
     activity: PresenceActivity | None = None, wake: WakeRuntime = DETACHED,
 ) -> dict[str, Fix]:
-    """Name the helpers whose parent cannot receive their work either, and what to do."""
+    """Name the helpers whose parent cannot receive their work in any of these projects, and what to do."""
     pairs = read_memberships(db, scope, board, helpers) if helpers else []
     people = _People(read_people(db, pairs), now, activity or _NOBODY_SEEN, wake)
     steps: dict[str, Fix] = {}
+    reached = set()
     for project, helper in pairs:
         person = people.find(project, helper)
         parent = None if person is None else people.top_parent(project, person)
-        if parent is not None and not _reached(parent):
+        if parent is not None and _reached(parent):
+            reached.add(helper)
+        elif parent is not None:
             steps.setdefault(helper, next_steps.reach_parent(parent.chat))
-    return steps
+    return {helper: step for helper, step in steps.items() if helper not in reached}
 
 
 def together(parts: Iterable[Health]) -> Health:
@@ -341,6 +344,6 @@ def _wakes(
             over = ends <= now
             fix = next_steps.ended_wake(chat, row["kind"]) if over else next_steps.ending_wake(chat)
             ending.append(EndingWake(chat.agent, chat.app, project, ends, over, fix))
-        elif (view := wake_view(row, wake, now)) is not None and view.state == "pending":
+        elif (view := wake_view(row, wake, now, (project,))) is not None and view.state == "pending":
             requests.append(WakeRequest(chat.agent, row["set_at"], next_steps.approve(chat.agent)))
     return tuple(requests), tuple(sorted(ending, key=_end))

@@ -326,7 +326,7 @@ Run `board status` in your own terminal. It reads every project and changes noth
 | `2 problems.` | 1 | Each problem follows with the agent, the work and the next step |
 | `The board cannot say yet. Try again in a minute.` | 3 | Right after a start, before the agents are back, or when a list is too long to check. `Cannot say now` names the projects |
 
-A problem is an agent that has open work, gives no sign of life and cannot be woken, or an agent whose wake ran out. A slow agent is not a problem. An agent that picked up a request and then went silent stays in the list with the time of the pickup, because the board only knows that no result came. A task to merge, a question to decide and a wake that ends soon come after the problems; they do not change the exit code.
+A problem is an agent that has open work, gives no sign of life and cannot be woken, or an agent whose wake ran out. A slow agent is not a problem. An agent that picked up a request and then went silent stays in the list with the time of the pickup, because the board only knows that no result came. A wake works in one project only. For work in another project, the same agent must be active or listen. A task to merge, a question to decide and a wake that ends soon come after the problems; they do not change the exit code.
 
 The command also shows whether the board runs, whether it is the same build as the command, and which of your tools have the skill and the board tools. A tool that is not set up is not a problem. If the board is stopped, the answer is `1 problem.` with `board up` as the next step.
 

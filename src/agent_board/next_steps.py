@@ -204,6 +204,8 @@ def reachable_again(chat: Chat, kind: str, wake: "WakeView") -> Fix | None:
             return Fix("In its Claude chat, open /mcp and reconnect agent-board.")
         case _, "codex_unavailable":
             return Fix('Codex wake is off on this computer. The guide names the settings under "Wake a Codex window".')
+        case _, "other_project":
+            return _paste(_open(chat), _LISTEN, "Its wake is for another project.")
         case _, "wake_on_hold":
             return _paste(_open(chat), _CHECK)
         case _:

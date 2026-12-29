@@ -3010,6 +3010,17 @@
         "additionalProperties": false,
         "description": "An agent's public direct wake state, optional recovery reason and the end of a wake that works.",
         "properties": {
+          "board": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board"
+          },
           "expires_at": {
             "anyOf": [
               {
@@ -3044,7 +3055,8 @@
                   "channel_disconnected",
                   "unsupported_tool",
                   "codex_unavailable",
-                  "wake_on_hold"
+                  "wake_on_hold",
+                  "other_project"
                 ],
                 "type": "string"
               },
