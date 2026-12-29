@@ -107,11 +107,12 @@ it("no project yet: gives the owner the README's command, says what comes before
   const onRefresh = vi.fn();
   render(<NoBoards onRefresh={onRefresh} />);
   expect(screen.getByRole("heading", { level: 1, name: "No project yet" })).toBeTruthy();
-  const command = "board init --channel demo --branch demo-work --create-branch";
+  const command = "board init";
   expect(screen.getByText(command)).toBeTruthy();
-  expect(README).toContain(command);
-  // Without the committed gate files the command is refused.
-  expect(screen.getByText(/commit the gate files as step 3 of the README shows/)).toBeTruthy();
+  const setup = README.split("3. **Set up your project")[1].split("```bash\n")[1].split("```")[0];
+  expect(setup).toContain(command);
+  expect(setup).not.toContain("board init --channel");
+  expect(screen.getByText(/run this in your own terminal as step 3 of the README shows/)).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/lead/i);
   await user.click(screen.getByRole("button", { name: "Copy the command" }));
   expect(writeText).toHaveBeenCalledWith(command);
