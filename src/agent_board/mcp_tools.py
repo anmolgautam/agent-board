@@ -23,7 +23,6 @@ from .window import KindMismatch
 
 _Row = dict[str, Any]
 _HINTS = {
-    "wrong_repo": "Start the chat in the board's linked checkout.",
     "not_git_root": "Start the chat at the root of the linked Git checkout.",
     "kind_mismatch": "Use the agent kind detected for this host.",
     "join_reply_lost": "The first join may have succeeded. Join with a fresh operation key.",
@@ -682,6 +681,20 @@ def _bounded(result: _Row, budget: int, *, wake_page: bool = False) -> _Row:
     return _encode({"ok": False, "error": "too_large", "reason": None, "fix": "Request a smaller page."})
 
 
+def _join_again(ctx: ToolContext, args: dict[str, object]) -> str | None:
+    """Return the CLI command for a refused new or helper join, or nothing when the call was not one."""
+    if args.get("mode") not in ("new", "helper"):
+        return None
+    try:
+        session = ctx.resolve(args.get("as")).session if args["mode"] == "helper" else None
+        return wrong_folder.join_command(
+            parent=f"{session.name}@{session.handle}" if session else None, helper=session is not None,
+            kind=text(args, "kind"), role=text(args, "role"), team=text(args, "team") if "team" in args else None,
+            channels=[text(args, "channel")])
+    except BoardError:
+        return None
+
+
 def _hint(exc: BoardError, kind: object = None) -> str | None:
     if exc.code == "kind_mismatch":
         detected = exc.details.get("detected")
@@ -704,8 +717,13 @@ def _hint(exc: BoardError, kind: object = None) -> str | None:
         return "Wake is pinned. Resume from the original Codex chat or ask the channel lead to run board wake disable NAME."
     if exc.code == "identity_conflict" and exc.details.get("reason") is None:
         return "Use manual pickup or configure Codex to launch board mcp --host codex and reopen the intended chat."
-    folders = wrong_folder.line(exc.details) if exc.code == "wrong_repo" else None
-    return folders or _HINTS.get(exc.code) or fix_line(exc, None)
+    return _HINTS.get(exc.code) or fix_line(exc, None)
+
+
+def _fix(ctx: ToolContext, name: str, args: dict[str, object], exc: BoardError) -> str | None:
+    if exc.code == "wrong_repo":
+        return wrong_folder.line(exc.details, _join_again(ctx, args) if name == "board_join" else None)
+    return _hint(exc, ctx.host_kind or args.get("kind"))
 
 
 def call_tool(
@@ -727,7 +745,7 @@ def call_tool(
         return _bounded(result, budget, wake_page=name == "board_pending")
     except BoardError as exc:
         result = {"ok": False, "error": exc.code, "reason": error_reason(exc.code, exc.details.get("reason")),
-                  "fix": _hint(exc, ctx.host_kind or args.get("kind"))}
+                  "fix": _fix(ctx, name, args, exc)}
     except (KeyError, ValueError, OSError, TypeError, RuntimeError, AttributeError, IndexError):
         result = {"ok": False, "error": "internal", "reason": None, "fix": None}
     return _encode(result)

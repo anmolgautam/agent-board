@@ -294,7 +294,7 @@ class IdentityStore(ABC):
             channel, team = memberships[0]
         existing = self._db.execute("SELECT git_dir FROM channels WHERE channel=?", (channel,)).fetchone()
         if repository is not None and existing is not None and existing[0] != repository.git_dir:
-            raise wrong_folder.refusal(self._db, channel, repository.root)
+            raise wrong_folder.refusal(self._db, channel, repository.root, caller=joined_by)
         ensure_channel(self._db, channel)
         if repository is not None and existing is None:
             self._db.execute("UPDATE channels SET git_dir=?,repo=? WHERE channel=?",

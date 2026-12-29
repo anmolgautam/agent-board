@@ -44,8 +44,8 @@ _REFUSALS = {
 
 def other_folder(board, chat):
     home = board.repo.resolve()
-    return (f"wrong_repo: This chat runs in {chat.resolve()}. Channel {CHANNEL} belongs to {home}. "
-            f"Fix: Open the chat in {home}.")
+    return (f"wrong_repo: This chat is in {chat.resolve()}. Channel '{CHANNEL}' uses {home}. "
+            "From a checkout of that repository, run the same command again.")
 
 
 def assert_json_refusal(reply, code, message=None):

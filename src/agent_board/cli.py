@@ -85,7 +85,6 @@ _HINTS = {
     "role_changed": "Read the current holder and generation.",
     "holds_claim": "Finish or release current work before taking the lead.",
     "wrong_branch": "Use the channel's bound working branch.",
-    "wrong_repo": "Use a checkout of the channel repository. Its lead binds the channel with board repo attach.",
     "branch_required": "Check the channel's bound working branch.",
     "claim_changed": "Read the handoff for the current stale claim.",
     "not_in_team": "Run board who --channel CHANNEL to check team membership.",
