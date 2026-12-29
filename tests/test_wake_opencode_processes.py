@@ -191,7 +191,8 @@ class _Watch:
 
 
 def _wake_the_others(
-    folder: Path, monkeypatch: pytest.MonkeyPatch, chats: int, done: Callable[[ChatBoard], bool], **host: object,
+    folder: Path, monkeypatch: pytest.MonkeyPatch, chats: int, done: Callable[[ChatBoard], bool], *, stopped: bool = False,
+    **host: object,
 ) -> tuple[dict[str, float], _Watch]:
     """Give every chat and one Codex and one Claude agent work, and time the notices of those two with real workers."""
     folder.mkdir()
@@ -199,6 +200,9 @@ def _wake_the_others(
     opened = ChatBoard(folder, agents=chats)
     watch = _Watch(monkeypatch)
     standin.update(opened.program, **host)
+    if stopped:
+        for chat in opened.chats.values():
+            standin.press_stop(opened.program, chat)
     others = {}
     for index, (name, kind, method) in enumerate((("codex-seat", "codex", "codex_queue"), ("claude-seat", "claude", "claude_channel"))):
         opened.agents[name] = opened.store.join(name, kind, channels=["general"])
@@ -269,10 +273,12 @@ def _states(board: ChatBoard) -> list[str]:
 
 
 # 30 chats and the two others make the 32 bindings that a board may have. Four chats at 1.1 seconds need more than one round.
-@pytest.mark.parametrize(("chats", "slow", "done"), [(30, 30, _all_held), (4, 1.1, _all_sent)], ids=["32 hanging", "4 slow"])
-def test_slow_chats_do_not_delay_codex_and_claude(tmp_path, monkeypatch, chats, slow, done):
+@pytest.mark.parametrize(("chats", "slow", "done", "stopped"), [
+    (30, 30, _all_held, False), (4, 1.1, _all_sent, False), (30, 0, _all_held, True),
+], ids=["32 hanging", "4 slow", "30 stopped"])
+def test_slow_chats_do_not_delay_codex_and_claude(tmp_path, monkeypatch, chats, slow, done, stopped):
     alone, _ = _wake_the_others(tmp_path / "alone", monkeypatch, 0, lambda _: True)
-    beside, watch = _wake_the_others(tmp_path / "beside", monkeypatch, chats, done, slow=slow)
+    beside, watch = _wake_the_others(tmp_path / "beside", monkeypatch, chats, done, stopped=stopped, slow=slow)
     print(f"\n{chats} chats, {slow} s a command: alone {alone}, beside {beside}, rounds {[round(one, 1) for one in watch.rounds]}")
     # Waiting for a single hanging command would take two seconds.
     assert all(seconds < alone[name] + 1.5 for name, seconds in beside.items()), (alone, beside)
