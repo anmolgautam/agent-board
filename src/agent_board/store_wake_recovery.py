@@ -56,6 +56,46 @@ def release_resolved_send(db: sqlite3.Connection, agent: str, generation: int, t
     )
 
 
+def _attempt_watch(db: sqlite3.Connection, attempt: int) -> sqlite3.Row | None:
+    owner: sqlite3.Row | None = db.execute(
+        """SELECT r.* FROM wake_reminder_sends s JOIN wake_reminders r ON r.id=s.reminder_id
+           WHERE s.attempt_id=?""", (attempt,),
+    ).fetchone()
+    return owner
+
+
+def _continue_owned_watch(
+    db: sqlite3.Connection, owner: sqlite3.Row, channel: str, method: str, through: int, now: float,
+) -> bool:
+    agent, generation = owner["agent"], owner["generation"]
+    ceiling = owner["through_event_id"]
+    through = max(through, ceiling)
+    count, _, _, _ = _counts(db, agent, channel, through, now)
+    if not count:
+        return False
+    covered = _counts(db, agent, channel, ceiling, now)[0] if through > ceiling else count
+    if count > covered:
+        # A newer read receives its own recovery schedule without attributing it
+        # to the historical attempt or changing its recorded delivery.
+        receipt = db.execute(
+            "SELECT received_event_id,received_at FROM wake_dispatch WHERE agent=? AND generation=?",
+            (agent, generation),
+        ).fetchone()
+        if receipt is not None and (receipt["received_event_id"] or 0) >= through and receipt["received_at"] is not None:
+            now = receipt["received_at"]
+        return watch(db, agent, generation, channel, method, None, through, now)
+    # The original range remains open despite its reminder ending. Continue its
+    # existing schedule without reusing the attempt or giving it another budget.
+    db.execute(
+        """INSERT INTO wake_reminders(agent,generation,through_event_id,open_count,
+                                     baseline_at,due_at,step,state,sent_at,transport_retries)
+           VALUES (?,?,?,?,?,?,?,'queued',?,?)""",
+        (agent, generation, ceiling, count, owner["baseline_at"], owner["due_at"], owner["step"],
+         owner["sent_at"], owner["transport_retries"]),
+    )
+    return True
+
+
 def watch(
     db: sqlite3.Connection,
     agent: str,
@@ -69,6 +109,13 @@ def watch(
     """Watch the range after an initial emission or successful authenticated read."""
     if db.execute(_ACTIVE, (agent, generation)).fetchone():
         return True
+    if attempt_id is not None:
+        owner = _attempt_watch(db, attempt_id)
+        if owner is not None:
+            # Attempt ownership is permanent, even if its reminder has ended.
+            if (owner["agent"], owner["generation"]) != (agent, generation):
+                return False
+            return _continue_owned_watch(db, owner, channel, method, through, now)
     count, _, _, _ = _counts(db, agent, channel, through, now)
     if not count:
         return False
