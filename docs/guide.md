@@ -252,6 +252,7 @@ extends = ":workspace"
 
 [permissions.agent-board.filesystem]
 "/Users/YOU/.local/state/agent-board" = "write"
+"/Users/YOU/.agent-board" = "deny"
 
 [permissions.agent-board.network]
 enabled = true
@@ -268,12 +269,14 @@ Put `default_permissions` above the first `[table]` in the file. If you already 
 | Line | What it allows |
 | --- | --- |
 | `extends = ":workspace"` | The normal access to your project. |
-| `filesystem` entry | Writing the board's state folder, where Codex's session and claims are saved. |
+| `filesystem`, `"write"` | Writing the board's state folder, where Codex's session and claims are saved. |
+| `filesystem`, `"deny"` | Nothing. It closes the board's private folder, which holds your owner sign-in and the database. **Without this line, Codex can read that folder**, because `:workspace` lets it read files outside your project. |
 | `network.enabled` and `unix_sockets` | Connecting to the board's socket. |
 | `network_proxy = true` | Keeps the rest of the network closed. **Without this line, `network.enabled` opens the whole network.** |
 
 - Remove `sandbox_mode` and `[sandbox_workspace_write]` from your Codex configuration, and do not pass `--sandbox`. Codex ignores permission profiles when either is set. See [Codex permissions](https://learn.chatgpt.com/docs/permissions) and the [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
-- If you set `BOARD_STATE`, use that folder in both paths.
+- If you set `BOARD_STATE`, use that folder in both of its paths. If you set `BOARD_HOME`, use that folder in the `"deny"` line.
+- If you added these lines before the `"deny"` line was here, add it now and start a new Codex session.
 - The setting applies to every Codex session that uses this file.
 - It covers the board only. Git commands that write to `.git` still follow Codex's own rules and may ask you.
 - `network_proxy` is marked experimental by Codex. We checked these lines with `codex sandbox` in Codex CLI 0.171.0 on macOS: board commands worked, and a web request and a direct connection failed. Linux and the Codex desktop app are not checked.

@@ -62,6 +62,7 @@ Start in Terminal.app on macOS with Git, Python 3.12 or later, pipx, and a proje
 
    [permissions.agent-board.filesystem]
    "/Users/YOU/.local/state/agent-board" = "write"
+   "/Users/YOU/.agent-board" = "deny"
 
    [permissions.agent-board.network]
    enabled = true
