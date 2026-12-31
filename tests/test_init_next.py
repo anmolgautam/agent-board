@@ -208,7 +208,7 @@ def test_a_look_creates_nothing(computer):
 
 
 def test_only_an_app_with_the_skill_is_invited(computer):
-    (computer.base / "Applications/Claude.app").mkdir()
+    computer.never_ran("claude")
     computer.app("codex", tools="on")
     computer.commit_gate()
     with computer.board():
@@ -223,7 +223,7 @@ def test_without_an_app_that_has_the_skill_the_app_comes_first(computer):
     with computer.board():
         text = computer.run()[1]
         assert next_step(text) == "install Claude Code, Codex, Grok Build or OpenCode, open it once, then run board init"
-        (computer.base / "Applications/Claude.app").mkdir()
+        computer.never_ran("claude")
         assert next_step(computer.run()[1]) == "open Claude Code once, then run board init"
         text = computer.paste(f"Next: {ATTACH}")
         assert "Join channel" not in text and next_step(text) == "open Claude Code once, then run board init"
@@ -465,7 +465,7 @@ def test_a_folder_that_cannot_be_used_is_named(computer, place, name):
     path.parent.mkdir(exist_ok=True)
     if place == ".cursor":
         path.write_text("a file")
-        (computer.base / "Applications/Cursor.app").mkdir()
+        computer.never_ran("cursor")
     else:
         path.symlink_to(computer.base)
     code, text = computer.run()

@@ -71,6 +71,11 @@ class Computer:
             if name in TOOLS and tools is not None:
                 (self.home / TOOLS[name]).write_text((ON if tools == "on" else EMPTY)[name])
 
+    def never_ran(self, *names: str) -> None:
+        """Install an app that has not been opened yet: its command is there, its folder is not."""
+        for name in names:
+            self.program(f"bin/{name}", text="#!/bin/sh\n")
+
     def skill(self, *names: str) -> None:
         for name in names:
             folder = self.home / {"grok": ".cursor", "opencode": ".config/opencode"}.get(name, f".{name}") / "skills"

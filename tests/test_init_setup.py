@@ -166,7 +166,7 @@ def test_an_error_in_one_app_does_not_stop_the_next(computer):
 def test_a_folder_that_cannot_be_created_ends_only_that_app(computer):
     computer.app("opencode")
     computer.skill("opencode")
-    (computer.base / "Applications/Cursor.app").mkdir()
+    computer.never_ran("cursor")
     computer.home.chmod(0o500)
     try:
         code, text = computer.run(answers="y")
@@ -266,8 +266,7 @@ def test_settings_that_were_moved_are_still_offered(computer):
 
 
 def test_an_app_that_never_ran_is_not_asked_about(computer):
-    (computer.base / "Applications/Claude.app").mkdir()
-    (computer.base / "Applications/OpenCode.app").mkdir()
+    computer.never_ran("claude", "opencode")
     _, text = computer.run()
     assert text == (
         f"{CREATED}\nClaude Code: skill off, board tools off.\n"
