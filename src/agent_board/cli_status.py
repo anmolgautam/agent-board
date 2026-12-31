@@ -3,6 +3,7 @@
 from argparse import Namespace
 from datetime import datetime
 import os
+import sys
 from typing import Protocol, cast
 
 from . import build_id, cli_lifecycle, cli_opencode, program_rights, release
@@ -118,14 +119,22 @@ def render(
 
 
 def with_repairs(lines: list[str], paths: Paths) -> list[str]:
-    """Add the owner's command below each step about a program that others can change. The board names no path; this computer knows it."""
+    """Say below each step about a refused program what the owner can do. The board names no path; this computer knows it."""
+    codex, opencode = CODEX_OFF["codex_not_allowed"].wrong, cli_opencode.NOT_FOUND
+    # OpenCode can be refused before any agent waits for it, and the refusal sends the owner here. Its wake exists on macOS only.
+    looks = sys.platform == "darwin" or any(opencode in line for line in lines)
+    for_codex = program_rights.codex_advice(paths) if any(codex in line for line in lines) else None
+    for_opencode = program_rights.opencode_advice(paths) if looks else None
     shown = []
     for line in lines:
         shown.append(line)
-        if CODEX_OFF["codex_not_allowed"].wrong in line and (command := program_rights.codex_repair(paths)) is not None:
-            shown.append(f"   To repair it, run: {command}")
-        elif cli_opencode.NOT_FOUND in line and (command := program_rights.opencode_repair(paths)) is not None:
-            shown.append(f"   {cli_opencode.REFUSED} To repair it, run: {command}")
+        if codex in line and for_codex is not None:
+            shown.append(f"   {for_codex}")
+        elif opencode in line and for_opencode is not None:
+            shown.append(f"   {cli_opencode.REFUSED} {for_opencode}")
+    if for_opencode is not None and not any(opencode in line for line in lines):
+        shown += ["", "OpenCode cannot be woken: other users of this computer can change its program, its folder or opencode-path.",
+                  f"   {for_opencode}"]
     return shown
 
 

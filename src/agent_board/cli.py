@@ -178,8 +178,8 @@ class _Output:
             if (line := cli_errors.fix_line(error, args)) is not None:
                 if reviewer := blocking_reviewer(error.code, error.details):
                     line += f" Reviewer: {reviewer}."
-                if error.details.get("reason") == "opencode_missing" and (command := program_rights.opencode_repair(Paths())) is not None:
-                    line += f" {cli_opencode.REFUSED} The owner can repair it with: {command}"
+                if error.details.get("reason") == "opencode_missing" and program_rights.opencode_advice(Paths()) is not None:
+                    line += f" {cli_opencode.REFUSED} The owner can run board status in their own terminal to see what to do."
                 self._refuse(error, line + cleanup)
                 return
         if error.code in {"no_window", "explicit_identity"}:
@@ -745,7 +745,7 @@ def _startup_command(args: argparse.Namespace, paths: Paths, selected: str | Non
             cli_owner.require_terminal(selected)
             cli_lifecycle.start(paths)
             facts = cli_owner.open_board(paths, selected) or {}
-            output.show({"opened": True, **facts}, cli_owner.format_opened(facts))
+            output.show({"opened": True, **facts}, cli_owner.format_opened(facts, paths))
         return 0
     if command == "down":
         if selected is None:

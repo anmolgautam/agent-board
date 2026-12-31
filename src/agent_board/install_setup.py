@@ -217,7 +217,7 @@ class _Setup:
         # A direct yes takes back an earlier no. For Codex it opens the question about wakes again.
         self.declined = self.paths.declined() - {*self.direct, *([_WAKE] if "codex" in self.direct else [])}
         if any(app.tool == "codex" and app.found for app in self.apps):
-            self.codex = install_look.look_at_codex(self.paths, self.root)
+            self.codex = install_look.look_at_codex(self.paths, self.root, owner=self.terminal)
 
     def _is_settled(self) -> bool:
         apps = [app for app in self.apps if app.found]
