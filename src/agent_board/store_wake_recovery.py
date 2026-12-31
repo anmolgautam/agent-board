@@ -1,9 +1,14 @@
 """Track bounded recovery of unfinished duties separately from the forward receipt."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import sqlite3
+from typing import TYPE_CHECKING
 
 from .wake_methods import capabilities
+
+if TYPE_CHECKING:
+    from .store_tx import Tx
 
 RETRY_DELAYS = capabilities("claude_channel").reminder_delays
 CODEX_RETRY_DELAYS = capabilities("codex_queue").reminder_delays
@@ -391,8 +396,9 @@ def status(
     return "needs owner" if count and row is not None and row["step"] >= len(delays(method)) else None
 
 
-def reconcile(db: sqlite3.Connection, now: float, limit: int) -> None:
-    """Recover missed progress and adopt still-open work from pre-v16 dispatch rows."""
+def reconcile(db: sqlite3.Connection, tx: "Tx", limit: int, warn: Callable[[str, float], None]) -> None:
+    """Recover missed progress and adopt still-open work, isolating per-agent integrity errors."""
+    now = tx.now
     # The product caps verified bindings at 32. Walk the bounded active set,
     # independently of how many expired generations remain in history.
     rows = db.execute(
@@ -406,21 +412,27 @@ def reconcile(db: sqlite3.Connection, now: float, limit: int) -> None:
     ).fetchall()
     for row in rows:
         key = row["agent"], row["generation"]
-        if db.execute(_ACTIVE, key).fetchone() is not None:
-            note_progress(db, *key, row["channel"], row["method"], now)
-            continue
-        latest = db.execute(
-            """SELECT id,event_id,at FROM wake_dispatch_attempts WHERE agent=? AND generation=?
-                               AND state IN ('sent','uncertain','needs_permission') ORDER BY at DESC,id DESC LIMIT 1""",
-            key,
-        ).fetchone()
-        through = row["received_event_id"] or 0
-        at = row["received_at"]
-        attempt = None
-        if latest is not None and (at is None or latest["event_id"] > through or latest["at"] > at):
-            at, through, attempt = latest["at"], max(through, latest["event_id"]), latest["id"]
-        if through and at is not None:
-            watch(db, *key, row["channel"], row["method"], attempt, through, at)
+        try:
+            with tx.savepoint():
+                if db.execute(_ACTIVE, key).fetchone() is not None:
+                    note_progress(db, *key, row["channel"], row["method"], now)
+                    continue
+                latest = db.execute(
+                    """SELECT id,event_id,at FROM wake_dispatch_attempts WHERE agent=? AND generation=?
+                                       AND state IN ('sent','uncertain','needs_permission') ORDER BY at DESC,id DESC LIMIT 1""",
+                    key,
+                ).fetchone()
+                through = row["received_event_id"] or 0
+                at = row["received_at"]
+                attempt = None
+                if latest is not None and (at is None or latest["event_id"] > through or latest["at"] > at):
+                    at, through, attempt = latest["at"], max(through, latest["event_id"]), latest["id"]
+                if through and at is not None:
+                    watch(db, *key, row["channel"], row["method"], attempt, through, at)
+        except sqlite3.IntegrityError:
+            if not db.in_transaction:
+                raise
+            warn(key[0], now)
 
 
 def prune(db: sqlite3.Connection, now: float, limit: int) -> None:

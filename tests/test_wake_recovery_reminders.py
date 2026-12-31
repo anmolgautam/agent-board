@@ -2,6 +2,7 @@
 
 from itertools import pairwise
 from pathlib import Path
+import sqlite3
 
 import pytest
 
@@ -811,6 +812,125 @@ def test_notice_failure_rolls_back_only_its_target_and_retries_next_maintenance(
         board.store._db.execute("DROP TRIGGER fault_notice")
     board.schedule(30)
     assert board.event_total() == before + 2
+
+
+@pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)
+@pytest.mark.parametrize("fault_mode", ["ABORT", "ROLLBACK"])
+def test_reconcile_integrity_failure_rolls_back_safely_and_recovers_after_restart(wake_recovery: RecoveryBoard, caplog, fault_mode):
+    board = wake_recovery
+    first, = board.questions(1)
+    other = board.store.join("second-reader", "codex", channels=["general"])
+    with board.store._write():
+        board.store._db.execute(
+            """INSERT INTO wake_targets(agent,method,thread_uuid,state,session_handle,set_at,generation,
+               generation_floor,channel,repo_id,expires_at) SELECT ?,method,?,state,?,set_at,generation,
+               generation_floor,channel,repo_id,expires_at FROM wake_targets WHERE agent=?""",
+            (other.name, "00000000-0000-7000-8000-000000000020", other.handle, board.window.name),
+        )
+    task = board.store.create_task(board.sender, "general", "Independent recovery", team="codex")
+    second = board.store.ask(board.sender, task.task_id, other.name, "Fixture")
+    board.clock.advance(dispatch.COALESCE_SECONDS)  # Both submissions are eligible on the release baseline, too.
+    with board.store._write() as now:
+        db = board.store._db
+        # Two existing submissions without recovery watches, as reconciliation can encounter after restart.
+        for key in (board.key, dispatch.BindingKey(other.name, 1)):
+            attempt = dispatch.begin(db, key, now)
+            assert attempt is not None and dispatch.mark_emitting(db, attempt, now)
+            assert dispatch.finish(db, attempt, "sent", now)
+        assert db.execute("SELECT count(*) FROM wake_reminders").fetchone()[0] == 0
+        # Fail after the watch insert, before its attempt link is committed.
+        trigger = """CREATE TEMP TRIGGER reconcile_fault BEFORE INSERT ON wake_reminder_sends
+                     WHEN NEW.agent='recovery-window' BEGIN SELECT raise(ABORT,'synthetic reconcile fault'); END"""
+        db.execute(trigger.replace("ABORT", fault_mode))
+
+    if fault_mode == "ROLLBACK":
+        with pytest.raises(sqlite3.IntegrityError, match="synthetic reconcile fault"):
+            board.schedule()
+    else:
+        board.schedule()
+    with board.store._read():
+        rows = board.store._db.execute(
+            """SELECT r.id,r.agent,r.through_event_id,s.attempt_id FROM wake_reminders r
+               LEFT JOIN wake_reminder_sends s ON s.reminder_id=r.id ORDER BY r.agent""",
+        ).fetchall()
+    healthy = None
+    if fault_mode == "ABORT":
+        assert len(rows) == 1 and (rows[0]["agent"], rows[0]["through_event_id"]) == (other.name, int(second.id[2:]))
+        assert rows[0]["attempt_id"] is not None
+        healthy = tuple(rows[0])
+        warning = f"wake_reconcile_agent_failed code=integrity_error agent={board.window.name}"
+        assert caplog.messages.count(warning) == 1
+        board.schedule(TIMING.scan_interval)
+        assert caplog.messages.count(warning) == 1
+    else:
+        # SQLite aborted the enclosing transaction, so no later agent may write in autocommit.
+        assert rows == []
+    assert "synthetic reconcile fault" not in caplog.text
+
+    # A restart clears the injected temporary fault, but retains the unaffected agent's exact watch.
+    board.restart()
+    board.schedule()
+    with board.store._read():
+        rows = board.store._db.execute(
+            """SELECT r.id,r.agent,r.through_event_id,s.attempt_id FROM wake_reminders r
+               LEFT JOIN wake_reminder_sends s ON s.reminder_id=r.id ORDER BY r.agent""",
+        ).fetchall()
+    assert len(rows) == 2
+    assert (rows[0]["agent"], rows[0]["through_event_id"]) == (board.window.name, int(first.id[2:]))
+    assert (rows[1]["agent"], rows[1]["through_event_id"]) == (other.name, int(second.id[2:]))
+    assert all(row["attempt_id"] is not None for row in rows)
+    if healthy is not None:
+        assert tuple(rows[1]) == healthy
+    assert board.notices == [] and board.charged() == 1
+
+
+def test_reconcile_warning_limit_is_per_agent_and_resets_with_the_runtime(wake_recovery: RecoveryBoard, caplog):
+    board = wake_recovery
+    first, other = board.window.name, "second-reader"
+
+    def warn(agent: str) -> None:
+        board.doorbells._warn_reconcile_failure(agent, board.clock.now())
+
+    def count(agent: str) -> int:
+        return caplog.messages.count(f"wake_reconcile_agent_failed code=integrity_error agent={agent}")
+
+    warn(first)
+    board.clock.advance(100)
+    warn(first)
+    warn(other)
+    assert (count(first), count(other)) == (1, 1)
+    board.clock.advance(3499)
+    warn(first)
+    assert count(first) == 1
+    board.clock.advance(1)
+    warn(first)
+    warn(other)
+    assert (count(first), count(other)) == (2, 1)
+    board.clock.advance(100)
+    warn(other)
+    assert count(other) == 2
+
+    board.clock.timestamp -= 200
+    warn(first)
+    assert count(first) == 3  # A backward clock adjustment must not silence the warning indefinitely.
+    board.restart()
+    warn(first)
+    assert count(first) == 4
+
+
+def test_reconcile_warning_limit_keeps_bounded_keys_without_eviction(wake_recovery: RecoveryBoard, caplog):
+    board = wake_recovery
+    now = board.clock.now()
+    for index in range(dispatch.READY_CAPACITY + 2):
+        board.doorbells._warn_reconcile_failure(f"reader-{index}", now)
+    board.doorbells._warn_reconcile_failure("reader-0", now)
+    assert len(caplog.messages) == dispatch.READY_CAPACITY
+    assert len(board.doorbells._reconcile_warnings) == dispatch.READY_CAPACITY
+
+    board.clock.advance(3600)
+    board.doorbells._warn_reconcile_failure("reader-new", board.clock.now())
+    assert len(caplog.messages) == dispatch.READY_CAPACITY + 1
+    assert len(board.doorbells._reconcile_warnings) == 1
 
 
 @pytest.mark.parametrize("wake_recovery", ["codex_queue"], indirect=True)

@@ -20,6 +20,7 @@ from .presence import waiting_since
 from .store import MAX_PAGE_SIZE, Store
 from .store_identity import Session
 from .store_pickup_due import DueBatch, Reserve, WakeStage
+from .store_tx import LOCAL_SCOPE
 from .wake_channel_registry import ChannelNotice, ChannelRegistry
 from .store_wake_delivery import AttemptState, DeliveryOutcome, HandshakeReservation, ReminderDelivery
 from .wake_codex import ConfirmedEnqueue, DoorbellJob, HandshakeJob, WakeJob, WakeResult, run_wake
@@ -38,6 +39,7 @@ _WAKE_TIMEOUT = 15.0
 _WAKE_SETTLE_MARGIN_SECONDS = 5.0
 _DOORBELL_TIMEOUT = store_wake_dispatch.ATTEMPT_LEASE_SECONDS - _WAKE_SETTLE_MARGIN_SECONDS
 _WAKE_MAINTENANCE_SECONDS = 30.0
+_RECONCILE_WARNING_SECONDS = 3600.0
 _DOORBELL_ITEM_LIMIT = 200
 _CODEX_OUTCOMES: dict[str, store_wake_dispatch.Outcome] = {"unavailable": "failed", "spawn_failed": "failed"}
 _TELLS_COORDINATOR = matching(lambda method: method.tells_coordinator and method.sends)
@@ -86,12 +88,24 @@ class _Doorbells:
         self._send = send
         self._next_maintenance = 0.0
         self._next_codex_notice = float("inf")
+        self._reconcile_warnings: dict[str, float] = {}
         self._reconnect_lock = Lock()
         self._next_reconnect: OrderedDict[store_wake_dispatch.BindingKey, float] = OrderedDict()
         self.lane = lane(self) if lane is not None else None
         self.limits = LimitWatch(store, listener_live)
         self.scheduler = WakeScheduler(self._scan, self.deliver, clock=store._clock.now)
         store.configure_wake_dispatch(duties, self.scheduler.signal)
+
+    def _warn_reconcile_failure(self, agent: str, now: float) -> None:
+        # Expire warnings after an hour and allow a fresh warning if the clock was set back.
+        self._reconcile_warnings = {
+            name: warned_at for name, warned_at in self._reconcile_warnings.items()
+            if 0 <= now - warned_at < _RECONCILE_WARNING_SECONDS
+        }
+        # Keep recent keys through churn so an overflow cannot cause repeated warnings.
+        if agent not in self._reconcile_warnings and len(self._reconcile_warnings) < store_wake_dispatch.READY_CAPACITY:
+            self._reconcile_warnings[agent] = now
+            _LOG.warning("wake_reconcile_agent_failed code=integrity_error agent=%s", agent)
 
     def _notify_codex_target(self, target: sqlite3.Row, now: float, missed_by: float) -> None:
         db = self._store._db
@@ -152,7 +166,8 @@ class _Doorbells:
             notify_due = now >= self._next_codex_notice
             repair = maintenance or notify_due or store_wake_dispatch.timers_due(self._store._db, now)
         if repair:
-            with self._store._write() as now:
+            with self._store.transaction(LOCAL_SCOPE, write=True) as tx:
+                now = tx.now
                 store_wake_dispatch.release_stalls(self._store._db, now)
                 store_wake_dispatch.release_expired_holds(self._store._db, now)
                 if maintenance:
@@ -162,7 +177,7 @@ class _Doorbells:
                         store_wake_dispatch.offer_held(self._store._db, now)
                     recovery.prune(self._store._db, now, 500)
                     budget.prune(self._store._db, now)
-                    recovery.reconcile(self._store._db, now, store_wake.MAX_ACTIVE_BINDINGS)
+                    recovery.reconcile(self._store._db, tx, store_wake.MAX_ACTIVE_BINDINGS, self._warn_reconcile_failure)
                     self._next_maintenance = now + _WAKE_MAINTENANCE_SECONDS
                 if maintenance or notify_due:
                     self._next_codex_notice = self._missed_codex_notices(now)
