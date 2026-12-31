@@ -4,12 +4,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
+import sys
 from threading import Condition
 from types import SimpleNamespace
 
 import pytest
 
-from agent_board import api_wake, server_wait, store_wake, store_wake_dispatch as dispatch, wake_lane
+from agent_board import api_wake, server_wait, store_wake, store_wake_dispatch as dispatch, wake_lane, wake_opencode
 from agent_board.clock import Clock, FakeClock
 from agent_board.paths import Paths
 from agent_board.pickup_runtime import PickupRuntime
@@ -23,6 +24,23 @@ import opencode_standin as standin
 CHANNEL = "general"
 CHAT = "ses_firstchat00000Aab12"
 LEAD, AGENT = "lead-seat", "opener"
+
+
+# It passes the guard's self-test as the real one does, and runs any other program as it is.
+_GUARD = """#!/bin/sh
+shift 2
+if [ "$1" = /bin/sh ]; then echo refused; exit 1; fi
+exec "$@"
+"""
+
+
+def pretend_macos(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the stand-in host run on every system. For tests that are not about the guard, which only macOS has."""
+    guard = folder / "sandbox-exec"
+    guard.write_text(_GUARD)
+    guard.chmod(0o700)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(wake_opencode, "_SANDBOX", guard)
 
 
 class StillThread:
@@ -211,4 +229,4 @@ def chat_board(folder: Path, monkeypatch: pytest.MonkeyPatch, *, agents: int = 1
         board.store.close()
 
 
-__all__ = ["AGENT", "CHAT", "ChatBoard", "StillThread", "chat_board", "wire", "work"]
+__all__ = ["AGENT", "CHAT", "ChatBoard", "StillThread", "chat_board", "pretend_macos", "wire", "work"]

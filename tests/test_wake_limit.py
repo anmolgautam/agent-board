@@ -14,7 +14,7 @@ from agent_board.store import Store
 from agent_board.wake_channel_registry import ChannelRegistry
 from _sqlite_procs import SPAWN, spawn_worker
 from _wake_recovery import RecoveryBoard, _RECOVERY_CHANNEL, _RECOVERY_THREAD
-from chat_board import AGENT, CHANNEL, LEAD, chat_board
+from chat_board import AGENT, CHANNEL, LEAD, chat_board, pretend_macos
 from waits import MUST_HAPPEN
 
 METHODS = ("codex_queue", "claude_channel", "opencode_session")
@@ -106,6 +106,7 @@ def spend(db, agent: str, times) -> None:
 def desk(request, tmp_path, monkeypatch) -> Iterator[Desk]:
     method = getattr(request, "param", "codex_queue")
     if method == "opencode_session":
+        pretend_macos(tmp_path, monkeypatch)
         with chat_board(tmp_path, monkeypatch) as board:
             yield Desk(board, AGENT, CHANNEL, LEAD)
         return

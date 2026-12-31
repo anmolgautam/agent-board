@@ -16,7 +16,7 @@ from agent_board.client import Client
 from agent_board.errors import BoardError, Busy
 from agent_board.paths import Paths
 from agent_board.wake_opencode import ChatLook, HostUnavailable
-from chat_board import AGENT, CHAT as FIRST, ChatBoard, StillThread, work
+from chat_board import AGENT, CHAT as FIRST, ChatBoard, StillThread, pretend_macos, work
 from conftest import BUILDER, COORDINATOR, OWNER
 from helpers_server import CHANNEL, http_board  # noqa: F401
 import opencode_standin as standin
@@ -454,6 +454,7 @@ def lane(tmp_path, monkeypatch):
     from agent_board import wake_lane
 
     monkeypatch.setattr(wake_lane, "Thread", StillThread)
+    pretend_macos(tmp_path, monkeypatch)
     return ChatBoard(tmp_path)
 
 
