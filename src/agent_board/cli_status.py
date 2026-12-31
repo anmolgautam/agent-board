@@ -133,7 +133,7 @@ def with_repairs(lines: list[str], paths: Paths) -> list[str]:
         elif opencode in line and for_opencode is not None:
             shown.append(f"   {cli_opencode.REFUSED} {for_opencode}")
     if for_opencode is not None and not any(opencode in line for line in lines):
-        shown += ["", "OpenCode cannot be woken: other users of this computer can change its program, its folder or opencode-path.",
+        shown += ["", "Optional: OpenCode cannot be woken yet, because other users of this computer can change its program, its folder or opencode-path.",
                   f"   {for_opencode}"]
     return shown
 

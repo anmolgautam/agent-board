@@ -16,6 +16,7 @@ from .trusted_program import NoRoom, configured_path, is_named, is_present, trus
 
 _OTHERS_WRITE = stat.S_IWGRP | stat.S_IWOTH
 _ON_PURPOSE = "Others may have this right on purpose, so decide yourself: take it away, or install the program in a folder that only you can change"
+_FIRST = "If other people use this computer, install the program again first: they could have changed it."
 _UNTRUSTED = "Others could have changed the file {}, so do not trust what it names. "
 
 
@@ -35,7 +36,7 @@ def program_advice(program: Path, *, setup: bool = False) -> str | None:
     words = [str(place) for place in places]
     if not all(word.isprintable() for word in words):
         return None  # The owner could not read what the command would change.
-    return f"To repair it, run{' this, then run board init again' if setup else ''}: {shlex.join(['chmod', 'go-w', *words])}"
+    return f"{_FIRST} To repair it, run{' this, then run board init again' if setup else ''}: {shlex.join(['chmod', 'go-w', *words])}"
 
 
 def codex_advice(paths: Paths) -> str | None:

@@ -13,6 +13,7 @@ import pytest
 from agent_board import cli, cli_lifecycle, cli_owner, cli_status, program_rights, wake_opencode
 from agent_board.cli_opencode import not_confirmed, waits
 from agent_board.errors import InvalidTransition
+from agent_board.install_look import check_program
 from agent_board.next_steps import codex_wake_off
 from agent_board.paths import Paths
 from agent_board.trusted_program import trusted_executable
@@ -21,8 +22,9 @@ from conftest import BUILDER, OWNER
 from helpers_init import Computer, computer  # noqa: F401
 from helpers_server import http_board  # noqa: F401
 
-ASK = "To repair it, run this, then run board init again: "
-RUN = "To repair it, run: "
+FIRST = "If other people use this computer, install the program again first: they could have changed it. "
+ASK = f"{FIRST}To repair it, run this, then run board init again: "
+RUN = f"{FIRST}To repair it, run: "
 DECIDE = ("Others may have this right on purpose, so decide yourself: take it away, or install the program in a folder that only you can change")
 CODEX_FILE = ("Others could have changed the file codex-path, so do not trust what it names. "
               "Choose the program again: run board init with Codex on your PATH.")
@@ -230,8 +232,20 @@ def test_setup_outside_the_owners_terminal_names_no_command(codex):
     codex.codex_path(install(codex.base / "saved/codex"))
     install(codex.base / "open/codex")
     text = codex.run(terminal=False, PATH=f"{codex.base}/open:{codex.env['PATH']}")[1]
-    assert "chmod" not in text and str(codex.base / "saved") not in text
+    assert "Codex was found on your PATH.\n" in text
     assert text.count("To see what to do, run board init in your own terminal.\n") == 2
+    for shown in (text, json.dumps(codex.json(terminal=False, PATH=f"{codex.base}/open:{codex.env['PATH']}")[1])):
+        assert "chmod" not in shown and str(codex.base / "saved") not in shown and str(codex.base / "open") not in shown
+
+
+@pytest.mark.parametrize("why", ["others can change it", "in the project", "not a full path"])
+def test_only_the_owner_reads_where_a_refused_program_was_found(tmp_path, why):
+    program = install(tmp_path / "project/bin/codex")
+    found = "project/bin/codex" if why == "not a full path" else str(program)
+    project = tmp_path / ("project" if why == "in the project" else "elsewhere")
+    owner, other = (check_program(found, project, owner=who) for who in (True, False))
+    assert owner[0] == f"Codex found at {found}" and other[0] == "Codex was found on your PATH." and other[1] == owner[1]
+    assert str(tmp_path) not in " ".join(other) and found not in " ".join(other)
 
 
 @pytest.mark.parametrize("content", ["codex\n", "\n", "/gone/codex\n", "/" + "x" * 5000, "/a\nb\n", "/a\0b\n"])
@@ -312,7 +326,7 @@ def test_board_status_adds_the_command_below_the_step(tmp_path, paths, opencode,
 def test_board_status_names_a_refused_opencode_also_before_any_agent_waits_for_it(paths, opencode, monkeypatch, platform, said):
     """The refusal of a wake command sends the owner here. OpenCode wake exists on macOS only."""
     monkeypatch.setattr(sys, "platform", platform)
-    note = ["", "OpenCode cannot be woken: other users of this computer can change its program, its folder or opencode-path.",
+    note = ["", "Optional: OpenCode cannot be woken yet, because other users of this computer can change its program, its folder or opencode-path.",
             f"   {RUN}chmod go-w {opencode} {opencode.parent}"]
     assert cli_status.with_repairs(["All is well."], paths) == ["All is well.", *(note if said else [])]
     shell(f"chmod go-w {opencode} {opencode.parent}")
@@ -345,3 +359,12 @@ def test_only_the_owner_in_a_terminal_reads_a_path_or_a_command_in_status(tmp_pa
         assert shown and "chmod" not in shown and str(tmp_path) not in shown
     shown = status(terminal=True)
     assert f"chmod go-w {program} {program.parent}\n" in shown and f"chmod go-w {opencode} {opencode.parent}\n" in shown
+
+
+def test_the_optional_note_leaves_the_exit_code_of_status(opencode, status, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(cli_status, "render", lambda *_args, **_options: (0, ["All is well."]))
+    monkeypatch.setattr(cli_lifecycle, "owner_terminal", lambda: True)
+    monkeypatch.setattr(sys, "argv", ["board", "status"])
+    assert cli.main() == 0
+    assert "All is well.\n\nOptional: OpenCode cannot be woken yet, " in capsys.readouterr().out

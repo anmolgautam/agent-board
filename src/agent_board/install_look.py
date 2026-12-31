@@ -134,7 +134,7 @@ def check_program(found: str, project: Path, *, owner: bool) -> tuple[str, ...]:
     """Say why the board may not start this program, or nothing when it may."""
     if not found.isprintable():
         return ("Codex was found, but its path holds characters that cannot be shown, so the board does not use it.",)
-    place = f"Codex found at {found}"
+    place = f"Codex found at {found}" if owner else "Codex was found on your PATH."
     if not os.path.isabs(found):
         return (place, "The board does not use it: PATH names it without its full path, so another folder can change what it means.")
     if _inside(Path(found), project):
