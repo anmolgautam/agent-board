@@ -5,12 +5,12 @@ from datetime import datetime
 import os
 from typing import Protocol, cast
 
-from . import build_id, cli_lifecycle, release
+from . import build_id, cli_lifecycle, cli_opencode, program_rights, release
 from .cli_owner import owner_operation
 from .client import Client, InvalidResponse, Unreachable
 from .errors import BoardError, Busy, IdentityConflict, InvalidInput, NotFound
 from .install_look import look_at_apps
-from .next_steps import app_label
+from .next_steps import CODEX_OFF, app_label
 from .paths import Paths
 from .store_identity import window
 
@@ -56,6 +56,8 @@ def execute(args: Namespace, paths: Paths, output: _Output) -> int:
             raise
         return _say(output, EXIT_UNKNOWN, local, ["The board cannot say: it is older than this command.", *_facts(None, True, apps)])
     code, lines = render(report, outdated=outdated, apps=apps, now=datetime.now().astimezone())
+    if selected is None:
+        lines = with_repairs(lines, paths)
     return _say(output, code, {**report, **local}, lines)
 
 
@@ -113,6 +115,18 @@ def render(
         return _render(report, outdated, apps, now)
     except (AttributeError, KeyError, TypeError, ValueError):
         raise InvalidResponse() from None
+
+
+def with_repairs(lines: list[str], paths: Paths) -> list[str]:
+    """Add the owner's command below each step about a program that others can change. The board names no path; this computer knows it."""
+    shown = []
+    for line in lines:
+        shown.append(line)
+        if CODEX_OFF["codex_not_allowed"].wrong in line and (command := program_rights.codex_repair(paths)) is not None:
+            shown.append(f"   To repair it, run: {command}")
+        elif cli_opencode.NOT_FOUND in line and (command := program_rights.opencode_repair(paths)) is not None:
+            shown.append(f"   {cli_opencode.REFUSED} To repair it, run: {command}")
+    return shown
 
 
 def _render(report: dict[str, object], outdated: bool, apps: list[dict[str, object]], now: datetime) -> tuple[int, list[str]]:

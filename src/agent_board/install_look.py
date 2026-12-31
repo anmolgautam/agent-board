@@ -10,7 +10,7 @@ import stat
 from time import monotonic
 from typing import cast
 
-from . import build_id, install_mcp, release
+from . import build_id, install_mcp, program_rights, release
 from .cli_owner import owner_operation
 from .client import Client, InvalidResponse, Unreachable, whole_deadline
 from .codex_check import reason_for
@@ -115,6 +115,8 @@ def _codex(paths: Paths, project: Path) -> CodexProgram:
             return CodexProgram("")
         else:
             saved = CODEX_OFF[reason].for_owner
+            if reason == "codex_not_allowed" and (command := program_rights.codex_repair(paths)) is not None:
+                saved += f" To repair it, run: {command}"
     found = which("codex")
     if found is None or (current is not None and Path(found) == current):
         return CodexProgram(saved)
@@ -132,7 +134,9 @@ def check_program(found: str, project: Path) -> tuple[str, ...]:
     if _inside(Path(found), project):
         return (place, "The board does not use it: it lies in this project, where agents can change it.")
     if trusted_executable(Path(found)) is None:
-        return (place, "The board does not use it: other users of this computer can change it or its folder.")
+        why = "The board does not use it: other users of this computer can change it or its folder."
+        command = program_rights.program_repair(Path(found))
+        return (place, why) if command is None else (place, why, f"To repair it, run this, then run board init again: {command}")
     return ()
 
 

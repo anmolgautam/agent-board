@@ -7,7 +7,7 @@ import subprocess
 import termios
 from urllib.parse import urlsplit
 
-from . import cli_lifecycle
+from . import cli_lifecycle, program_rights
 from .auth import Unauthorized
 from .client import Client, InvalidResponse
 from .errors import BoardError, NotFound
@@ -170,6 +170,8 @@ def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> d
         facts["attachment_quota_bytes"] = quota
     if codex_wake_off(result.get("codex_wake")) is not None:
         facts["codex_wake"] = result["codex_wake"]
+        if result["codex_wake"] == "codex_not_allowed" and (command := program_rights.codex_repair(paths)) is not None:
+            facts["codex_repair"] = command
     return facts
 
 
@@ -179,5 +181,5 @@ def format_opened(facts: dict[str, object]) -> str:
     if isinstance(quota := facts.get("attachment_quota_bytes"), int):
         lines.append(format_attachment_quota(quota))
     if (off := codex_wake_off(facts.get("codex_wake"))) is not None:
-        lines.append(off)
+        lines.append(f"{off} To repair it, run: {command}" if (command := facts.get("codex_repair")) is not None else off)
     return "\n".join(lines)

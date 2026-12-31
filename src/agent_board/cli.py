@@ -30,7 +30,7 @@ from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
     cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_opencode, cli_owner, cli_pickup, cli_review, cli_run, cli_show,
-    cli_tasks, cli_wait, cli_worktrees, post_notice, reachability,
+    cli_tasks, cli_wait, cli_worktrees, post_notice, program_rights, reachability,
 )
 from .store_identity import Session, canonical_name, window
 from .store_signoff import blocking_reviewer
@@ -178,6 +178,8 @@ class _Output:
             if (line := cli_errors.fix_line(error, args)) is not None:
                 if reviewer := blocking_reviewer(error.code, error.details):
                     line += f" Reviewer: {reviewer}."
+                if error.details.get("reason") == "opencode_missing" and (command := program_rights.opencode_repair(Paths())) is not None:
+                    line += f" {cli_opencode.REFUSED} The owner can repair it with: {command}"
                 self._refuse(error, line + cleanup)
                 return
         if error.code in {"no_window", "explicit_identity"}:

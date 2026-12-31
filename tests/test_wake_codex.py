@@ -361,7 +361,7 @@ def test_default_runs_without_kill_when_the_child_finishes(job, monkeypatch):
 
 def test_shim_gets_trusted_node_directory_without_inheriting_path(job, monkeypatch):
     bin_directory = job.cwd / "bin"
-    bin_directory.mkdir()
+    bin_directory.mkdir(mode=0o755)
     configured = bin_directory / "codex"
     configured.symlink_to(job.cwd / "codex")
     node = bin_directory / "node"
@@ -394,7 +394,7 @@ def test_missing_binary_is_checked_without_starting_a_process(job):
 
 def test_env_shim_finds_the_interpreter_beside_the_configured_launcher(job):
     bin_directory = job.cwd / "bin"
-    bin_directory.mkdir()
+    bin_directory.mkdir(mode=0o755)
     configured = bin_directory / "codex"
     configured.symlink_to(job.cwd / "codex")
     node = bin_directory / "node"
@@ -450,7 +450,7 @@ def test_uses_resolved_interpreter_directory_when_alias_directory_is_writable(jo
     aliases.mkdir(mode=0o775)
     aliases.chmod(0o775)
     installation = job.cwd / "installation"
-    installation.mkdir()
+    installation.mkdir(mode=0o755)
     node = installation / "node"
     node.write_text("fixture executable")
     node.chmod(0o700)
