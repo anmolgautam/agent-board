@@ -45,6 +45,15 @@ const README = readFileSync(resolve(__dirname, "../../../README.md"), "utf8");
 
 const boxes = () => screen.getAllByText(/^Use the agent-board skill\./).map((node) => node.textContent ?? "");
 
+/** Holds the page to the README. There the lead has already joined with its invitation; an empty board gave none, so the page says it. */
+function expectReadmeInstructions(claude: string, codex: string, channel: string) {
+  const joins = `Use the agent-board skill. Join channel ${channel} as lead and create team docs.`;
+  expect(claude.slice(0, joins.length)).toBe(joins);
+  expect(README).toContain(`> Create team docs.${claude.slice(joins.length)}\n`);
+  expect(codex).toContain(`Join channel ${channel} as a builder on team docs`);
+  expect(README).toContain(`> ${codex.replace(`Join channel ${channel} as`, "Join channel demo as")}\n`);
+}
+
 it("an empty board gives both README instructions, first for Claude Code, then for Codex", async () => {
   const user = userEvent.setup();
   const writeText = vi.spyOn(navigator.clipboard, "writeText");
@@ -52,9 +61,7 @@ it("an empty board gives both README instructions, first for Claude Code, then f
   expect(screen.getByRole("heading", { level: 1, name: "Open your first task" })).toBeTruthy();
   const [claude, codex, ...rest] = boxes();
   expect(rest).toEqual([]);
-  expect(claude).toContain("Join channel demo as lead");
-  expect(codex).toContain("Join channel demo as a builder on team docs");
-  for (const instruction of [claude, codex]) expect(README).toContain(`> ${instruction}\n`);
+  expectReadmeInstructions(claude, codex, "demo");
   expect(screen.getByText(/Claude Code, Codex, Grok Build or OpenCode/)).toBeTruthy();
   expect(screen.getByText(/Give Claude Code this instruction first/)).toBeTruthy();
   expect(screen.getByText("Once Claude has created the team, give Codex this.")).toBeTruthy();
@@ -66,12 +73,9 @@ it("an empty board gives both README instructions, first for Claude Code, then f
 
 it.each([["web-2", "web-2"], ["Release Train", '"Release Train"']])("sends both agents to the channel on the page: %s", (board, named) => {
   render(<EmptyBoard board={board} />);
-  const inReadme = (text: string) => text.replace(`Join channel ${named} as`, "Join channel demo as");
-  expect(boxes()).toHaveLength(2);
-  for (const instruction of boxes()) {
-    expect(instruction).toContain(`Join channel ${named} as`);
-    expect(README).toContain(`> ${inReadme(instruction)}\n`);
-  }
+  const [claude, codex, ...rest] = boxes();
+  expect(rest).toEqual([]);
+  expectReadmeInstructions(claude, codex, named);
   expect(document.body.textContent).not.toMatch(/demo|README has|board task|brief\.md/);
 });
 
