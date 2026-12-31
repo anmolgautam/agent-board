@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import tempfile
 
-from . import store_directed_index
+from . import store_directed_index, store_layout
 from .errors import InvalidInput, MigrationFailed, SchemaNew, SchemaOld
 from .states import closed_states_json
 from .store_identity import ensure_channel
@@ -26,10 +26,13 @@ from .store_schema import (
     V16_TABLES,
     V17_COLUMNS,
     V18_COLUMNS,
+    V19_COLUMNS,
     QUESTION_TABLE,
     SCHEMA,
     SCHEMA_VERSION,
     SCHEMA_V4,
+    SCHEMA_V18,
+    SCHEMA_V19,
     V5_TABLES,
     V6_TABLES,
     V7_TABLES,
@@ -37,6 +40,7 @@ from .store_schema import (
     V10_SLOTS,
     WAKE_TARGET_V12,
     WAKE_TARGET_V15_COLUMNS,
+    WAKE_TARGET_V19,
     THREAD_TABLE_V7,
     TASK_TABLE,
     THREAD_INDEXES,
@@ -560,9 +564,54 @@ def _v17_to_v18(db: sqlite3.Connection, now: float) -> None:
         raise MigrationFailed(stage="v18_backfill")
 
 
+def _verify_layout(db: sqlite3.Connection, statements: tuple[str, ...], version: int) -> None:
+    # The number alone proves nothing: another build can stamp the same one on another layout.
+    # Every file got its wake target table from the version 19 text, so there the text is compared too.
+    if store_layout.differences(db, statements, ("wake_targets",)):
+        raise MigrationFailed(stage=f"layout_v{version}")
+
+
+_WAKE_TARGET_COLUMNS = (
+    "rowid,agent,method,thread_uuid,state,session_handle,approved_by,nonce_hash,nonce_until,set_at,"
+    "generation,generation_floor,channel,repo_id,expires_at"
+)
+
+
+def _restore_wake_targets(db: sqlite3.Connection) -> None:
+    db.execute(f"INSERT INTO wake_targets({_WAKE_TARGET_COLUMNS}) SELECT {_WAKE_TARGET_COLUMNS} FROM temp.saved_wake_targets")
+
+
+def _v18_to_v19(db: sqlite3.Connection, now: float) -> None:
+    """Rebuild the wake target table with one more method, keep every row and rowid, and add the empty chat column."""
+    # An extra column, trigger or unique index would be lost with the old table, so a surprise is refused first.
+    if store_layout.differences(db, SCHEMA_V18):
+        raise MigrationFailed(stage="layout_v18")
+    # With foreign keys on, dropping the table would empty the dispatch rows that hang on it.
+    if db.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise MigrationFailed(stage="v19_foreign_keys")
+    schema = "SELECT sql FROM sqlite_schema WHERE tbl_name='wake_targets' AND sql IS NOT NULL AND type=? ORDER BY rowid"
+    kept = [sql for kind in ("index", "trigger") for (sql,) in db.execute(schema, (kind,)).fetchall()]
+    db.execute(f"CREATE TEMP TABLE saved_wake_targets AS SELECT {_WAKE_TARGET_COLUMNS} FROM wake_targets")
+    # Recreate under the original name so inbound references keep their target.
+    db.execute("DROP TABLE wake_targets")
+    db.execute(WAKE_TARGET_V19)
+    _statements(db, WAKE_TARGET_V15_COLUMNS)
+    _restore_wake_targets(db)
+    # EXCEPT holds that 1 equals 1.0, so the stored type of each value is compared as well.
+    values = ",".join((_WAKE_TARGET_COLUMNS, *(f"typeof({column})" for column in _WAKE_TARGET_COLUMNS.split(","))))
+    for left, right in (("temp.saved_wake_targets", "main.wake_targets"), ("main.wake_targets", "temp.saved_wake_targets")):
+        if db.execute(f"SELECT {values} FROM {left} EXCEPT SELECT {values} FROM {right} LIMIT 1").fetchone():
+            raise MigrationFailed(stage="v19_copy")
+    for sql in kept:
+        db.execute(sql)
+    db.execute("DROP TABLE temp.saved_wake_targets")
+    _statements(db, V19_COLUMNS)
+    _verify_layout(db, SCHEMA_V19, 19)
+
+
 _STEPS = {3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7, 7: _v7_to_v8, 8: _v8_to_v9, 9: _v9_to_v10, 10: _v10_to_v11,
           11: _v11_to_v12, 12: _v12_to_v13, 13: _v13_to_v14, 14: _v14_to_v15, 15: _v15_to_v16, 16: _v16_to_v17,
-          17: _v17_to_v18}
+          17: _v17_to_v18, 18: _v18_to_v19}
 
 
 def _upgrade(db: sqlite3.Connection, path: Path, now: float) -> None:
@@ -673,6 +722,8 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
                     _verify_v18_schema(db)
                 if SCHEMA_VERSION >= 11:
                     store_directed_index.verify(db)
+                if SCHEMA_VERSION >= 19:
+                    _verify_layout(db, SCHEMA, SCHEMA_VERSION)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 version = SCHEMA_VERSION
     if version > SCHEMA_VERSION:
@@ -685,6 +736,13 @@ def initialize(db: sqlite3.Connection, path: Path, now: float) -> None:
         _verify_v17_schema(db)
     if SCHEMA_VERSION >= 18:
         _verify_v18_schema(db)
+    if SCHEMA_VERSION >= 19:
+        try:
+            _verify_layout(db, SCHEMA, SCHEMA_VERSION)
+        except MigrationFailed as error:
+            # No upgrade ran, so nothing else would name the reason in the log.
+            _LOG.error("migration_failed stage=%s", error.details["stage"])
+            raise
     if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
         raise InvalidInput("Store requires a SQLite file with WAL support")
     db.execute("PRAGMA foreign_keys=ON")

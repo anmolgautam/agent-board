@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from importlib.metadata import PackageNotFoundError
 import re
 
 import pytest
@@ -15,10 +14,10 @@ SECTIONS = [
     "Every agent:", "Builder:", "Reviewer:", "Team coordinator (the lead too):", "Lead:", "Helper:",
     "Codex window (owner opt-in):", "Owner only (agents never run these):", "Documents (not in the agent skill):",
 ]
-EVERY_AGENT = ["join", "whoami", "who", "wait", "listen", "pending", "pickup", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
+EVERY_AGENT = ["join", "whoami", "who", "status", "wait", "listen", "pending", "pickup", "ack", "read", "handoff", "post", "ask", "answer", "tasks"]
 BUILDER = ["task next", "task claim", "claim check", "task own", "run", "review request", "slot run", "slot who"]
 COORDINATOR = ["lead take", "team take", "task create", "task assign", "task cancel", "decision ask", "decision answer"]
-LEAD = ["team create", "task park", "task promote", "task grant", "review accept", "task pr", "task merged", "task done",
+LEAD = ["team create", "task park", "task promote", "task grant", "review accept", "review withdraw", "task pr", "task merged", "task done",
         "wake approve"]
 LEGACY_WORDS = ["takeover", "renew", "show", "coordinator", "task move", "task reclaim", "slot take"]
 LEGACY_FORMS = [
@@ -67,27 +66,6 @@ def test_help_has_one_section_per_role_in_order():
     assert text.rstrip().endswith("Run board COMMAND --help for flags.")
 
 
-@pytest.mark.parametrize(("installed_name", "expected_lookups"), [
-    ("agent-board-cli", ["agent-board-cli"]),
-    ("agent-board", ["agent-board-cli", "agent-board"]),
-])
-def test_version_reads_current_distribution_then_legacy(installed_name, expected_lookups, monkeypatch, capsys):
-    lookups = []
-
-    def installed_version(name):
-        lookups.append(name)
-        if name != installed_name:
-            raise PackageNotFoundError(name)
-        return "8.9.10"
-
-    monkeypatch.setattr(cli_parser, "version", installed_version)
-    with pytest.raises(SystemExit) as exit_info:
-        parser().parse_args(["--version"])
-    assert exit_info.value.code == 0
-    assert capsys.readouterr().out == "8.9.10\n"
-    assert lookups == expected_lookups
-
-
 @pytest.mark.parametrize("title, commands", [
     ("Every agent:", EVERY_AGENT), ("Builder:", BUILDER), ("Team coordinator (the lead too):", COORDINATOR),
     ("Lead:", LEAD), ("Reviewer:", ["review verdict"]), ("Helper:", ["wake parent-route"]),
@@ -115,7 +93,7 @@ def test_every_command_sits_in_exactly_one_section():
 def test_owner_codex_and_document_sections_name_their_commands():
     sections = _sections(_help())
     owner = sections["Owner only (agents never run these):"]
-    for word in ("init", "uninstall", "upgrade", "up", "down", "open", "serve", "repo attach", "slot release --force", "wake resume"):
+    for word in ("init", "uninstall", "upgrade", "up", "down", "open", "serve", "repo attach", "slot release --force", "wake resume", "wake move"):
         assert word in owner
     assert "wake enable | confirm | show | disable" in sections["Codex window (owner opt-in):"]
     assert "doc create | update | read" in sections["Documents (not in the agent skill):"]
@@ -194,3 +172,9 @@ def test_wait_follow_keeps_its_own_timeout_rules(capsys):
     assert args.timeout == 3.0
     assert _fails(["wait", "--follow", "--timeout", "0"], capsys)
     assert "60m" in _fails(["wait", "--follow", "--timeout", "61m"], capsys)
+
+
+def test_a_withdrawal_names_the_request_it_takes_back(capsys):
+    assert "--cause" in _fails(["review", "withdraw", "T1", "--reason", "On hold"], capsys)
+    args = parser().parse_args(["review", "withdraw", "T1", "--cause", "e-3", "--reason", "On hold", "--park"])
+    assert (args.cause, args.reason, args.park) == ("e-3", "On hold", True)

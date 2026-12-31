@@ -9,7 +9,7 @@ from time import monotonic
 from typing import cast
 
 from .errors import InvalidInput, NotFound, WrongRepo
-from . import store_attachments, store_grants, store_repo, store_review
+from . import store_attachments, store_chat_owner, store_grants, store_repo, store_review, store_review_withdraw, store_roles
 from .store_repo import Repository
 from .store import Agent, Store
 from .store_presence import PresenceActivity
@@ -27,7 +27,7 @@ INBOX_EVENT_TYPES = frozenset({
     "claim", "claim.lost", "coordinator.replaced", "decision.answer", "decision.ask",
     "lead.replaced", "pickup", "pickup.nudge", "post", "question.answer", "question.ask", "review.request",
     "claim.reclaimed", "state.stale", "takeover", "task.assign", "task.cancel", "task.create", "task.done", "task.move", "team.replaced", "verdict",
-    "review.pool", "review.accept", "team.member", "task.grant",
+    "review.pool", "review.accept", "review.withdraw", "team.member", "task.grant",
 })
 
 
@@ -199,19 +199,24 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
         raise InvalidInput()
     fields = _Fields({key: value for key, value in values.items() if key != "helper"},
                      required=("kind",),
-                     optional=("name", "channels", "resume", "cwd", "team", "repo", "git_dir", "tool", "role", "focus", "codex_thread"),
+                     optional=("name", "channels", "resume", "cwd", "team", "repo", "git_dir", "tool", "role", "focus",
+                               "codex_thread", "opencode_chat"),
                      arrays=("channels",))
     kind, name = fields.text("kind"), fields.optional("name")
     if name is not None and "resume" in values:
         name = canonical_name(name)
     kind = canonical_kind(kind)
-    codex_thread = fields.optional("codex_thread")
+    codex_thread, opencode_chat = fields.optional("codex_thread"), fields.optional("opencode_chat")
     if "resume" in values:
         if (proof is None or (name, fields.text("resume")) != (proof.name, proof.handle)
-                or values.keys() - {"codex_thread"} != {"name", "kind", "resume", "cwd"} or fields.optional("cwd") is None):
+                or values.keys() - {"codex_thread", "opencode_chat"} != {"name", "kind", "resume", "cwd"}
+                or fields.optional("cwd") is None):
             raise InvalidInput()
+        if op_key is not None and opencode_chat is not None:
+            op_key.allowed = lambda db: store_chat_owner.require(db, proof.name, kind, opencode_chat)
         with arm_op_key(op_key):
-            session = store.resume_join(proof, kind, cwd=fields.text("cwd"), codex_thread=codex_thread, recover=recover, observed=observed)
+            session = store.resume_join(proof, kind, cwd=fields.text("cwd"), codex_thread=codex_thread,
+                                        opencode_chat=opencode_chat, recover=recover, observed=observed)
     else:
         if (proof is not None) != helper or "cwd" in values or (helper and "codex_thread" in values):
             raise InvalidInput()
@@ -221,7 +226,7 @@ def join(store: Store, values: dict[str, object], proof: Session | None, *, obse
         with arm_op_key(op_key):
             session = store.join_named(policy, name, kind, tool=tool, parent=proof, repository=repo,
                                        channels=fields.array("channels") if "channels" in values else None,
-                                       team=fields.optional("team"), codex_thread=codex_thread)
+                                       team=fields.optional("team"), codex_thread=codex_thread, opencode_chat=opencode_chat)
     return asdict(session)
 
 
@@ -333,13 +338,16 @@ def dispatch(
                                           expected=expected, proof=proof, restart=restart))
         case ("POST", "tasks", task, "assign"):
             restart, values = _flag(values, "restart")
+            release, values = _flag(values, "release_coordinator")
             fields = _Fields(values, optional=("builder", "reviewer", "team", "claim_id", "cause",
                                                "expected_state", "expected_claim"))
-            return asdict(store.task_assign(actor, task, builder=fields.optional("builder"),
-                                             reviewer=fields.optional("reviewer"), team=fields.optional("team"),
-                                             claim_id=fields.optional("claim_id"), cause=fields.optional("cause"),
-                                             restart=restart, expected_state=fields.optional("expected_state"),
-                                             expected_claim=fields.optional("expected_claim")))
+            event = store.task_assign(actor, task, builder=fields.optional("builder"),
+                                      reviewer=fields.optional("reviewer"), team=fields.optional("team"),
+                                      claim_id=fields.optional("claim_id"), cause=fields.optional("cause"),
+                                      restart=restart, expected_state=fields.optional("expected_state"),
+                                      expected_claim=fields.optional("expected_claim"), release_coordinator=release)
+            moved = store_roles.membership_changes(store, event.id)
+            return {**asdict(event), **({"membership": moved} if moved else {})}
         case _:
             return _workflow(store, actor, method, path, values, proof=proof, presence=presence, attachments=attachments)
 
@@ -416,12 +424,12 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
             fields = _Fields(values, required=("text",), optional=("cause",))
             return asdict(store.answer(actor, question, fields.text("text"), cause=fields.optional("cause"), attachments=attachments))
         case ("POST", "tasks", task, "reclaim"):
-            fields = _Fields(values, required=("worktree", "from_claim"), optional=("cause",))
+            fields = _Fields(values, required=("worktree", "from_claim"), optional=("cause", "opencode_chat"))
             if proof is None:
                 raise InvalidInput()
             recovered, replacement = store.task_reclaim(
                 actor, task, fields.text("worktree"), from_claim=fields.text("from_claim"),
-                proof=proof, cause=fields.optional("cause"),
+                proof=proof, cause=fields.optional("cause"), opencode_chat=fields.optional("opencode_chat"),
             )
             return {"claim": asdict(recovered), "session": asdict(replacement)}
         case ("POST", "tasks", task, "takeover"):
@@ -459,6 +467,10 @@ def _workflow(store: Store, actor: str, method: str, path: str, values: dict[str
         case ("POST", "tasks", task, "review", "accept"):
             fields = _Fields(values, required=("commit", "reason"))
             return asdict(store_review.accept(store, actor, task, fields.text("commit"), fields.text("reason")))
+        case ("POST", "tasks", task, "review", "withdraw"):
+            park, rest = _flag(values, "park")
+            fields = _Fields(rest, required=("cause", "reason"))
+            return asdict(store_review_withdraw.withdraw(store, actor, task, fields.text("cause"), fields.text("reason"), park=park))
         case ("POST", "ack"):
             if values.get("all") is True:
                 filters = {k: v for k, v in values.items() if k != "all"}

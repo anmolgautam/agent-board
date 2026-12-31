@@ -3,6 +3,7 @@
 // `onQueryChange` (search replaces the URL entry, chips, sort and Clear filter push one).
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { lastUpdated } from "../../components/last-updated";
+import { useStoppedAt } from "../../components/stopped-at";
 import { Link } from "../../app/router";
 import { CommitId } from "../../components/ui/commit-id";
 import { Avatar } from "../../components/ui/avatar";
@@ -168,6 +169,7 @@ function SearchBox({ q, scope, onCommit, delay, handle }: { q: string; scope: st
 
 export function AllTasks(props: AllTasksProps): ReactElement {
   const { query, onQueryChange, rows, counts, status, now, hasMore = false, more = "idle", refreshing = false, refreshFailed = false, updatedAt, updating = false, reservedRows = 0, capped = false, onShowMore, onRetry, glyph, searchDelay = 250 } = props;
+  const stopped = useStoppedAt() !== null;
   const latest = useRef({ query, onQueryChange });
   latest.current = { query, onQueryChange };
   const search = useRef<SearchHandle>(null);
@@ -294,7 +296,7 @@ export function AllTasks(props: AllTasksProps): ReactElement {
                 <span className="at-more-err">More tasks did not load.</span>
               </>
             ) : null}
-            {!refreshing && refreshFailed ? (
+            {!refreshing && refreshFailed && !stopped ? (
               <>
                 <span aria-hidden="true" className="at-sep"> · </span>
                 <span className="at-more-err">Could not refresh.{updatedAt !== undefined && Number.isFinite(updatedAt) ? ` ${lastUpdated(updatedAt)}` : null}</span>{" "}

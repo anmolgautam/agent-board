@@ -75,6 +75,18 @@ it("folds reviewer pools, accepts, grants and team moves into labelled status li
   ]);
 });
 
+it("keeps a review that was taken back as its own line in the review it belongs to", () => {
+  const withdrawn = {
+    ...base, id: "e-6", type: "review.withdraw", author: "codex-a", cause_id: "e-5", created_at: at(4),
+    payload: { request: "e-5", commit: "aaa1111", reason: "One more fix first.", parked: false },
+  } satisfies PublicEvent;
+  const events = eventsFromApi([...items.slice(0, 5), withdrawn]);
+  expect(events.at(-1)).toMatchObject({ type: "withdraw", sha: "aaa1111", reason: "One more fix first.", author: "codex-a" });
+  const last = buildStory(events).groups.at(-1);
+  expect(last?.stage).toBe("review");
+  expect(last?.entries.map((entry) => entry.type)).toEqual(["message", "message"]);
+});
+
 it("labels Backlog history without adding claim or review milestones", () => {
   const typed: PublicEvent[] = [
     { ...base, id: "e-16", type: "task.parked", author: "lead", cause_id: "e-1", created_at: at(1), payload: {} },

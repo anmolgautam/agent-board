@@ -310,8 +310,13 @@ def test_every_store_why_has_fixed_text_for_its_error_type():
                     continue
                 if isinstance(keyword.value, ast.Constant):
                     keys = [keyword.value.value]
+                elif source.stem == "store_roles" and isinstance(keyword.value, ast.Call):
+                    chooser, = (node for node in tree.body if isinstance(node, ast.FunctionDef)
+                                and node.name == ast.unparse(keyword.value.func))
+                    keys = [ast.literal_eval(node.value) for node in ast.walk(chooser) if isinstance(node, ast.Return)]
+                    assert len(keys) == 3
                 else:
-                    # The state table is the only indirect why source.
+                    # The state table is the only other indirect why source.
                     assert source.stem == "store_tasks" and ast.unparse(keyword.value) == "why"
                     keys = store_tasks._BUILDER_BUSY.values()
                 code = getattr(errors, ast.unparse(call.func)).code

@@ -5,7 +5,8 @@ that brings an action, info line or roster notice. Each event line starts with i
 each action is followed by a `clear:` line built from fixed text and validated ids only.
 Every classified poll opts in to server show-once (`show_once: true`): the server hides an
 action from this window for 30 minutes after it wrote it, and reports how many pending
-actions a page or timeout left out (`backlog`). The client keeps no record of its own.
+actions a page or timeout left out (`backlog`). The client keeps no record of its own, except
+across a restart: a stopping server hands over what it had shown (see ``wait_outage``).
 """
 from __future__ import annotations
 
@@ -23,10 +24,11 @@ from urllib.error import URLError
 from . import cli_ack
 from .cli_identity import resolve_acting
 from .client import Client, InvalidResponse, Unreachable
-from .errors import BoardError, IdentityConflict, InvalidInput, NotAllowed
+from .errors import BoardError, Busy, IdentityConflict, InvalidInput, NotAllowed
 from .paths import Paths
 from .release import RESTART_COMMAND
 from .store_identity import canonical_name, window
+from .wait_outage import AWAY_LINE, AWAY_TIMEOUT_LINE, Outage
 
 if TYPE_CHECKING:
     from .cli import _Output, _Session
@@ -79,27 +81,44 @@ def dispatch(args: Namespace, session: _Session, output: _Output) -> int:
 def wait(client: Client, output: _Output, *, total: float, mode: str) -> int:
     """Chain polls for up to ``total`` seconds: 0 with a page, 1 on timeout, 4 when replaced.
 
-    Returns 3 when the server is older than this CLI and refuses ``show_once``.
+    A board that goes away is tried again until the time limit, if one ever ran in this state
+    folder. Returns 3 when the server is older than this CLI and refuses ``show_once``.
     """
     deadline = monotonic() + total
     reply_deadline = deadline + _REPLY_GRACE_SECONDS
+    outage = Outage(Paths())
     while True:
         started = monotonic()
         poll_end = min(started + _POLL_SECONDS, deadline)
         fields: dict[str, object] = {"timeout": max(0.0, poll_end - started), "mode": mode, "show_once": True}
         try:
-            result = client.request("POST", "/wait", deadline=reply_deadline, **fields)
+            result = client.request("POST", "/wait", deadline=reply_deadline, **fields, **outage.report())
         except InvalidInput:
             # The CLI has validated the request; an older server may lack the mode or show_once.
             output.show({"error": "server_outdated", "fix": RESTART_COMMAND}, _OUTDATED_LINE, stream=sys.stderr)
             return EXIT_ERROR
-        except Unreachable as error:
+        except (Unreachable, Busy) as error:
             # The final long poll can hit the socket deadline before its timeout reply arrives.
             cause = error.__context__
             reason = cause.reason if isinstance(cause, URLError) else cause
-            if not (isinstance(reason, TimeoutError) and monotonic() >= deadline):
+            if isinstance(reason, TimeoutError) and monotonic() >= deadline:
+                result = _TIMEOUT
+            elif total <= 0 or not outage.can_wait(error):
                 raise
-            result = _TIMEOUT
+            else:
+                if outage.first_notice():
+                    output.show({"warning": AWAY_LINE, "code": "board_away"}, AWAY_LINE, stream=sys.stderr)
+                sleep(outage.next_pause(deadline - monotonic()))
+                if monotonic() < deadline:
+                    continue
+                output.show({**_TIMEOUT, "board_away": True}, AWAY_TIMEOUT_LINE)
+                return EXIT_TIMEOUT
+        if outage.closing(result):
+            if (pause := outage.next_pause(deadline - monotonic())) > 0:
+                sleep(pause)
+                continue
+        elif outage.only_old_notices(result):
+            continue
         if result.get("replaced") is True:
             output.show(result, _REPLACED_LINE)
             return EXIT_REPLACED

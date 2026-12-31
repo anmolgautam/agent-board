@@ -52,16 +52,16 @@ def test_probe_checks_configured_version_with_fixed_args(job, output, status):
     assert probe_codex_version(job.codex_path_file, job.cwd, runner=runner) == status
 
 
-def test_version_probe_treats_missing_path_unsafe_executable_and_timeout_as_unavailable(job):
+def test_version_probe_tells_missing_path_unsafe_executable_and_timeout_apart(job):
     from agent_board.wake_codex import probe_codex_version
 
     def timeout(argv, **options):
         raise subprocess.TimeoutExpired(argv, options["timeout"])
 
-    assert probe_codex_version(job.cwd / "missing", job.cwd, runner=_unexpected) == "unavailable"
-    assert probe_codex_version(job.codex_path_file, job.cwd, runner=timeout) == "unavailable"
+    assert probe_codex_version(job.cwd / "missing", job.cwd, runner=_unexpected) == "not_set_up"
+    assert probe_codex_version(job.codex_path_file, job.cwd, runner=timeout) == "no_answer"
     (job.cwd / "codex").chmod(0o722)
-    assert probe_codex_version(job.codex_path_file, job.cwd, runner=_unexpected) == "unavailable"
+    assert probe_codex_version(job.codex_path_file, job.cwd, runner=_unexpected) == "not_allowed"
 
 
 def test_version_probe_bounds_continuous_output_and_signals_before_reaping(job, monkeypatch):
@@ -140,7 +140,7 @@ def test_version_probe_shares_one_deadline_between_reading_and_waiting(job, monk
         status = wake_codex.probe_codex_version(job.codex_path_file, job.cwd)
     finally:
         reader.close()
-    assert status == ("supported" if finishes else "unavailable")
+    assert status == ("supported" if finishes else "no_answer")
     assert waits == ([0.5] if finishes else [0.5, 1.0])
     assert killed == ([] if finishes else [(1234, signal.SIGKILL)])
 
@@ -165,7 +165,7 @@ def test_version_probe_closes_stdout_and_signals_if_a_descendant_keeps_it_open(j
     monkeypatch.setattr(wake_codex.os, "killpg", lambda pid, sig: calls.append(("signal", pid, sig)))
     monkeypatch.setattr(wake_codex, "monotonic", iter((0.0, 2.0)).__next__)
     try:
-        assert wake_codex.probe_codex_version(job.codex_path_file, job.cwd) == "unavailable"
+        assert wake_codex.probe_codex_version(job.codex_path_file, job.cwd) == "no_answer"
     finally:
         reader.close()
         os.close(write_fd)

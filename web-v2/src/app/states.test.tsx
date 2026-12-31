@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { cleanup, render, screen } from "@testing-library/react";
+import { StoppedLine } from "../components/stopped";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
@@ -21,7 +22,7 @@ it("loading content is skeleton rows in a status, never a spinner or a sentence"
 
 it("a stale feed names the last good update and retries", async () => {
   const onRetry = vi.fn();
-  render(<StaleNotice offline={false} updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={onRetry} retrying={false} />);
+  render(<StaleNotice updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={onRetry} retrying={false} />);
   const note = screen.getByRole("status");
   expect(note.textContent).toContain("Could not refresh");
   expect(note.textContent).toContain("Updated 12:31");
@@ -29,12 +30,11 @@ it("a stale feed names the last good update and retries", async () => {
   expect(onRetry).toHaveBeenCalledTimes(1);
 });
 
-it("offline says so; with no good update yet it names none; a retry in flight ignores presses", async () => {
+it("a stopped board says so; with no good update yet it names none; a retry in flight ignores presses", async () => {
   const onRetry = vi.fn();
-  render(<StaleNotice offline updatedAt={null} onRetry={onRetry} retrying />);
-  const note = screen.getByRole("status");
-  expect(note.textContent).toContain("Board offline");
-  expect(note.textContent).not.toContain("Updated");
+  render(<StoppedLine readAt={null} onRetry={onRetry} retrying />);
+  expect(screen.getAllByRole("status")[0]?.textContent).toBe("The board does not answer. Start it in your terminal:");
+  expect(document.body.textContent).not.toContain("This page is from");
   const button = screen.getByRole("button", { name: "Retrying…" });
   expect(button.getAttribute("aria-disabled")).toBe("true");
   await userEvent.click(button);
@@ -45,6 +45,15 @@ const README = readFileSync(resolve(__dirname, "../../../README.md"), "utf8");
 
 const boxes = () => screen.getAllByText(/^Use the agent-board skill\./).map((node) => node.textContent ?? "");
 
+/** Holds the page to the README. There the lead has already joined with its invitation; an empty board gave none, so the page says it. */
+function expectReadmeInstructions(claude: string, codex: string, channel: string) {
+  const joins = `Use the agent-board skill. Join channel ${channel} as lead and create team docs.`;
+  expect(claude.slice(0, joins.length)).toBe(joins);
+  expect(README).toContain(`> Create team docs.${claude.slice(joins.length)}\n`);
+  expect(codex).toContain(`Join channel ${channel} as a builder on team docs`);
+  expect(README).toContain(`> ${codex.replace(`Join channel ${channel} as`, "Join channel demo as")}\n`);
+}
+
 it("an empty board gives both README instructions, first for Claude Code, then for Codex", async () => {
   const user = userEvent.setup();
   const writeText = vi.spyOn(navigator.clipboard, "writeText");
@@ -52,9 +61,8 @@ it("an empty board gives both README instructions, first for Claude Code, then f
   expect(screen.getByRole("heading", { level: 1, name: "Open your first task" })).toBeTruthy();
   const [claude, codex, ...rest] = boxes();
   expect(rest).toEqual([]);
-  expect(claude).toContain("Join channel demo as lead");
-  expect(codex).toContain("Join channel demo as a builder on team docs");
-  for (const instruction of [claude, codex]) expect(README).toContain(`> ${instruction}\n`);
+  expectReadmeInstructions(claude, codex, "demo");
+  expect(screen.getByText(/Claude Code, Codex, Grok Build or OpenCode/)).toBeTruthy();
   expect(screen.getByText(/Give Claude Code this instruction first/)).toBeTruthy();
   expect(screen.getByText("Once Claude has created the team, give Codex this.")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Copy the instruction for Claude Code" }));
@@ -65,12 +73,9 @@ it("an empty board gives both README instructions, first for Claude Code, then f
 
 it.each([["web-2", "web-2"], ["Release Train", '"Release Train"']])("sends both agents to the channel on the page: %s", (board, named) => {
   render(<EmptyBoard board={board} />);
-  const inReadme = (text: string) => text.replace(`Join channel ${named} as`, "Join channel demo as");
-  expect(boxes()).toHaveLength(2);
-  for (const instruction of boxes()) {
-    expect(instruction).toContain(`Join channel ${named} as`);
-    expect(README).toContain(`> ${inReadme(instruction)}\n`);
-  }
+  const [claude, codex, ...rest] = boxes();
+  expect(rest).toEqual([]);
+  expectReadmeInstructions(claude, codex, named);
   expect(document.body.textContent).not.toMatch(/demo|README has|board task|brief\.md/);
 });
 
@@ -106,11 +111,12 @@ it("no project yet: gives the owner the README's command, says what comes before
   const onRefresh = vi.fn();
   render(<NoBoards onRefresh={onRefresh} />);
   expect(screen.getByRole("heading", { level: 1, name: "No project yet" })).toBeTruthy();
-  const command = "board init --channel demo --branch demo-work --create-branch";
+  const command = "board init";
   expect(screen.getByText(command)).toBeTruthy();
-  expect(README).toContain(command);
-  // Without the committed gate files the command is refused.
-  expect(screen.getByText(/commit the gate files as step 3 of the README shows/)).toBeTruthy();
+  const setup = README.split("3. **Set up your project")[1].split("```bash\n")[1].split("```")[0];
+  expect(setup).toContain(command);
+  expect(setup).not.toContain("board init --channel");
+  expect(screen.getByText(/run this in your own terminal as step 3 of the README shows/)).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/lead/i);
   await user.click(screen.getByRole("button", { name: "Copy the command" }));
   expect(writeText).toHaveBeenCalledWith(command);
@@ -128,7 +134,7 @@ it("says when the copy did not work", async () => {
 
 it("data the board marked as stale says it is catching up, with the last good time and Refresh", async () => {
   const onRetry = vi.fn();
-  render(<StaleNotice offline={false} catchingUp updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={onRetry} retrying={false} />);
+  render(<StaleNotice catchingUp updatedAt={new Date(2026, 11, 13, 12, 31)} onRetry={onRetry} retrying={false} />);
   const note = screen.getByRole("status");
   expect(note.textContent).toContain("Catching up with the board.");
   expect(note.textContent).toContain("Updated 12:31");

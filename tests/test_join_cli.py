@@ -15,12 +15,14 @@ _HOST_MARKERS = (
 )
 
 
-def invoke(*args, cwd, identity=None):
+def invoke(*args, cwd, identity=None, chat=None):
     env = os.environ.copy()
     for name in _HOST_MARKERS:
         env.pop(name, None)
     if identity is not None:
         env["BOARD_AS"] = identity
+    if chat is not None:
+        env["OPENCODE_SESSION_ID"] = chat
     return subprocess.run([BOARD, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=5)
 
 
@@ -28,8 +30,8 @@ def join_as(kind, role, *, cwd):
     return join("join", "--kind", kind, "--role", role, cwd=cwd)
 
 
-def join(*args, cwd):
-    reply = invoke(*args, cwd=cwd)
+def join(*args, cwd, chat=None):
+    reply = invoke(*args, cwd=cwd, chat=chat)
     assert reply.returncode == 0, reply.stderr
     match = re.fullmatch(r"board --as ([a-z0-9-]+@[a-z0-9]+)\n", reply.stdout)
     assert match, "expected one reusable prefix"

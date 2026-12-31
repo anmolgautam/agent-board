@@ -102,8 +102,8 @@ def _evidence(row: sqlite3.Row, event: sqlite3.Row, target: str | None) -> str |
     if row["kind"] == "decision" and holder:
         if kind == _REVIEW or (kind == _DECISION and event["id"] == row["request_id"]):
             return "picked"
-    # A pool member's verdict or the lead's acceptance settles the request for its assigned reviewer too.
-    if row["kind"] == "review" and kind in {"verdict", "review.accept"} and event["cause"] == row["request_id"]:
+    # A pool member's verdict or the lead's acceptance settles the request for its assigned reviewer too. A withdrawal ends it.
+    if row["kind"] == "review" and kind in {"verdict", "review.accept", "review.withdraw"} and event["cause"] == row["request_id"]:
         return "picked" if holder else "answered"
     if not holder or event["cause"] != row["request_id"]:
         return None
@@ -158,7 +158,7 @@ def _thread(db: sqlite3.Connection, tid: int, events: list[sqlite3.Row], now: fl
         cancel_task_reserved(db, tid)
         db.execute(
             """UPDATE inbox SET acked_at=? WHERE acked_at IS NULL
-               AND event_id IN (SELECT id FROM events WHERE thread_id=?)""",
+               AND event_id IN (SELECT id FROM events WHERE thread_id=? AND type<>'review.withdraw')""",
             (now, tid),
         )
         db.execute(

@@ -1,6 +1,6 @@
 """Local board credentials and session claim paths."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from errno import EROFS
@@ -129,19 +129,41 @@ def _exclusive(path: Path) -> Iterator[None]:
 
 
 class Paths:
-    """Locate board home and CLI state using their environment overrides."""
+    """Locate board home and CLI state using their environment overrides.
 
-    def __init__(self) -> None:
-        home = Path.home()
-        self.home = Path(os.environ.get("BOARD_HOME", home / ".agent-board"))
+    ``env`` stands in for the environment of the process, to learn where another program would find its board.
+    """
+
+    def __init__(self, env: Mapping[str, str] | None = None) -> None:
+        env = os.environ if env is None else env
+        # An empty HOME is the root folder, as it is for Path.home().
+        home = Path(env["HOME"] or "/") if "HOME" in env else Path.home()
+        self.home = Path(env.get("BOARD_HOME", home / ".agent-board"))
         self.db = self.home / "board.db"
         self.codex_path_file = self.home / "codex-path"
-        self.state = Path(os.environ.get("BOARD_STATE", home / ".local/state/agent-board"))
+        self.opencode_path_file = self.home / "opencode-path"
+        self._answers = self.home / "init-answers.json"
+        self.state = Path(env.get("BOARD_STATE", home / ".local/state/agent-board"))
         self.claims = self.state / "claims"
         self.sessions = self.state / "sessions"
         self.socket = self.state / "board.sock"
         self.pidfile = self.state / "board.pid"
         self.logfile = self.state / "board.log"
+
+    def same_places(self, other: "Paths") -> bool:
+        """Whether both lead to the same files, compared place by place so that a new one counts by itself.
+
+        Each program reads a relative path from its own folder, so such a path counts only when it is written the same.
+        """
+        places = [(value, vars(other)[name]) for name, value in vars(self).items()]
+        return all(mine == there or (
+            isinstance(mine, Path) and isinstance(there, Path) and mine.is_absolute() and there.is_absolute()
+            and os.path.realpath(mine) == os.path.realpath(there)
+        ) for mine, there in places)
+
+    def served_before(self) -> bool:
+        """Say whether a board service ever owned this state folder. Its lock file stays after it stops."""
+        return (self.state / ".socket.lock").exists()
 
     @contextmanager
     def server_lock(self, db: Path) -> Iterator[None]:
@@ -196,6 +218,8 @@ class Paths:
 
     def owner_token(self) -> str | None:
         """Read the private startup credential for owner terminal access."""
+        if not (self.home / "tokens").exists():
+            return None
         with self._owner_files() as directory:
             value = _read_private(directory / "owner", owner_only=True)
         return value.strip() if value is not None else None
@@ -219,6 +243,8 @@ class Paths:
 
     def pending_owner(self) -> str | None:
         """Read a staged owner credential during rotation recovery."""
+        if not (self.home / "tokens").exists():
+            return None
         with self._owner_files() as directory:
             value = _read_private(directory / "owner-pending", owner_only=True)
         return value.strip() if value is not None else None
@@ -237,6 +263,24 @@ class Paths:
         """Remove a staged credential after verifying the prior one is current."""
         with self._owner_files(write=True) as directory:
             (directory / "owner-pending").unlink(missing_ok=True)
+
+    def declined(self) -> frozenset[str]:
+        """Read what the owner said no to in ``board init``. A missing or damaged record means that nobody asked."""
+        try:
+            names = json.loads(_read_private(self._answers) or "null")["no"]
+        except (LocalFiles, OSError, ValueError, TypeError, KeyError, RecursionError):
+            return frozenset()
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            return frozenset()
+        return frozenset(names)
+
+    def save_declined(self, names: frozenset[str]) -> None:
+        """Keep the owner's answers in a private file, or remove it when there is no ``no`` left."""
+        if names:
+            self.prepare_home()
+            _write_private(self._answers, json.dumps({"no": sorted(names)}) + "\n")
+        else:
+            self._answers.unlink(missing_ok=True)
 
     def prepare_sessions(self) -> None:
         """Prepare private state before requesting a new credential."""

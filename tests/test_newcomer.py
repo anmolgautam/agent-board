@@ -88,6 +88,18 @@ def test_up_says_that_the_database_is_from_a_later_version(monkeypatch, browser)
     assert "schema_new" in paths.logfile.read_text() and browser == []
 
 
+def test_up_never_suggests_a_fresh_database_for_an_old_one(monkeypatch, browser):  # noqa: F811
+    paths = Paths()
+    paths.prepare_home()
+    with closing(sqlite3.connect(paths.db)) as db:
+        db.execute("PRAGMA user_version=1")
+    before = paths.db.read_bytes()
+    assert run_cli(monkeypatch, "up", tty=True) == (3, "", (
+        "schema_old This version cannot upgrade the board's database, and nothing in it changed. "
+        "Keep the file and use the Agent Board version that last opened it.\n"))
+    assert paths.db.read_bytes() == before
+
+
 @pytest.mark.parametrize("error", ["SchemaOld", "MigrationFailed", "SocketPathTooLong", "LocalFiles", "OwnerFilePermissions", "OSError"])
 def test_up_passes_on_a_known_startup_reason(monkeypatch, browser, error):  # noqa: F811
     _child(monkeypatch, f"raise {error}('PRIVATE-DETAIL')")
@@ -241,6 +253,20 @@ def test_the_guide_brings_the_working_branch_up_to_date(tmp_path, place):
     assert "run `git worktree list`" in guide and "run `git merge main` in that folder" in guide
 
 
+def test_an_opencode_lead_is_continued_only_from_its_own_chat(board):
+    lead = board.store.join("opencode-lead", "opencode", channels=[CHANNEL], opencode_chat="ses_firstchat0001")
+    role = board.store.lead_take(COORDINATOR, CHANNEL)
+    board.store.lead_take(lead.name, CHANNEL, replace=True, expect=f"{COORDINATOR}:{role.generation}")
+    generation = _control(board.store)
+    taken = _refusal(board.store.lead_take, OBSERVER, CHANNEL)
+    handover = _refusal(board.store.lead_take, OBSERVER, CHANNEL, replace=True, expect=f"{lead.name}:{generation}")
+    assert (taken.code, handover.code) == ("lead_taken", "not_allowed")
+    for error in (taken, handover):
+        line = cli_errors.fix_line(error, None)
+        assert "still counts as active" in line and "Continue that chat." in line and "Your owner then moves the agent" in line
+        assert "board join NAME --resume HANDLE --kind opencode" in line and "--replace" not in line
+
+
 def test_a_replaceable_lead_keeps_the_handover_hint(board):
     assert board.store._db.execute("SELECT channel FROM board_control").fetchone() is None
     assert "why" not in _refusal(board.store.lead_take, OBSERVER, CHANNEL).details
@@ -284,7 +310,7 @@ def test_the_readme_covers_the_steps_after_the_first_task():
     assert text.index("run `board down`") < text.index("then `board uninstall`") < text.index("`pipx uninstall agent-board-cli`")
     assert "If Codex answers `sandbox_denied`" in text and "run `board up` again" in text
     start = text[text.index("Start in Terminal.app"):text.index("**Open the board.**")]
-    assert "You also need Claude Code and Codex, installed and signed in." in start
+    assert "You also need at least two of Claude Code, Codex, Grok Build and OpenCode, installed and signed in." in start
     assert "git switch demo-work" not in text and "docs/guide.md#after-you-merge" in text
     assert "docs/guide.md#continue-on-the-next-day" in text and "## Continue on the next day" in (ROOT / "docs/guide.md").read_text()
     assert "docs/guide.md#close-a-task-with-one-tool" in start

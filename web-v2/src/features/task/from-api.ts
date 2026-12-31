@@ -74,6 +74,9 @@ export function eventsFromApi(items: PublicEvent[]): BoardEvent[] {
       case "task.cancel":
         out.push({ ...base, type: "cancel", reason: item.payload.reason, text: `Cancelled: ${item.payload.reason}` });
         break;
+      case "review.withdraw":
+        out.push({ ...base, type: "withdraw", sha: item.payload.commit, reason: item.payload.reason, text: "Took the review back." });
+        break;
       case "pr.opened":
         out.push({ ...base, type: "pr", sha: item.payload.head, text: item.payload.url });
         break;

@@ -59,7 +59,7 @@ def test_ada_may_assign_nia_across_teams_and_bob_is_refused(teams, tmp_path):
     denied("not_allowed", teams.task_assign, "bob", task, builder="nia")
     assert membership(teams, "nia") == "cursor"
     assert coordinator(teams, "cursor") == "nia"
-    event = teams.task_assign("ada", task, builder="nia")
+    event = teams.task_assign("ada", task, builder="nia", release_coordinator=True)
     assert event.author == "ada"
     assert membership(teams, "nia") == "claude"
     assert coordinator(teams, "cursor") is None
@@ -84,19 +84,16 @@ def test_team_coordinator_cannot_pull_a_builder(teams):
     assert coordinator(teams, "cursor") == "nia"
 
 
-def test_coordinator_keeps_a_cross_team_reviewer_and_the_lead_moves_one(teams):
+def test_coordinator_and_lead_keep_a_cross_team_reviewer(teams):
     task = teams.create_task("ada", "general", "cross", team="claude").task_id
     teams.task_assign("cleo", task, reviewer="pix")
     assert membership(teams, "pix") == "cursor"
     assert [item for item in teams.read_thread("ada", task) if item.type == "team.member"] == []
-    teams.task_assign("ada", task, reviewer="pix")
-    assert membership(teams, "pix") == "claude"
+    teams.task_assign("ada", task, reviewer="nia")
+    assert teams.handoff("ada", task).reviewer == "nia"
+    assert membership(teams, "nia") == "cursor"
     assert coordinator(teams, "cursor") == "nia"
-    recorded = [item for item in teams.read_thread("ada", task) if item.type == "team.member"]
-    assert recorded[-1].author == "ada"
-    assert recorded[-1].data == {
-        "agent": "pix", "action": "moved", "from_team": "cursor", "team": "claude", "role": "reviewer",
-    }
+    assert [item for item in teams.read_thread("ada", task) if item.type == "team.member"] == []
 
 
 def test_lead_adds_a_builder_who_has_no_membership(teams, tmp_path):
@@ -135,11 +132,10 @@ def test_cli_and_client_repeat_the_fix_command(tmp_path, capsys):
     assert client._domain_error({"error": "not_in_team", "team": "Claude", "task": "T1", "agent": "nia", "role": "builder"}).details == {}
 
 
-@pytest.mark.parametrize("role", ["builder", "reviewer"])
-def test_lead_cannot_move_an_agent_away_from_an_open_build_on_its_team(teams, role):
+def test_lead_cannot_move_an_agent_away_from_an_open_build_on_its_team(teams):
     source = teams.create_task("ada", "general", "source", team="cursor", builder="nia").task_id
     target = teams.create_task("ada", "general", "target", team="claude").task_id
-    refused = denied("not_allowed", teams.task_assign, "ada", target, **{role: "nia"})
+    refused = denied("not_allowed", teams.task_assign, "ada", target, builder="nia", release_coordinator=True)
     assert refused.details["why"] == "builds_elsewhere"
     assert membership(teams, "nia") == "cursor"
     assert coordinator(teams, "cursor") == "nia"
@@ -149,7 +145,7 @@ def test_lead_cannot_move_an_agent_away_from_an_open_build_on_its_team(teams, ro
 
 def test_a_task_moving_with_its_builder_does_not_block_the_move(teams):
     task = teams.create_task("ada", "general", "both", team="cursor", builder="nia").task_id
-    teams.task_assign("ada", task, team="claude", builder="nia")
+    teams.task_assign("ada", task, team="claude", builder="nia", release_coordinator=True)
     assert membership(teams, "nia") == "claude"
     assert teams.handoff("ada", task).builder == "nia"
 

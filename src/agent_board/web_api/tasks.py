@@ -9,10 +9,11 @@ import sqlite3
 from typing import Annotated, Literal, cast, get_args
 
 from fastapi import APIRouter, Depends, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, ValidationError, model_serializer
 
 from ..activity import Activity, TaskRow, read_activity as read_live_activity
 from ..errors import Busy, NotFound, TooLarge
+from ..health_read import PICKED_UP_AT
 from ..states import is_closed
 from ..store_attachments import MAX_FILES, metadata
 from ..store_common import MAX_BRIEF_BYTES, MAX_MESSAGE_BYTES, MAX_PAGE_SIZE, MAX_QUESTION_BYTES, _check_sequence, _check_text, _id_number, _optional_event_id
@@ -76,6 +77,18 @@ class TaskSummary(BaseModel):
     activity: list[LiveActivity] = Field(default_factory=list, max_length=2)
     # Only the task list fills this in; everywhere else, and for a task without such a commit, it is left out.
     commit: TaskCommit | None = Field(default=None, exclude_if=lambda commit: commit is None)
+    review_picked_up_at: datetime | None = Field(default=None, description=(
+        "When the reviewer who is asked now picked the request up, or null while that has not happened. "
+        "Left out unless the task is in review."
+    ))
+
+    @model_serializer(mode="wrap")
+    def _only_in_review(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]
+        # A return type here would replace the fields in the public schema.
+        fields = handler(self)
+        if self.state != "in_review":
+            fields.pop("review_picked_up_at", None)
+        return fields
 
 
 class PublicPayload(BaseModel):
@@ -167,6 +180,14 @@ class ReviewAcceptPayload(CommitPayload):
     result: Literal["pass"]
     review_post: str
     reviewer: str
+
+
+class ReviewWithdrawPayload(CommitPayload):
+    """The review request that was taken back, its commit, and whether the task went to Backlog."""
+
+    request: str
+    reason: str
+    parked: bool
 
 
 class GrantPayload(PublicPayload):
@@ -328,6 +349,13 @@ class ReviewAcceptEvent(EventFields):
     payload: ReviewAcceptPayload
 
 
+class ReviewWithdrawEvent(EventFields):
+    """A review request taken back before its verdict."""
+
+    type: Literal["review.withdraw"]
+    payload: ReviewWithdrawPayload
+
+
 class TaskGrantEvent(EventFields):
     """An owned path granted by the channel lead."""
 
@@ -397,7 +425,7 @@ class SystemEvent(EventFields):
 type EventItem = Annotated[
     TextEvent | ReviewRequestEvent | VerdictEvent | QuestionAskEvent | QuestionAnswerEvent
     | DecisionAskEvent | DecisionAnswerEvent | TaskAssignEvent | TaskCancelEvent | PullRequestOpenedEvent | TaskDoneEvent
-    | ReviewPoolEvent | ReviewAcceptEvent | TaskGrantEvent | TeamMemberEvent | NudgeEvent | ClaimEndEvent
+    | ReviewPoolEvent | ReviewAcceptEvent | ReviewWithdrawEvent | TaskGrantEvent | TeamMemberEvent | NudgeEvent | ClaimEndEvent
     | TaskMoveEvent | DocReviewRequestEvent | SystemEvent,
     Field(discriminator="type"),
 ]
@@ -499,6 +527,7 @@ _EVENT_MODELS: dict[str, type[EventItem]] = {
     "task.done": TaskDoneEvent,
     "review.pool": ReviewPoolEvent,
     "review.accept": ReviewAcceptEvent,
+    "review.withdraw": ReviewWithdrawEvent,
     "task.grant": TaskGrantEvent,
     "team.member": TeamMemberEvent,
     "pickup.nudge": NudgeEvent,
@@ -507,6 +536,9 @@ _EVENT_MODELS: dict[str, type[EventItem]] = {
     "task.move": TaskMoveEvent,
     "doc.review.request": DocReviewRequestEvent,
 }
+# A withdrawal does not repeat what the request it answers already holds.
+_FROM_CAUSE = {("review.withdraw", "request"): "'e-' || c.id",
+               ("review.withdraw", "commit"): "CASE WHEN json_valid(c.data) THEN json_extract(c.data, '$.commit') END"}
 _PUBLIC_EVENT_TYPES = {stored_event_type(name): name for name in ("state.stale", "takeover")}
 _SqlValue = str | int | float
 
@@ -515,7 +547,7 @@ def _payload_projection() -> str:
     variants = []
     for name, event in _EVENT_MODELS.items():
         payload = cast(type[PublicPayload], event.model_fields["payload"].annotation)
-        fields = ", ".join(f"'{key}', json_extract(e.data, '$.{key}')" for key in payload.model_fields)
+        fields = ", ".join(f"'{key}', " + _FROM_CAUSE.get((name, key), f"json_extract(e.data, '$.{key}')") for key in payload.model_fields)
         variants.append(f"WHEN '{stored_event_type(name)}' THEN json_object({fields})")
     return "CASE WHEN json_valid(e.data) THEN CASE e.type " + " ".join(variants) + " ELSE '{}' END ELSE '{}' END"
 
@@ -536,7 +568,9 @@ _OPEN_DECISION = """
 """
 _TASK_COLUMNS = f"""
     t.id, t.channel, t.builder, t.reviewer, t.task_group, t.merged_commit, {_TASK_STATE} AS visible_state,
-    {_OPEN_DECISION} AS owner_next
+    {_OPEN_DECISION} AS owner_next,
+    CASE WHEN t.state='in_review'
+         THEN {PICKED_UP_AT.format(request="t.review_request_id", agent="t.reviewer")} END AS review_picked_at
 """
 _BRIEF_TEXT = """
     COALESCE((SELECT CASE WHEN json_valid(data) THEN
@@ -587,6 +621,7 @@ def _task_fields(row: sqlite3.Row, *, title_limit: int | None = None) -> TaskSum
         builder=row["builder"], reviewer=row["reviewer"], latest_event_id=_optional_event_id(row["latest"]),
         latest_event_at=datetime.fromtimestamp(row["latest_at"], UTC) if row["latest_at"] is not None else None,
         task_group=row["task_group"], merged_commit=row["merged_commit"], owner_next=bool(row["owner_next"]),
+        review_picked_up_at=None if row["review_picked_at"] is None else datetime.fromtimestamp(row["review_picked_at"], UTC),
     )
 
 
@@ -621,7 +656,7 @@ def _event_fields(row: sqlite3.Row, *, board: str, task: bool) -> EventItem:
         _check_public_text(payload.answer, limit=MAX_QUESTION_BYTES)
     elif isinstance(payload, VerdictPayload):
         _check_public_text(payload.text)
-    elif isinstance(payload, (CancellationPayload, ReviewAcceptPayload)) and len(payload.reason) > 500:
+    elif isinstance(payload, (CancellationPayload, ReviewAcceptPayload, ReviewWithdrawPayload)) and len(payload.reason) > 500:
         raise ApiError("response_too_large")
     return item
 
@@ -836,12 +871,61 @@ def _activity_keys(
     )
 
 
+# What the Dashboard calls a milestone. The page has a word for each; its test compares both.
+MILESTONE_KINDS = ("task.create", "review.request", "verdict", "task.done", "task.cancel", "decision.answer")
+# No index holds an event's kind, so a read looks at this many of the newest events and no further.
+MILESTONE_REACH = 10_000
+
+
+def _milestone_keys(scope: BoardScope, board: str | None, limit: int) -> tuple[str, tuple[_SqlValue, ...]]:
+    kinds = ", ".join(f"'{kind}'" for kind in MILESTONE_KINDS)
+    if isinstance(scope, AllBoards) and board is None:
+        return (
+            f"SELECT id FROM events WHERE id>(SELECT max(id) FROM events)-? AND type IN ({kinds}) ORDER BY id DESC LIMIT ?",  # noqa: S608 - Constant kinds.
+            (MILESTONE_REACH, limit),
+        )
+    visible, visible_params = board_scope_clause(scope, "allowed.value", board)
+    boards = [board] if board is not None else sorted(scope.channels) if isinstance(scope, Boards) else []
+    # As in `_activity_keys`, the newest of each board. The boards share the reach, so many cost no more than one.
+    return (
+        f"""
+        SELECT CAST(candidate.value AS INTEGER) AS id FROM json_each(?) AS allowed
+        CROSS JOIN json_each((
+            SELECT json_group_array(event_id) FROM (
+                SELECT event_id FROM event_boards WHERE board=allowed.value AND event_id>COALESCE((
+                    SELECT event_id FROM event_boards WHERE board=allowed.value ORDER BY event_id DESC LIMIT 1 OFFSET ?
+                ), 0) AND EXISTS (SELECT 1 FROM events AS e WHERE e.id=event_id AND e.type IN ({kinds}))
+                ORDER BY event_id DESC LIMIT ?
+            )
+        )) AS candidate
+        WHERE {visible} ORDER BY id DESC LIMIT ?
+        """,  # noqa: S608 - Constant kinds, trusted visibility predicate and bound values.
+        (json.dumps(boards), max(1, MILESTONE_REACH // max(1, len(boards))), limit, *visible_params, limit),
+    )
+
+
+def read_milestones(
+    db: sqlite3.Connection, scope: BoardScope, *, board: str | None = None, limit: int, now: float,
+) -> list[tuple[int, EventItem]]:
+    """Read the newest milestones among the last `MILESTONE_REACH` events.
+
+    Past that reach the reader gets fewer than `limit`, or none, although older ones exist.
+    """
+    return _read_events(db, scope, board, _milestone_keys(scope, board, limit), now)
+
+
 def read_activity(
     db: sqlite3.Connection, scope: BoardScope, *, board: str | None = None,
     before: int | None = None, limit: int, now: float,
 ) -> list[tuple[int, EventItem]]:
     """Read a bounded event-ID page with available task context."""
-    keys_sql, params = _activity_keys(scope, board, before, limit)
+    return _read_events(db, scope, board, _activity_keys(scope, board, before, limit), now)
+
+
+def _read_events(
+    db: sqlite3.Connection, scope: BoardScope, board: str | None, keys: tuple[str, tuple[_SqlValue, ...]], now: float,
+) -> list[tuple[int, EventItem]]:
+    keys_sql, params = keys
     visible, scope_params = board_scope_clause(scope, "th.channel", board)
     rows = db.execute(
         f"""

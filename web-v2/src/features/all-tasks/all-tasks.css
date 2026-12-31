@@ -172,7 +172,7 @@ a.at-row:focus-visible { outline-offset: -2px; background: var(--s4); border-rad
   .at-commit-over .commit-id { flex-direction: column; align-items: flex-start; gap: 3px; }
 }
 @media (max-width: 1023px) {
-  .at-page { padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
+  .at-page { padding: 16px 20px 0; }
   .at-tools { display: grid; grid-template-columns: minmax(0, 1fr); }
   .at-tools > .at-search { order: 0; width: 100%; }
   .at-scopes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }

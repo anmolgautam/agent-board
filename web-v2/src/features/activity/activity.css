@@ -76,7 +76,7 @@ a.a-title:hover { text-decoration: underline; text-decoration-color: var(--hair-
 }
 
 @media (max-width: 1023px) {
-  .act { padding: 16px 20px calc(60px + env(safe-area-inset-bottom) + 32px); }
+  .act { padding: 16px 20px 0; }
   .a-head { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .a-head .a-id { display: none; }
   .a-ev { margin-left: 0; }

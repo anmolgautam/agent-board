@@ -435,7 +435,7 @@ def test_second_wait_for_one_identity_replaces_the_first_and_shares_seen(waits, 
     with ThreadPoolExecutor(1) as pool:
         first = pool.submit(waits.page, timeout=5, seen=[ask.id])
         assert parked.wait(MUST_HAPPEN)
-        assert waits.page() == {"timeout": True, "backlog": 1}
+        assert waits.page(timeout=0.05) == {"timeout": True, "backlog": 1}
         assert first.result(timeout=3) == {"replaced": True}
     later = waits.ask(task, "Later?")
     assert waits.page() == [("action", later.id)]
@@ -472,7 +472,7 @@ def test_seen_over_http_hides_the_action_and_bad_lists_keep_the_open_wait(http_b
             reply = wait(seen=bad)
             assert (reply.status, reply.data["error"]) == (400, "invalid_input")
         assert not pending.done()
-        assert wait(seen=[]).data == {"timeout": True, "backlog": 1}
+        assert wait(timeout=0.05, seen=[]).data == {"timeout": True, "backlog": 1}
         assert pending.result(timeout=3) == {"replaced": True}
 
 

@@ -46,6 +46,7 @@ OTHER_OPENERS = {
     # Opens a connection.
     ("store.py", "Store.__init__", "connect"): 1,
     ("store.py", "open_read_connection", "connect"): 1,
+    ("store_layout.py", "_expected", "connect"): 1,
     ("store_migrate.py", "_audit_v4", "connect"): 1,
     ("store_migrate.py", "_publish", "connect"): 2,
     # Uses the read connection helper or a pool.
@@ -80,11 +81,19 @@ OTHER_OPENERS = {
 
 # Locks of other classes, not the store's.
 OTHER_LOCKS = {
+    ("api_chat_move.py", "Moves.__init__", "lock"): 1,
+    ("api_chat_move.py", "Moves.mark", "lock"): 1,
+    ("api_chat_move.py", "Moves.moving", "lock"): 1,
     ("auth.py", "RequestAuth.__init__", "lock"): 1,
     ("auth.py", "RequestAuth.browser_owner", "lock"): 1,
     ("auth.py", "RequestAuth.exchange", "lock"): 1,
     ("auth.py", "RequestAuth.open", "lock"): 1,
     ("auth.py", "RequestAuth.owner_for_proof", "lock"): 1,
+    ("mcp_chats.py", "ChatContexts.__init__", "lock"): 1,
+    ("mcp_chats.py", "ChatContexts._drop_from_others", "lock"): 1,
+    ("mcp_chats.py", "ChatContexts._keep", "lock"): 1,
+    ("mcp_chats.py", "ChatContexts.call", "lock"): 1,
+    ("mcp_chats.py", "ChatContexts.close", "lock"): 1,
     ("mcp_context.py", "StdioClient.__init__", "lock"): 1,
     ("mcp_context.py", "StdioClient._acquire", "lock"): 2,
     ("mcp_context.py", "StdioClient._connection", "lock"): 1,

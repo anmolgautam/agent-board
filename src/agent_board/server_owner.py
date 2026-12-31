@@ -29,7 +29,13 @@ def _open(board: "BoardService", token: str, values: dict[str, object]) -> dict[
     if values.keys() - {"rotate"} or not isinstance(rotate, bool):
         raise InvalidInput()
     code = board.auth.open(token, rotate=rotate)
-    return {"origin": board.origin, "code": code, "attachment_quota_bytes": board.store.attachment_quota_bytes}
+    opened: dict[str, object] = {
+        "origin": board.origin, "code": code, "attachment_quota_bytes": board.store.attachment_quota_bytes,
+    }
+    # Many owners never set Codex wake up, and nothing is wrong for them.
+    if (reason := board.pickup_runtime.codex_reason) not in (None, "codex_not_set_up"):
+        opened["codex_wake"] = reason
+    return opened
 
 
 def _attach(board: "BoardService", host: "Agent", values: dict[str, object]) -> dict[str, object]:
@@ -57,15 +63,30 @@ def _wake_resume(board: "BoardService", host: "Agent", values: dict[str, object]
 def _wake_approve(board: "BoardService", host: "Agent", values: dict[str, object]) -> dict[str, object]:
     from . import api_wake
 
-    return api_wake.complete(board.store, api_wake.owner_approve(board.store, host.name, values), board.pickup_runtime.enqueue_handshake)
+    runtime = board.pickup_runtime
+    return api_wake.complete(board.store, api_wake.owner_approve(board.store, host.name, values, runtime.chats), runtime.enqueue_handshake)
+
+
+def _wake_move(board: "BoardService", host: "Agent", values: dict[str, object]) -> dict[str, object]:
+    from . import api_chat_move
+
+    return api_chat_move.owner_move(board.store, host.name, values, board.pickup_runtime.chats, board.chat_moves)
+
+
+def _status(board: "BoardService", host: "Agent", values: dict[str, object]) -> dict[str, object]:
+    from . import server_status
+
+    return server_status.for_owner(board, host, values)
 
 
 _CHECKED: dict[tuple[str, str], Callable[["BoardService", "Agent", dict[str, object]], dict[str, object]]] = {
     ("POST", "/owner/repo/attach"): _attach,
     ("POST", "/owner/wake/approve"): _wake_approve,
+    ("POST", "/owner/wake/move"): _wake_move,
     ("POST", "/owner/wake/resume"): _wake_resume,
     ("POST", "/slots/force-release"): _force_release,
     ("GET", "/slots/who"): _slots_who,
+    ("GET", "/owner/status"): _status,
 }
 # Sign-in checks the credential itself, in the same step that issues the code or rotates it.
 _SELF_CHECKING: dict[tuple[str, str], Callable[["BoardService", str, dict[str, object]], dict[str, object]]] = {

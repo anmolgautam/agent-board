@@ -10,7 +10,9 @@ from . import store_wake_budget as budget
 from . import store_wake
 from .store_pickup_read import target_for
 from .store_wake_cancel import cancel_reserved
+from .wake_methods import DEFAULT_METHOD, matching
 
+_WAKES = matching(lambda _: True)
 AttemptState = Literal["reserved", "dispatching"]
 DeliveryOutcome = Literal["sent", "failed", "timeout", "unavailable", "ambiguous", "cancelled", "rate_limited"]
 
@@ -21,7 +23,7 @@ class ReminderDelivery:
 
     event_number: int
     thread_id: str = field(repr=False)
-    method: str = "codex_queue"
+    method: str = DEFAULT_METHOD
     session_handle: str = field(default="", repr=False)
 
 
@@ -78,10 +80,10 @@ def begin_reminder(
 def prepare_handshake(db: sqlite3.Connection, agent: str, now: float) -> HandshakeReservation | None:
     """Reserve one attempt against the current approved binding before commit."""
     row = db.execute(
-        """
+        f"""
         SELECT 1 FROM wake_targets w JOIN sessions s
           ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
-        WHERE w.agent=? AND w.state='approved' AND w.method IN ('codex_queue','claude_channel') AND w.approved_by IS NOT NULL
+        WHERE w.agent=? AND w.state='approved' AND w.method{_WAKES} AND w.approved_by IS NOT NULL
         """,
         (agent,),
     ).fetchone()
@@ -110,15 +112,22 @@ def prepare_handshake(db: sqlite3.Connection, agent: str, now: float) -> Handsha
     return HandshakeReservation(attempt.lastrowid, agent, nonce)
 
 
+def offer_handshake(db: sqlite3.Connection, agent: str, now: float) -> tuple[dict[str, object], HandshakeReservation | None]:
+    """Reserve a handshake, and return what the reply says of it: with one held back by the limit, when to ask again."""
+    job = prepare_handshake(db, agent, now)
+    free_at = None if job is not None else store_wake.next_handshake_at(db, agent, now)
+    return {"handshake": None, **({} if free_at is None else {"next_confirmation_at": free_at})}, job
+
+
 def _handshake_thread(db: sqlite3.Connection, reservation: HandshakeReservation, now: float) -> str | None:
     digest = sha256(reservation.nonce.encode()).hexdigest()
     row = db.execute(
-        """
+        f"""
         SELECT w.thread_uuid
         FROM wake_attempts a JOIN wake_targets w ON w.agent=a.agent
         JOIN sessions s ON s.name=w.agent AND s.handle=w.session_handle AND s.ended_at IS NULL
         WHERE a.id=? AND a.agent=? AND a.stage='H' AND a.state='reserved'
-          AND w.method IN ('codex_queue','claude_channel') AND w.state='approved' AND w.approved_by IS NOT NULL
+          AND w.method{_WAKES} AND w.state='approved' AND w.approved_by IS NOT NULL
           AND w.nonce_hash=? AND w.nonce_until>?
           AND EXISTS (SELECT 1 FROM team_members WHERE agent=a.agent)
         """,

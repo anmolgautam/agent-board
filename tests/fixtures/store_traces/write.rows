@@ -2,12 +2,12 @@
 ["claude-reviewer", 6, "verdict", 7]
 ["ctx-lead", 7, "task.done", 8]
 == agents 6
-["claude-reviewer", "claude", "[\"#trace\"]", null, null, null]
-["codex-builder-1", "codex", "[\"#trace\"]", null, null, null]
-["codex-builder-2", "codex", "[\"#trace\"]", null, null, null]
-["ctx-lead", "claude", "[\"#trace\"]", null, null, null]
-["observer", "claude", "[\"#trace\"]", null, null, null]
-["owner", "owner", "[\"#trace\"]", null, "9dcfeb053c1f71bac229a331555842cfdf8832b0df9cbc202dd77131265c85e8", null]
+["claude-reviewer", "claude", "[\"#trace\"]", null, null, null, null]
+["codex-builder-1", "codex", "[\"#trace\"]", null, null, null, null]
+["codex-builder-2", "codex", "[\"#trace\"]", null, null, null, null]
+["ctx-lead", "claude", "[\"#trace\"]", null, null, null, null]
+["observer", "claude", "[\"#trace\"]", null, null, null, null]
+["owner", "owner", "[\"#trace\"]", null, "9dcfeb053c1f71bac229a331555842cfdf8832b0df9cbc202dd77131265c85e8", null, null]
 == attachment_board_usage 0
 == attachments 0
 == board_control 0

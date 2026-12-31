@@ -755,7 +755,7 @@ def _now_line(card: Handoff) -> tuple[str | None, str]:
             findings = _findings_label(verdict)[0].lower() if verdict else "the findings"
             return card.builder, f"{builder} is fixing {findings}"
         case "in_review" if card.review_request_id and card.current_verdict is None:
-            return card.reviewer, f"{reviewer} is reviewing {commit}"
+            return card.reviewer, f"{reviewer} is asked to review {commit}"
         case "in_review":
             return card.reviewer, f"In review at {commit}"
         case "passed_review":

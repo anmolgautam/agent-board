@@ -110,6 +110,11 @@ it("defines the mock's card shadow token for both themes", () => {
   ]);
 });
 
+it("fills the room under the top bar and any notice, no more, so that a short task never scrolls", () => {
+  const view = /\n\.task-view \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(view).toMatch(/min-height:\s*calc\(100% - var\(--head-h, 0px\) - var\(--notice-h, 0px\)\)/);
+});
+
 describe("the column beside the thread", () => {
   const rule = (selector: string) => new RegExp(`\\n${selector.replace(/[.>]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
   const column = rule(".task-rail, .task-rail-stack");
@@ -126,5 +131,18 @@ describe("the column beside the thread", () => {
     // The page's empty foot would push a tall column up at the very end.
     expect(column).toMatch(/margin-block-end:\s*calc\(var\(--task-rail-gap\) - var\(--task-end\) - 1px\)/);
     expect(rule(".task-rail-stack > .task-rail")).toMatch(/position:\s*static[^}]*max-height:\s*none[^}]*overflow:\s*visible/);
+  });
+});
+
+describe("a commit that is not on GitHub", () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("opens its hint upwards in the side panel, which cuts off what hangs below its last row", () => {
+    expect(rules(css).find(([selector]) => selector === ".task-prop .commit-copy > .name-tip")?.[1]).toMatch(/top:\s*auto;\s*bottom:\s*calc\(100% \+ 8px\)/);
+  });
+
+  it("says it in words in the side panel, and in the page itself only where no side panel shows", () => {
+    const panel = /@media \(min-width: 1280px\) \{\s*@container \(min-width: 960px\) \{\s*([^{}]+)\{\s*display:\s*none;\s*\}/.exec(plain.slice(plain.indexOf(".commit-where") - 200));
+    expect(panel?.[1].trim()).toBe(":is(.task-head, .task-chapters) .commit-where");
   });
 });

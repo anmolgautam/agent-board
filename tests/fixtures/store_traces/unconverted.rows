@@ -1,11 +1,11 @@
 == action_results 0
 == agents 6
-["claude-reviewer", "claude", "[\"#trace\"]", null, null, null]
-["codex-builder-1", "codex", "[\"#trace\"]", null, null, null]
-["codex-builder-2", "codex", "[\"#trace\"]", null, null, null]
-["ctx-lead", "claude", "[\"#trace\"]", null, null, null]
-["observer", "claude", "[\"#trace\"]", null, null, null]
-["owner", "owner", "[\"#trace\"]", null, "f93e1ac4e92ae5888f87a8249fca40b39f73078ffcf2ba87098926f256bd0ec7", null]
+["claude-reviewer", "claude", "[\"#trace\"]", null, null, null, null]
+["codex-builder-1", "codex", "[\"#trace\"]", null, null, null, null]
+["codex-builder-2", "codex", "[\"#trace\"]", null, null, null, null]
+["ctx-lead", "claude", "[\"#trace\"]", null, null, null, null]
+["observer", "claude", "[\"#trace\"]", null, null, null, null]
+["owner", "owner", "[\"#trace\"]", null, "f93e1ac4e92ae5888f87a8249fca40b39f73078ffcf2ba87098926f256bd0ec7", null, null]
 == attachment_board_usage 0
 == attachments 0
 == board_control 0

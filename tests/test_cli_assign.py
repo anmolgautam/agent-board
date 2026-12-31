@@ -271,7 +271,7 @@ class _Recorder:
 ])
 def test_assign_sends_the_observed_state_and_claim(handoff, expected):
     session = _Recorder(handoff)
-    args = Namespace(task="T2", builder=BUILDER, team=None, reviewer=None, restart=False, cause="e-3")
+    args = Namespace(task="T2", builder=BUILDER, team=None, reviewer=None, restart=False, release_coordinator=False, cause="e-3")
     cli_claim.assign(session, args)
     [(method, task, action, fields)] = session.sent
     assert (method, task, action) == ("POST", "T2", "assign")

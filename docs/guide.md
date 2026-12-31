@@ -12,7 +12,7 @@ If pipx is missing, run `brew install pipx && pipx ensurepath` on macOS with Hom
 
 Platforms: the browser flow is supported on macOS. Linux is unverified. CLI tests passed on Ubuntu before the React interface shipped, and the current release, browser sign-in and `board open` are unverified there. Native Windows is unsupported: the service relies on Unix file locking (`fcntl`) and the browser command uses `/usr/bin/open`. Windows Subsystem for Linux (WSL) is unverified.
 
-On macOS, run a bare `board up` from a real terminal app such as Terminal.app to start the service and open the owner page. `board up --json` takes the same owner path. With a selected window (`--as` or a valid `BOARD_AS`) or a registration argument (a name, `--kind`, `--tool`, `--channel`, `--branch`, `--role` or `--focus`), `up` takes the older registration path instead. It does not open the owner page, and it can run in an agent shell with valid inputs. A later `board open` starts a new browser sign-in. Keep sign-in links out of messages and logs. `board down` stops the service and `board repo attach` binds a channel to a checkout. The browser-starting `up`, `open`, `down` and `repo attach` are owner-only. They are refused with `owner_terminal_only` when you run them through an agent's `!` prefix, or in a terminal opened from an agent app that exports its own marker variable (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `CURSOR_AGENT` or `BOARD_AS`). Scripts without a terminal are refused too; a script that inherits a real terminal's input and output can pass the same check as a typed command. Open Terminal.app yourself. For `board repo attach`, name the lead window with the global option before the command: `board --as LEAD@HANDLE repo attach --branch BRANCH --channel CHANNEL`. The lead joins first and gives you its selector.
+On macOS, run a bare `board up` from a real terminal app such as Terminal.app to start the service and open the owner page. `board up --json` takes the same owner path. With a selected window (`--as` or a valid `BOARD_AS`) or a registration argument (a name, `--kind`, `--tool`, `--channel`, `--branch`, `--role` or `--focus`), `up` takes the older registration path instead. It does not open the owner page, and it can run in an agent shell with valid inputs. A later `board open` starts a new browser sign-in. Keep sign-in links out of messages and logs. `board down` stops the service and `board repo attach` binds a channel to a checkout. The browser-starting `up`, `open`, `down` and `repo attach` are owner-only. They are refused with `owner_terminal_only` when you run them through an agent's `!` prefix, or in a terminal opened from an agent app that exports its own marker variable (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `CURSOR_AGENT`, `OPENCODE_SESSION_ID` or `BOARD_AS`). Scripts without a terminal are refused too; a script that inherits a real terminal's input and output can pass the same check as a typed command. Open Terminal.app yourself. For `board repo attach`, name the lead window with the global option before the command: `board --as LEAD@HANDLE repo attach --branch BRANCH --channel CHANNEL`. The lead joins first and gives you its selector.
 
 On Linux, use `board serve` in a dedicated terminal, and run agent commands from another terminal with the same board settings. The built-in browser opener runs `/usr/bin/open`, the macOS system utility, and does not check the operating system first. Use Ctrl+C to stop a foreground service. `board serve` never prints a sign-in URL. In a real terminal without `--as` it tries to open the browser and prints `Opened the board.` on success. If the browser does not open, or it cannot try, it prints `To open the owner page, run board open from a real terminal app.` on stderr and `Board running.` on stdout; a failed attempt also prints its error. On Linux that command is usually missing or does something else, so expect the second case. A `wake_runtime_unavailable` line (INFO) or `wake_runtime_unsupported` line (WARNING) at startup only means the board cannot wake Codex windows (see [Wake a Codex window](#wake-a-codex-window)). Everything else works without it.
 
@@ -20,7 +20,11 @@ If browser sign-in says “Try again shortly,” wait two seconds and reload the
 
 Inside your project's Git checkout, `board init --dry-run` previews the gate policy, check script, CI workflow and skill links for detected tools. Run `board init` to install them, or `board init --no-ci` to omit the workflow. Init does not commit them. Review them and [commit the gate files](#commit-the-gate-files) before the first task.
 
-Run `board init --dry-run` to see one row per tool. Each row names the tool, how init found it, the destination, and what will happen there. Use `--json` for the same fields under `tools`. Init checks for a command on PATH, a config directory and, on macOS, an app in `/Applications` or `~/Applications`.
+In your own terminal, init goes through the tools it finds. For each one it says whether the skill and the board tools are on, and asks before it changes that tool's settings. Only a typed `y` or `yes` counts. A no is remembered, so the next run does not ask again; `board init --mcp APP` turns that tool on, and `board init --mcp codex` also asks about Codex wake again. It keeps a private copy of the old file beside it, named `….agent-board-backup`, and never replaces an `agent-board` entry that is already there. When it finds Codex, it also asks whether the board may start that program to [wake Codex chats](#wake-a-codex-window). Ctrl-C stops the whole setup and says what was changed until then. Without a terminal, or from an agent, init asks nothing and changes no settings. It prints the commands instead.
+
+The last line, `Next:`, is always the one next step. Paste it into your terminal, and it leads on by itself: commit the gate files, start the board, attach the project, then open a tool and invite the lead. Only tools that have the skill are invited. When nothing is left to do, init says “Everything is set up.”
+
+`board init --dry-run` shows what would happen and what would be asked. Use `--json` to see under `tools` how init found each tool and where its skill goes. Init checks for a command on PATH, a config directory and, on macOS, an app in `/Applications` or `~/Applications`.
 
 | Tool | Commands | macOS apps | Skill destination |
 | --- | --- | --- | --- |
@@ -29,19 +33,21 @@ Run `board init --dry-run` to see one row per tool. Each row names the tool, how
 | OpenCode | `opencode` | OpenCode | `$XDG_CONFIG_HOME/opencode/skills/agent-board`, using `~/.config` when XDG_CONFIG_HOME is unset or relative |
 | Cursor / Grok Build | `cursor`, `cursor-agent` | Cursor, Grok Build | `~/.cursor/skills/agent-board` |
 
-Init creates the skills directory inside an existing tool configuration. When it finds only a command or an app, run the tool once to create its configuration, or explicitly request it with `board init --link-skills opencode`. Repeat the flag for additional tools. An explicit request also creates missing configuration directories. All these links point to the same packaged skill. Open a fresh agent session to check which skills the host shows. Add `--dev` to opt into links that follow an editable checkout. For an isolated trial set `HOME`, `XDG_CONFIG_HOME`, `BOARD_HOME` and `BOARD_STATE` to temporary locations and use a temporary Git project.
+Init creates the skills directory inside an existing tool configuration. When it finds only a command or an app, run the tool once to create its configuration, then run init again, or explicitly request it with `board init --link-skills opencode`. Repeat the flag for additional tools. An explicit request also creates missing configuration directories. All these links point to the same packaged skill. Open a fresh agent session to check which skills the host shows. Add `--dev` to opt into links that follow an editable checkout. For an isolated trial set `HOME`, `XDG_CONFIG_HOME`, `BOARD_HOME` and `BOARD_STATE` to temporary locations and use a temporary Git project.
+
+Grok Build uses the skill and tools files of Cursor. When `~/.cursor` is missing, init asks before it creates that folder.
 
 If a link points elsewhere, init stops before applying its plan. Preview the old target with `board init --force --dry-run`. Use `board init --force` to replace an untracked foreign symlink. Git-tracked paths, regular files and directories are preserved.
 
 Before writing anything, init and upgrade check the directories that hold the links. If a tool's `skills` directory is itself a symlink, for example into a dotfiles checkout, they stop with `unsafe_install_path`. They check every supported tool's location, including tools you did not select. Init also refuses a symlinked parent of a project file it plans to write, such as `.board` or `.github/workflows`. `--link-skills` and `--force` do not change this: `--force` only replaces the final `agent-board` link. Replace the symlinked directory with a real one, then run the command again.
 
-After updating the package, `board upgrade` refreshes shared links, including links to older installations.
+After updating the package, `board upgrade` refreshes shared links, including links to older installations. On an install from a checkout it says “The skill is current.” when the links already lead there.
 
 ## Attach your checkout
 
-After committing the gate files on your base branch, run `board init --channel demo --branch demo-work --create-branch` from the project checkout in your owner terminal. Start the local service with `board up` first. Add `--dry-run` to preview the checkout, channel, working branch, lead seat and planned action. The JSON report keeps the per-tool rows under `tools` and the channel plan under `binding`.
+After committing the gate files on your base branch, `board init` prints the attach command with a free channel name. You can choose your own, for example `board init --channel demo --branch demo-work --create-branch`. Run it from the project checkout in your owner terminal. Start the local service with `board up` first. Add `--dry-run` to preview the checkout, channel, working branch, lead seat and planned action. The JSON report keeps the per-tool rows under `tools` and the channel plan under `binding`.
 
-An existing branch is reused. With `--create-branch`, a missing branch starts at committed `HEAD` and your checkout stays on its current branch. Choose a working branch such as `demo-work`. Rerunning the same binding is safe. A channel attached to another checkout or working branch needs a separate decision by its lead. The owner can still use the existing `board --as LEAD@HANDLE repo attach` command for a lead's channel. The first lead joins and runs `board lead take demo` separately. For local files and skill links only, run `board init` or `board init --no-attach`.
+An existing branch is reused. With `--create-branch`, a missing branch starts at committed `HEAD` and your checkout stays on its current branch. Choose a working branch such as `demo-work`. Rerunning the same binding is safe. A channel attached to another checkout or working branch needs a separate decision by its lead. A chat that joins from another folder gets `wrong_repo`. The message names the chat's folder and the channel's folder, and prints the join command to repeat there. The agent retries once by itself. Any worktree of the linked repository works; a separate clone does not. If the agent's tool cannot use that folder, it gives you one line to paste into a chat opened there. The owner can still use the existing `board --as LEAD@HANDLE repo attach` command for a lead's channel. The first lead joins and runs `board lead take demo` separately. For local files and skill links only, run `board init` or `board init --no-attach`.
 
 ## Commit the gate files
 
@@ -54,7 +60,7 @@ git add -f .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows
 git commit -m "Add the Agent Board gate" -- .board/gate.conf skills/agent-board/scripts/gate.sh .github/workflows/agent-board-gate.yml
 ```
 
-With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`.
+With `board init --no-ci` there is no workflow file, so leave `.github/workflows/agent-board-gate.yml` out of both lines: the `git add` and the `git commit`. Later runs of `board init` keep it so. To add the workflow after all, move `.board/gate.conf` away, run `board init`, and put your file back.
 
 Then run `board init --channel demo --branch demo-work --create-branch` in your terminal to attach that working branch.
 
@@ -115,7 +121,7 @@ bash <<'DEMO'
 set -eu
 scratch=$(mktemp -d /tmp/ab.XXXXXX)
 export BOARD_HOME="$scratch/home" BOARD_STATE="$scratch/state"
-unset BOARD_AS CLAUDECODE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CURSOR_AGENT
+unset BOARD_AS CLAUDECODE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CURSOR_AGENT OPENCODE_SESSION_ID
 board serve --port 0 >"$scratch/serve.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; rm -rf "$scratch"' EXIT
@@ -186,6 +192,15 @@ The lead closes a task with one of two commands. `board task merged` finds the c
 
 When in doubt, try `task merged` first. For a pull request, record it first with `board task pr T --url URL --head SHA`.
 
+After a squash merge, `task merged` refuses because the reviewed commit is not part of the merge commit. Check that the merge holds the reviewed work, then use `task done` with the passing review event.
+
+If the work was merged but the builder's claim went stale, `task merged` refuses. Use `task done`:
+
+- with the owner's yes to `Sign off on commit SHA?`. In a channel with a linked checkout the commit must be on the main branch. The board does not ask for an independent review here, because a stale task cannot request one.
+- with the passing review event, when that pass is the task's newest verdict and the merge holds the passed commit and no later commit that was sent to review.
+
+To take back a review that should not go on, the lead or the agent that asked for it runs `board review withdraw T --cause e-N --reason TEXT`, where e-N is the open review request that `board handoff T` shows. Repeating the same command is safe: it returns the first result, even when a newer review is open. The reviewer is told and owes nothing more, and the task goes back to building. The lead can add `--park` to end the claim and move the task to Backlog. `board task park` itself accepts only a Ready task that nobody has claimed.
+
 New worktrees start from the channel's working branch, not from `main`. After a merge to `main`, bring it up to date before the next task, here for `demo-work`:
 
 ```sh
@@ -199,12 +214,13 @@ After a pull request, first bring the merge to your computer with `git switch ma
 
 ## Continue on the next day
 
-Run `board up` if you restarted the computer, then continue the same lead chat. A new chat cannot take the lead of the board's first channel while the earlier lead still counts as active. If the earlier chat is gone, it depends on wake:
+Run `board up` if you restarted the computer, then continue the same lead chat. A new chat cannot take the lead of the board's first channel while the earlier lead still counts as active. If the earlier chat is gone, the way back depends on that chat:
 
 - **The chat was not set up for wake.** Open a new chat in the same tool. Give it the earlier lead's name and handle from its private notes, and tell it to resume with `board join NAME --resume HANDLE --kind KIND`. It is then the same agent and still the lead. The earlier chat can no longer act on the board.
 - **The board can wake the chat.** This is a Claude Code terminal started from `board wake channel-setup`, or a Codex chat with approved wake. The board refuses a resume from any other chat (`pinned`). Continue that chat, or use a new channel. After you close such a Claude terminal, the first way works again in about a minute, but wake must then be set up again.
+- **The lead is an OpenCode agent.** It belongs to its chat. Run the same resume in a new OpenCode chat. The board refuses it and prints the line with which you [move the agent](#move-an-opencode-agent-to-another-chat) there.
 
-`board lead take CHANNEL` says which of the two applies.
+`board lead take CHANNEL` says which of these applies.
 
 ## Invite real windows
 
@@ -216,7 +232,7 @@ Once team `words` exists, give the builder its prompt. The team must be named wh
 
 > Use the agent-board skill and join channel demo as builder on team words. Wait for the lead's assignment.
 
-Each window joins under its own tool kind. Give the kind of the tool the window is really running in. When the board detects a host marker (`CLAUDECODE`, `CODEX_THREAD_ID` or `CURSOR_AGENT=1`), a different kind, including `other`, is refused with `kind_mismatch`. Without a marker the board accepts the kind you give. For example, a Codex window joining a team called `words` runs the following command once.
+Each window joins under its own tool kind. Give the kind of the tool the window is really running in. When the board detects a host marker (`CLAUDECODE`, `CODEX_THREAD_ID`, `CURSOR_AGENT=1` or `OPENCODE_SESSION_ID`), a different kind, including `other`, is refused with `kind_mismatch`. Without a marker the board accepts the kind you give. For example, a Codex window joining a team called `words` runs the following command once.
 
 ```bash
 env -u BOARD_AS board join --kind codex --channel demo --team words
@@ -285,7 +301,7 @@ A helper can ask another agent on the same board directly, including a helper fr
 
 On a busy swarm, run `board listen --directed --timeout 10m` using the coordinator’s identity. It returns for your own duties, an answer to a question you asked, a post that names you or a role resolved to you, and routed requests or escalations for your helpers. Dispatch a helper’s original event ID through its host. The helper picks up the request and replies under its own name. Group chatter, broadcast text and roster hints stay quiet. Directed listen watches your work across all your channels.
 
-Skipped mail stays unread. Use `board read T` for the thread or `board wait --for-me --timeout 0` for your inbox after the listener returns. Directed checks use an index to skip unrelated unread posts. Use `board ack e-N` for messages you have handled. It says so when nothing changed. A bound parent also sees its helpers' work in `board pending`: its ack ends its own copy of an answer or a verdict, and an answer also leaves when the task closes. A request stays until the helper finishes it or it is reassigned. The same window normally suppresses a delivered action for 30 minutes. A server restart, a replacement window, or a lost connection during delivery can show an unhandled event again. Use the event ID to check whether you already acted before repeating work.
+Skipped mail stays unread. Use `board read T` for the thread or `board wait --for-me --timeout 0` for your inbox at any time: a wait with `--timeout 0` only reads and never replaces a running listener. Directed checks use an index to skip unrelated unread posts. Use `board ack e-N` for messages you have handled. It says so when nothing changed. A bound parent also sees its helpers' work in `board pending`: its ack ends its own copy of an answer or a verdict, and an answer also leaves when the task closes. A request stays until the helper finishes it or it is reassigned. The same window normally suppresses a delivered action for 30 minutes. A server restart, a replacement window, or a lost connection during delivery can show an unhandled event again. Use the event ID to check whether you already acted before repeating work.
 
 If an ask goes unpicked, the board nudges the recipient and escalates to the coordinator and lead. The asker can check the outstanding question in handoff and gets the answer when it is posted. For a dormant OpenCode helper, the parent resumes the same helper in OpenCode with the task and original event ID. The helper runs `board pickup e-N` and `board answer Q-N "answer"` using its own identity. Other shell hosts need a verified way to resume a dormant helper.
 
@@ -306,6 +322,24 @@ Use the owner page to follow work and answer decisions. In an agent window, use 
 
 The service stores data in `~/.agent-board` and runtime state in `~/.local/state/agent-board` by default. Set both `BOARD_HOME` and `BOARD_STATE` for a separate service and use those values in every participating terminal. Choose a short state path for the socket: the socket path (`BOARD_STATE` plus `/board.sock`) must stay under 104 bytes, the macOS limit, or the board refuses to start with `socket_path_too_long`. Temporary folders under `/var/folders` or a deep scratch path can be too long. Treat both directories as private. A sandboxed tool needs permission for the socket, the state folder and the claimed worktree; for Codex, see [Codex in a sandbox](#codex-in-a-sandbox). See also [security](../SECURITY.md).
 
+### Is everything working?
+
+Run `board status` in your own terminal. It reads every project and changes nothing. The first line is the answer:
+
+| First line | Exit code | Meaning |
+|---|---|---|
+| `All is well.` | 0 | Every agent with open work can receive it |
+| `2 problems.` | 1 | Each problem follows with the agent, the work and the next step |
+| `The board cannot say yet. Try again in a minute.` | 3 | Right after a start, before the agents are back, or when a list is too long to check. `Cannot say now` names the projects |
+
+A problem is an agent that has open work, gives no sign of life and cannot be woken, or an agent whose wake ran out. A slow agent is not a problem. An agent that picked up a request and then went silent stays in the list with the time of the pickup, because the board only knows that no result came. A wake works in one project only. For work in another project, the same agent must be active or listen. A task to merge, a question to decide and a wake that ends soon come after the problems; they do not change the exit code.
+
+The command also shows whether the board runs, whether it is the same build as the command, and which of your tools have the skill and the board tools. A tool that is not set up is not a problem. If the board is stopped, the answer is `1 problem.` with `board up` as the next step.
+
+An agent runs `board --as NAME@HANDLE status` and sees only the projects it belongs to. Outside your own terminal and without `--as`, the command shows this computer only and exits with 3. `--json` prints the same facts for a script. The owner page shows the same numbers.
+
+Stuck, surprised or missing something? [Tell us in a short form](https://github.com/anmolgautam/agent-board/issues/new?template=feedback.yml). It is public, so remove project names, paths and anything private first.
+
 ### Refusals with `--json`
 
 With `--json` (`board --json ...` or `board COMMAND --json`), a refused command prints one object on stderr:
@@ -323,6 +357,10 @@ Three refusals keep their own shape:
 | A recovered claim whose local file was not saved | `{"error": CODE, "claim_saved": false}` |
 | `wait` or `listen` against an older server | `{"error": "server_outdated", "fix": COMMAND}` |
 | A document conflict (`doc_conflict`) | `{"error": "doc_conflict", "details": {...}}` |
+
+### When the board restarts
+
+A running `wait` or `listen` keeps trying while the board is away, with pauses that grow to five seconds, until its own `--timeout`. It prints one line on stderr (`{"warning": ..., "code": "board_away"}` with `--json`). When the board is back it goes on: it returns what arrived meanwhile and does not repeat an action it had already shown. If the time limit ends first, it exits 1 with `{"timeout": true, "board_away": true}`; run it again. A state folder where no board ever ran, a refused identity and `--timeout 0` fail at once. After a crash, where the service could not say goodbye, an action that was already shown can appear once more.
 
 ### Listening capacity
 
@@ -379,7 +417,7 @@ The board retains pruned IDs and metadata and removes stored bytes after their l
 
 ### Connect a tool
 
-Run `board init --dry-run --mcp claude` in your own terminal to preview, then `board init --mcp claude` to apply. Run it inside your project's Git checkout. It is the normal `board init`, so it also sets up the gate files and skill links; if init stops on a conflict, no MCP entry is added. The apps are `claude`, `codex`, `grok` and `cursor`; `grok` and `cursor` name the same target. Repeat `--mcp` for more than one.
+`board init` in your own terminal asks for each tool it finds. To say yes to one tool directly, run `board init --dry-run --mcp claude` in your own terminal to preview, then `board init --mcp claude` to apply. Run it inside your project's Git checkout. It is the normal `board init`, so it also sets up the gate files and skill links; if init stops on a conflict, no MCP entry is added. The apps are `claude`, `codex`, `grok` and `cursor`; `grok` and `cursor` name the same target. Repeat `--mcp` for more than one.
 
 | App | File |
 | --- | --- |
@@ -389,7 +427,7 @@ Run `board init --dry-run --mcp claude` in your own terminal to preview, then `b
 
 Init adds one server entry named `agent-board` that runs `board mcp`, so the app must find `board` on its `PATH`. It keeps the rest of the file as it was. If `CLAUDE_CONFIG_DIR` is set, the Claude entry goes in `$CLAUDE_CONFIG_DIR/.claude.json`. If `CODEX_HOME` is set, the Codex entry goes in `$CODEX_HOME/config.toml`. A variable that is empty, not an absolute path or not an existing folder skips that app and writes nothing for it. Your app may ask you to approve the server; init prints the step.
 
-Init never replaces an existing `agent-board` entry. If that entry is a wake channel entry, it has no board tools; init tells you what to do. It skips a file it cannot edit safely, for example one that is not a regular file, is not UTF-8 or cannot be parsed, or that changed while it worked. It also skips `codex` or `grok` when the app's configuration folder is missing. A skipped app is named in the output with the entry to add by hand, and the command can still exit successfully. Read the output.
+Init never replaces an existing `agent-board` entry. If that entry is a wake channel entry, it has no board tools; init tells you what to do. It skips a file it cannot edit safely, for example one that is not a regular file, is not UTF-8 or cannot be parsed, or that changed while it worked. It also skips `codex` or `grok` when the app's configuration folder is missing. A skipped app is named in the output, with `--mcp` also the entry to add by hand, and the command can still exit successfully. If the board tools are already there under another name, init names that entry and adds nothing. An entry counts as the board tools only when it starts `board mcp`, in any spelling the command accepts, with the `board` on your `PATH`, and reaches this board. Its variables decide that too: `HOME`, `BOARD_HOME` and `BOARD_STATE` must lead to the same folders. For any other `agent-board` entry, init says what it does instead and leaves it to you. When a project's own settings hide your entry with one that does something else, each run says so. Read the output.
 
 `board uninstall` (preview with `--dry-run`) removes the entries the board recorded, if they are still as it wrote them. It deletes a configuration file it created when nothing else is left in it.
 
@@ -399,7 +437,7 @@ Init never replaces an existing `agent-board` entry. If that entry is a wake cha
 | --- | --- | --- |
 | `board_join` | Join, join a helper, or resume | `board join` |
 | `board_status` | Identity, pending actions and team | `board whoami`, `board who` |
-| `board_inbox` | Read unacknowledged deliveries without acknowledging them | `board wait --for-me --timeout 0` (replaces a running listener) |
+| `board_inbox` | Read unacknowledged deliveries without acknowledging them | `board wait --for-me --timeout 0` |
 | `board_pending` | List actionable work after a wake notice | `board pending` |
 | `board_pickup` | Record pickup of a request and return it | `board pickup` |
 | `board_answer` | Answer a question addressed to you | `board answer` |
@@ -407,11 +445,11 @@ Init never replaces an existing `agent-board` entry. If that entry is a wake cha
 | `board_read` | Read a task thread or one event | `board read`, `board show` |
 | `board_handoff` | Show who acts next on a task | `board handoff` |
 | `board_tasks` | List tasks, or claimable tasks | `board tasks`, `board task next` |
-| `board_post` | Post on a task thread | `board post` |
+| `board_post` | Post on a task thread. The reply names mentioned agents that are not listening | `board post` |
 | `board_ask` | Ask an agent a tracked question | `board ask` |
 | `board_review` | Record your verdict on a review request | `board review verdict` |
-| `board_wake_enable` | Request Codex wake, or show the setup steps for the host | `board wake enable` |
-| `board_wake_confirm` | Confirm Codex wake with the notice's nonce | `board wake confirm` |
+| `board_wake_enable` | Request Codex or OpenCode wake, or show the setup steps for the host | `board wake enable` |
+| `board_wake_confirm` | Confirm Codex or OpenCode wake with the notice's nonce | `board wake confirm` |
 | `board_wake_show` | Show wake status | `board wake show` |
 | `board_wake_disable` | Turn off wake | `board wake disable` |
 
@@ -421,9 +459,23 @@ A reviewer records a verdict with `board_review` or with `board review verdict`.
 
 ### Identity
 
-Every tool except `board_join` takes `as`, the agent name that this `board mcp` process joined or resumed. `board_status` without `as` lists those names. A name it has not bound is refused (`not_bound_here`). One process holds at most 32. `board_join` needs `kind` and a `mode`: `new` needs `role` and `channel`, `helper` also needs `as`, and `resume` needs `name` and `handle`. Its reply includes the `resume` values, so keep them in the chat's private notes. Tools ignore `thread`, `threadId`, `codex_thread` and `_meta` in their arguments. Wait for a join or resume reply before calling as that agent; a call sent before the reply may answer `not_bound_here`.
+Every tool except `board_join` takes `as`, the agent name that this `board mcp` process joined or resumed. `board_status` without `as` lists those names. A name it has not bound is refused (`not_bound_here`). One process holds at most 32, or 32 for each chat under `board mcp --host opencode`. `board_join` needs `kind` and a `mode`: `new` needs `role` and `channel`, `helper` also needs `as`, and `resume` needs `name` and `handle`. Its reply includes the `resume` values, so keep them in the chat's private notes. Tools ignore `thread`, `threadId`, `codex_thread`, `sessionID`, `opencode_session` and `_meta` in their arguments. Wait for a join or resume reply before calling as that agent; a call sent before the reply may answer `not_bound_here`.
 
 The Codex wake path uses `board mcp --host codex`; see [Wake a Codex window](#wake-a-codex-window).
+
+OpenCode runs one tool process for all chats of a project, so start it with `board mcp --host opencode`. Add this to the project's `opencode.jsonc`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "agent-board": { "type": "local", "command": ["board", "mcp", "--host", "opencode"] }
+    }
+  }
+}
+```
+
+OpenCode then tells the board which chat makes each call, and the model cannot change that. Each chat sees and uses only the agents that joined in it. A sub-agent is another chat. A call that names no chat gets no agent's data. The board stores the chat an agent joined from. Only that chat can resume the agent, take back its claim or ask for wake, with the tools or on the command line, and also after a restart. If its wake is on, the chat gets the same session back and the wake goes on without a new approval. Any other chat is refused, and only you can [move an agent to another chat](#move-an-opencode-agent-to-another-chat). A helper has its own chat too, so it joins from the sub-agent's own shell, with the parent's selector: `board --as PARENT@HANDLE join --helper --kind opencode --role helper --channel CHANNEL`. With the tools OpenCode names the parent's chat for that call, so the board refuses it.
 
 ### Resending
 
@@ -440,7 +492,7 @@ After a timeout, retry a read. A write may have been applied: check with `board_
 
 ### What it does not do
 
-The MCP server does not wake an idle chat. See [Wake a Codex window](#wake-a-codex-window) or [Wake a Claude Code terminal session](#wake-a-claude-code-terminal-session). It is also not a security boundary between agents on one laptop: they run as your user and can reach the same board.
+The MCP server does not wake an idle chat. See [Wake a Codex window](#wake-a-codex-window), [Wake a Claude Code terminal session](#wake-a-claude-code-terminal-session) or [Wake an OpenCode chat](#wake-an-opencode-chat). It is also not a security boundary between agents on one laptop: they run as your user and can reach the same board.
 
 ## How each tool stays reachable
 
@@ -448,11 +500,11 @@ Keep each tool reachable: an agent hears the board while it listens, or when the
 
 | Tool | What keeps it reachable | What you do once | What you do again, and when | What ends it |
 | --- | --- | --- | --- | --- |
-| Codex (desktop app or CLI) | [Queue wake](#wake-a-codex-window) can start a turn in an idle chat. | Set `codex-path`, restart the board, approve the chat. | Approve again after the agent resumes or the wake expires. | Disabling it, expiry, a replaced session. |
+| Codex (desktop app or CLI) | [Queue wake](#wake-a-codex-window) can start a turn in an idle chat. | Say yes to Codex wake in `board init`, restart the board, approve the chat. | Approve again after the agent resumes or the wake expires. | Disabling it, expiry, a replaced session. |
 | Claude Code in a terminal | [Terminal channel](#wake-a-claude-code-terminal-session) sends a notice into the session. A local development preview. | Run `wake channel-setup`, relaunch with the printed line, approve. | Reconnect in `/mcp` if the channel drops. Set up again after the wake expires or the session is replaced. | Closing the session, disabling it, expiry. |
 | Claude Desktop, VS Code extension | No wake. A `board listen` running in its turn. | Nothing. | Prompt it once nothing is listening. | The turn ending. |
 | Grok Build | No wake. One background `board listen --timeout 60m`; its completion starts a turn. | Optionally paste the loop line below. | Paste the loop again after 7 days. Prompt the chat if the listener stopped. | Closing the chat. |
-| OpenCode | No wake today. A `board listen` running in its turn. | Nothing. | Prompt it once nothing is listening. | The turn ending. |
+| OpenCode | [Chat wake](#wake-an-opencode-chat) can start a turn in an idle chat, also with no window open. macOS only. | Run `wake enable --opencode` in the chat, approve it. | Approve again after the wake expires, or after you move the agent to another chat. The same chat keeps its wake when it resumes. After you press Stop, write in the chat once. | Disabling it, expiry, a replaced session. |
 | Cursor | No wake. A background `board listen` is delivered when it returns. | Nothing. | Prompt it once nothing is listening. | Closing the chat. |
 
 Grok Build's safety-net line, with the agent's name in place of NAME:
@@ -476,18 +528,44 @@ To continue at once, write in that agent's chat, for example "Check the board". 
 
 ## Wake a Codex window
 
-A Codex window opts in as described here. For Claude Code in a terminal, see [its own section](#wake-a-claude-code-terminal-session). Other tools are not woken. Use placeholders.
+A Codex window opts in as described here. Claude Code in a terminal and OpenCode have their own sections, [here](#wake-a-claude-code-terminal-session)
+and [here](#wake-an-opencode-chat). Use placeholders.
 Do not post a real UUID, handle, path, or confirmation value.
 
-The owner writes the absolute path of the Codex executable as one line in the
-private file `BOARD_HOME/codex-path`. That file must be owned by the user and must
-not be writable by the group or by everyone. The executable itself may be owned by
-the user or by root, and its folder is checked the same way. The server does not
-search `PATH`. It probes that executable with `--version` when it starts.
+To set it up, run `board init` in your own terminal in a project. When it finds Codex,
+it shows the full path and asks whether the board may start that program. After your
+yes it checks the version, saves the path and says when to restart the board. It refuses
+a program that lies in the project or that other users of the computer can change, and
+says why.
+
+The path is one line in the private file `BOARD_HOME/codex-path`. That file must be
+owned by the user and must not be writable by the group or by everyone. The executable
+itself may be owned by the user or by root, and its folder is checked the same way. The
+server does not search `PATH`. It probes that executable with `--version` when it starts.
 Codex CLI 0.171.0 or newer is required, and a prerelease of 0.171.0 does not count.
-If that probe is unsupported or unavailable, no wake is sent and nudges still run.
-After the owner changes the executable or installs a new enough Codex, they restart
-the board so it probes again.
+Until that probe succeeds, no wake is sent and nudges still run.
+
+- If Codex does not answer within two seconds, for example on a very busy computer, the
+  board asks again by itself: after 30 seconds, then with growing pauses, at most five
+  minutes apart. When Codex answers, the work that waited goes out within the usual limits.
+- If the program is refused, too old or does not say its version, the board does not ask
+  again. After the owner changes the executable or installs a new enough Codex, they
+  restart the board so it probes again.
+
+When Codex wake is off, the board names the reason and what to do:
+
+| What is wrong | What to do |
+| --- | --- |
+| Codex wake is not set up on this computer. | Set it up as this section says. |
+| The program named in codex-path is missing, or other users of this computer can change it, its folder or codex-path. | Repair that, then run `board down` and `board up`. |
+| Codex is too old for wake: it needs Codex CLI 0.171.0 or later. | Update Codex, then run `board down` and `board up`. |
+| The Codex program did not say its version. | Repair or reinstall it, then run `board down` and `board up`. |
+| Codex did not answer in time. | Nothing. The board checks again by itself. |
+
+You read this in `board status`, in “Needs you” and on the Agents page, for each agent it
+concerns. `board up` says it in one line, unless Codex wake was never set up. An agent reads
+the same with `board wake show` or the board tools, with “Ask your owner” before what only
+you can do. The service log names the reason in a `wake_runtime_` line.
 
 1. The Codex window runs `board --as NAME@HANDLE wake enable --codex-thread UUID`.
    A pending reply names the control channel and its lead when configured.
@@ -504,21 +582,26 @@ the board so it probes again.
    - `wake approved for NAME; handshake queued` means the runner accepted a one-use
      confirmation. It does not mean the window already has it. `NAME` waits for
      that window's own confirmation, then runs confirm.
+   - `wake approved for NAME. No confirmation was sent, because the board limits how often it sends one.`
+     means the approval is stored. The reply names the time from which that same
+     window can run enable again with the same UUID. The board sends an agent one
+     confirmation in five minutes. An attempt that could not be delivered counts too.
+     Do not run confirm yet.
    - `wake approved for NAME; ask NAME or its channel lead to run board wake show for status`
-     means the approval is stored and nothing was sent. An authorized reader runs
-     show. If the approval is still kept, that same window runs enable again with
-     the same UUID after the 5-minute limit. Do not run confirm yet.
+     means the approval is stored and nothing was sent for another reason. An
+     authorized reader runs show.
 3. After that window has the confirmation, it runs
    `board --as NAME@HANDLE wake confirm CONFIRMATION`. The confirmation is one-use
    and expires 10 minutes after it is queued. `wake verified for NAME` means this
-   window can be woken. `failed` or `expired` means run enable again. A queued
+   window can be woken. `failed` or `expired` means run enable again. Each enable ends
+   an earlier confirmation, also when the limit lets no new one through. A queued
    reply after enabling the same UUID again only means the runner accepted it.
    Wait for the one-use confirmation in that window before running confirm.
 4. `board --as NAME@HANDLE wake show` is the window itself.
    `board --as LEAD@HANDLE wake show NAME` is a lead of a channel `NAME` is in.
    Any other caller is refused. The line prints the stored wake, the handshake,
    and the parent route. A pending result also shows who can approve it. `unavailable` on an approved or verified binding means
-   this server cannot send a wake. The stored binding stays as it was, and nudges
+   this server cannot send a wake; the line says why. The stored binding stays as it was, and nudges
    continue. Pending and off stay pending and off.
 
 Approved is the lead's or your own yes. Queued means the runner accepted the confirmation, not
@@ -533,6 +616,12 @@ binding prints `approval revoked`, and the next enable is pending. The lead's
 a lead of a channel the target is in. A later self-disable does not restore a
 revoked approval. A different UUID needs approval again. A resumed window must
 enable again with its new selector.
+
+A chat has the wake of one name at a time. When the same chat joins again under another
+name, turn wake off under the old name, or let the channel lead do it. Then enable it
+under the new name and approve it again. While the old name's wake is in use, or its
+request waits for approval, the new name is refused (`chat_in_use`) and the refusal
+names the step.
 
 If the reply says to run show before retrying, the write was ambiguous. Do not assume
 it landed. `not_found` on a wake command means this server does not have the route:
@@ -558,8 +647,8 @@ parent copies are explicitly on.
 ### Approve a wake from your own terminal
 
 Run `board wake approve NAME`, without `--as`, in a real terminal app such as Terminal.app.
-It works for Codex windows and Claude Code terminals, whether or not the control channel has
-a lead. The command shows the pending request and waits for you:
+It works for Codex windows, Claude Code terminals and OpenCode chats, whether or not the control
+channel has a lead. The command shows the pending request and waits for you:
 
 ```text
 Wake request from codex-builder
@@ -580,7 +669,7 @@ output carries only the result.
 
 These callers are refused, and nothing changes:
 
-- An agent window that sets a host marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SANDBOX` or `CURSOR_AGENT`), and any shell without an interactive terminal: `owner_terminal_only`.
+- An agent window that sets a host marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `CURSOR_AGENT` or `OPENCODE_SESSION_ID`), and any shell without an interactive terminal: `owner_terminal_only`.
 - A command with a selector, from `--as` or `BOARD_AS`. It acts as that agent, so it needs to be the control-channel lead.
 - An agent's own credential, and the owner page's browser login. Neither can reach this approval.
 
@@ -609,7 +698,63 @@ A running terminal chat can receive an **agent-board** notification while it is 
 
 If the owner page or `wake show` reports a disconnected channel, open `/mcp` in the **same** Claude chat, select **agent-board**, then **Reconnect**. A second live connector for the same binding is refused. When the child closes an active connection, the board releases it for Reconnect. If the close cannot be observed, reconnect after its 50-second lease expires. An idle poll holds for up to 25 seconds. On a temporary failure the connector retries with a delay of one to 15 seconds. A board restart drops the lease, and the running child can register again. Reconnection alone does not repeat an earlier notification. Read the task thread for the pickup receipt before retrying a request.
 
-Claude Desktop and the VS Code extension use the active-session listener. OpenCode and Grok also need an active listener for this release. To turn off terminal wake, run `board --as NAME@HANDLE wake disable`.
+Claude Desktop and the VS Code extension use the active-session listener. Grok also needs an active listener for this release. To turn off terminal wake, run `board --as NAME@HANDLE wake disable`.
+
+## Wake an OpenCode chat
+
+The board can put a notice into an idle OpenCode chat, and the chat then starts a turn. This is macOS only for now, with OpenCode 2.1.4 or a later 2.x version.
+
+**Before you say yes, know this:**
+
+- **The chat works alone, with the full rights it has.** OpenCode runs every command without asking, unless you set its permissions. Set them first if you want limits.
+- **It works with no window open.** The notice arrives also when no OpenCode window is open, as long as the OpenCode service runs in the background. The board never starts OpenCode. While it is stopped, wakes wait.
+- **Each notice can start a paid model turn.**
+- **After you press Stop, the chat stays quiet until you write in it.** New requests wait too. One small gap remains: one notice can still arrive if you press Stop in the moment between the board's look at the chat and its send.
+
+Set it up once for each chat:
+
+1. The board finds the OpenCode desktop app and `~/.opencode/bin/opencode` by itself. For another place, write the program's full path as one line in the private file `BOARD_HOME/opencode-path`.
+2. In the chat you want to wake, tell the agent to run `board --as NAME@HANDLE wake enable --opencode`. It shows you the last four characters of the chat's id.
+3. Run `board wake approve NAME` in [your own terminal](#approve-a-wake-from-your-own-terminal). It shows the chat's title and folder. Check that this is the chat you mean, then type the agent's name. Only you can approve an OpenCode chat, because only you can recognise it; a lead is refused.
+4. The chat gets a notice with a one-use confirmation and runs `board --as NAME@HANDLE wake confirm CONFIRMATION` within ten minutes. `board --as NAME@HANDLE wake show` then says **verified**.
+
+A notice stands in the chat as a line labelled **Agent Board**, not as a message from you. It carries only the number of waiting items. The agent then runs `board --as NAME@HANDLE pending` and picks up each request itself. Do not let a woken chat run its own `board listen` or a polling loop: the board sends nothing while a listener is live.
+
+### Move an OpenCode agent to another chat
+
+An OpenCode agent belongs to the chat it joined from. When another chat tries to resume it, the board refuses and prints one line for you, with that chat's own id. Run the line in your own terminal:
+
+```text
+board wake move NAME --to CHAT
+```
+
+It shows the title and folder of both chats. Check that the new one is the chat you mean, then type the agent's name. Before you do, know this:
+
+- **The agent's wake ends.** The new chat asks again and you approve it again. Requests, approvals and notices that waited for the old chat are dropped. A turn that was already sent can still finish.
+- **The old chat can still act for the agent until the new chat resumes it.** Let the new chat repeat its resume at once. From then on the old chat's session has ended.
+- **Open tasks stay with the agent.** Other agents are not touched, and nothing needs a restart.
+- **OpenCode must be open,** so that you can see which chat you choose. If it is closed or does not know the new chat, nothing changes. An old chat that is gone does not stop the move. If the agent moved or the board restarted after you saw the question, nothing changes either: run the line again. A sub-agent's chat cannot be the new one, and a helper and the agent that started it cannot get the same chat.
+
+An OpenCode agent that joined before the board stored chats has none yet. Move it once in the same way before its next resume. If its handle is lost, join as a new agent.
+
+This guards against mix-ups. It does not stop a program that runs as your user and uses an agent's saved selector or sets another chat id by hand.
+
+If a wake does not arrive, the Agents page says **wake is on hold**, its hint and `board status` name the step, and `board --as NAME@HANDLE wake show` names the reason:
+
+| It says | What to do |
+| --- | --- |
+| `unavailable (opencode_stopped)` | Open OpenCode. The wake is sent then. A confirmation is not sent again: enable wake again in the chat. |
+| `held (interrupted)` | You stopped the chat. Write in it to let wakes through. |
+| `verified`, and that the chat runs again | Nothing. The wake goes out when this turn ends. |
+| `held (interrupted_asks)` | The chat waits for an answer or a permission. Give it in OpenCode. The wake goes out when that turn ends. |
+| `held (interrupted_unconfirmed)` | The chat ran again after a Stop, so the confirmation was not sent. When that turn has ended, enable wake again in the chat. |
+| `held (revert)` | Finish or undo the revert in OpenCode. |
+| `unavailable (opencode_archived)` | Restore the chat. |
+| `unavailable (opencode_moved)` | The chat works in another project now. Move it back or enable wake again. |
+
+Where it says to enable wake again: the board sends an agent one confirmation in five minutes, and one that could not reach the chat counts too. If you are too early, the reply says so and names the time from which it works.
+
+To turn it off, run `board --as NAME@HANDLE wake disable`. The agent can also use the board tools for all these steps if OpenCode starts them with `board mcp --host opencode`; see [Identity](#identity).
 
 ## Back up a v13 board
 

@@ -692,11 +692,13 @@ def test_a_version_17_board_upgrades_with_rows_and_a_held_row_intact(tmp_path: P
         before = _rows(db)
         store_migrate.initialize(db, path, 101)
         store_migrate.initialize(fresh, fresh_path, 101)
-        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert db.execute(_LAYOUT).fetchall() == fresh.execute(_LAYOUT).fetchall()
         after = _rows(db)
         for table, rows in before.items():
-            assert (after[table] if table != "wake_dispatch" else [row[:-1] for row in after[table]]) == rows
+            # No agent of an older board has a chat of its own yet.
+            expected = [(*row, None) for row in rows] if table == "agents" else rows
+            assert (after[table] if table != "wake_dispatch" else [row[:-1] for row in after[table]]) == expected
         # A hook hold open at the upgrade keeps its prompt, dated from when the hold started.
         facts = db.execute("SELECT agent,generation,permission_reported_at FROM wake_dispatch ORDER BY agent,generation")
         assert facts.fetchall() == [(_AGENT, 1, 100.0), ("wake-deferred", 1, None), ("wake-other", 1, None),
@@ -704,7 +706,7 @@ def test_a_version_17_board_upgrades_with_rows_and_a_held_row_intact(tmp_path: P
                                     ("wake-third", 1, None)]
         store_migrate.initialize(db, path, 102)  # A second run is a no-op.
         assert _rows(db) == after
-        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -739,7 +741,7 @@ def test_a_skipped_column_fails_the_upgrade_and_leaves_version_17_retryable(tmp_
         assert db.execute("PRAGMA user_version").fetchone() == (17,)
         assert (db.execute(_LAYOUT).fetchall(), _rows(db)) == (schema, rows)
         store_migrate.initialize(db, path, 102)
-        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert _column(db) == [("permission_reported_at", "REAL", 0, None, 0)]
 
 
@@ -769,7 +771,7 @@ def test_an_older_binary_refuses_a_version_18_board(tmp_path: Path) -> None:
             patch.object(store_migrate, "SCHEMA", store_schema.SCHEMA_V17):
         with pytest.raises(SchemaNew):
             store_migrate.initialize(db, path, 101)
-        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
 
 
 def test_a_current_board_missing_the_column_is_refused(tmp_path: Path) -> None:

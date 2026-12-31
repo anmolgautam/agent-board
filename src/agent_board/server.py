@@ -21,9 +21,10 @@ from threading import BoundedSemaphore, Condition, Event, Lock, Thread, current_
 from time import monotonic
 from typing import TYPE_CHECKING, Self, TypeVar, cast
 
-from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_wait, web
+from . import BUILD_HEADER, api, build_id, lease_presence, server_capacity, server_errors, server_presence, server_status, server_wait, web
 from . import attachment_envelope, server_attachments, server_connection, server_owner
 from .api import dispatch, join
+from .api_chat_move import Moves
 from .auth import RequestAuth, Unauthorized, session_proof
 from .clock import Clock
 from .errors import (
@@ -33,6 +34,7 @@ from .errors import (
 from .paths import LocalFiles, Paths
 from .pickup_runtime import PickupRuntime
 from .presence import SeenObservation, WaitEpisode, WaitTicket
+from .release import installed_version
 from .server_capacity import BoundedThreads as _BoundedThreads, ConnectionSlot
 from .store import Claim, Store
 from .store_identity import Session
@@ -258,7 +260,7 @@ class _Handler(BaseHTTPRequestHandler):
                 scope.enter_context(server_connection.request_scope(self.board.store, self.headers, path))
                 result = server_attachments.upload(self, path, self._body_size(attachment_envelope.MAX_BODY))
                 self.board.notify_waiters()
-                sent = self._send(HTTPStatus.OK, result)
+                sent = self._send(HTTPStatus.OK, server_presence.decorate_post(self.board, path, result))
                 return
             size = self._body_size(limit)
             if not write and size:
@@ -327,6 +329,8 @@ class _Handler(BaseHTTPRequestHandler):
                 session = session_proof(self.headers) if suite_heartbeat or path == "/pending" else self._request_proof()
                 if not write and path == "/who":
                     result = server_presence.who(self.board, session, query)
+                elif not write and path == "/status":
+                    result = server_status.for_agent(self.board, session, query)
                 elif not write and path == "/pending":
                     sent = server_wait.respond_pending(self.board, session, query, lambda payload: self._send(
                         HTTPStatus.OK, server_attachments.decorate_page(self.board.store, session.name, payload),
@@ -346,8 +350,10 @@ class _Handler(BaseHTTPRequestHandler):
                         reply = api_wake.dispatch(
                             self.board.store, agent.name, session.handle, self.command, path, values,
                             wake_available=self.board.pickup_runtime.wake_available, channels=self.board.pickup_runtime.channels,
+                            hold_reason=self.board.pickup_runtime.hold_reason, codex_reason=self.board.pickup_runtime.codex_reason,
                         )
-                    result = api_wake.complete(self.board.store, reply, self.board.pickup_runtime.enqueue_handshake)
+                    runtime = self.board.pickup_runtime
+                    result = api_wake.complete(self.board.store, reply, runtime.enqueue_handshake, chats=runtime.chats)
                 elif not write and path == "/wait/stream":
                     result = server_wait.wait_stream(self.board, session, query, self.connection, self._wait_seen)
                 elif write and path == "/wait":
@@ -389,7 +395,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not sent:
                 if path in {"/wait", "/wait/stream", "/pending", "/inbox"}:
                     server_attachments.decorate_page(self.board.store, session.name, result)
-                self._send(HTTPStatus.OK, result)
+                self._send(HTTPStatus.OK, server_presence.decorate_post(self.board, path, result) if write else result)
                 sent = True
         except BoardError as error:
             # A refused decision can still commit lease expiry and its inbox entries.
@@ -454,11 +460,13 @@ class BoardService:
     def __init__(self, host: str, port: int, store: Store, auth: RequestAuth, *, clock: Clock | None = None) -> None:
         self.store = store
         self.auth = auth
+        self.chat_moves = Moves()
         self.task_lists = web.TaskLists(store, now=clock.now if clock is not None else monotonic, presence=self.read_owner_presence)
         self._started_at = store._clock.now()
         self._changed = Condition()
         self._notification_generation = 0
         self.build_id = build_id()
+        self.version = installed_version()
         self._channel_waits = 0
         self._max_waiters, self._max_requests = server_capacity.connection_limits()
         self.upload_slots = server_attachments.TransferSlots(server_capacity.MAX_ATTACHMENT_UPLOADS, 1)

@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import closing
+import re
 import sqlite3
 from statistics import median
 from threading import Event, current_thread
@@ -308,6 +309,16 @@ def _plan_args(sql: str) -> tuple[str, ...]:
     return ("[]",) * sql.count("?") if sql.count("?") else ()
 
 
+def _no_table_is_walked(db, statements):
+    """A step that scans may only walk rows that this statement has already narrowed to the asked boards."""
+    stored = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for sql in statements:
+        plan = [row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql)]
+        aliases = {name.lower() for name in re.findall(r"(?:FROM|JOIN)\s+(?:" + "|".join(stored) + r")(?:\s+AS)?\s+(\w+)", sql)}
+        walked = [step for step in plan if step.startswith("SCAN") and step.split()[1] in stored | aliases]
+        assert walked in ([], ["SCAN decisions USING INDEX decisions_open"]), plan
+
+
 def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_board):
     from agent_board.web_api.task_catalog import TaskQuery, _read_catalog, read_lane
 
@@ -332,36 +343,40 @@ def test_catalog_and_lane_query_plans_stay_scoped_on_ten_thousand_tasks(sparse_b
     assert groups["stuck"].count == 40 and len(groups["stuck"].preview) == 3
     # The catalog read, the lane read, and the two batched live-activity reads for the lane's preview rows,
     # plus one holder-history lookup per held slot ticket on the page (none on this board).
-    # The needs-you list adds two: the questions of its shown tasks and the open wake requests.
+    # The needs-you list adds five: the questions of its shown tasks, and the projects, the waiting work, the wakes and
+    # the owner's tasks. Agents and titles come on top only when somebody cannot be reached.
     # The catalog page adds one: the commit of each of its rows.
     held = 0
-    assert len(statements) == 8 + held
-    commits, = [sql for sql in statements if "FROM json_each" in sql and "verdicts" in sql]
+    assert len(statements) == 11 + held
+    health = [sql for sql in statements if "chans(channel) AS MATERIALIZED" in sql]
+    assert len(health) == 4
+    commits, = [sql for sql in statements if "FROM json_each" in sql and "verdicts" in sql and sql not in health]
     questions, = [sql for sql in statements if "INDEXED BY decisions_open ON" in sql]
-    requests, = [sql for sql in statements if "FROM wake_targets AS w" in sql]
     live = [sql for sql in statements if "slot_tickets" in sql or "FROM tasks t LEFT JOIN claims" in sql]
     assert len(live) == 2
     plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))]
-             for sql in statements if sql not in (*live, questions, requests, commits)]
+             for sql in statements if sql not in (*live, *health, questions, commits)]
     for plan in plans:
         assert any("tasks_by_channel" in step for step in plan)
         assert any("events_by_thread" in step for step in plan)
         assert any("decisions_open" in step for step in plan)
-    question_plan, request_plan = ([row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql)] for sql in (questions, requests))
+    question_plan = [row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + questions)]
     assert [step for step in question_plan if step.startswith("SCAN")] == ["SCAN page VIRTUAL TABLE INDEX 1:"], question_plan
     assert any("SEARCH d USING INDEX decisions_open" in step for step in question_plan), question_plan
     commit_plan = [row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + commits)]
     assert [step for step in commit_plan if step.startswith("SCAN")] == ["SCAN wanted VIRTUAL TABLE INDEX 1:"], commit_plan
     assert any("SEARCH e USING" in step and "events_by_thread" in step for step in commit_plan), commit_plan
-    # A wake target is one row per agent, so its scan grows with the agents, never with tasks or events.
-    assert [step for step in request_plan if step.startswith("SCAN")] == ["SCAN w"], request_plan
+    _no_table_is_walked(db, health)
     live_plans = [[row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, _plan_args(sql))] for sql in live]
     for plan in live_plans:
         # Bounded by the page's ids or agent names: every table is reached by a search, never a scan.
         assert not any(step.startswith("SCAN") and "json_each" not in step for step in plan), plan
     assert any("SEARCH t USING INTEGER PRIMARY KEY" in step for step in live_plans[0]), live_plans[0]
     assert any("events_by_thread" in step for step in live_plans[0]), live_plans[0]
-    assert not any("pickups" in step for step in live_plans[0]), live_plans[0]
+    # The receipt of the review request is found by the request, never by walking the pickups.
+    receipts = [step for step in live_plans[0] if "SEARCH taken" in step or "SEARCH waits" in step]
+    assert len(receipts) == 2, live_plans[0]
+    assert all("(request_id=?" in step for step in receipts), receipts
     assert any("slot_agent_tickets" in step for plan in live_plans for step in plan), live_plans
     from agent_board.activity import _LAST_SLOT_EVENT
 

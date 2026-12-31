@@ -18,12 +18,14 @@ export interface ActivityGroup {
   events: PublicEvent[];
 }
 
-/** One event as words: `<agent> <verb> <sha>`, and the message text a snippet shows. */
+/** One event as words: `<agent> <verb> <sha> <after>`, and the message text a snippet shows. */
 export interface EventLine {
   /** The agent an event without an author is about, such as the one who was reminded. */
   about?: string;
   verb: string;
   sha: string | null;
+  /** The rest of a sentence that goes on after its commit. */
+  after?: string;
   text: string | null;
 }
 
@@ -192,6 +194,10 @@ export function eventLine(event: PublicEvent, { discussion = false }: { discussi
     }
     case "review.request":
       return shaLine("asked for review on", field(payload, "commit"));
+    case "review.withdraw": {
+      const [sha, text] = [field(payload, "commit"), field(payload, "reason")];
+      return sha === null ? { verb: "took the review back", sha, text } : { verb: "took the review of", sha, after: "back", text };
+    }
     case "pr.opened":
       return shaLine("opened a PR on", field(payload, "head"));
     case "pickup.nudge":

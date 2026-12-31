@@ -31,7 +31,7 @@ def team_board(tmp_path):
 def test_join_named_default_helper_and_reserved_names(team_board):
     s = team_board
     s.team_create("chief", "general", "mixed")
-    parent = s.join("parent", "opencode", team="mixed")
+    parent = s.join("parent", "opencode", team="mixed", opencode_chat="ses_firstchat00000Aab12")
     s.join("child", "cursor", parent=parent)
     assert [
         tuple(row)
@@ -228,7 +228,7 @@ def test_new_role_and_team_commands_end_to_end(http_board, tmp_path):
     chief = join("join", "grok-lead", "--kind", "cursor", cwd=http_board.repo)
     assert command(chief, tmp_path, "lead", "take", "general")["generation"] == 1
     command(chief, tmp_path, "team", "create", "general", "mixed")
-    worker = join("join", "opencode-builder", "--kind", "opencode", "--team", "mixed", cwd=http_board.repo)
+    worker = join("join", "opencode-builder", "--kind", "opencode", "--team", "mixed", cwd=http_board.repo, chat="ses_firstchat00000Aab12")
     assert command(worker, tmp_path, "team", "take", "general", "mixed")["already_held"]
     brief = tmp_path / "brief.md"
     brief.write_text("Build")
@@ -305,7 +305,7 @@ def test_new_lead_receives_pass_only_while_current(team_board, tmp_path):
     s.lead_take("review", "general", replace=True, expect="chief:1")
     assert passed.id in {e.id for e in s.inbox("review")}
     s.mark_done("review", task.task_id, merged="d" * 40, cause=passed.id)
-    s.join("next", "opencode")
+    s.join("next", "opencode", opencode_chat="ses_firstchat00000Aab12")
     s.lead_take("next", "general", replace=True, expect="review:2")
     assert passed.id not in {e.id for e in s.inbox("next")}
 
@@ -333,8 +333,8 @@ def test_replacement_before_pass_delivers_verdict_to_new_lead(team_board, tmp_pa
 
 def test_other_kind_can_join_same_team_and_bind_only_to_different_reviewer(team_board, tmp_path):
     s = team_board
-    s.join("codex-review", "opencode", team="codex")
-    s.join("also-review", "opencode", team="codex")
+    s.join("codex-review", "opencode", team="codex", opencode_chat="ses_firstchat00000Aab12")
+    s.join("also-review", "opencode", team="codex", opencode_chat="ses_otherchat00000Bcd34")
     task = s.create_task("alice", "general", "Review", reviewer="codex-review")
     assert s.task_next("also-review") == []
     denied("not_allowed", s.claim, "also-review", task.task_id, worktree=tmp_path)

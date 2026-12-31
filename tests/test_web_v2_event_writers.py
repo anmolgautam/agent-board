@@ -115,14 +115,17 @@ def _pool_accept_grant_and_team_events(http_board, post):
     created = post("/tasks", COORDINATOR, **body)
     task = created["task_id"]
     path = f"/tasks/{task}"
-    moved = post(f"{path}/assign", COORDINATOR, reviewer=DESK)
+    moved = post(f"{path}/assign", COORDINATOR, builder=DESK, release_coordinator=True)
     member = next(event for event in http_board.ok("GET", f"{path}/thread?limit=50", as_agent=COORDINATOR)["events"]
                   if event["type"] == "team.member")
+    post(f"{path}/assign", COORDINATOR, builder=REPLACEMENT)
     granted = http_board.ok("POST", f"{path}/grant", as_agent=COORDINATOR,
                             body={"path": "docs/extra.md", "cause": created["id"]})
     claim = post("/claim", REPLACEMENT, **http_board.claim_body(task))
     pool = post(f"{path}/reviewer-pool", COORDINATOR, members=[REVIEWER, OBSERVER])
     commit = http_board.make_commit("Change for pooled review")
+    mistaken = post(f"{path}/review/request", REPLACEMENT, commit=commit, claim_id=claim["id"])
+    withdrawn = post(f"{path}/review/withdraw", COORDINATOR, cause=mistaken["id"], reason="Asked too early")
     post(f"{path}/review/request", REPLACEMENT, commit=commit, claim_id=claim["id"])
     post(f"{path}/post", OBSERVER, text=f"Delta at {commit} reviewed: no findings")
     reason = "One-line delta, reviewed in the thread"
@@ -130,11 +133,14 @@ def _pool_accept_grant_and_team_events(http_board, post):
     assert moved["type"] == "task.assign"
     return task, {
         member["id"]: ("team.member", {
-            "agent": DESK, "action": "moved", "from_team": "cursor", "team": "claude", "role": "reviewer",
+            "agent": DESK, "action": "moved", "from_team": "cursor", "team": "claude", "role": "builder",
             "released": "cursor",
         }),
         granted["id"]: ("task.grant", {"path": "docs/extra.md"}),
         pool["id"]: ("review.pool", {"reviewer": REVIEWER, "members": [REVIEWER, OBSERVER]}),
+        withdrawn["id"]: ("review.withdraw", {
+            "request": mistaken["id"], "commit": commit, "reason": "Asked too early", "parked": False,
+        }),
         accepted["id"]: ("review.accept", {
             "commit": commit, "reason": reason, "result": "pass",
             "review_post": accepted["data"]["review_post"], "reviewer": OBSERVER,

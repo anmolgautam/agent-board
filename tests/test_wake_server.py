@@ -77,7 +77,7 @@ def test_approval_reply_distinguishes_delivery_and_observes_commit(http_board, m
         assert "wake_enqueue_failed" in caplog.text
     assert "private callback detail" not in caplog.text
     repeat = http_board.call("POST", "/wake/approve", as_agent=COORDINATOR, body={"agent": BUILDER})
-    assert repeat.status == 403 and repeat.data == {"error": "not_allowed"}
+    assert repeat.status == 403 and repeat.data == {"error": "not_allowed", "reason": "wake_not_pending"}
 
 
 @pytest.mark.parametrize("age,expected", [(0, "verified"), (600, "expired")])
@@ -242,7 +242,7 @@ def test_legacy_verified_assignment_wakes_at_deadline_and_pickup_stops_retry(mon
     assert attempts() == [("W",)]
 
 
-@pytest.mark.parametrize("kind,reason", [("claude", None), ("codex", "helper_uses_parent")])
+@pytest.mark.parametrize("kind,reason", [("claude", "wake_other_tool"), ("codex", "helper_uses_parent")])
 def test_enable_for_routed_helper_preserves_route_and_checks_kind_first(http_board, kind, reason):
     from agent_board import store_wake
     from agent_board.errors import NotAllowed
@@ -254,7 +254,7 @@ def test_enable_for_routed_helper_preserves_route_and_checks_kind_first(http_boa
     http_board.tokens[helper.name] = f"{helper.name}@{helper.handle}.{helper.secret}"
     _post(http_board, "parent-route", helper.name, route="on")
     result = http_board.call("POST", "/wake/enable", as_agent=helper.name, body={"codex_thread": _THREAD})
-    assert (result.status, result.data) == (403, {"error": "not_allowed"})
+    assert (result.status, result.data) == (403, {"error": "not_allowed", "reason": reason})
     view = http_board.ok("GET", "/wake", as_agent=helper.name)
     assert (view["parent_route"], view["thread"]) == ("on", None)
     with closing(Store(http_board.database, clock=http_board.clock)) as store:
@@ -273,7 +273,7 @@ def test_unavailable_runtime_preserves_approved_binding_and_history(http_board):
     assert result == {"agent": BUILDER, "state": "approved", "handshake": None}
     assert _show(http_board) == {
         "agent": BUILDER, "wake": "unavailable", "thread": "…89ab",
-        "handshake": "unavailable", "parent_route": None, **_UNVERIFIED,
+        "handshake": "unavailable", "parent_route": None, "unavailable_reason": "codex_not_set_up", **_UNVERIFIED,
     }
     _post(http_board, "disable")
     assert _show(http_board)["wake"] == "off"
@@ -292,7 +292,7 @@ def test_verified_binding_reports_runtime_availability_without_mutation(http_boa
     assert verified["wake"] == "verified"
     with monkeypatch.context() as unavailable:
         unavailable.setattr(PickupRuntime, "wake_available", property(lambda _: False))
-        assert _show(http_board) == {**verified, "wake": "unavailable"}
+        assert _show(http_board) == {**verified, "wake": "unavailable", "unavailable_reason": "codex_not_set_up"}
     assert _show(http_board) == verified
 
 
@@ -351,7 +351,7 @@ def test_terminal_registration_and_count_notice_receipt_on_migrated_binding(step
             "agent": REVIEWER, "state": "pending", "thread": None, "method": "claude_channel",
             "handshake": None, **_APPROVAL_ROUTE,
         }
-        assert http_board.call("POST", "/wake/channel/next", as_agent=COORDINATOR, body=fields).status == 403
+        assert http_board.call("POST", "/wake/channel/next", as_agent=COORDINATOR, body=fields).status == 409
         assert _post(http_board, "approve", COORDINATOR, agent=REVIEWER)["handshake"] == "queued"
         notification = reader.result(4)["notification"]
     assert set(notification) == {"confirm"}
@@ -435,7 +435,7 @@ def test_terminal_polls_share_wait_budget_and_release_it_on_completion(monkeypat
             assert refused.data["error"] == "too_many_waiters"
             assert released.wait(MUST_HAPPEN)
             released.clear()
-            wait = board.call("GET", "/wait?timeout=0", as_agent=BUILDER)
+            wait = board.call("GET", "/wait?timeout=1", as_agent=BUILDER)
             assert wait.data["error"] == "too_many_waiters"
             assert released.wait(MUST_HAPPEN)
             released.clear()
@@ -516,7 +516,7 @@ def test_persisted_claude_holder_refused_after_volatile_registry_is_empty(http_b
     monkeypatch.setattr(ChannelRegistry, "receive", lambda *args, **kwargs: None)
     result = http_board.call("POST", "/wake/channel/next", as_agent=COORDINATOR,
                              body={"binding": _THREAD, "instance": "bbbbbbbb-cccc-4ddd-8eee-eeeeeeeeeeee"})
-    assert (result.status, result.data) == (403, {"error": "not_allowed"})
+    assert (result.status, result.data) == (409, {"error": "invalid_transition", "reason": "chat_in_use"})
 
 
 @pytest.mark.parametrize("scenario", ["settled", "validation_error", "failed_write", "broken_pipe"])

@@ -51,6 +51,7 @@ def _checked_builder(
 
 def _place(
     store: "Store", actor: str, channel: str, task: sqlite3.Row, team: str | None, name: str, role: str,
+    *, release: bool = False,
 ) -> tuple[str, dict[str, str] | None]:
     agent = store._agent(canonical_name(name)).name
     if role == "reviewer":
@@ -58,13 +59,12 @@ def _place(
     current = roles.membership(store._db, channel, agent)
     if team is not None and current == team:
         return agent, None
-    # A reviewer already in the channel can stay on another team unless the channel lead assigns them.
-    # An unrouted task has no team to move them onto, so any channel member may review it.
-    if role == "reviewer" and current is not None and (store._coordinator(channel) != actor or team is None):
+    # Any channel member may review: naming one never changes its team or its coordinator seat.
+    if role == "reviewer" and current is not None:
         return agent, None
     if store._coordinator(channel) != actor or team is None:
         raise roles.membership_refusal(store._db, task, agent, role)
-    change = roles.enroll(store._db, channel, agent, team, role, task=task["id"])
+    change = roles.enroll(store._db, channel, agent, team, role, task=task["id"], release=release)
     if "released" in change:
         roles.handover(store._db, actor, channel, change["released"])
     return agent, change
@@ -146,6 +146,20 @@ def create(
         )
 
 
+def _check_parkable(task: sqlite3.Row) -> None:
+    """Only a Ready task can be parked. Say what to do with any other."""
+    state = task["state"]
+    if state == "ready":
+        return
+    if state == "backlog":
+        why = "already_parked"
+    elif is_closed(state):
+        why = "task_closed"
+    else:
+        why = "park_in_review" if state == "in_review" else "park_claimed"
+    raise InvalidTransition(state=state, action="park", why=why)
+
+
 def set_queue_state(store: "Store", actor: str, task_id: str, state: str, cause: str | None) -> Event:
     """Persist a lead-only park or promotion along with its activity and assignment effects."""
     if state not in ("ready", "backlog"):
@@ -158,14 +172,16 @@ def set_queue_state(store: "Store", actor: str, task_id: str, state: str, cause:
         if saved is not None:
             return saved
         previous = task["state"]
+        if parking:
+            _check_parkable(task)
         next_state = transition(previous, action)
         if parking:
             if store._current_claim(task) is not None:
-                raise InvalidTransition("Release the claim before parking the task", state=previous, action=action)
-            if store._db.execute(
-                "SELECT 1 FROM questions WHERE thread_id=? AND answer_event_id IS NULL LIMIT 1", (task["id"],),
-            ).fetchone():
-                raise InvalidTransition("Close open questions before parking the task", state=previous, action=action)
+                raise InvalidTransition(
+                    "Release the claim before parking the task", state=previous, action=action, why="park_claimed")
+            if eligibility.has_open_questions(store._db, task):
+                raise InvalidTransition(
+                    "Close open questions before parking the task", state=previous, action=action, why="park_open_questions")
         else:
             if task["builder"] is not None:
                 _checked_builder(store, task["builder"], task["channel"], task["team"], task["reviewer"], task=task["id"])
@@ -231,12 +247,14 @@ def assign(
     restart: bool = False,
     expected_state: str | None = None,
     expected_claim: str | None = None,
+    release_coordinator: bool = False,
 ) -> Event:
     """Route a ready or parked task, or recover or transfer a stale claim.
 
     ``expected_state`` and ``expected_claim`` are the state and claim id the caller observed; any
     difference refuses with ``claim_changed`` before anything is written. ``claim_id`` is the older
-    route for an unrouted stale task and keeps its claim in place.
+    route for an unrouted stale task and keeps its claim in place. A builder who coordinates another
+    team is refused unless ``release_coordinator`` allows its seat to be emptied.
     """
     with store._thread_write(actor, subject) as (task, now):
         _manager(store, actor, task["channel"], task["team"])
@@ -266,7 +284,7 @@ def assign(
                 raise InvalidTransition("Only a stale task can restart", why="restart_not_stale")
         if task["state"] == "stale" and claim_id is None and (builder is not None or team is not None):
             return _route_stale(store, actor, task, now, current, builder, reviewer, team, restart, cause_id)
-        return _bind(store, actor, task, now, builder, reviewer, team, claim_id, cause_id)
+        return _bind(store, actor, task, now, builder, reviewer, team, claim_id, cause_id, release=release_coordinator)
 
 
 def _route_stale(
@@ -290,7 +308,7 @@ def _route_stale(
 
 def _bind(
     store: "Store", actor: str, task: sqlite3.Row, now: float, builder: str | None, reviewer: str | None,
-    team: str | None, claim_id: str | None, cause_id: int | None, *, recovery: bool = False,
+    team: str | None, claim_id: str | None, cause_id: int | None, *, recovery: bool = False, release: bool = False,
 ) -> Event:
     """Write a new builder, reviewer or team in place; a recovery reset keeps the stale claim."""
     channel = task["channel"]
@@ -324,7 +342,7 @@ def _bind(
         if change is not None:
             changes.append(change)
     if builder is not None and not recovery:
-        bound, change = _place(store, actor, channel, task, target, builder, "builder")
+        bound, change = _place(store, actor, channel, task, target, builder, "builder", release=release)
         if change is not None:
             changes.append(change)
         bound = _checked_builder(store, bound, channel, target, assigned)

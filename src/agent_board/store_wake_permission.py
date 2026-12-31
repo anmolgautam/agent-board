@@ -3,13 +3,17 @@
 import sqlite3
 
 from .store_wake_dispatch import BindingKey, binding as current_binding, hold_for_permission, release_permission
+from .wake_methods import matching
+
+# Only the host that runs a connector reports its permission prompts.
+_REPORTS_PROMPTS = matching(lambda method: method.needs_connector)
 
 
 def _current(db: sqlite3.Connection, agent: str, handle: str, binding: str, now: float) -> BindingKey | None:
     # Only the caller's own live Claude channel binding at its current generation qualifies.
     row = db.execute(
-        """SELECT generation FROM wake_targets WHERE agent=? AND session_handle=? AND thread_uuid=?
-           AND method='claude_channel' AND generation>0""",
+        f"""SELECT generation FROM wake_targets WHERE agent=? AND session_handle=? AND thread_uuid=?
+           AND method{_REPORTS_PROMPTS} AND generation>0""",
         (agent, handle, binding),
     ).fetchone()
     if row is None:

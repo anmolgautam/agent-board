@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from dataclasses import asdict
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from errno import EADDRINUSE
 from io import TextIOWrapper
 import json
@@ -29,8 +29,8 @@ from .store import MAX_BRIEF_BYTES, MAX_PAGE_SIZE
 from .store_common import worktree_contains
 from .store_repo import Repository
 from . import (
-    cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_owner, cli_pickup, cli_review, cli_run, cli_show, cli_tasks,
-    cli_wait, cli_worktrees, reachability,
+    cli_attachments, cli_claim, cli_errors, cli_identity, cli_lifecycle, cli_opencode, cli_owner, cli_pickup, cli_review, cli_run, cli_show,
+    cli_tasks, cli_wait, cli_worktrees, post_notice, reachability,
 )
 from .store_identity import Session, canonical_name, window
 from .store_signoff import blocking_reviewer
@@ -79,14 +79,14 @@ _HINTS = {
     "socket_path_too_long": "Choose a shorter BOARD_STATE path.",
     "schema_new": "Start the board with a version that supports this database.",
     "migration_failed": "Check the board database and its backup directory before retrying.",
-    "schema_old": "Start the board with a fresh database.",
+    "schema_old": ("This version cannot upgrade the board's database, and nothing in it changed. "
+                   "Keep the file and use the Agent Board version that last opened it."),
     "name_taken": "Resume with the saved handle or join under a new name.",
     "lead_taken": "Use --replace --expect HOLDER:GENERATION for a handover.",
     "team_taken": "Use --replace --expect HOLDER:GENERATION for a handover.",
     "role_changed": "Read the current holder and generation.",
     "holds_claim": "Finish or release current work before taking the lead.",
     "wrong_branch": "Use the channel's bound working branch.",
-    "wrong_repo": "Use a checkout of the channel repository. Its lead binds the channel with board repo attach.",
     "branch_required": "Check the channel's bound working branch.",
     "claim_changed": "Read the handoff for the current stale claim.",
     "not_in_team": "Run board who --channel CHANNEL to check team membership.",
@@ -360,6 +360,8 @@ def _handoff(result: dict[str, object]) -> str:
         lines.append(f"Claim {_line(result['claim_id'])}")
     if result.get("close_basis") == "owner_signoff" and isinstance(recorder := result.get("signoff_recorded_by"), str):
         lines.append(f"Owner sign-off recorded by {_line(recorder)}")
+    if (request := cli_tasks.open_review_line(result)) is not None:
+        lines.append(request)
     if merged := _field(result, "merged_commit"):
         lines.append(f"Merged {_line(merged)}")
     lines.extend(_event(finding) for finding in _records(_field(result, "open_findings")))
@@ -566,6 +568,7 @@ def _join(args: argparse.Namespace, paths: Paths, selected: str | None, output: 
         repo = Repository.inspect(Path.cwd())
         fields.update(repo=repo.root, git_dir=repo.git_dir)
 
+    fields["opencode_chat"] = cli_opencode.chat_for(fields["kind"], os.environ)
     proof = paths.read_session(selected) if selected is not None else None
     client = Client(paths.socket, proof)
     paths.prepare_sessions()
@@ -739,13 +742,8 @@ def _startup_command(args: argparse.Namespace, paths: Paths, selected: str | Non
         else:
             cli_owner.require_terminal(selected)
             cli_lifecycle.start(paths)
-            quota = cli_owner.open_board(paths, selected)
-            opened: dict[str, object] = {"opened": True}
-            text = "Opened the board."
-            if quota is not None:
-                opened["attachment_quota_bytes"] = quota
-                text += "\n" + cli_owner.format_attachment_quota(quota)
-            output.show(opened, text)
+            facts = cli_owner.open_board(paths, selected) or {}
+            output.show({"opened": True, **facts}, cli_owner.format_opened(facts))
         return 0
     if command == "down":
         if selected is None:
@@ -892,7 +890,7 @@ def _undelivered(reply: dict[str, object]) -> str:
     unmatched = reply.get("unmatched_mentions", [])
     if not isinstance(unmatched, list):
         raise InvalidResponse()
-    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched)
+    return "".join(f"\nnot delivered: @{_line(name)}" for name in unmatched) + post_notice.line(reply)
 
 
 def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
@@ -923,8 +921,10 @@ def _action(args: argparse.Namespace, session: _Session) -> dict[str, object]:
 
 def _serve_mcp(paths: Paths, *, host: str | None = None) -> int:
     from .mcp_context import StdioClient, ToolContext
-    from .mcp_stdio import serve_stdio
+    from .mcp_stdio import serve_opencode, serve_stdio
 
+    if host == "opencode":
+        return serve_opencode(paths)
     cwd = str(Path.cwd())
     trusted_codex = host == "codex"
     kind = "codex" if trusted_codex else detect_window(os.environ).kind
@@ -951,6 +951,13 @@ def _permission_hook(args: argparse.Namespace) -> int:
     return 0
 
 
+def _say_next(args: argparse.Namespace, error: BoardError | None) -> None:
+    if args.command == "init" and not args.json:
+        from .install_next import after_error
+
+        print(f"Next: {after_error(error, args)}", flush=True)
+
+
 def main() -> int:
     """Run the installed board command and return its process exit status."""
     for stream in (sys.stdout, sys.stderr):
@@ -967,17 +974,20 @@ def main() -> int:
             if args.host is not None:
                 return _serve_mcp(Paths(), host=args.host)
             return _serve_mcp(Paths())
-        with check_server_build():
+        # Init names the build in words of its own, so that its last line is the only step.
+        with nullcontext() if args.command == "init" else check_server_build():
             return cast(int, getattr(args, "execute_local", _execute)(args, Paths(), output))
     except KeyboardInterrupt:
         return 130
     except BoardError as error:
         hint = cli_pickup.error_hint(args, error) or cli_worktrees.error_hint(error)
         output.error(error, hint=hint, args=args)
+        _say_next(args, error)
         if isinstance(error, IdentityConflict):
             return 2
     except (OSError, UnicodeError):
         output.error(LocalFiles())
+        _say_next(args, None)
     except sqlite3.Error:
         output.error(StorageError())
     return 3

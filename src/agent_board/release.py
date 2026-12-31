@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from http.client import HTTPException
+from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from shutil import which
 import re
 import stat
 import sys
+import tomllib
 
 from . import BUILD_HEADER, build_id
 from .errors import BoardError
@@ -17,6 +19,9 @@ from .paths import Paths
 
 RESTART_COMMAND = "board down && board up"
 _SYSTEM_APPS = Path("/Applications")
+_PACKAGE = Path(__file__).resolve().parent
+_DISTRIBUTIONS = ("agent-board-cli", "agent-board")
+_VERSION = re.compile(r"[0-9A-Za-z.+!_-]{1,64}")
 # Configs are relative to HOME, except OpenCode which follows XDG_CONFIG_HOME.
 _TOOL_CONFIGS = (
     ("claude", ".claude", ("claude",), ("Claude.app",)),
@@ -25,6 +30,33 @@ _TOOL_CONFIGS = (
     ("cursor", ".cursor", ("cursor", "cursor-agent"), ("Cursor.app", "Grok Build.app")),
 )
 TOOLS = tuple(tool for tool, *_ in _TOOL_CONFIGS)
+
+
+def installed_version() -> str | None:
+    """Return the version of the running package, or None when it cannot be known.
+
+    An install from a checkout keeps the metadata of its first day, so the checkout's own project file comes first.
+    """
+    if _PACKAGE.parent.name == "src":
+        try:
+            project = tomllib.loads((_PACKAGE.parent.parent / "pyproject.toml").read_text(encoding="utf-8")).get("project")
+        except FileNotFoundError:
+            project = None
+        except (OSError, ValueError):
+            return None
+        if isinstance(project, dict) and project.get("name") in _DISTRIBUTIONS:
+            return _version(project.get("version"))
+    for name in _DISTRIBUTIONS:
+        try:
+            return _version(version(name))
+        except PackageNotFoundError:
+            continue
+    return None
+
+
+def _version(value: object) -> str | None:
+    """Accept a plain version only. It goes to a terminal and into a request header."""
+    return value if isinstance(value, str) and _VERSION.fullmatch(value) else None
 
 
 @dataclass(frozen=True)
@@ -72,6 +104,10 @@ def discover_tools(*, home: Path | None = None) -> tuple[ToolLocation, ...]:
         evidence = [f"command {command}" for command in commands if which(command)]
         if skills.parent.is_dir():
             evidence.append(f"config {skills.parent}")
+        if tool == "cursor":
+            grok_home = (home or Path.home()) / ".grok"
+            if grok_home.is_dir():
+                evidence.append(f"config {grok_home}")
         if sys.platform == "darwin":
             for root in (_SYSTEM_APPS, (home or Path.home()) / "Applications"):
                 evidence.extend(f"app {root / bundle}" for bundle in bundles if (root / bundle).is_dir())

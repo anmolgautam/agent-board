@@ -31,6 +31,7 @@ PROSE = {
     "capacity": "\"wait for board capacity\"",
     "command": "\"run every board command\"",
     "home": "names the board's home folder",
+    "is": "\"the running board is older\"",
     "membership": "\"requires board membership\"",
     "notices": "names the board's notices",
     "request": "\"no board request\"",

@@ -93,6 +93,18 @@ it("all clear: Needs you says nothing is waiting, Stuck is gone, and nothing off
   expect(screen.queryByRole("region", { name: "Stuck" })).toBeNull();
 });
 
+it("on the Dashboard, which shows the list itself, Needs you is one line with its number and the way there", () => {
+  const { unmount } = setup({ view: "dashboard" });
+  const needs = section("Needs you");
+  expect(needs.textContent).toBe("Needs you2View all");
+  expect(within(needs).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/dashboard#needs-all"]);
+  // The other groups stay as they are.
+  expect(within(section("Stuck")).getByRole("link", { name: /Retry the wake hook/ })).toBeTruthy();
+  unmount();
+  setup({ view: "dashboard", groups: CLEAR });
+  expect(section("Needs you").textContent).toBe("Needs you0");
+});
+
 it("Ready to claim and Merged today start folded, open on request, and remember the choice", async () => {
   const user = userEvent.setup();
   const { unmount } = setup();
@@ -118,7 +130,7 @@ it("folded on Activity and All tasks: views plus group names with counts that op
   expect(links.map((link) => link.textContent)).toEqual(["Needs you2", "Stuck1", "In motion3", "Discussions1", "Ready to claim9", "Merged today4"]);
   expect(within(groups).getByRole("link", { name: /Stuck/ }).getAttribute("aria-current")).toBe("true");
   // Only the Dashboard lists all three kinds, so every way to "all of Needs you" leads there.
-  expect(within(groups).getByRole("link", { name: /Needs you/ }).getAttribute("href")).toBe("/dashboard");
+  expect(within(groups).getByRole("link", { name: /Needs you/ }).getAttribute("href")).toBe("/dashboard#needs-all");
   expect(within(groups).getByRole("link", { name: /In motion/ }).getAttribute("aria-current")).toBeNull();
 });
 
@@ -287,7 +299,7 @@ it("a roster kept after a failed refresh says it may be out of date, with Retry"
 it("every View all and folded group link is All tasks' own URL for that group; Merged today is Done", () => {
   const href = (group: Parameters<typeof allTasksHref>[0]["group"]) => allTasksHref({ ...DEFAULT_QUERY, group });
   setup();
-  expect(screen.getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard");
+  expect(screen.getByRole("link", { name: "View all Needs you" }).getAttribute("href")).toBe("/dashboard#needs-all");
   for (const [name, group] of [["Stuck", "stuck"], ["In motion", "in_motion"], ["Discussions", "discussions"], ["Ready to claim", "ready"], ["Merged today", "done"]] as const) {
     const link = screen.queryByRole("link", { name: `View all ${name}` });
     if (link !== null) expect(link.getAttribute("href")).toBe(href(group));
@@ -363,9 +375,21 @@ it("shows the pill only on In motion rows", () => {
 it("picks the reviewer's activity for a task in review", () => {
   const builder = { agent: "codex-builder", phrase: "building", source: "claim", freshness: "active", since: null } as const;
   const reviewer = { agent: "claude-lead", phrase: "reviewing 4e1c2a9", source: "review", freshness: "active", since: null } as const;
-  setup({ groups: [{ key: "in_motion", count: 1, preview: [withActivity(task("T6", "Review me", "in_review", 3, { builder: "codex-builder", reviewer: "claude-lead" }), [builder, reviewer])] }] });
+  setup({ groups: [{ key: "in_motion", count: 1, preview: [withActivity(task("T6", "Review me", "in_review", 3, { builder: "codex-builder", reviewer: "claude-lead", review_picked_up_at: NOW.toISOString() }), [builder, reviewer])] }] });
   expect(screen.getByLabelText("claude-lead: reviewing 4e1c2a9")).toBeTruthy();
   expect(screen.queryByLabelText("codex-builder: building")).toBeNull();
+});
+
+it("a review that nobody has picked up has no pill that says reviewing, but keeps one for what the reviewer runs", () => {
+  const review = { agent: "claude-lead", phrase: "reviewing 4e1c2a9", source: "review", freshness: "active", since: null } as const;
+  const slot = { ...review, phrase: "running the suite", source: "slot" } as const;
+  const waiting = { builder: "codex-builder", reviewer: "claude-lead", review_picked_up_at: null };
+  setup({ groups: [{ key: "in_motion", count: 2, preview: [
+    withActivity(task("T6", "Review me", "in_review", 3, waiting), [review]), withActivity(task("T7", "Review me too", "in_review", 3, waiting), [slot]),
+  ] }] });
+  expect(screen.getByText("Review requested · waiting for claude-lead")).toBeTruthy();
+  expect(screen.queryByText(/reviewing/)).toBeNull();
+  expect(screen.getByLabelText("claude-lead: running the suite")).toBeTruthy();
 });
 
 it("lists decisions, tasks to merge and wake requests together, five rows at most, and counts them all", () => {
@@ -379,8 +403,8 @@ it("lists decisions, tasks to merge and wake requests together, five rows at mos
   expect(rows().map((row) => [row.querySelector(".ln-title")?.textContent, row.querySelector(".ln-meta")?.textContent, row.getAttribute("href")])).toEqual([
     ["Decide me", "Asks you", "/tasks/T7"],
     ["Merge me", "Ready to merge", "/tasks/T8"],
-    ["Wake request from codex-builder", "Needs your approval", "/dashboard"],
-    ["Wake request from grok-builder", "Needs your approval", "/dashboard"],
+    ["Wake request from codex-builder", "Needs your approval", "/dashboard#needs-request-codex-builder"],
+    ["Wake request from grok-builder", "Needs your approval", "/dashboard#needs-request-grok-builder"],
   ]);
   expect(rows()[2]?.textContent).toContain("4m");
   expect(rows().map((row) => row.hasAttribute("data-owner"))).toEqual([true, false, false, false]);

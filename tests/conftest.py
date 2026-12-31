@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -15,9 +16,12 @@ pytest_plugins = ("web_v2_fallback_guard",)
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Give CLI children a normal Ctrl-C when pytest inherited SIG_IGN."""
+    """Give CLI children a normal Ctrl-C and this checkout's own code."""
     if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
         signal.signal(signal.SIGINT, signal.default_int_handler)
+    # A CLI child runs in another folder, where a relative path would silently load an installed board instead.
+    if paths := os.environ.get("PYTHONPATH"):
+        os.environ["PYTHONPATH"] = os.pathsep.join(str(Path(path).absolute()) for path in paths.split(os.pathsep) if path)
 
 
 BUILDER = "codex-builder-1"
@@ -102,6 +106,8 @@ def isolated_paths(tmp_path, monkeypatch):
             "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT",
         ):
             monkeypatch.delenv(key, raising=False)
+        # No test may reach the OpenCode of the person who runs the tests. A stand-in is named in the path file.
+        monkeypatch.setattr("agent_board.wake_opencode._PLACES", ())
         yield
 
 

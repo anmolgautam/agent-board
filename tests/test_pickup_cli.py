@@ -76,8 +76,8 @@ def test_command_uses_approved_route_and_keeps_json(command, args, method, path,
 
 
 @pytest.mark.parametrize(("state", "expected"), [
-    ("failed", "wake confirm failed; request wake again with board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID)"),
-    ("expired", "wake handshake expired; request wake again with board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID)"),
+    ("failed", "wake confirm failed; request wake again with board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID; OpenCode: --opencode)"),
+    ("expired", "wake handshake expired; request wake again with board wake enable --codex-thread UUID (Claude Code: --claude-channel UUID; OpenCode: --opencode)"),
 ])
 def test_confirm_negative_outcomes_have_exit_one(command, state, expected):
     status, output, _ = command(["wake", "confirm", NONCE], {"agent": AGENT, "state": state})

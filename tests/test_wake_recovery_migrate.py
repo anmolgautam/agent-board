@@ -42,12 +42,12 @@ def test_upgrade_keeps_history_budget_and_matches_fresh_schema(tmp_path: Path) -
         before = _rows(db)
         store_migrate.initialize(db, path, 101)
         store_migrate.initialize(fresh, tmp_path / "fresh.sqlite", 101)
-        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert db.execute(_LAYOUT).fetchall() == fresh.execute(_LAYOUT).fetchall()
         assert store_migrate._counts(db, 16)["wake_read_drains"] == 0
         after = _rows(db)
         for table, rows in before.items():
-            extra = {"wake_dispatch_attempts": (None, None), "wake_dispatch": (None,)}.get(table, ())
+            extra = {"wake_dispatch_attempts": (None, None), "wake_dispatch": (None,), "agents": (None,)}.get(table, ())
             expected = [(*row, *extra) for row in rows]
             assert after[table] == expected
         # Handshake, confirmed, uncertain and in-flight emissions survive the upgrade.
@@ -77,7 +77,7 @@ def test_failed_upgrade_leaves_v15_readable_and_retryable(tmp_path: Path, action
         assert db.execute(_LAYOUT).fetchall() == schema
         assert _rows(db) == rows
         store_migrate.initialize(db, path, 102)
-        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
 
 
 @pytest.mark.parametrize("query,index", [
@@ -212,7 +212,7 @@ def test_v16_upgrade_preserves_attempts_without_inventing_queue_receipts(tmp_pat
         old = db.execute("SELECT * FROM wake_dispatch_attempts ORDER BY id").fetchall()
         store_migrate.initialize(db, path, 102)
         store_migrate.initialize(fresh, tmp_path / "fresh.sqlite", 102)
-        assert db.execute("PRAGMA user_version").fetchone() == (18,)
+        assert db.execute("PRAGMA user_version").fetchone() == (store_schema.SCHEMA_VERSION,)
         assert db.execute("SELECT * FROM wake_dispatch_attempts ORDER BY id").fetchall() == [(*row, None, None) for row in old]
         assert db.execute(_LAYOUT).fetchall() == fresh.execute(_LAYOUT).fetchall()
 
