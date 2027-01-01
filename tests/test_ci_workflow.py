@@ -79,6 +79,17 @@ def test_every_python_version_runs_every_part() -> None:
     assert "continue-on-error" not in CI and "xdist" not in job
 
 
+def test_the_nightly_splits_the_macos_tests_into_four_parts() -> None:
+    job = jobs(NIGHTLY)["tests"]
+    assert "    runs-on: macos-latest\n" in job
+    assert "        part: [1, 2, 3, 4]\n" in job
+    assert 'split_tests.py "$PART" 4' in job
+    assert "fail-fast: false" in job
+    assert "mypy" not in job and "mypy --strict" in jobs(NIGHTLY)["types"]
+    # Each run tests the branch it was started on: main when scheduled.
+    assert "ref:" not in NIGHTLY
+
+
 def test_coverage_is_judged_over_all_eight_parts() -> None:
     job = jobs()["coverage"]
     assert "    needs: tests\n" in job

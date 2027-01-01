@@ -1,7 +1,12 @@
 # Nightly: the full test suite on macOS, once a day on main.
 #
+# A scheduled run always uses main. To try another branch, such as dev, start it by
+# hand: Actions > Nightly macOS > Run workflow, then pick the branch. The run checks
+# out the branch it was started on, so there is no fixed ref to change later.
+#
 # The board talks over Unix sockets; macOS has different path-length and socket
-# semantics, so cover it daily instead of on every pull request.
+# semantics, so cover it daily instead of on every pull request. The tests are split
+# into 4 parts that run side by side, as in CI, so no single job runs out of time.
 name: Nightly macOS
 
 on:
@@ -17,21 +22,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  macos:
-    name: Test and type-check on macOS (Python 3.12, main branch)
+  tests:
+    name: Test on macOS, Python 3.12 (part ${{ matrix.part }} of 4, ${{ github.ref_name }})
     runs-on: macos-latest
     timeout-minutes: 25
+    strategy:
+      # Let every part finish, so one failure does not hide another.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - name: Check out the code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: main
           persist-credentials: false
       - name: Install Python and locked libraries
         uses: ./.github/actions/install-python-and-locked-libraries
         with:
           python-version: "3.12"
-      - name: Run all tests
-        run: python -m pytest
+      # The files of one part run one after another: many tests start servers and measure time.
+      - name: Run this part's test files
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          # Stop here if the split fails, rather than run pytest with no files (everything).
+          list=$(python scripts/split_tests.py "$PART" 4)
+          mapfile -t files <<< "$list"
+          python -m pytest "${files[@]}"
+
+  types:
+    name: Type-check on macOS, Python 3.12 (mypy, ${{ github.ref_name }})
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Python and locked libraries
+        uses: ./.github/actions/install-python-and-locked-libraries
+        with:
+          python-version: "3.12"
       - name: Type-check with mypy in strict mode
         run: python -m mypy --strict
