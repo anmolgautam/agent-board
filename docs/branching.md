@@ -6,13 +6,14 @@ This page explains where code lives, how a change moves from your own branch to 
 
 ```
 <developer-username>/dev ── PR ──► dev ── PR, straight away ──► main ── tag ──► PyPI
-                                    ▲
-                                    └── fix/…, feat/…, hotfix/… (made from dev)
+                                    ▲                            ▲
+                                    └── fix/…, feat/…, hotfix/…  └── hotfix/… (made from main,
+                                        (made from dev)              only when very urgent)
 ```
 
 | Branch | What it holds | Who pushes to it | Must it always work? |
 | --- | --- | --- | --- |
-| `main` | Released code. Each version tag such as `v0.5.0` points here. | Nobody directly. Only pull requests from `dev`. | Yes |
+| `main` | Released code. Each version tag such as `v0.5.0` points here. | Nobody directly. Only pull requests from `dev`, or from a `hotfix/…` branch when it is very urgent. | Yes |
 | `dev` | Finished, tested work that is ready to release. | Nobody directly. Only pull requests. | Yes |
 | `<developer-username>/dev` | One developer's own work: fixes, experiments, half-done ideas. | Only its owner. | No |
 | `fix/<issue>-<name>`, `feat/<issue>-<name>` | One finished piece of work copied from a personal branch. | Its author. | Yes, before the pull request |
@@ -24,7 +25,9 @@ The one rule that keeps this safe: **if you would not release it today, it does 
 
 - Every pull request into `dev` needs an approval from the code owner, @anmolgautam. [CODEOWNERS](../.github/CODEOWNERS) names him, and the `dev` ruleset requires a code owner's review.
 - A commit pushed after the approval needs a new approval.
-- Pull requests from `dev` into `main` need passing checks and no second review, because the review happened on the way into `dev`.
+- Every pull request into `main` also needs an approval from the code owner: the `main` ruleset requires a code owner's review. For a pull request from `dev` this is a quick second look, because the full review happened on the way into `dev`. It matters most for a `hotfix/…` branch, which skips `dev`, and for any change to CI (`.github/`, the CI scripts and the lock files).
+- CI fails a pull request into `main` that comes from any branch other than `dev` or `hotfix/…`.
+- No pull request into `dev` or `main` can merge until the **All checks passed** check is green. That check fails when any CI job fails or is cancelled, and it is the only one the rulesets require.
 - Nobody can push directly to `dev` or `main`, force-push them or delete them.
 
 ## Set up your own branch
@@ -100,7 +103,7 @@ Use merge commits, not squash, for pull requests from a personal branch. A squas
 
 ## Move `dev` to `main`
 
-Straight after a merge into `dev`, open the pull request into `main` and merge it with a merge commit once its checks pass.
+Straight after a merge into `dev`, open the pull request into `main`. Merge it with a merge commit once its checks pass and the code owner has approved it.
 
 ```sh
 gh pr create --base main --head dev --title "Bring main up to dev"
@@ -133,6 +136,24 @@ gh pr create --base dev --title "#60 Stop the crash on start"
 ```
 
 After it merges into `dev`, move `dev` to `main` and tag a patch release such as `v0.5.1`.
+
+### When it cannot wait for `dev`
+
+If the fix cannot wait for the usual path through `dev`, make the hotfix from `main` and open the pull request straight into `main`. It still needs passing checks and the code owner's approval.
+
+```sh
+git fetch origin
+git switch -c hotfix/60-crash-on-start origin/main
+# fix, commit, run scripts/ci-local.sh
+git push -u origin hotfix/60-crash-on-start
+gh pr create --base main --title "#60 Stop the crash on start"
+```
+
+After it merges, tag the patch release, then bring the fix into `dev` at once, so the next move from `dev` to `main` does not leave it out:
+
+```sh
+gh pr create --base dev --head main --title "Bring the hotfix from main into dev"
+```
 
 ## When something goes wrong
 
