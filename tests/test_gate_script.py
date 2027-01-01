@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import stat
@@ -734,6 +735,8 @@ def test_rules_scan_before_generated_output(repo: Repo) -> None:
 
 def ci_rules(repo: Repo, base: str, head: str) -> subprocess.CompletedProcess[str]:
     job = (ROOT / ".github/workflows/ci.yml").read_text().split("  gate-rules:\n")[1]
+    # Stop at the next job, or the script would run the lines of the jobs after it.
+    job = re.split(r"\n(?=  \S)", job)[0]
     command = textwrap.dedent(job.split("        run: |\n")[1])
     env = {**os.environ, "BASE_SHA": base, "CANDIDATE_SHA": head, "TMPDIR": str(repo.path.parent)}
     return subprocess.run(["bash","-eu","-c", command], cwd=repo.path, capture_output=True, text=True, env=env, timeout=30)
