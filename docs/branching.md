@@ -5,7 +5,7 @@ This page explains where code lives, how a change moves from your own branch to 
 ## The branches
 
 ```
-<developer-username>/dev ── PR ──► dev ── PR, straight away ──► main ── tag ──► PyPI
+<developer-username>/dev ── PR ──► dev ── PR, for a release ──► main ──► tag, then publish by hand
                                     ▲                            ▲
                                     └── fix/…, feat/…, hotfix/…  └── hotfix/… (made from main,
                                         (made from dev)              only when very urgent)
@@ -19,7 +19,7 @@ This page explains where code lives, how a change moves from your own branch to 
 | `fix/<issue>-<name>`, `feat/<issue>-<name>` | One finished piece of work copied from a personal branch. | Its author. | Yes, before the pull request |
 | `hotfix/<issue>-<name>` | An urgent fix for released code. | Its author. | Yes, before the pull request |
 
-The one rule that keeps this safe: **if you would not release it today, it does not go into `dev`.** Because `dev` is always ready to release, it goes on to `main` straight after each merge, and an urgent fix can start from `dev` without carrying unfinished work into a release.
+The one rule that keeps this safe: **if you would not release it today, it does not go into `dev`.** Because `dev` is always ready to release, it can go on to `main` whenever the owner decides to release, and an urgent fix can start from `dev` without carrying unfinished work into a release.
 
 ## Who approves what
 
@@ -103,17 +103,17 @@ Use merge commits, not squash, for pull requests from a personal branch. A squas
 
 ## Move `dev` to `main`
 
-Straight after a merge into `dev`, open the pull request into `main`. Merge it with a merge commit once its checks pass and the code owner has approved it.
+Finished work waits on `dev` until the owner decides to release. Then open the pull request into `main`, with the new version and changelog entry already on `dev`. Merge it with a merge commit once its checks pass and the code owner has approved it.
 
 ```sh
-gh pr create --base main --head dev --title "Bring main up to dev"
+gh pr create --base main --head dev --title "Release 0.5.0"
 ```
 
-Each of these merges adds a merge commit to `main` that `dev` does not have, so GitHub shows `dev` as some commits behind `main`. That is expected: the files are the same. To check, `git diff origin/main origin/dev` prints nothing when the two are in step.
+Each release adds a merge commit to `main` that `dev` does not have, so GitHub shows `dev` as some commits behind `main`. That is expected: right after a release the files are the same, and `git diff origin/main origin/dev` prints nothing.
 
 ## Release
 
-A merge into `main` does not publish anything. To publish, set `version` in `pyproject.toml` and add the release to [CHANGELOG.md](../CHANGELOG.md) through the usual path into `dev` and `main`, then tag `main`:
+Neither a merge into `main` nor a tag publishes anything. The owner publishes to PyPI by hand. To release, set `version` in `pyproject.toml` and add the release to [CHANGELOG.md](../CHANGELOG.md) through the usual path into `dev` and `main`, then tag `main`:
 
 ```sh
 git fetch origin
@@ -121,7 +121,7 @@ git tag v0.5.0 origin/main
 git push origin v0.5.0
 ```
 
-Then follow [Publish Agent Board](release.md).
+The owner then builds, checks and uploads the packages by following [Publish Agent Board](release.md).
 
 ## Urgent fixes
 
