@@ -90,6 +90,14 @@ def test_the_nightly_splits_the_macos_tests_into_four_parts() -> None:
     assert "ref:" not in NIGHTLY
 
 
+@pytest.mark.parametrize("workflow", [CI, NIGHTLY], ids=["ci", "nightly"])
+def test_the_part_script_runs_on_the_old_bash_of_macos(workflow: str) -> None:
+    # macOS runners have bash 3.2: no mapfile, readarray, associative arrays or ${x,,}.
+    script = jobs(workflow)["tests"].split("        run: |\n")[1]
+    for newer in ("mapfile", "readarray", "declare -A", ",,}", "^^}"):
+        assert newer not in script, newer
+
+
 def test_coverage_is_judged_over_all_eight_parts() -> None:
     job = jobs()["coverage"]
     assert "    needs: tests\n" in job

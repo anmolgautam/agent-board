@@ -47,7 +47,9 @@ jobs:
         run: |
           # Stop here if the split fails, rather than run pytest with no files (everything).
           list=$(python scripts/split_tests.py "$PART" 4)
-          mapfile -t files <<< "$list"
+          # A plain read loop: macOS still ships bash 3.2, which lacks the newer array builtins.
+          files=()
+          while IFS= read -r file; do files+=("$file"); done <<< "$list"
           python -m pytest "${files[@]}"
 
   types:
