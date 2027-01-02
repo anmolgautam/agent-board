@@ -3,14 +3,15 @@
 from argparse import Namespace
 from datetime import datetime
 import os
+import sys
 from typing import Protocol, cast
 
-from . import build_id, cli_lifecycle, release
+from . import build_id, cli_lifecycle, cli_opencode, program_rights, release
 from .cli_owner import owner_operation
 from .client import Client, InvalidResponse, Unreachable
 from .errors import BoardError, Busy, IdentityConflict, InvalidInput, NotFound
 from .install_look import look_at_apps
-from .next_steps import app_label
+from .next_steps import CODEX_OFF, app_label
 from .paths import Paths
 from .store_identity import window
 
@@ -56,6 +57,8 @@ def execute(args: Namespace, paths: Paths, output: _Output) -> int:
             raise
         return _say(output, EXIT_UNKNOWN, local, ["The board cannot say: it is older than this command.", *_facts(None, True, apps)])
     code, lines = render(report, outdated=outdated, apps=apps, now=datetime.now().astimezone())
+    if selected is None:
+        lines = with_repairs(lines, paths)
     return _say(output, code, {**report, **local}, lines)
 
 
@@ -113,6 +116,26 @@ def render(
         return _render(report, outdated, apps, now)
     except (AttributeError, KeyError, TypeError, ValueError):
         raise InvalidResponse() from None
+
+
+def with_repairs(lines: list[str], paths: Paths) -> list[str]:
+    """Say below each step about a refused program what the owner can do. The board names no path; this computer knows it."""
+    codex, opencode = CODEX_OFF["codex_not_allowed"].wrong, cli_opencode.NOT_FOUND
+    # OpenCode can be refused before any agent waits for it, and the refusal sends the owner here. Its wake exists on macOS only.
+    looks = sys.platform == "darwin" or any(opencode in line for line in lines)
+    for_codex = program_rights.codex_advice(paths) if any(codex in line for line in lines) else None
+    for_opencode = program_rights.opencode_advice(paths) if looks else None
+    shown = []
+    for line in lines:
+        shown.append(line)
+        if codex in line and for_codex is not None:
+            shown.append(f"   {for_codex}")
+        elif opencode in line and for_opencode is not None:
+            shown.append(f"   {cli_opencode.REFUSED} {for_opencode}")
+    if for_opencode is not None and not any(opencode in line for line in lines):
+        shown += ["", "Optional: OpenCode cannot be woken yet, because other users of this computer can change its program, its folder or opencode-path.",
+                  f"   {for_opencode}"]
+    return shown
 
 
 def _render(report: dict[str, object], outdated: bool, apps: list[dict[str, object]], now: datetime) -> tuple[int, list[str]]:

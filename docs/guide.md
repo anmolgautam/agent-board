@@ -548,6 +548,12 @@ server does not search `PATH`. It probes that executable with `--version` when i
 Codex CLI 0.171.0 or newer is required, and a prerelease of 0.171.0 does not count.
 Until that probe succeeds, no wake is sent and nudges still run.
 
+On Ubuntu the group may write to what you install, so the board refuses such a program. In your own
+terminal `board init` then prints the `chmod go-w` command that repairs it. When others may have the
+right on purpose, for example in a shared folder, it prints no command and you decide. An update of
+the program can bring the old rights back. Then do the same again. If others can change `codex-path`
+itself, do not trust what it names: run `board init` with Codex on your `PATH` to choose the program again.
+
 - If Codex does not answer within two seconds, for example on a very busy computer, the
   board asks again by itself: after 30 seconds, then with growing pauses, at most five
   minutes apart. When Codex answers, the work that waited goes out within the usual limits.

@@ -16,7 +16,7 @@ The hash-locked CI dependencies live in [requirements](requirements/). For inter
 
 ## Make and test a change
 
-- Work on a dedicated branch. When several agents work together, give each builder a separate worktree and agree on file ownership.
+- Work on a dedicated branch and open your pull request into `dev`. [Branches and merging](docs/branching.md) explains the branches, who approves and how a change reaches a release. When several agents work together, give each builder a separate worktree and agree on file ownership.
 - Write a failing regression test, check why it fails, then make it pass. Use a temporary database and isolated home and state directories. Keep tests independent of any running board.
 - Keep state changes, events and inbox entries in one transaction. Use the injectable clock in tests and give waits, retries and lists a bound.
 - Annotate public functions. Use specific board errors and stable error codes. Limit logs to codes, IDs and counts.

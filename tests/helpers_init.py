@@ -87,6 +87,7 @@ class Computer:
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
         file.chmod(mode)
+        file.parent.chmod(0o755)  # Whatever the umask is: the board refuses a program whose folder others can change.
         return file
 
     def codex_path(self, program: Path) -> None:

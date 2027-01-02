@@ -7,7 +7,7 @@ import subprocess
 import termios
 from urllib.parse import urlsplit
 
-from . import cli_lifecycle
+from . import cli_lifecycle, program_rights
 from .auth import Unauthorized
 from .client import Client, InvalidResponse
 from .errors import BoardError, NotFound
@@ -173,11 +173,12 @@ def open_board(paths: Paths, selected: str | None, *, rotate: bool = False) -> d
     return facts
 
 
-def format_opened(facts: dict[str, object]) -> str:
+def format_opened(facts: dict[str, object], paths: Paths) -> str:
     """Say that the board is open, then one line for each fact the owner should know."""
     lines = ["Opened the board."]
     if isinstance(quota := facts.get("attachment_quota_bytes"), int):
         lines.append(format_attachment_quota(quota))
     if (off := codex_wake_off(facts.get("codex_wake"))) is not None:
-        lines.append(off)
+        advice = program_rights.codex_advice(paths) if facts["codex_wake"] == "codex_not_allowed" else None
+        lines.append(off if advice is None else f"{off} {advice}")
     return "\n".join(lines)

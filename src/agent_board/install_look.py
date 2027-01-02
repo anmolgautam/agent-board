@@ -10,7 +10,7 @@ import stat
 from time import monotonic
 from typing import cast
 
-from . import build_id, install_mcp, release
+from . import build_id, install_mcp, program_rights, release
 from .cli_owner import owner_operation
 from .client import Client, InvalidResponse, Unreachable, whole_deadline
 from .codex_check import reason_for
@@ -76,6 +76,9 @@ def look_at_apps(paths: Paths, *, project: Path | None = None) -> list[App]:
     return [App(place.tool, bool(place.evidence), place.path, entries.get(_SETTINGS.get(place.tool, ""))) for place in places]
 
 
+_NOT_HERE = "To see what to do, run board init in your own terminal."
+
+
 @dataclass(frozen=True)
 class CodexProgram:
     """The Codex program for wakes: what is saved, and what could be saved.
@@ -94,15 +97,18 @@ class CodexProgram:
         return self.saved == "" or (self.saved is None and self.offer is None and not self.refusal)
 
 
-def look_at_codex(paths: Paths, project: Path) -> CodexProgram:
-    """Check the saved program as the running board does, then the one on PATH unless the saved one works."""
+def look_at_codex(paths: Paths, project: Path, *, owner: bool) -> CodexProgram:
+    """Check the saved program as the running board does, then the one on PATH unless the saved one works.
+
+    Only the ``owner`` in a terminal reads how to repair a refused one: that names paths and a command.
+    """
     try:
-        return _codex(paths, project)
+        return _codex(paths, project, owner)
     except NoRoom:
         return CodexProgram(None, refusal=("The computer is short of memory or open files, so Codex could not be checked. Run board init again.",))
 
 
-def _codex(paths: Paths, project: Path) -> CodexProgram:
+def _codex(paths: Paths, project: Path, owner: bool) -> CodexProgram:
     saved: str | None = None
     current: Path | None = None
     if is_named(paths.codex_path_file):
@@ -115,24 +121,28 @@ def _codex(paths: Paths, project: Path) -> CodexProgram:
             return CodexProgram("")
         else:
             saved = CODEX_OFF[reason].for_owner
+            if reason == "codex_not_allowed" and (advice := program_rights.codex_advice(paths)) is not None:
+                saved += f" {advice if owner else _NOT_HERE}"
     found = which("codex")
     if found is None or (current is not None and Path(found) == current):
         return CodexProgram(saved)
-    refusal = check_program(found, project)
+    refusal = check_program(found, project, owner=owner)
     return CodexProgram(saved, refusal=refusal) if refusal else CodexProgram(saved, Path(found))
 
 
-def check_program(found: str, project: Path) -> tuple[str, ...]:
+def check_program(found: str, project: Path, *, owner: bool) -> tuple[str, ...]:
     """Say why the board may not start this program, or nothing when it may."""
     if not found.isprintable():
         return ("Codex was found, but its path holds characters that cannot be shown, so the board does not use it.",)
-    place = f"Codex found at {found}"
+    place = f"Codex found at {found}" if owner else "Codex was found on your PATH."
     if not os.path.isabs(found):
         return (place, "The board does not use it: PATH names it without its full path, so another folder can change what it means.")
     if _inside(Path(found), project):
         return (place, "The board does not use it: it lies in this project, where agents can change it.")
     if trusted_executable(Path(found)) is None:
-        return (place, "The board does not use it: other users of this computer can change it or its folder.")
+        why = "The board does not use it: other users of this computer can change it or its folder."
+        advice = program_rights.program_advice(Path(found), setup=True)
+        return (place, why) if advice is None else (place, why, advice if owner else _NOT_HERE)
     return ()
 
 

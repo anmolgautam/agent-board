@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-board-cli"
-version = "0.4.0"
+version = "0.4.1"
 description = "Claude Code and Codex hand off tasks and review each other's code on your machine."
 readme = "README.md"
 authors = [{name = "Anmol Gautam", email = "anmolgautam2428@gmail.com"}]
@@ -33,7 +33,7 @@ Repository = "https://github.com/anmolgautam/agent-board"
 Issues = "https://github.com/anmolgautam/agent-board/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-cov>=6", "mypy>=1.13", "ruff==0.17.6"]
+dev = ["pytest>=8", "pytest-cov>=6", "mypy>=1.13", "ruff==0.17.6", "build>=1.2", "twine>=6"]
 
 [project.scripts]
 board = "agent_board.cli:main"
@@ -109,6 +109,8 @@ case-sensitive = true
 "src/agent_board/store*.py" = ["S608"]  # SQL text is assembled from fixed fragments; every value is bound
 "src/agent_board/static/**" = ["E501"]  # embedded CSS, JS and SVG strings
 "tests/test_render.py" = ["E501"]  # long inline HTML fixtures
+"scripts/ci_docs_only.py" = ["S603", "S607"]  # runs git with an argument list, no shell
+"scripts/smoke_web_runtime.py" = ["S101", "S310", "S603", "S607"]  # a CI check: asserts are its checks, it opens its own loopback server and starts board from a fixed argument list
 
 [tool.coverage.run]
 source = ["agent_board"]

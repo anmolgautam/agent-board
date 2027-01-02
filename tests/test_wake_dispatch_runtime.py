@@ -133,6 +133,7 @@ def test_adapter_spawn_error_schedules_first_retry(runtime, tmp_path, monkeypatc
     config = Paths().codex_path_file
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(str(executable))
+    config.chmod(0o600)
     commands = []
 
     def fail_spawn(argv, **kwargs):

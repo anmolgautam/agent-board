@@ -17,10 +17,13 @@ _WARNING = (
     "A woken chat then works alone with full rights on this Mac.",
 )
 
+NOT_FOUND = "The OpenCode program was not found."
+# The board gives one reason for a program that is missing and for one that it refuses. The command line can tell them apart.
+REFUSED = "It is there, but other users of this computer can change it, its folder or opencode-path."
 # Why wake waits for this chat now, and what ends that. The reasons come from the board's last look.
 WAITS = {
     "opencode_stopped": "OpenCode is not running. Open it and the wake is sent.",
-    "opencode_missing": "The OpenCode program was not found. Write its path in BOARD_HOME/opencode-path.",
+    "opencode_missing": f"{NOT_FOUND} Write its path in BOARD_HOME/opencode-path.",
     "opencode_guard": "This computer cannot stop the OpenCode command from starting OpenCode. Wake is off for it.",
     "opencode_version": "This OpenCode version is not supported.",
     "opencode_not_local": "OpenCode accepts connections from other computers. Set it back to this computer only.",
@@ -39,7 +42,7 @@ WAITS = {
 # Nothing repeats a confirmation that was not sent, so there the words say how to get another one.
 _NOT_CONFIRMED = {
     "opencode_stopped": "OpenCode is not running, so the confirmation was not sent. Open it, then enable wake again in the chat.",
-    "opencode_missing": "The OpenCode program was not found. Write its path in BOARD_HOME/opencode-path, then enable wake again in the chat.",
+    "opencode_missing": f"{NOT_FOUND} Write its path in BOARD_HOME/opencode-path, then enable wake again in the chat.",
     "opencode_version": "This OpenCode version is not supported. Update OpenCode, then enable wake again in the chat.",
     "opencode_not_local": "OpenCode accepts connections from other computers. Set it back to this computer only, then enable wake again "
                           "in the chat.",
