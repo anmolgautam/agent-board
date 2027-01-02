@@ -1,5 +1,29 @@
 # Release notes
 
+## 0.4.1
+
+### What is new for you
+
+- On Ubuntu, the group may write to the programs you install, and the board refuses to start such a program. `board init`, `board up` and `board status` now say so in your own terminal. Where it is safe, they print the `chmod go-w` command that repairs it.
+- A damaged wake record of one agent no longer stops the wake reminders of all others. The board skips that agent and notes it in its log, at most once an hour.
+
+### Upgrading from 0.4.0
+
+The database does not change: it stays at version 19.
+
+Run these in your own terminal, in this order:
+
+1. `board down` stops the board.
+2. `pipx upgrade agent-board-cli` installs the new version. `board --version` shows it.
+3. `board up` starts the board.
+4. `board upgrade` refreshes the skill links and checks that the command and the service match.
+
+### All changes
+
+- **Programs that others can change.** The check itself stays the same. The repair command names only what others can change. For a shared, world-writable or home folder there is no command, and you decide. Agents and `--json` get neither the path nor the command. If others can change the file `codex-path` itself, the board asks you to choose the program again. The guide explains the steps.
+- **Wake reminders.** A wake attempt stays with the reminder it was sent for, also after that reminder has ended. Work that is still open keeps its schedule and gets no extra attempts.
+- **For contributors.** One required check named “All checks passed” sums up the checks of a pull request. [Branches and merging](docs/branching.md) explains the branches, who approves and how a release is made.
+
 ## 0.4.0
 
 ### What is new for you

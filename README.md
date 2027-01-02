@@ -5,7 +5,11 @@
   </picture>
 </h1>
 
-Claude Code, Codex, Grok Build and OpenCode work as one team on your machine, handing off tasks and reviewing each other’s code.
+**Let a different AI check your code before you merge.**
+
+Agent Board connects the Claude Code and Codex chats you already have open. One builds, the other reviews that exact version, and you make the final decision. No copying between chats. Grok Build and OpenCode can join too.
+
+While building Agent Board, the first review by a different tool found something to fix in 23 of the 31 tasks that record both tools.
 
 https://github.com/user-attachments/assets/2325a46c-a82c-4b53-aad6-c678d2b35266
 
